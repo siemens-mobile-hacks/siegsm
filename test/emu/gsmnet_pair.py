@@ -142,10 +142,11 @@ def sustain(phones, seconds):
 			frames = [int(fn) for fn in re.findall(r"tch dl sacch fn (\d+) crc 0:", text)]
 			elapsed.append((frames[-1] - frames[0]) % HYPERFRAME if frames else 0)
 		if min(elapsed) >= minimum:
-			print(f"active for {min(elapsed)} GSM frames on both phones", flush=True)
+			scope = " on both phones" if len(phones) == 2 else ""
+			print(f"active for {min(elapsed)} GSM frames{scope}", flush=True)
 			return
 		time.sleep(0.2)
-	raise Failure("no sustained downlink on both traffic channels")
+	raise Failure("no sustained downlink on all participating traffic channels")
 
 
 def dial(caller, receiver, folder):
