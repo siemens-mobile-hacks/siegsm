@@ -48,12 +48,14 @@ class Phone:
 		self.oracle = None
 		self.trace = self.log.with_name("trace.log")
 
-	def start(self, trace_audio):
+	def start(self, trace_audio, persist=False):
 		if trace_audio:
 			sys.path.insert(0, str(ROOT / "test/emu"))
 			import audio_route_test
 			self.oracle = audio_route_test.Oracle(self.flash)
 		trace = ["--trace-io", "DSP,PMIC", "--trace-time", "--wav"] if trace_audio else []
+		if persist:
+			trace.append("--rw")
 		check(emu, "start", self.name, "--device", f"siemens-{self.board}", "--flash",
 		      self.flash, "--serial", "--gsm", "trxmux", "--sim-imsi", self.imsi, *trace)
 
