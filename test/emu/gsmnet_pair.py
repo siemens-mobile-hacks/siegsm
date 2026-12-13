@@ -13,9 +13,9 @@ both phones, then requires normal clearing on both. This checks signalling, not 
 """
 import argparse
 import os
-import subprocess
 import re
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -45,11 +45,35 @@ class Phone:
 		self.flash = flash
 		self.log = ROOT / "build/run" / self.name / "serial.log"
 		self.pos = 0
+		self.oracle = None
+		self.trace = self.log.with_name("trace.log")
 
 	def start(self, trace_audio):
+		if trace_audio:
+			sys.path.insert(0, str(ROOT / "test/emu"))
+			import audio_route_test
+			self.oracle = audio_route_test.Oracle(self.flash)
 		trace = ["--trace-io", "DSP,PMIC", "--trace-time", "--wav"] if trace_audio else []
 		check(emu, "start", self.name, "--device", f"siemens-{self.board}", "--flash",
 		      self.flash, "--serial", "--gsm", "trxmux", "--sim-imsi", self.imsi, *trace)
+
+	def check_audio(self):
+		# FW89's independent interpreter of the script in the disposable flash.
+		# Keep its state across calls as on the phone.
+		if not self.oracle:
+			return
+		import audio_route_test as audio
+		volume = {"el71": 8, "s75": 12}[self.board]
+		selectors = audio.A.parse_sel(["Format=1", f"Volume={volume}"])
+		expected = []
+		for entry in ("on", "off"):
+			expected.extend(self.oracle.request(audio.A.ENTRIES[entry], selectors, 0))
+		events = audio.trace_events(self.trace, self.trace_start, self.trace.stat().st_size)
+		ok, lines = audio.A.compare(audio.script_events(expected), events)
+		counts = ", ".join(line for line in lines if line.startswith(("dsp:", "pmic:")))
+		if not ok:
+			raise Failure(f"{self.board}: unexpected handset commands ({counts})")
+		print(f"{self.board}: handset {counts}", flush=True)
 
 	def await_line(self, pattern, timeout=90):
 		deadline = time.monotonic() + timeout
@@ -110,10 +134,14 @@ def call(caller, receiver, folder, seconds):
 	receiver.await_line(f"telephony: call incoming incoming {caller.number}")
 	caller.await_line(f"telephony: call outgoing alerting {receiver.number}")
 	receiver.shot(folder, "ringing")
+	for phone in phones:
+		if phone.oracle:
+			phone.trace_start = phone.trace.stat().st_size
 	receiver.press("f3")
 	caller.await_line(f"telephony: call outgoing active {receiver.number}")
 	receiver.await_line(f"telephony: call incoming active {caller.number}")
 	for phone in phones:
+		phone.await_line(r"audiod: handset call on 0", timeout=15)
 		phone.shot(folder, f"active-{caller.number}")
 	sustain(phones, seconds)
 	for phone in phones:
@@ -127,9 +155,11 @@ def call(caller, receiver, folder, seconds):
 	for phone in phones:
 		phone.await_line(r"telephony: call ended \(cause 16\)")
 		phone.await_line(r"telephony: tch end facch=\d+/\d+ sacch=\d+/\d+ bad=0")
+		phone.await_line(r"audiod: handset call off 0", timeout=15)
 		phone.shot(folder, f"ended-{caller.number}")
 		phone.press("kp_enter")
 		phone.await_line("ui: shown home keys", timeout=15)
+		phone.check_audio()
 
 
 def flash_for(board, name):
@@ -147,7 +177,7 @@ def main():
 	parser.add_argument("--el71", type=Path)
 	parser.add_argument("--s75", type=Path)
 	parser.add_argument("--name", default="gsmnet-pair")
-	parser.add_argument("--trace-audio", action="store_true", help="record DSP and PMIC access times and WAV")
+	parser.add_argument("--trace-audio", action="store_true", help="compare handset DSP and PMIC routing and record WAV")
 	parser.add_argument("--board", choices=["el71"], help="check.sh runs the pair once under EL71")
 	parser.add_argument("--seconds", type=int, default=5, help="minimum connected guest seconds per call")
 	parser.add_argument("--no-build", action="store_true", help="use existing EL71 and S75 debug builds")
