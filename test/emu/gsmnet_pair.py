@@ -6,7 +6,7 @@ Run alone with the tools/gsmnet prerequisites of doc/research/emulator-gsm.md. P
 debug fullflashes, or use --no-build to create them from existing debug builds.
 emu.py copies both. The test uses the default virtual SIMs, captures
 both displays, checks alerting and connection, sees SACCH progress in guest frames on
-both phones, then requires normal clearing on both. This checks signalling, not speech.
+both phones, then requires normal clearing on both. Use --microphones with the web QEMU fork to check speech audio too.
 
   test/emu/gsmnet_pair.py --el71 build/kit/el71/fw89-el71-emu.bin \
       --s75 build/kit/s75/fw89-s75-emu.bin
@@ -20,6 +20,7 @@ import sys
 import time
 from pathlib import Path
 
+import gsmnet_audio
 from gsmnet_call import ROOT, SKIP, emu, net, read
 
 PERIOD = 104  # SACCH on TCH/F, 480 ms
@@ -47,6 +48,9 @@ class Phone:
 		self.pos = 0
 		self.oracle = None
 		self.trace = self.log.with_name("trace.log")
+		self.wav = self.log.with_name("audio.wav")
+		self.microphone = None
+		self.recordings = []
 
 	def start(self, trace_audio, persist=False):
 		if trace_audio:
@@ -56,8 +60,29 @@ class Phone:
 		trace = ["--trace-io", "DSP,PMIC", "--trace-time", "--wav"] if trace_audio else []
 		if persist:
 			trace.append("--rw")
-		check(emu, "start", self.name, "--device", f"siemens-{self.board}", "--flash",
-		      self.flash, "--serial", "--gsm", "trxmux", "--sim-imsi", self.imsi, *trace)
+		old_input = os.environ.get("PMB887X_MIC_FILE")
+		try:
+			if self.microphone:
+				gsmnet_audio.microphone(self.microphone, self.board)
+				os.environ["PMB887X_MIC_FILE"] = str(self.microphone)
+			check(emu, "start", self.name, "--device", f"siemens-{self.board}", "--flash",
+			      self.flash, "--serial", "--gsm", "trxmux", "--sim-imsi", self.imsi, *trace)
+		finally:
+			if old_input is None:
+				os.environ.pop("PMB887X_MIC_FILE", None)
+			else:
+				os.environ["PMB887X_MIC_FILE"] = old_input
+
+	def check_microphone(self, source):
+		for start, end in self.recordings:
+			try:
+				quiet, active = gsmnet_audio.levels(self.wav, start, end, source)
+			except (OSError, ValueError) as exc:
+				raise Failure(str(exc)) from exc
+			print(f"{source} -> {self.board}: {gsmnet_audio.TONES[source]} Hz "
+			      f"low {quiet:.2f} high {active:.2f}", flush=True)
+			if active < 8 or active < 10 * quiet:
+				raise Failure(f"{self.board}: missing or ungated far-end microphone tone")
 
 	def check_audio(self):
 		# FW89's independent interpreter of the script in the disposable flash.
@@ -145,7 +170,10 @@ def call(caller, receiver, folder, seconds):
 	for phone in phones:
 		phone.await_line(r"audiod: handset call on 0", timeout=15)
 		phone.shot(folder, f"active-{caller.number}")
+	starts = {p: p.wav.stat().st_size for p in phones if p.microphone}
 	sustain(phones, seconds)
+	for phone, start in starts.items():
+		phone.recordings.append((start, phone.wav.stat().st_size))
 	for phone in phones:
 		phone.shot(folder, f"connected-{caller.number}")
 	for phone in phones:
@@ -180,12 +208,17 @@ def main():
 	parser.add_argument("--s75", type=Path)
 	parser.add_argument("--name", default="gsmnet-pair")
 	parser.add_argument("--trace-audio", action="store_true", help="compare handset DSP and PMIC routing and record WAV")
+	parser.add_argument("--microphones", action="store_true",
+	                    help="use web QEMU MIC, trace handset routing and verify far-end tones (minimum 8 s)")
 	parser.add_argument("--board", choices=["el71"], help="check.sh runs the pair once under EL71")
 	parser.add_argument("--seconds", type=int, default=5, help="minimum connected guest seconds per call")
 	parser.add_argument("--no-build", action="store_true", help="use existing EL71 and S75 debug builds")
 	args = parser.parse_args()
 	if not 1 <= args.seconds <= 600:
 		parser.error("use 1 to 600 seconds")
+	if args.microphones:
+		args.trace_audio = True
+		args.seconds = max(8, args.seconds)
 	if (args.el71 or args.s75) and (args.no_build or not args.el71 or not args.s75):
 		parser.error("use --no-build or supply both --el71 and --s75")
 	if not args.no_build and not args.el71:
@@ -214,6 +247,8 @@ def main():
 		for phone in phones:
 			check(net, "subscriber", phone.imsi)
 		for phone in phones:
+			if args.microphones:
+				phone.microphone = folder / f"{phone.board}-mic.pcm"
 			phone.start(args.trace_audio)
 			started.append(phone)
 		for phone in phones:
@@ -226,6 +261,9 @@ def main():
 		for phone in started:
 			emu("stop", phone.name)
 		net("stop")
+	if args.microphones:
+		for phone, peer in zip(phones, reversed(phones)):
+			phone.check_microphone(peer.board)
 	print("PASS EL71 and S75 dialled, answered, stayed connected and cleared in both directions")
 	return 0
 

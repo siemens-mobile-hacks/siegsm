@@ -97,3 +97,22 @@ TPDU. No multipart, binary, application port, alphanumeric sender or recipient
 delivery reports. The independent paired test is
 `test/emu/gsmnet_sms.py --no-build` in a configured FW89 checkout with the
 local two-cell network tools and debug builds for EL71 and S75.
+
+## Two phones with speech audio
+
+Set `FW89_ROOT` to the debug FW89 checkout when running outside the submodule.
+Point `PMB887X_EMU` at a launcher using the web fork's native QEMU with the
+`PMB887X_MIC_FILE` model. Install the local Osmocom network programs described
+in FW89's `doc/research/emulator-gsm.md`. Run alone on that network.
+
+```sh
+python3 test/emu/gsmnet_pair.py --no-build --microphones
+```
+
+Each phone calls and answers from the keypad. The test checks the handset DSP
+and PMIC commands, then the far-end audio recorded while both traffic channels
+are connected. Each microphone alternates 1.5 s of tone with 1.5 s of silence
+(691 Hz EL71, 1237 Hz S75). For each call and receiver the upper quartile of
+tone amplitude must reach eight PCM counts and exceed the lower quartile by
+at least 20 dB. This measures digital audio transport only. The default runner
+without `--microphones` also supports QEMU builds without microphone input.
