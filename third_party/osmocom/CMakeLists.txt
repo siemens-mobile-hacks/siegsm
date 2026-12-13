@@ -170,7 +170,13 @@ target_link_libraries(osmo_gsm PUBLIC osmo_gsm_algos)
 target_link_options(osmo_gsm INTERFACE
 	"SHELL:-Wl,--whole-archive $<TARGET_FILE:osmo_gsm_algos> -Wl,--no-whole-archive")
 
-osmo_lib(osmo_isdn "${core}/src/isdn" i460_mux.c lapd_core.c v110.c v110_ta.c)
+osmo_lib(osmo_isdn "${core}/src/isdn" i460_mux.c v110.c v110_ta.c)
+set(lapd_src "${core}/src/isdn/lapd_core.c")
+set(lapd_patch "${CMAKE_CURRENT_LIST_DIR}/patches/lapd-suspend-acked.patch")
+add_custom_command(OUTPUT "${gen}/lapd_core.c"
+	COMMAND patch -s -o "${gen}/lapd_core.c" "${lapd_src}" "${lapd_patch}"
+	DEPENDS "${lapd_src}" "${lapd_patch}" VERBATIM)
+target_sources(osmo_isdn PRIVATE "${gen}/lapd_core.c")
 target_link_libraries(osmo_isdn PUBLIC osmo_core)
 
 osmo_lib(osmo_codec "${core}/src/codec" gsm610.c gsm620.c gsm660.c gsm690.c hr_sid_class.c ecu.c

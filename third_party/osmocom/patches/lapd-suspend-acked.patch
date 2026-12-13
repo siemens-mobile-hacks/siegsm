@@ -1,0 +1,17 @@
+--- a/libosmocore/src/isdn/lapd_core.c
++++ b/libosmocore/src/isdn/lapd_core.c
+@@ -2095,6 +2095,14 @@
+ 
+ 	LOGDL(dl, LOGL_INFO, "perform suspension\n");
+ 
++	/* An I frame may both acknowledge the last segment and trigger
++	 * suspension before lapd_send_i() retires the completed buffer.
++	 * Keep partial messages and outstanding segments for resume. */
++	if (dl->send_buffer && dl->k == 1 && dl->v_ack == dl->v_send &&
++	    dl->send_out == msgb_l3len(dl->send_buffer)) {
++		msgb_free(dl->send_buffer);
++		dl->send_buffer = NULL;
++	}
+ 	/* put back the send-buffer to the send-queue (first position) */
+ 	if (dl->send_buffer) {
+ 		LOGDL(dl, LOGL_INFO, "put frame in sendbuffer back to queue\n");
