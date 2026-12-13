@@ -317,10 +317,30 @@ if(OSMO_PORT STREQUAL "nuttx")
 endif()
 
 
-osmo_lib(l23_mobile "${l23}/src/mobile" gsm480_ss.c gsm411_sms.c gsm48_cc.c
+osmo_lib(l23_mobile "${l23}/src/mobile" gsm480_ss.c gsm48_cc.c
 	gsm44068_gcc_bcc.c gsm48_rr.c gsm414.c mnccms.c mncc_sock.c primitives.c tch.c
 	tch_data.c tch_data_sock.c tch_voice.c transaction.c vty_interface.c script_nolua.c
 	app_mobile.c)
+if(OSMO_PORT STREQUAL "nuttx")
+	target_sources(l23_common PRIVATE "${port}/l23_sms.c")
+	target_include_directories(l23_common PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../include")
+	set(sms_patch "${CMAKE_CURRENT_LIST_DIR}/patches/mobile-sms.patch")
+	set(sms_patched "${gen}/patched-sms")
+	set(sms_patched_file "${sms_patched}/src/host/layer23/src/mobile/gsm411_sms.c")
+	add_custom_command(OUTPUT "${sms_patched_file}"
+		COMMAND ${CMAKE_COMMAND} -E remove_directory "${sms_patched}"
+		COMMAND ${CMAKE_COMMAND} -E make_directory "${sms_patched}/src/host/layer23/src/mobile"
+		COMMAND ${CMAKE_COMMAND} -E copy "${l23}/src/mobile/gsm411_sms.c"
+			"${sms_patched}/src/host/layer23/src/mobile"
+		COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${gen}" git -C "${sms_patched}"
+			apply -p2 --check "${sms_patch}"
+		COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${gen}" git -C "${sms_patched}"
+			apply -p2 "${sms_patch}"
+		DEPENDS "${l23}/src/mobile/gsm411_sms.c" "${sms_patch}" VERBATIM)
+	target_sources(l23_mobile PRIVATE "${sms_patched_file}")
+else()
+	target_sources(l23_mobile PRIVATE "${l23}/src/mobile/gsm411_sms.c")
+endif()
 # gsm48_mm.c from a patched copy (patches/mobile-mm-no-cell-quiet.patch: MM's "no cell found"
 # while idle at debug, two lines per power scan without it).
 set(mm_patch "${CMAKE_CURRENT_LIST_DIR}/patches/mobile-mm-no-cell-quiet.patch")

@@ -1,0 +1,18 @@
+/* SPDX-License-Identifier: MIT */
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* One TS 23.040 text payload. UDL counts septets for DCS 0, bytes for DCS 8. */
+struct siegsm_sms_data {
+	uint8_t dcs;
+	uint8_t udl;
+	uint8_t data[140];
+};
+
+#define SIEGSM_SMS_TEXT 481
+int siegsm_sms_length(const char *text, unsigned *used, unsigned *limit);
+int siegsm_sms_encode(const char *text, struct siegsm_sms_data *out);
+int siegsm_sms_decode(uint8_t dcs, unsigned udl, const uint8_t *data, size_t bytes,
+        char text[SIEGSM_SMS_TEXT]);

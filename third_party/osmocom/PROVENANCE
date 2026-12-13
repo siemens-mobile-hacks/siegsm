@@ -72,6 +72,9 @@ and one to its copy of osmocom-bb's src/host/layer23/src/mobile/gsm322.c:
 and one to its copy of osmocom-bb's src/host/layer23/src/mobile/main.c (the phone's build):
   mobile-no-banner.patch           no copyright banner on the debug console at every start (the
                                    licences stay in Settings > About and THIRD_PARTY.md)
+and one to its copy of osmocom-bb src/host/layer23/src/mobile/gsm411_sms.c (phone only):
+  mobile-sms.patch                forward a received TPDU to storage before RP-ACK and report
+                                  the result of outgoing submissions to the service
 Everything FW89 needs is here, MIT:
   CMakeLists.txt        the build, with the source lists and per-file compile options
   port/linux/config.h   config.h for the host build

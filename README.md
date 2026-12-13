@@ -78,3 +78,18 @@ Original contributions are MIT licensed, see [LICENSE](LICENSE). The
 the upstream code and the licenses for the resulting binaries. This
 repository carries the build, port and patches. It contains no stock
 firmware, subscriber data or fetched Osmocom source trees.
+
+## Single-part text SMS
+
+The phone port transmits through OsmocomBB's layer23 event loop. The service
+centre comes from the SIM SMSP record or configured service centre. A successful
+submit result means RP-ACK from the SMS centre. The receiving callback stores
+the text before RP-ACK. Storage failure returns a memory-capacity error.
+The application controls permission, registration, the message store and UI.
+
+The UTF-8 codec in `include/siegsm/sms.h` packs the GSM default and extension
+alphabets (160 septets) or UCS-2 big endian (70 BMP characters), one text per
+TPDU. No multipart, binary, application port, alphanumeric sender or recipient
+delivery reports. The independent paired test is
+`test/emu/gsmnet_sms.py --no-build` in a configured FW89 checkout with the
+local two-cell network tools and debug builds for EL71 and S75.

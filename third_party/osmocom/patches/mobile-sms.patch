@@ -1,0 +1,69 @@
+mobile: deliver a single text TPDU to the phone store before RP-ACK and report send results
+
+Against osmocom-bb 168b8c5. The desktop store and text conversion remain host-only.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm411_sms.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm411_sms.c
+@@ -41,4 +41,6 @@
+ #include <osmocom/bb/mobile/primitives.h>
+ 
++#include "osmo_l23_sms.h"
++
+ #define UM_SAPI_SMS 3
+ 
+@@ -129,4 +131,5 @@
+ 			get_value_string(gsm411_rp_cause_strs, cause));
+ 
++	osmo_l23_sms_report(sms, cause);
+ 	mobile_prim_ntfy_sms_status(ms, sms, cause);
+ 	return 0;
+@@ -242,4 +245,10 @@
+ 
+ 	gsms = sms_alloc();
++	if (!gsms)
++		return GSM411_RP_CAUSE_MT_MEM_EXCEEDED;
++	if (msg->tail - smsp < 2) {
++		sms_free(gsms);
++		return GSM411_RP_CAUSE_INV_MAND_INF;
++	}
+ 	gsms->msg_ref = msg_ref;
+ 
+@@ -256,4 +265,9 @@
+ 	if (oa_len_bytes > 12) {
+ 		LOGP(DLSMS, LOGL_ERROR, "Originate Address > 12 bytes ?!?\n");
++		rc = GSM411_RP_CAUSE_SEMANT_INC_MSG;
++		goto out;
++	}
++	if (msg->tail - smsp < oa_len_bytes + 10 ||
++	    sms_mti != GSM340_SMS_DELIVER_SC2MS || ((smsp[1] & 0x70) >> 4) == 5) {
+ 		rc = GSM411_RP_CAUSE_SEMANT_INC_MSG;
+ 		goto out;
+@@ -289,4 +303,6 @@
+ 	/* user data */
+ 	gsms->user_data_len = *smsp++;
++	rc = osmo_l23_sms_deliver(gsms, smsp, msg->tail - smsp);
++	goto out;
+ 	if (gsms->user_data_len) {
+ 		memcpy(gsms->user_data, smsp, gsms->user_data_len);
+@@ -405,13 +421,21 @@
+ 
+ 	/* in the MO case, this should always be zero length */
++	if ((uint8_t *)msg->tail - rph->data < 3)
++		return gsm411_send_rp_error(trans, rph->msg_ref, GSM411_RP_CAUSE_INV_MAND_INF);
+ 	src_len = rph->data[0];
+ 	if (src_len)
+ 		src = &rph->data[1];
+ 
++	if ((uint8_t *)msg->tail - rph->data < 3 + src_len)
++		return gsm411_send_rp_error(trans, rph->msg_ref, GSM411_RP_CAUSE_INV_MAND_INF);
+ 	dst_len = rph->data[1+src_len];
+ 	if (dst_len)
+ 		dst = &rph->data[1+src_len+1];
+ 
++	if ((uint8_t *)msg->tail - rph->data < 3 + src_len + dst_len)
++		return gsm411_send_rp_error(trans, rph->msg_ref, GSM411_RP_CAUSE_INV_MAND_INF);
+ 	rpud_len = rph->data[1+src_len+1+dst_len];
++	if ((uint8_t *)msg->tail - rph->data != 3 + src_len + dst_len + rpud_len)
++		return gsm411_send_rp_error(trans, rph->msg_ref, GSM411_RP_CAUSE_INV_MAND_INF);
+ 	if (rpud_len)
+ 		rp_ud = &rph->data[1+src_len+1+dst_len+1];

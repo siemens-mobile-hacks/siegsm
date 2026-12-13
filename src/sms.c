@@ -1,0 +1,164 @@
+/* SPDX-License-Identifier: MIT */
+/* TS 23.038 default alphabet, extension table and uncompressed UCS-2. */
+#include <errno.h>
+#include <stdbool.h>
+#include <string.h>
+
+#include <siegsm/sms.h>
+
+static const uint16_t alphabet[128] = {
+	0x0040, 0x00a3, 0x0024, 0x00a5, 0x00e8, 0x00e9, 0x00f9, 0x00ec,
+	0x00f2, 0x00c7, 0x000a, 0x00d8, 0x00f8, 0x000d, 0x00c5, 0x00e5,
+	0x0394, 0x005f, 0x03a6, 0x0393, 0x039b, 0x03a9, 0x03a0, 0x03a8,
+	0x03a3, 0x0398, 0x039e, 0x0000, 0x00c6, 0x00e6, 0x00df, 0x00c9,
+	0x0020, 0x0021, 0x0022, 0x0023, 0x0024, 0x0025, 0x0026, 0x0027,
+	0x0028, 0x0029, 0x002a, 0x002b, 0x002c, 0x002d, 0x002e, 0x002f,
+	0x0030, 0x0031, 0x0032, 0x0033, 0x0034, 0x0035, 0x0036, 0x0037,
+	0x0038, 0x0039, 0x003a, 0x003b, 0x003c, 0x003d, 0x003e, 0x003f,
+	0x00a1, 0x0041, 0x0042, 0x0043, 0x0044, 0x0045, 0x0046, 0x0047,
+	0x0048, 0x0049, 0x004a, 0x004b, 0x004c, 0x004d, 0x004e, 0x004f,
+	0x0050, 0x0051, 0x0052, 0x0053, 0x0054, 0x0055, 0x0056, 0x0057,
+	0x0058, 0x0059, 0x005a, 0x00c4, 0x00d6, 0x00d1, 0x00dc, 0x00a7,
+	0x00bf, 0x0061, 0x0062, 0x0063, 0x0064, 0x0065, 0x0066, 0x0067,
+	0x0068, 0x0069, 0x006a, 0x006b, 0x006c, 0x006d, 0x006e, 0x006f,
+	0x0070, 0x0071, 0x0072, 0x0073, 0x0074, 0x0075, 0x0076, 0x0077,
+	0x0078, 0x0079, 0x007a, 0x00e4, 0x00f6, 0x00f1, 0x00fc, 0x00e0,
+};
+
+static const uint16_t extension[128] = {
+        [10] = 12, [20] = '^', [40] = '{', [41] = '}', [47] = 92, [60] = '[',
+        [61] = '~', [62] = ']', [64] = '|', [101] = 0x20ac};
+
+static int symbol(uint16_t u) {
+	for (int i = 0; i < 128; i++) {
+		if (alphabet[i] == u)
+			return i;
+		if (extension[i] == u)
+			return 128 + i;
+	}
+	return -1;
+}
+
+/* Non-BMP code points cannot be represented by a single UCS-2 character. */
+static int next(const unsigned char **src) {
+	unsigned a = *(*src)++;
+	if (a < 128)
+		return (int)a;
+	if (a < 0xc2 || a > 0xef)
+		return -EILSEQ;
+	unsigned b = *(*src)++;
+	if ((b & 0xc0) != 0x80)
+		return -EILSEQ;
+	if (a < 0xe0)
+		return (int)(((a & 31) << 6) | (b & 63));
+	unsigned c = *(*src)++;
+	if ((c & 0xc0) != 0x80 || (a == 0xe0 && b < 0xa0) || (a == 0xed && b >= 0xa0))
+		return -EILSEQ;
+	return (int)(((a & 15) << 12) | ((b & 63) << 6) | (c & 63));
+}
+
+int siegsm_sms_length(const char *text, unsigned *used, unsigned *limit) {
+	if (!text || !used || !limit)
+		return -EINVAL;
+	const unsigned char *p = (const unsigned char *)text;
+	unsigned chars = 0, septets = 0;
+	bool gsm = true;
+	while (*p) {
+		int c = next(&p);
+		if (c < 0)
+			return c;
+		int code = symbol((uint16_t)c);
+		if (code < 0)
+			gsm = false;
+		chars++;
+		septets += code >= 128 ? 2 : 1;
+	}
+	*used = gsm ? septets : chars;
+	*limit = gsm ? 160 : 70;
+	return *used > *limit ? -E2BIG : 0;
+}
+
+static void put(struct siegsm_sms_data *out, unsigned code) {
+	unsigned bit = 7u * out->udl++, off = bit / 8, shift = bit % 8;
+	out->data[off] |= (uint8_t)(code << shift);
+	if (shift > 1)
+		out->data[off + 1] = (uint8_t)(code >> (8 - shift));
+}
+
+int siegsm_sms_encode(const char *text, struct siegsm_sms_data *out) {
+	unsigned used, limit;
+	int rc = siegsm_sms_length(text, &used, &limit);
+	if (rc < 0)
+		return rc;
+	if (!out || !used)
+		return -EINVAL;
+	memset(out, 0, sizeof(*out));
+	out->dcs = limit == 70 ? 8 : 0;
+	const unsigned char *p = (const unsigned char *)text;
+	while (*p) {
+		uint16_t c = (uint16_t)next(&p);
+		if (out->dcs == 8) {
+			out->data[out->udl++] = (uint8_t)(c >> 8);
+			out->data[out->udl++] = (uint8_t)c;
+		} else {
+			unsigned code = (unsigned)symbol(c);
+			if (code >= 128)
+				put(out, 27);
+			put(out, code & 127);
+		}
+	}
+	return 0;
+}
+
+static char *append(char *p, uint16_t c) {
+	if (c < 128) {
+		*p++ = (char)c;
+	} else {
+		if (c < 2048) {
+			*p++ = (char)(0xc0 | (c >> 6));
+		} else {
+			*p++ = (char)(0xe0 | (c >> 12));
+			*p++ = (char)(0x80 | ((c >> 6) & 63));
+		}
+		*p++ = (char)(0x80 | (c & 63));
+	}
+	return p;
+}
+
+int siegsm_sms_decode(uint8_t dcs, unsigned udl, const uint8_t *data, size_t bytes,
+        char text[SIEGSM_SMS_TEXT]) {
+	if (!text || !data)
+		return -EINVAL;
+	bool ucs = (dcs & 0xfc) == 0x18 || dcs == 8 || (dcs & 0xf0) == 0xe0;
+	if (!ucs && dcs != 0 && (dcs & 0xfc) != 0x10 && (dcs & 0xfc) != 0xf0 &&
+	        (dcs & 0xe0) != 0xc0)
+		return -ENOTSUP;
+	if (udl > 160 || (ucs && (udl > 140 || udl % 2)) || bytes < (ucs ? udl : (7 * udl + 7) / 8))
+		return -EINVAL;
+	char *p = text;
+	bool escaped = false;
+	for (unsigned i = 0; i < udl; i++) {
+		uint16_t c;
+		if (ucs) {
+			c = (uint16_t)((data[i] << 8) | data[i + 1]);
+			i++;
+		} else {
+			unsigned bit = 7 * i, off = bit / 8, shift = bit % 8;
+			unsigned value = data[off] >> shift;
+			if (shift > 1)
+				value |= data[off + 1] << (8 - shift);
+			value &= 127;
+			if (!escaped && value == 27) {
+				escaped = true;
+				continue;
+			}
+			c = escaped ? extension[value] : alphabet[value];
+			escaped = false;
+		}
+		if (!c || (c >= 0xd800 && c <= 0xdfff))
+			return -EILSEQ;
+		p = append(p, c);
+	}
+	*p = 0;
+	return escaped ? -EILSEQ : 0;
+}
