@@ -26,7 +26,7 @@ For an existing source tree, omit the fetch and pass
 `-DFW89_OSMOCOM_SRC=/absolute/path/to/build/osmocom-src` when configuring.
 The host build produces `osmo_mobile`, `osmo_modem` and `osmo_virtphy`
 under `build/host/third_party/osmocom`. It tests SIM protocol selection,
-network tools, MS capabilities and RLC/MAC. The Linux executables use a
+network tools, call control, MS capabilities and RLC/MAC. The Linux executables use a
 virtual layer 1. Hardware-dependent tests run in the firmware checkout.
 
 For just the SIM PPS library and synthetic network tests without fetching

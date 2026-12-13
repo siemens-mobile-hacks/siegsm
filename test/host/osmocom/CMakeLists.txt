@@ -15,3 +15,12 @@ if(TARGET osmo_gprs_rlcmac)
 	target_link_libraries(test_rlcmac_dl_ass_access PRIVATE osmo_gprs_rlcmac osmo_flags)
 	add_test(NAME osmocom.rlcmac_dl_ass_access COMMAND test_rlcmac_dl_ass_access)
 endif()
+
+if(TARGET l23_common)
+	set(port "${CMAKE_CURRENT_LIST_DIR}/../../../third_party/osmocom/port/nuttx")
+	add_executable(test_l23_call test_l23_call.c "${port}/l23_call.c")
+	target_include_directories(test_l23_call PRIVATE "${port}/api"
+		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include")
+	target_link_libraries(test_l23_call PRIVATE osmo_flags pthread)
+	add_test(NAME osmocom.call_control COMMAND test_l23_call)
+endif()

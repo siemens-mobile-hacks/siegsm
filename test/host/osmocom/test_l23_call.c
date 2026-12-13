@@ -1,0 +1,156 @@
+/* SPDX-License-Identifier: MIT */
+/* The real bridge, with a local layer23 subscriber. Drive its registered fd
+ * only when the kernel marks it readable, just as the select loop does. */
+#include <errno.h>
+#include <poll.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <osmocom/bb/common/ms.h>
+#include <osmocom/bb/common/osmocom_data.h>
+#include <osmocom/bb/common/vty.h>
+#include <osmocom/bb/mobile/mncc.h>
+#include <osmocom/bb/mobile/mncc_ms.h>
+#include <osmocom/core/linuxlist.h>
+#include <osmocom/core/select.h>
+#include <osmocom/gsm/protocol/gsm_04_08.h>
+
+#include "osmo_l23_call.h"
+
+LLIST_HEAD(ms_list);
+static struct osmocom_ms phone;
+static struct osmo_fd *wake;
+static int errors, answers, hangups, rejects, notifications;
+static char digits[32];
+
+#define CHECK(expr) do { if (!(expr)) { \
+	fprintf(stderr, "line %d: %s\n", __LINE__, #expr); errors++; \
+} } while (0)
+
+void osmo_fd_setup(struct osmo_fd *fd, int n, unsigned int when,
+        int (*cb)(struct osmo_fd *, unsigned int), void *data, unsigned int priv) {
+	*fd = (struct osmo_fd){.fd = n, .when = when, .cb = cb, .data = data, .priv_nr = priv};
+}
+
+int osmo_fd_register(struct osmo_fd *fd) {
+	wake = fd;
+	return 0;
+}
+
+static void dispatch(void) {
+	struct pollfd fd = {.fd = wake->fd, .events = POLLIN};
+	for (int i = 0; i < 16 && poll(&fd, 1, 0) == 1; i++)
+		CHECK(wake->cb(wake, OSMO_FD_READ) == 0);
+	CHECK(poll(&fd, 1, 0) == 0);
+}
+
+int mncc_call(struct osmocom_ms *ms, const char *number, enum gsm_call_type type) {
+	CHECK(ms == &phone && strcmp(number, "1002") == 0 && type == GSM_CALL_T_VOICE);
+	return 0;
+}
+
+int mncc_answer(struct osmocom_ms *ms) {
+	answers++;
+	return 0;
+}
+
+int mncc_hangup(struct osmocom_ms *ms) {
+	hangups++;
+	return 0;
+}
+
+int mncc_dtmf(struct osmocom_ms *ms, char *d) {
+	if (strlen(digits) + strlen(d) < sizeof(digits))
+		strcat(digits, d);
+	return 0;
+}
+
+void mncc_set_cause(struct gsm_mncc *m, int loc, int value) {
+	m->cause.value = value;
+}
+
+int mncc_tx_to_cc(void *ms, int type, void *arg) {
+	struct gsm_mncc *m = arg;
+	CHECK(type == MNCC_REL_REQ && m->cause.value == GSM48_CC_CAUSE_USER_BUSY);
+	rejects++;
+	return 0;
+}
+
+static int receive(struct osmocom_ms *ms, int type, void *arg) {
+	notifications++;
+	return 0;
+}
+
+static void notify(int kind, unsigned ref) {
+	struct gsm_mncc m = {.callref = ref};
+	strcpy(m.calling.number, "1001");
+	int before = notifications;
+	CHECK(phone.mncc_entity.mncc_recv(&phone, kind, &m) == 0);
+	CHECK(notifications == before + 1);
+}
+
+static int state(void) {
+	struct l23_call c;
+	CHECK(osmo_l23_call_status(&c) == 0);
+	return c.state;
+}
+
+int main(void) {
+	CHECK(osmo_l23_call_answer() == -ENOTCONN);
+	phone.mncc_entity.mncc_recv = receive;
+	llist_add(&phone.entity, &ms_list);
+	osmo_l23_call_init();
+	if (!wake)
+		return 1;
+	dispatch();
+	CHECK(state() == L23_CALL_NONE);
+	notify(MNCC_SETUP_IND, 7);
+	CHECK(state() == L23_CALL_INCOMING);
+	CHECK(osmo_l23_call_answer() == 0);
+	dispatch();
+	CHECK(answers == 1 && state() == L23_CALL_INCOMING);
+	notify(MNCC_SETUP_COMPL_IND, 7);
+	CHECK(state() == L23_CALL_ACTIVE);
+	notify(MNCC_HOLD_CNF, 7);
+	CHECK(state() == L23_CALL_HELD);
+	notify(MNCC_RETRIEVE_CNF, 7);
+	CHECK(state() == L23_CALL_ACTIVE);
+	notify(MNCC_SETUP_IND, 8);
+	notify(MNCC_REL_IND, 8);
+	CHECK(state() == L23_CALL_ACTIVE);
+	notify(MNCC_REL_IND, 7);
+	CHECK(state() == L23_CALL_ENDED);
+	CHECK(osmo_l23_call_clear() == 0);
+	dispatch();
+	notify(MNCC_SETUP_IND, 9);
+	CHECK(osmo_l23_call_reject() == 0);
+	dispatch();
+	CHECK(rejects == 1 && state() == L23_CALL_NONE);
+	notify(MNCC_REL_CNF, 9);
+	CHECK(state() == L23_CALL_NONE);
+
+	CHECK(osmo_l23_call_dial("1002") == 0);
+	dispatch();
+	CHECK(state() == L23_CALL_DIALING);
+	notify(MNCC_CALL_PROC_IND, 10);
+	notify(MNCC_REL_CNF, 9);
+	CHECK(state() == L23_CALL_DIALING);
+	notify(MNCC_ALERT_IND, 10);
+	CHECK(state() == L23_CALL_ALERTING);
+	notify(MNCC_SETUP_CNF, 10);
+	CHECK(state() == L23_CALL_ACTIVE);
+	CHECK(osmo_l23_call_dtmf("1") == 0);
+	CHECK(osmo_l23_call_dtmf("2") == 0);
+	for (int i = 0; i < 5; i++)
+		CHECK(osmo_l23_call_dtmf("*") == 0);
+	CHECK(osmo_l23_call_hangup() == 0);
+	CHECK(osmo_l23_call_dtmf("#") == -EBUSY);
+	dispatch();
+	CHECK(strcmp(digits, "12*****") == 0);
+	CHECK(hangups == 1);
+	notify(MNCC_REL_CNF, 10);
+	CHECK(state() == L23_CALL_ENDED);
+	close(wake->fd);
+	return errors ? 1 : 0;
+}

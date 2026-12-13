@@ -79,8 +79,15 @@ static int call_recv(struct osmocom_ms *ms, int msg_type, void *arg) {
 	uint8_t cause = data->cause.value;
 
 	pthread_mutex_lock(&mutex);
+	/* This client shows one call. Let the MNCC application handle a second
+	 * offer (normally busy), without adopting its identity or its release. */
+	bool busy = current.state != L23_CALL_NONE && current.state != L23_CALL_ENDED;
+	if ((busy && msg_type == MNCC_SETUP_IND) ||
+	    (have_ref && data->callref != callref && msg_type != MNCC_SETUP_IND))
+		goto forward;
 	switch (msg_type) {
 	case MNCC_SETUP_IND:
+		rejecting = false;
 		have_ref = true;
 		callref = data->callref;
 		current.state = L23_CALL_INCOMING;
@@ -88,11 +95,23 @@ static int call_recv(struct osmocom_ms *ms, int msg_type, void *arg) {
 		current.cause = 0;
 		number_from(current.number, &data->calling);
 		break;
+	case MNCC_CALL_PROC_IND:
+		if (current.state == L23_CALL_DIALING) {
+			have_ref = true;
+			callref = data->callref;
+		}
+		break;
 	case MNCC_ALERT_IND:
 		have_ref = true;
 		callref = data->callref;
 		if (current.state != L23_CALL_INCOMING)
 			current.state = L23_CALL_ALERTING;
+		break;
+	case MNCC_SETUP_COMPL_IND: /* Incoming CONNECT ACKNOWLEDGE. */
+		if (current.state == L23_CALL_INCOMING) {
+			current.state = L23_CALL_ACTIVE;
+			current.cause = 0;
+		}
 		break;
 	case MNCC_SETUP_CNF:
 		have_ref = true;
@@ -102,10 +121,12 @@ static int call_recv(struct osmocom_ms *ms, int msg_type, void *arg) {
 		if (current.number[0] == '\0' && (data->fields & MNCC_F_CONNECTED))
 			number_from(current.number, &data->connected);
 		break;
+	case MNCC_HOLD_CNF:
 	case MNCC_HOLD_IND:
 		if (current.state == L23_CALL_ACTIVE)
 			current.state = L23_CALL_HELD;
 		break;
+	case MNCC_RETRIEVE_CNF:
 	case MNCC_RETRIEVE_IND:
 		if (current.state == L23_CALL_HELD)
 			current.state = L23_CALL_ACTIVE;
@@ -133,6 +154,7 @@ static int call_recv(struct osmocom_ms *ms, int msg_type, void *arg) {
 	default:
 		break;
 	}
+forward:
 	pthread_mutex_unlock(&mutex);
 	return app_recv ? app_recv(ms, msg_type, arg) : 0;
 }
@@ -147,6 +169,7 @@ static void run_request(const struct req *r) {
 	case REQ_DIAL:
 		if (mncc_call(ms, r->text, GSM_CALL_T_VOICE) == 0) {
 			pthread_mutex_lock(&mutex);
+			have_ref = rejecting = false;
 			current.state = L23_CALL_DIALING;
 			current.dir = 0;
 			current.cause = 0;
@@ -239,7 +262,8 @@ void osmo_l23_call_init(void) {
 
 	if (wake_fd >= 0)
 		return;
-	fd = eventfd(0, EFD_NONBLOCK);
+	/* wake_read consumes one request. Preserve the other pending wakeups. */
+	fd = eventfd(0, EFD_NONBLOCK | EFD_SEMAPHORE);
 	if (fd < 0)
 		return;
 	osmo_fd_setup(&wake_oftd, fd, OSMO_FD_READ, wake_read, NULL, 0);
