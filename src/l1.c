@@ -1034,18 +1034,19 @@ static int request(const uint8_t *msg, size_t len) {
 		 * layer23 does: three per PIN request, less one for every wrong one. */
 		if (n >= 5 && p[0] == 0xA0 && p[1] == 0x20 && p[2] == 0x00 && p[3] == 0x01 && r >= 2) {
 			uint8_t sw1 = resp[r - 2], sw2 = resp[r - 1];
-			uint8_t result, tries = 0;
+			enum siegsm_pin_result result;
+			uint8_t tries = 0;
 
 			if (sw1 == 0x90) {
 				pin_fails = 0;
-				result = TELEPHONY_PIN_OK;
+				result = SIEGSM_PIN_OK;
 			} else if (sw1 == 0x98 && sw2 == 0x40) {
-				result = TELEPHONY_PIN_BLOCKED;
+				result = SIEGSM_PIN_BLOCKED;
 			} else {
 				if (pin_fails < 3)
 					pin_fails++;
 				tries = (uint8_t)(3u - pin_fails);
-				result = TELEPHONY_PIN_WRONG;
+				result = SIEGSM_PIN_WRONG;
 			}
 			siegsm_port_pin_result(result, tries);
 		}
