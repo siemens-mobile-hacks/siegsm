@@ -191,3 +191,38 @@ int siegsm_ussd_decode(uint8_t dcs, const uint8_t *data, size_t bytes,
 			text[i] = '\n';
 	return len ? 0 : -EINVAL;
 }
+
+/* SIM Toolkit text uses packed or unpacked GSM characters, or UCS-2. */
+int stk_string(unsigned coding, const uint8_t *data, size_t n, char *text, size_t space) {
+	if (n > 255 || !space)
+		return -E2BIG;
+	if (coding == 0 || coding == 8) {
+		size_t units = coding ? n : n * 8 / 7;
+		if (coding && (n & 1))
+			return -EINVAL;
+		if (units * 3 >= space)
+			return -E2BIG;
+		return decode(coding != 0, units, data, text);
+	}
+	if (coding != 4)
+		return -ENOTSUP;
+	bool esc = false;
+	char *p = text;
+	for (size_t i = 0; i < n; i++) {
+		if (data[i] >= 128)
+			return -EILSEQ;
+		if (!esc && data[i] == 27) {
+			esc = true;
+			continue;
+		}
+		uint16_t c = esc ? extension[data[i]] : alphabet[data[i]];
+		esc = false;
+		if (!c)
+			return -EILSEQ;
+		if ((size_t)(p - text) + 3 >= space)
+			return -E2BIG;
+		p = append(p, c);
+	}
+	*p = 0;
+	return esc ? -EILSEQ : 0;
+}
