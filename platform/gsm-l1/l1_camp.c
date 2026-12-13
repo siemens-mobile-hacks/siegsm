@@ -203,7 +203,7 @@ static struct l1_tx_slot *block_start_slot(uint32_t fn) {
  * out with the command.
  */
 void l1_camp_frame_tx(void) {
-	if (!l1.dm || !l1.dsp_ready)
+	if (!l1.dm || l1.dm_tch || !l1.dsp_ready)
 		return;
 	struct l1_tx_slot *ahead = block_start_slot(l1.fn + 2u);
 	struct l1_tx_slot *slot = block_start_slot(l1.fn + 1u);
