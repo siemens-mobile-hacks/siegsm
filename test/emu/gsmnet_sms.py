@@ -2,15 +2,12 @@
 # SPDX-License-Identifier: MIT
 """Two FW89 phones exchange a GSM-7 and a Cyrillic text over the local Osmocom network."""
 
-import argparse
-import os
 import re
-import shutil
 import sys
 import time
 
-from gsmnet_call import SKIP, SIEGSM, emu, net, read
-from gsmnet_pair import Failure, Phone, check, flash_for
+from gsmnet_call import SIEGSM, emu, read
+from gsmnet_pair import Failure, Phone, check, pair_parser, run_pair
 
 sys.path.insert(0, str(SIEGSM / 'tools/gsmnet'))
 from gsmnet import vty  # noqa: E402
@@ -73,48 +70,23 @@ def reboot(phone, peer, incoming, outgoing, latest):
 
 
 def main():
-	parser = argparse.ArgumentParser(description=__doc__)
-	parser.add_argument('--board', choices=['el71'], default='el71')
-	parser.add_argument('--name', default='gsmnet-sms')
-	parser.add_argument('--no-build', action='store_true', required=True)
+	parser = pair_parser(__doc__, 'gsmnet-sms')
 	args = parser.parse_args()
-	if not re.fullmatch('[a-zA-Z0-9_-]+', args.name):
-		parser.error('invalid instance prefix')
-	if not shutil.which('osmo-msc') or not all(os.environ.get(f'FW89_FULLFLASH_{b}') for b in ('EL71', 'S75')):
-		print('skipped: requires local Osmocom programs and EL71 + S75 fullflashes')
-		return SKIP
-	if net('status').returncode == 0:
-		raise Failure('run alone, a GSM network is already running')
-	phones = [Phone(args.name, b, n, flash_for(b, args.name)) for b, n in [('el71', '1000'), ('s75', '1001')]]
-	started = []
-	check(net, 'start', '--cells', '2', '--codecs', 'fr')
-	try:
+	saved = []
+
+	def scenario(phones, folder):
 		for phone in phones:
-			check(net, 'subscriber', phone.imsi)
-		for phone in phones:
-			phone.start(False, persist=True)
-			started.append(phone)
-		for phone in phones:
-			phone.wake()
 			phone.await_line(r'telephony: registered 001-01 signal [1-9]', timeout=420)
 			phone.await_line('telephony: summary 30 ', timeout=150)
 		exchange(phones[0], phones[1], 'Hello^[]{}~')
-		# Give the mobile station time to reacquire the cell and finish packet
-		# access after RR release. Use a guest timer, independent of host load.
-		s75 = phones[1]
-		s75.pos = s75.log.stat().st_size
-		check(emu, 'serial', s75.name, '--send', r'fw89 telephony report 8\r',
-		      '--expect', 'telephony: report every 8 0', '--timeout', '10')
-		s75.await_line('telephony: heap ')
-		check(emu, 'serial', s75.name, '--send', r'fw89 telephony report off\r',
-		      '--expect', 'telephony: report off 0', '--timeout', '10')
 		exchange(phones[1], phones[0], 'Привет')
-	finally:
-		for phone in started:
-			emu('stop', phone.name)
-		net('stop')
-	reboot(phones[0], phones[1], 'Привет', 'Hello^[]{}~', 0)
-	reboot(phones[1], phones[0], 'Hello^[]{}~', 'Привет', 1)
+		saved.extend(phones)
+
+	result = run_pair(parser, args, scenario, persist=True)
+	if result:
+		return result
+	reboot(saved[0], saved[1], 'Привет', 'Hello^[]{}~', 0)
+	reboot(saved[1], saved[0], 'Hello^[]{}~', 'Привет', 1)
 	print('PASS EL71 and S75 exchanged GSM-7 and UCS-2, confirmed by MSC and both stores')
 	return 0
 

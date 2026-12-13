@@ -220,7 +220,7 @@ def pair_parser(description, name):
 	return parser
 
 
-def run_pair(parser, args, scenario, *, trace_audio=False, microphones=False):
+def run_pair(parser, args, scenario, *, trace_audio=False, microphones=False, persist=False):
 	if (args.el71 or args.s75) and (args.no_build or not args.el71 or not args.s75):
 		parser.error("use --no-build or supply both --el71 and --s75")
 	if not args.no_build and not args.el71:
@@ -251,7 +251,7 @@ def run_pair(parser, args, scenario, *, trace_audio=False, microphones=False):
 		for phone in phones:
 			if microphones:
 				phone.microphone = folder / f"{phone.board}-mic.pcm"
-			phone.start(trace_audio)
+			phone.start(trace_audio, persist=persist)
 			started.append(phone)
 		for phone in phones:
 			phone.wake()

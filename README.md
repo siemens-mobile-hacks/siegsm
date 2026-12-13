@@ -116,3 +116,9 @@ are connected. Each microphone alternates 1.5 s of tone with 1.5 s of silence
 tone amplitude must reach eight PCM counts and exceed the lower quartile by
 at least 20 dB. This measures digital audio transport only. The default runner
 without `--microphones` also supports QEMU builds without microphone input.
+
+Use `test/emu/gsmnet_release.py --no-build` to check refusal, cancellation and
+redial on the same pair. All three paired tests also accept
+`--el71 /path/to/el71.bin --s75 /path/to/s75.bin` in place of `--no-build`.
+Use fresh debug emulator images with empty stores for the SMS test. It writes
+to the driver's disposable copies and verifies both stores after offline reboot.
