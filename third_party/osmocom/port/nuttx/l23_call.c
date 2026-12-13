@@ -1,0 +1,321 @@
+/* SPDX-License-Identifier: MIT */
+/*
+ * Calls through layer23's built-in MNCC handler (api/osmo_l23_call.h). The mobile app installs
+ * mncc_recv_internal() as its MNCC receiver; osmo_l23_call_init(), run from layer2_open() once
+ * the app chose it, puts call_recv() in front: it notes what becomes of a call (dialling,
+ * alerting, incoming, active, held, ended with its cause) for the telephony service to read,
+ * then steps aside to the app's handler, which keeps the call list and talks to CC. The
+ * requests (dial, answer, reject, hang up, DTMF) call the app's mncc_*() functions from
+ * layer23's own thread, woken by an eventfd like the PIN (l23_sim.c). The app chooses its handler
+ * after layer2_open() returned, so the first wake of that eventfd installs the hook.
+ */
+#include <errno.h>
+#include <pthread.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/eventfd.h>
+#include <unistd.h>
+
+#include <osmocom/bb/common/ms.h>
+#include <osmocom/bb/common/osmocom_data.h>
+#include <osmocom/bb/common/vty.h>
+#include <osmocom/bb/mobile/mncc.h>
+#include <osmocom/bb/mobile/mncc_ms.h>
+#include <osmocom/core/linuxlist.h>
+#include <osmocom/core/select.h>
+#include <osmocom/gsm/protocol/gsm_04_08.h>
+
+#include "osmo_l23_call.h"
+
+enum req_op { REQ_DIAL = 0, REQ_ANSWER, REQ_REJECT, REQ_HANGUP, REQ_CLEAR, REQ_DTMF };
+
+struct req {
+	uint8_t op;
+	char text[L23_NUMBER_MAX + 1];
+};
+
+#define QUEUE_LEN 8
+
+static struct req queue[QUEUE_LEN];
+static unsigned queue_n;
+static int wake_fd = -1;
+static struct osmo_fd wake_oftd;
+static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+static int (*app_recv)(struct osmocom_ms *ms, int msg_type, void *arg);
+static struct l23_call current;
+static uint32_t callref;
+static bool have_ref;
+static bool rejecting; /* we released an incoming call: its REL_CNF is not an ended call */
+
+static struct osmocom_ms *first_ms(void) {
+	if (llist_empty(&ms_list))
+		return NULL;
+	return llist_first_entry(&ms_list, struct osmocom_ms, entity);
+}
+
+/* The other party as the user reads it: "+" or "0-" and the digits, as the app's VTY prints it;
+ * "" when the network hid it or sent none. */
+static void number_from(char *dst, const struct gsm_mncc_number *n) {
+	size_t n_len = strnlen(n->number, sizeof(n->number)), prefix = 0;
+
+	if (n->present || n_len == 0 || n_len > L23_NUMBER_MAX - 2) {
+		dst[0] = '\0';
+		return;
+	}
+	if (n->type == 1) {
+		dst[0] = '+';
+		prefix = 1;
+	} else if (n->type == 2) {
+		dst[0] = '0';
+		dst[1] = '-';
+		prefix = 2;
+	}
+	memcpy(dst + prefix, n->number, n_len + 1);
+}
+
+static int call_recv(struct osmocom_ms *ms, int msg_type, void *arg) {
+	const struct gsm_mncc *data = arg;
+	uint8_t cause = data->cause.value;
+
+	pthread_mutex_lock(&mutex);
+	switch (msg_type) {
+	case MNCC_SETUP_IND:
+		have_ref = true;
+		callref = data->callref;
+		current.state = L23_CALL_INCOMING;
+		current.dir = 1;
+		current.cause = 0;
+		number_from(current.number, &data->calling);
+		break;
+	case MNCC_ALERT_IND:
+		have_ref = true;
+		callref = data->callref;
+		if (current.state != L23_CALL_INCOMING)
+			current.state = L23_CALL_ALERTING;
+		break;
+	case MNCC_SETUP_CNF:
+		have_ref = true;
+		callref = data->callref;
+		current.state = L23_CALL_ACTIVE;
+		current.cause = 0;
+		if (current.number[0] == '\0' && (data->fields & MNCC_F_CONNECTED))
+			number_from(current.number, &data->connected);
+		break;
+	case MNCC_HOLD_IND:
+		if (current.state == L23_CALL_ACTIVE)
+			current.state = L23_CALL_HELD;
+		break;
+	case MNCC_RETRIEVE_IND:
+		if (current.state == L23_CALL_HELD)
+			current.state = L23_CALL_ACTIVE;
+		break;
+	case MNCC_DISC_IND:
+		if (current.state != L23_CALL_NONE && current.state != L23_CALL_ENDED) {
+			current.state = L23_CALL_ENDED;
+			current.cause = cause;
+		}
+		break;
+	case MNCC_REL_IND:
+	case MNCC_REL_CNF:
+	case MNCC_REJ_IND:
+		if (rejecting) {
+			rejecting = false;
+			current.state = L23_CALL_NONE;
+			current.cause = 0;
+		} else if (current.state != L23_CALL_NONE && current.state != L23_CALL_ENDED) {
+			current.state = L23_CALL_ENDED;
+			current.cause = cause;
+		} else if (current.state == L23_CALL_ENDED && current.cause == 0) {
+			current.cause = cause;
+		}
+		break;
+	default:
+		break;
+	}
+	pthread_mutex_unlock(&mutex);
+	return app_recv ? app_recv(ms, msg_type, arg) : 0;
+}
+
+static void run_request(const struct req *r) {
+	struct osmocom_ms *ms = first_ms();
+	struct gsm_mncc rel;
+
+	if (!ms)
+		return;
+	switch (r->op) {
+	case REQ_DIAL:
+		if (mncc_call(ms, r->text, GSM_CALL_T_VOICE) == 0) {
+			pthread_mutex_lock(&mutex);
+			current.state = L23_CALL_DIALING;
+			current.dir = 0;
+			current.cause = 0;
+			memcpy(current.number, r->text, sizeof(current.number));
+			pthread_mutex_unlock(&mutex);
+		}
+		break;
+	case REQ_ANSWER:
+		mncc_answer(ms);
+		break;
+	case REQ_REJECT: {
+		bool known;
+
+		memset(&rel, 0, sizeof(rel));
+		pthread_mutex_lock(&mutex);
+		rel.callref = callref;
+		known = have_ref && current.state == L23_CALL_INCOMING;
+		if (known) {
+			rejecting = true;
+			current.state = L23_CALL_NONE;
+			current.cause = 0;
+		}
+		pthread_mutex_unlock(&mutex);
+		if (known) {
+			mncc_set_cause(&rel, GSM48_CAUSE_LOC_USER, GSM48_CC_CAUSE_USER_BUSY);
+			mncc_tx_to_cc(ms, MNCC_REL_REQ, &rel);
+		}
+		break;
+	}
+	case REQ_HANGUP:
+		mncc_hangup(ms);
+		break;
+	case REQ_CLEAR:
+		pthread_mutex_lock(&mutex);
+		if (current.state == L23_CALL_ENDED) {
+			current.state = L23_CALL_NONE;
+			current.cause = 0;
+		}
+		pthread_mutex_unlock(&mutex);
+		break;
+	case REQ_DTMF: {
+		char digits[sizeof(r->text)];
+
+		memcpy(digits, r->text, sizeof(digits));
+		mncc_dtmf(ms, digits);
+		break;
+	}
+	}
+}
+
+/* The app's handler, chosen in mobile_init() after layer2_open() returned; in front of it ours.
+ * Runs in layer23's thread, so the swap never races the select loop. */
+static void hook_install(void) {
+	struct osmocom_ms *ms = first_ms();
+
+	if (!ms)
+		return;
+	pthread_mutex_lock(&mutex);
+	if (!app_recv && ms->mncc_entity.mncc_recv && ms->mncc_entity.mncc_recv != call_recv) {
+		app_recv = ms->mncc_entity.mncc_recv;
+		ms->mncc_entity.mncc_recv = call_recv;
+	}
+	pthread_mutex_unlock(&mutex);
+}
+
+static int wake_read(struct osmo_fd *ofd, unsigned int what) {
+	eventfd_t count;
+	struct req r;
+	bool have = false;
+
+	(void)what;
+	if (eventfd_read(ofd->fd, &count) != 0)
+		return 0;
+	pthread_mutex_lock(&mutex);
+	if (queue_n > 0) {
+		r = queue[0];
+		memmove(queue, queue + 1, (queue_n - 1) * sizeof(queue[0]));
+		queue_n--;
+		have = true;
+	}
+	pthread_mutex_unlock(&mutex);
+	hook_install();
+	if (have)
+		run_request(&r);
+	return 0;
+}
+
+void osmo_l23_call_init(void) {
+	int fd;
+
+	if (wake_fd >= 0)
+		return;
+	fd = eventfd(0, EFD_NONBLOCK);
+	if (fd < 0)
+		return;
+	osmo_fd_setup(&wake_oftd, fd, OSMO_FD_READ, wake_read, NULL, 0);
+	if (osmo_fd_register(&wake_oftd) != 0) {
+		close(fd);
+		wake_oftd.fd = -1;
+		return;
+	}
+	wake_fd = fd;
+	/* The first wake installs the hook, once mobile_init() has chosen the app's handler. */
+	eventfd_write(fd, 1);
+}
+
+int osmo_l23_call_status(struct l23_call *out) {
+	int ret = -ENOTCONN;
+
+	pthread_mutex_lock(&mutex);
+	if (app_recv) {
+		*out = current;
+		ret = 0;
+	}
+	pthread_mutex_unlock(&mutex);
+	return ret;
+}
+
+static int submit(uint8_t op, const char *text) {
+	int ret = -ENOTCONN;
+
+	if (wake_fd < 0)
+		return -ENOTCONN;
+	pthread_mutex_lock(&mutex);
+	if (queue_n >= QUEUE_LEN) {
+		ret = -EBUSY;
+	} else {
+		queue[queue_n].op = op;
+		if (text)
+			memcpy(queue[queue_n].text, text, strnlen(text, L23_NUMBER_MAX) + 1);
+		else
+			queue[queue_n].text[0] = '\0';
+		queue_n++;
+		ret = eventfd_write(wake_fd, 1) == 0 ? 0 : -EIO;
+		if (ret != 0)
+			queue_n--;
+	}
+	pthread_mutex_unlock(&mutex);
+	return ret;
+}
+
+int osmo_l23_call_dial(const char *number) {
+	size_t n = strlen(number);
+
+	if (n == 0 || n > L23_NUMBER_MAX || strspn(number, "0123456789+*# ") != n)
+		return -EINVAL;
+	return submit(REQ_DIAL, number);
+}
+
+int osmo_l23_call_answer(void) {
+	return submit(REQ_ANSWER, NULL);
+}
+
+int osmo_l23_call_hangup(void) {
+	return submit(REQ_HANGUP, NULL);
+}
+
+int osmo_l23_call_reject(void) {
+	return submit(REQ_REJECT, NULL);
+}
+
+int osmo_l23_call_clear(void) {
+	return submit(REQ_CLEAR, NULL);
+}
+
+int osmo_l23_call_dtmf(const char *digits) {
+	size_t n = strlen(digits);
+
+	if (n == 0 || n > L23_NUMBER_MAX || strspn(digits, "0123456789*#") != n)
+		return -EINVAL;
+	return submit(REQ_DTMF, digits);
+}

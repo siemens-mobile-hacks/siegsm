@@ -1,0 +1,35 @@
+mobile: MM's "no cell found" while idle is logged at debug
+
+With no network in reach, the cell selection ends every power scan with
+MM_EVENT_NO_CELL_FOUND, and MM in MM IDLE logged two lines for each:
+the event at INFO and "Message MM_EVENT_NO_CELL_FOUND unhandled in state
+MM idle." at NOTICE once it is in NO CELL AVAILABLE. FW89's debug
+console follows MM at INFO (the SIM's reads, the registration), so a
+phone with no network printed two lines a second (164 pairs in 90 s in
+the emulator) for as long as it searched. Both are DEBUG now for this
+event; every other event is logged as before.
+
+Against osmocom-bb 168b8c5.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
+@@ -5055,7 +5055,8 @@
+
+ 	if (mm->state == GSM48_MM_ST_MM_IDLE) {
+ 		if (msg_type != GSM48_MM_EVENT_SYSINFO)
+-			LOGP(DMM, LOGL_INFO, "(ms %s) Received '%s' event in "
++			LOGP(DMM, msg_type == GSM48_MM_EVENT_NO_CELL_FOUND ?
++				LOGL_DEBUG : LOGL_INFO, "(ms %s) Received '%s' event in "
+ 				"state MM IDLE, %s\n", ms->name,
+ 				get_mmevent_name(msg_type),
+ 				gsm48_mm_substate_names[mm->substate]);
+@@ -5071,7 +5072,8 @@
+ 		 && ((1 << mm->substate) & eventstatelist[i].substates))
+ 			break;
+ 	if (i == EVENTSLLEN) {
+-		LOGP(DMM, LOGL_NOTICE, "Message %s unhandled in state %s.\n",
++		LOGP(DMM, msg_type == GSM48_MM_EVENT_NO_CELL_FOUND ? LOGL_DEBUG : LOGL_NOTICE,
++		     "Message %s unhandled in state %s.\n",
+ 		     get_mmevent_name(msg_type), gsm48_mm_state_names[mm->state]);
+ 		return 0;
+ 	}

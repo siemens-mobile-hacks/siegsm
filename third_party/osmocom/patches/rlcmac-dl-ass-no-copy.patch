@@ -1,0 +1,59 @@
+rlcmac: no copy of the assignment message in the downlink assignment FSM
+
+struct gprs_rlcmac_tbf_dl_ass_fsm_ctx kept the last CCCH Immediate
+Assignment's rest octets or PACCH Packet Downlink Assignment in a union with
+a whole decoded RlcMacDownlink_t (123,700 bytes on a 32-bit target). Nothing
+reads that copy: handle_imm_ass() and handle_pkt_dl_ass() take what the TBF
+needs (TFI, timeslots, starting time) from the event's message into the
+context's alloc and tbf_starting_time before the copy is made. The context is
+part of every struct gprs_rlcmac_entity, so the entity, made at the GPRS
+attach and kept while attached, was 123,848 bytes; without the copy it is a
+few hundred, and an assignment no longer copies 123,700 bytes.
+
+--- a/include/osmocom/gprs/rlcmac/tbf_dl_ass_fsm.h
++++ b/include/osmocom/gprs/rlcmac/tbf_dl_ass_fsm.h
+@@ -21,10 +21,6 @@
+ 	struct osmo_fsm_inst *fi;
+ 	struct gprs_rlcmac_entity *gre; /* backpointer */
+ 	struct gprs_rlcmac_dl_tbf_allocation alloc;
+-	union {
+-		IA_RestOctets_t iaro; /* CCCH Imm Ass rest octets */
+-		RlcMacDownlink_t dl_block; /* PACCH pkt dl ass */
+-	};
+ 	bool tbf_starting_time_exists;
+ 	uint32_t tbf_starting_time;
+ 	uint8_t ts_nr;
+--- a/src/rlcmac/tbf_dl_ass_fsm.c
++++ b/src/rlcmac/tbf_dl_ass_fsm.c
+@@ -140,7 +140,6 @@
+ 		ev_ccch_imm_ass = (struct tbf_start_ev_rx_ccch_imm_ass_ctx *)data;
+ 		if (handle_imm_ass(ctx, ev_ccch_imm_ass) < 0)
+ 			return;
+-		memcpy(&ctx->iaro, ev_ccch_imm_ass->iaro, sizeof(ctx->iaro));
+ 		if (ctx->tbf_starting_time_exists &&
+ 		    gsm0502_fncmp(ctx->tbf_starting_time, ev_ccch_imm_ass->fn) > 0)
+ 			tbf_dl_ass_fsm_state_chg(fi, GPRS_RLCMAC_TBF_DL_ASS_ST_WAIT_TBF_STARTING_TIME);
+@@ -151,7 +150,6 @@
+ 		ev_pacch_pkt_ass = (struct tbf_start_ev_rx_pacch_pkt_ass_ctx *)data;
+ 		if (handle_pkt_dl_ass(ctx, ev_pacch_pkt_ass) < 0)
+ 			return;
+-		memcpy(&ctx->dl_block, ev_pacch_pkt_ass->dl_block, sizeof(ctx->dl_block));
+ 		if (ctx->tbf_starting_time_exists &&
+ 		    gsm0502_fncmp(ctx->tbf_starting_time, ev_pacch_pkt_ass->fn) > 0)
+ 			tbf_dl_ass_fsm_state_chg(fi, GPRS_RLCMAC_TBF_DL_ASS_ST_WAIT_TBF_STARTING_TIME);
+@@ -174,7 +172,6 @@
+ 		ev_ccch_imm_ass = (struct tbf_start_ev_rx_ccch_imm_ass_ctx *)data;
+ 		if (handle_imm_ass(ctx, ev_ccch_imm_ass) < 0)
+ 			return;
+-		memcpy(&ctx->iaro, ev_ccch_imm_ass->iaro, sizeof(ctx->iaro));
+ 		if (ctx->tbf_starting_time_exists &&
+ 		    gsm0502_fncmp(ctx->tbf_starting_time, ev_ccch_imm_ass->fn) > 0)
+ 			tbf_dl_ass_fsm_state_chg(fi, GPRS_RLCMAC_TBF_DL_ASS_ST_WAIT_TBF_STARTING_TIME);
+@@ -185,7 +182,6 @@
+ 		ev_pacch_pkt_ass = (struct tbf_start_ev_rx_pacch_pkt_ass_ctx *)data;
+ 		if (handle_pkt_dl_ass(ctx, ev_pacch_pkt_ass) < 0)
+ 			return;
+-		memcpy(&ctx->dl_block, ev_pacch_pkt_ass->dl_block, sizeof(ctx->dl_block));
+ 		if (ctx->tbf_starting_time_exists &&
+ 		    gsm0502_fncmp(ctx->tbf_starting_time, ev_pacch_pkt_ass->fn) > 0)
+ 			tbf_dl_ass_fsm_state_chg(fi, GPRS_RLCMAC_TBF_DL_ASS_ST_WAIT_TBF_STARTING_TIME);

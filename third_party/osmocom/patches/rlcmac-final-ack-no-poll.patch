@@ -1,0 +1,45 @@
+rlcmac: a final PACKET UPLINK ACK/NACK without a poll ends the TBF
+
+A PACKET UPLINK ACK/NACK with the Final Ack Indicator moves the UL TBF
+to RELEASING, which waits for the confirmation of the PACKET CONTROL
+ACKNOWLEDGEMENT its RRBP asks for. A network may send the final ack
+without a valid RRBP (S/P 0, when a poll of its own is pending, TS
+44.060 9.3.2.4.2) and release the TBF on its side at once; the MS then
+sent nothing, nothing was confirmed, and the TBF stayed until T3180 (5 s
+after its last block), the MS in packet transfer mode and the data
+queued meanwhile waiting with it.
+
+Without a valid RRBP there is no PACKET CONTROL ACKNOWLEDGEMENT to send:
+the TBF is released when the ack has been handled (after the window's
+reset, so not inside the FSM's action). Applies on top of
+rlcmac-n3104-freed-tbf.patch.
+
+Against libosmo-gprs 47b03fe.
+
+--- a/src/rlcmac/tbf_ul.c
++++ b/src/rlcmac/tbf_ul.c
+@@ -335,6 +335,7 @@
+ 
+ 	rc = gprs_rlcmac_ul_tbf_update_window(ul_tbf, bsn_begin, &bits);
+ 
++	bool was_finished = gprs_rlcmac_tbf_ul_state(ul_tbf) == GPRS_RLCMAC_TBF_UL_ST_FINISHED;
+ 	osmo_fsm_inst_dispatch(ul_tbf->state_fsm.fi, GPRS_RLCMAC_TBF_UL_EV_RX_UL_ACK_NACK, &ev_ack);
+ 
+ 	if (ack_desc->FINAL_ACK_INDICATION) {
+@@ -347,6 +348,16 @@
+ 
+ 	gprs_rlcmac_ul_tbf_update_tx_cs(ul_tbf, gprs->CHANNEL_CODING_COMMAND + GPRS_RLCMAC_CS_1);
+ 
++	/* TS 44.060 9.3.2.4.2: the final ack's PACKET CONTROL ACKNOWLEDGEMENT is sent only on a
++	 * valid RRBP, and the TBF is released then; without one nothing is sent and the TBF is
++	 * released now. RELEASING would wait for a confirmation that never comes, keeping the MS
++	 * in packet transfer mode until T3180 and the data queued meanwhile from a new TBF. */
++	if (ack_desc->FINAL_ACK_INDICATION && !dlbi->dl_block.SP && was_finished &&
++	    gprs_rlcmac_tbf_ul_state(ul_tbf) == GPRS_RLCMAC_TBF_UL_ST_RELEASING) {
++		LOGPTBFUL(ul_tbf, LOGL_INFO, "Final ACK without RRBP: TBF released\n");
++		gprs_rlcmac_ul_tbf_free(ul_tbf);
++	}
++
+ 	return rc;
+ }
+ 

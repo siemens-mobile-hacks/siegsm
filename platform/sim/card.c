@@ -1,0 +1,669 @@
+/* SPDX-License-Identifier: MIT */
+/*
+ * The SIM card's protocol in software on hal/sim's byte-synchronous line (platform/sim.h). The
+ * sequences are the stock's (doc/hw/gsm-l1-calibration.md facts 11-14, doc/hw/sim.md): the
+ * activation, the ATR, the stock's PPS for the card's TA1 and its rate (BRF, TXSPC, RXSPC; pps.c);
+ * without an ATR the card is deactivated and tried again 92 ms later, three times in all. T=0
+ * follows ISO 7816-3 section 10: after the five header bytes the card answers with the procedure
+ * byte, INS for all the remaining data, ~INS for one byte, anything else for the status.
+ */
+#include <errno.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#include <hal/os.h>
+#include <hal/sim.h>
+#include <platform/cpu.h>
+#include <platform/sim.h>
+
+#include "pps.h"
+
+/* Timeouts: the ATR's first byte comes within 40 000 clocks of the reset (12.3 ms at 3.25 MHz;
+ * the stock waits 13.8 ms); its other bytes within 9600 ETU of each other (ISO 7816-3 8.2); the
+ * card's first byte after a command or data within the work waiting time, for which the
+ * standard's maximum is about 2 s at the default rate; a byte in a block within a few ETU,
+ * generously. Null bytes (0x60) extend the wait, bounded by WORK_MAX_US. */
+#define ATR_FIRST_US  30000u
+#define ATR_GAP_ETU   9600u
+#define PPS_US        10000u
+#define ANSWER_US     2000000u
+#define BYTE_US       20000u
+#define WORK_MAX_US   10000000u
+/* doc/hw/sim.md fact 9: 20 ticks of 4.615 ms between attempts. */
+#define RETRY_MS      92u
+
+static hal_mutex_t lock;
+static bool lock_ready, up;
+static unsigned int etu_us;
+static struct sim_status status;
+static uint8_t logged_state = SIM_OFF;
+static int logged_err;
+
+static void lock_take(void) {
+	if (!lock_ready) {
+		hal_mutex_init(&lock);
+		lock_ready = true;
+	}
+	hal_mutex_lock(&lock);
+}
+
+/* An exchange with the card runs at 104 MHz or more, whatever the cap (D70, "The cap"). */
+static void exchange(bool on) {
+	cpu_request(CPU_CLIENT_SIM, on ? CPU_LEVEL_104M : CPU_LEVEL_6M5);
+}
+
+/* ---- the ATR ---- */
+
+static int atr_byte(struct sim_atr *atr, uint8_t *b, uint32_t timeout_us) {
+	int ret = hal_sim_receive(b, timeout_us);
+
+	if (ret == 0 && atr->len < SIM_ATR_MAX)
+		atr->bytes[atr->len++] = *b;
+	return ret;
+}
+
+/* The ATR into atr; status gets the convention, the first byte's delay and the class indicator. */
+static int atr_read(struct sim_atr *atr) {
+	uint32_t gap_us = ATR_GAP_ETU * hal_sim_etu_us();
+	bool tck = false, first = true;
+	uint8_t y, k, ts, t0, t = 0;
+	uint64_t reset = hal_time_us();
+	int ret;
+
+	ret = atr_byte(atr, &ts, ATR_FIRST_US);
+	if (ret != 0)
+		return ret;
+	status.first_byte_us = (uint32_t)(hal_time_us() - reset);
+	if (ts == 0x03u) {
+		/* An inverse-convention card's 3F as the direct receiver sees it. */
+		hal_sim_inverse(true);
+		status.inverse = true;
+		atr->bytes[0] = 0x3Fu;
+	} else if (ts != 0x3Bu) {
+		return -ENOTSUP;
+	}
+	ret = atr_byte(atr, &t0, gap_us);
+	if (ret != 0)
+		return ret;
+	y = t0 >> 4;
+	k = t0 & 0x0Fu;
+	while (y != 0 && atr->len + 4u <= SIM_ATR_MAX) {
+		uint8_t ta = 0, tb = 0, tc = 0, td = 0;
+
+		if ((y & 1u) != 0 && (ret = atr_byte(atr, &ta, gap_us)) != 0)
+			return ret;
+		if ((y & 2u) != 0 && (ret = atr_byte(atr, &tb, gap_us)) != 0)
+			return ret;
+		if ((y & 4u) != 0 && (ret = atr_byte(atr, &tc, gap_us)) != 0)
+			return ret;
+		/* The first TA after T = 15 is the class indicator (ISO 7816-3 8.3). */
+		if (!first && t == 15u && (y & 1u) != 0 && status.classes == 0)
+			status.classes = ta & 0x3Fu;
+		/* The first group's TA1 is the clock rate and bit rate the card wants. */
+		if (first && (y & 1u) != 0) {
+			atr->fi = ta >> 4;
+			atr->di = ta & 0x0Fu;
+			atr->ta1 = ta;
+			atr->has_ta1 = true;
+		}
+		first = false;
+		if ((y & 8u) != 0) {
+			if ((ret = atr_byte(atr, &td, gap_us)) != 0)
+				return ret;
+			t = td & 0x0Fu;
+			tck = tck || t != 0;
+			y = td >> 4;
+		} else {
+			y = 0;
+		}
+	}
+	for (uint8_t i = 0; i < k; i++) {
+		uint8_t h;
+
+		if ((ret = atr_byte(atr, &h, gap_us)) != 0)
+			return ret;
+	}
+	if (tck) {
+		uint8_t c;
+
+		if ((ret = atr_byte(atr, &c, gap_us)) != 0)
+			return ret;
+	}
+	return 0;
+}
+
+/* Sends p and reads the card's answer: the rate it agrees to, or a negative errno (-EIO for an
+ * answer the stock refuses). */
+static int pps(const struct sim_pps *p) {
+	uint8_t echo[4];
+	unsigned int len = 2;
+	int ret;
+
+	for (unsigned int i = 0; i < p->len; i++) {
+		ret = hal_sim_send(p->req[i], PPS_US, i + 1u == p->len);
+		if (ret != 0)
+			return ret;
+	}
+	for (unsigned int i = 0; i < len; i++) {
+		ret = hal_sim_receive(&echo[i], PPS_US);
+		if (ret != 0)
+			return ret;
+		if (i == 1u && (len = sim_pps_echo_len(echo)) == 0)
+			return -EIO;
+	}
+	ret = sim_pps_rate(p, echo, len);
+	return ret < 0 ? -EIO : ret;
+}
+
+static void append(char *buf, size_t len, size_t *at, const char *fmt, ...) {
+	va_list ap;
+	int n;
+
+	if (*at >= len)
+		return;
+	va_start(ap, fmt);
+	n = vsnprintf(buf + *at, len - *at, fmt, ap);
+	va_end(ap);
+	if (n > 0)
+		*at = *at + (size_t)n < len ? *at + (size_t)n : len - 1;
+}
+
+static const char *const STATE_NAMES[] = {"off", "up", "no ATR", "ATR cut short", "bad ATR",
+                                          "parity errors only", "line overrun", "PPS not echoed"};
+
+void sim_describe(const struct sim_status *s, char *buf, size_t len) {
+	size_t at = 0;
+
+	if (len == 0)
+		return;
+	buf[0] = '\0';
+	append(buf, len, &at, "%s", s->state < sizeof(STATE_NAMES) / sizeof(STATE_NAMES[0]) ?
+	                                    STATE_NAMES[s->state] : "?");
+	if (s->state == SIM_OFF)
+		return;
+	if (s->state != SIM_UP)
+		append(buf, len, &at, " (%d) after %u attempt%s", s->err, s->attempts,
+		       s->attempts == 1 ? "" : "s");
+	if (s->len > 0) {
+		append(buf, len, &at, s->state == SIM_UP ? ", ATR" : ", bytes");
+		for (unsigned int i = 0; i < s->len; i++)
+			append(buf, len, &at, " %02x", s->bytes[i]);
+		append(buf, len, &at, ", first byte %u us", (unsigned int)s->first_byte_us);
+	}
+	if (s->state == SIM_UP) {
+		append(buf, len, &at, ", %s, %u clocks/ETU%s", s->inverse ? "inverse" : "direct",
+		       s->etu, s->pps ? " (PPS)" : "");
+		if (s->classes != 0)
+			append(buf, len, &at, ", class%s%s%s", (s->classes & 1u) ? " A 5V" : "",
+			       (s->classes & 2u) ? " B 3V" : "", (s->classes & 4u) ? " C 1.8V" : "");
+		else
+			append(buf, len, &at, ", no class indicator");
+	}
+	append(buf, len, &at, ", STAT 0x%x RIS 0x%x, parity %u", (unsigned int)s->stat,
+	       (unsigned int)s->ris, s->parity);
+	if (s->supply != 0)
+		append(buf, len, &at, ", supply %d", s->supply);
+	if (s->state > SIM_UP) {
+		append(buf, len, &at, ", in reset %u bytes %u errors, events %u, CON 0x%x, PMIC",
+		       s->reset_bytes, s->reset_errors, s->events, (unsigned int)s->con);
+		if (s->supply_reg >= 0)
+			append(buf, len, &at, " 06=%02x", s->supply_reg);
+		else
+			append(buf, len, &at, " 06 %d", s->supply_reg);
+		if (s->mode_reg >= 0)
+			append(buf, len, &at, " 0a=%02x", s->mode_reg);
+		else
+			append(buf, len, &at, " 0a %d", s->mode_reg);
+	}
+}
+
+static void log_change(void) {
+	char line[256];
+
+	if (status.state == logged_state && status.err == logged_err)
+		return;
+	logged_state = status.state;
+	logged_err = status.err;
+	sim_describe(&status, line, sizeof(line));
+	hal_log(status.state <= SIM_UP ? HAL_LOG_INFO : HAL_LOG_WARN, "sim: %s", line);
+}
+
+static uint8_t failure(int ret, const struct sim_atr *atr) {
+	if (ret == -ENOTSUP)
+		return SIM_BAD_ATR;
+	if (ret == -EIO)
+		return SIM_LINE_ERROR;
+	if (atr->len > 0)
+		return SIM_ATR_CUT;
+	return hal_sim_parity_errors() > 0 ? SIM_PARITY : SIM_NO_ATR;
+}
+
+/* One activation: the ATR, the stock's PPS for its TA1 (tries: the start's PPS counter), then
+ * the rate. extra: this activation is not counted against SIM_ATTEMPTS. */
+static int attempt(struct sim_atr *atr, uint8_t *tries, bool *extra) {
+	int ret;
+
+	/* No memset in the bare builds: clear the ATR by hand. */
+	for (unsigned int i = 0; i < SIM_ATR_MAX; i++)
+		atr->bytes[i] = 0;
+	atr->len = atr->fi = atr->di = atr->ta1 = 0;
+	atr->has_ta1 = false;
+	status.inverse = status.pps = false;
+	status.classes = 0;
+	status.first_byte_us = 0;
+	status.etu = HAL_SIM_ETU_DEFAULT;
+	status.supply = hal_sim_activate();
+	etu_us = hal_sim_etu_us();
+	ret = atr_read(atr);
+	status.state = ret == 0 ? SIM_UP : failure(ret, atr);
+	if (ret == 0) {
+		struct sim_pps p;
+		int rate = HAL_SIM_RATE_372;
+
+		sim_pps_plan(atr->has_ta1, atr->ta1, tries, &p);
+		*extra = p.extra_attempt;
+		if (p.len > 0) {
+			rate = pps(&p);
+			status.pps = rate >= 0;
+		}
+		if (rate < 0) {
+			/* The card is reset and tried again; the counter picks the next PPS. */
+			ret = rate;
+			status.state = SIM_PPS_FAILED;
+		} else {
+			hal_sim_rate((enum hal_sim_rate)rate);
+			etu_us = hal_sim_etu_us();
+			status.etu = (uint16_t)hal_sim_rate_clocks((enum hal_sim_rate)rate);
+		}
+	}
+	status.len = atr->len;
+	for (unsigned int i = 0; i < atr->len; i++)
+		status.bytes[i] = atr->bytes[i];
+	status.parity = (uint16_t)hal_sim_parity_errors();
+	status.stat = hal_sim_stat();
+	status.ris = hal_sim_ris();
+	struct hal_sim_diag d;
+
+	hal_sim_diag(&d);
+	status.reset_bytes = d.reset_bytes;
+	status.reset_errors = d.reset_errors;
+	status.events = d.events;
+	status.supply_reg = d.supply;
+	status.mode_reg = d.mode;
+	status.con = d.con;
+	if (ret == 0)
+		hal_sim_error_signal(true);
+	return ret;
+}
+
+/* Under the lock, at the exchange's clock: up to SIM_ATTEMPTS activations, one more when the
+ * stock's PPS counter grants it (doc/hw/sim.md fact 24). */
+static int power_up(struct sim_atr *atr) {
+	unsigned int attempts = SIM_ATTEMPTS;
+	uint8_t tries = 0;
+	int ret = -ETIMEDOUT;
+
+	hal_sim_init();
+	for (unsigned int i = 0; i < attempts; i++) {
+		bool extra = false;
+
+		if (i > 0) {
+			hal_sim_off();
+			hal_msleep(RETRY_MS);
+		}
+		status.attempts = (uint8_t)(i + 1u);
+		ret = attempt(atr, &tries, &extra);
+		if (ret == 0)
+			break;
+		if (extra)
+			attempts++;
+	}
+	if (ret != 0)
+		hal_sim_off();
+	status.err = ret;
+	up = ret == 0;
+	log_change();
+	return ret;
+}
+
+static int restore(const uint8_t *apdu);
+
+int sim_start(struct sim_atr *atr) {
+	int ret;
+
+	lock_take();
+	if (up) {
+		for (unsigned int i = 0; i < status.len; i++)
+			atr->bytes[i] = status.bytes[i];
+		atr->len = status.len;
+		hal_mutex_unlock(&lock);
+		return 0;
+	}
+	status.starts++;
+	exchange(true);
+	ret = power_up(atr);
+	/* A card started again after a failure: where layer23 left it (sim_apdu's recovery). */
+	if (ret == 0 && restore(NULL) != 0)
+		hal_log(HAL_LOG_WARN, "sim: the selection before the stop not restored");
+	exchange(false);
+	hal_mutex_unlock(&lock);
+	return ret;
+}
+
+void sim_stop(void) {
+	lock_take();
+	up = false;
+	hal_sim_off();
+	status.state = SIM_OFF;
+	status.err = 0;
+	log_change();
+	hal_mutex_unlock(&lock);
+}
+
+void sim_test_lose_answers(unsigned int n) {
+	hal_sim_lose_answers(n);
+}
+
+bool sim_up(void) {
+	return up;
+}
+
+void sim_status(struct sim_status *out) {
+	const volatile uint8_t *from = (const volatile uint8_t *)&status;
+	uint8_t *to = (uint8_t *)out;
+
+	/* By hand: os/bare has no memcpy. */
+	lock_take();
+	for (size_t i = 0; i < sizeof(status); i++)
+		to[i] = from[i];
+	hal_mutex_unlock(&lock);
+}
+
+/* ---- T=0 ---- */
+
+static int get(uint8_t *b, uint32_t timeout_us) {
+	return hal_sim_receive(b, timeout_us);
+}
+
+/* answered: the last byte before the card's turn (hal_sim_send()). */
+static int put(uint8_t b, bool answered) {
+	return hal_sim_send(b, (uint32_t)etu_us * 20u, answered);
+}
+
+/* Where an exchange stopped, for its failure line. */
+enum apdu_step { STEP_HEADER, STEP_PROCEDURE, STEP_DATA_OUT, STEP_DATA_IN, STEP_SW2 };
+
+static void apdu_failed(const uint8_t *apdu, int ret, enum apdu_step step, size_t out,
+                        unsigned int nulls, uint64_t start, int last) {
+	static const char *const STEPS[] = {"header", "procedure byte", "data out", "data in", "SW2"};
+	struct hal_sim_counters c;
+
+	hal_sim_counters(&c);
+	hal_log(HAL_LOG_WARN, "sim: apdu %02x %02x %02x %02x %02x failed %d at %s, in %u, nulls %u, "
+	        "last %d, %lu us, pending %u%s", apdu[0], apdu[1], apdu[2], apdu[3], apdu[4], ret,
+	        STEPS[step], (unsigned int)out, nulls, last, (unsigned long)(hal_time_us() - start),
+	        c.pending, c.tx_busy ? ", tx busy" : "");
+	hal_log(HAL_LOG_WARN, "sim: line late %u worst %lu us, overruns %u/%u, parity %u, STAT 0x%lx "
+	        "RIS 0x%lx", c.tx_late, (unsigned long)c.tx_worst_us, c.line_overruns,
+	        c.ring_overruns, c.parity, (unsigned long)hal_sim_stat(), (unsigned long)hal_sim_ris());
+	hal_log(HAL_LOG_WARN, "sim: sends us %lu %lu %lu %lu %lu %lu %lu %lu",
+	        (unsigned long)c.tx_hist[0], (unsigned long)c.tx_hist[1], (unsigned long)c.tx_hist[2],
+	        (unsigned long)c.tx_hist[3], (unsigned long)c.tx_hist[4], (unsigned long)c.tx_hist[5],
+	        (unsigned long)c.tx_hist[6], (unsigned long)c.tx_hist[7]);
+}
+
+/* One exchange, under the lock at the exchange's clock. */
+static int transfer(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max) {
+	uint64_t work_start, now, start;
+	size_t out = 0;
+	unsigned int tx_rem, rx_rem, nulls = 0;
+	enum apdu_step step = STEP_HEADER;
+	uint8_t ins, b, sw1, sw2;
+	int ret, last = -1;
+
+	start = hal_time_us();
+
+	ins = apdu[1];
+	/* The header, then data to send (cases 3 and 4) or data to expect (case 2). */
+	for (unsigned int i = 0; i < 5; i++) {
+		ret = put(apdu[i], i == 4);
+		if (ret != 0)
+			goto out;
+	}
+	tx_rem = len > 5u + apdu[4] || (apdu[4] != 0 && len == 5u + apdu[4]) ? apdu[4] : 0;
+	rx_rem = len == 5u ? apdu[4] : 0;
+	work_start = hal_time_us();
+	for (;;) {
+		step = STEP_PROCEDURE;
+		ret = get(&b, ANSWER_US);
+		if (ret != 0)
+			goto out;
+		last = b;
+		now = hal_time_us();
+		if (b == 0x60) {
+			/* Null byte: the card is working. */
+			nulls++;
+			if (now - work_start < WORK_MAX_US)
+				continue;
+			ret = -ETIMEDOUT;
+			goto out;
+		}
+		if (b == ins) {
+			work_start = now;
+			step = STEP_DATA_OUT;
+			while (tx_rem > 0) {
+				ret = put(apdu[5 + apdu[4] - tx_rem], tx_rem == 1);
+				if (ret != 0)
+					goto out;
+				tx_rem--;
+			}
+			step = STEP_DATA_IN;
+			while (rx_rem > 0) {
+				if (out + 2u >= max) {
+					ret = -ENOSPC;
+					goto out;
+				}
+				ret = get(resp + out, BYTE_US);
+				if (ret != 0)
+					goto out;
+				last = resp[out];
+				out++;
+				rx_rem--;
+			}
+			continue;
+		}
+		if (b == (uint8_t)~ins) {
+			work_start = now;
+			if (tx_rem > 0) {
+				step = STEP_DATA_OUT;
+				ret = put(apdu[5 + apdu[4] - tx_rem], true);
+				if (ret != 0)
+					goto out;
+				tx_rem--;
+			} else if (rx_rem > 0) {
+				step = STEP_DATA_IN;
+				if (out + 2u >= max) {
+					ret = -ENOSPC;
+					goto out;
+				}
+				ret = get(resp + out, BYTE_US);
+				if (ret != 0)
+					goto out;
+				last = resp[out];
+				out++;
+				rx_rem--;
+			}
+			continue;
+		}
+		/* The status: SW1 came, SW2 follows. */
+		sw1 = b;
+		step = STEP_SW2;
+		ret = get(&sw2, BYTE_US);
+		if (ret != 0)
+			goto out;
+		if (out + 2u > max) {
+			ret = -ENOSPC;
+			goto out;
+		}
+		resp[out++] = sw1;
+		resp[out++] = sw2;
+		ret = (int)out;
+		goto out;
+	}
+out:
+	if (ret < 0)
+		apdu_failed(apdu, ret, step, out, nulls, start, last);
+	return ret;
+}
+
+/* ---- recovery ----
+ * A failed exchange leaves the card out of step. It is reset and brought back to where the
+ * successful commands left it, as layer23 believes it is: the DF path and the EF of the last
+ * SELECTs (GSM 11.11 6.2: 3Fxx the MF, 7Fxx a DF under it, 5Fxx one level below, anything else
+ * an EF), CHV1 verified again with the PIN that last passed, and for a GET RESPONSE the command
+ * whose response it fetches. The command is then sent again. Commands whose repetition could
+ * cost a PIN try or count twice (VERIFY, CHANGE, DISABLE, ENABLE, UNBLOCK CHV; INCREASE) are
+ * not repeated. */
+
+#define RECOVER_TRIES 2u
+#define CHV_LEN       8u
+
+static uint16_t sel_df[3] = {0x3F00u}; /* MF, DF, DF below it; 0 where unset */
+static uint16_t sel_ef;
+static uint8_t chv1[CHV_LEN];
+static bool chv1_known;
+static uint8_t prev[SIM_APDU_MAX]; /* the last successful command, for a GET RESPONSE */
+static size_t prev_len;
+
+static bool repeatable(uint8_t ins) {
+	return ins != 0x20 && ins != 0x24 && ins != 0x26 && ins != 0x28 && ins != 0x2C &&
+	       ins != 0x32;
+}
+
+static bool status_ok(uint8_t sw1) {
+	return sw1 == 0x90 || sw1 == 0x91 || sw1 == 0x9E || sw1 == 0x9F;
+}
+
+/* What a successful exchange changed in the card's state. */
+static void note(const uint8_t *apdu, size_t len, const uint8_t *resp, int n) {
+	uint8_t ins = apdu[1];
+
+	if (!status_ok(resp[n - 2]))
+		return;
+	if (ins == 0xA4 && len == 7) {
+		uint16_t fid = (uint16_t)(apdu[5] << 8 | apdu[6]);
+
+		if (apdu[5] == 0x3F) {
+			sel_df[1] = sel_df[2] = 0;
+			sel_ef = 0;
+		} else if (apdu[5] == 0x7F) {
+			sel_df[1] = fid;
+			sel_df[2] = 0;
+			sel_ef = 0;
+		} else if (apdu[5] == 0x5F && sel_df[1] != 0) {
+			sel_df[2] = fid;
+			sel_ef = 0;
+		} else {
+			sel_ef = fid;
+		}
+	} else if (ins == 0x20 && apdu[3] == 0x01 && len == 5u + CHV_LEN) {
+		for (unsigned int i = 0; i < CHV_LEN; i++)
+			chv1[i] = apdu[5 + i];
+		chv1_known = true;
+	} else if (ins == 0x24 || ins == 0x26 || ins == 0x28 || ins == 0x2C) {
+		chv1_known = false;
+	}
+	if (ins != 0xC0 && repeatable(ins)) {
+		for (size_t i = 0; i < len; i++)
+			prev[i] = apdu[i];
+		prev_len = len;
+	} else if (ins != 0xC0) {
+		prev_len = 0;
+	}
+}
+
+/* An exchange of the recovery, which must end in a success status. */
+static int replay(const uint8_t *apdu, size_t len) {
+	uint8_t resp[SIM_APDU_MAX + 2];
+	int n = transfer(apdu, len, resp, sizeof(resp));
+
+	return n < 0 ? n : n >= 2 && status_ok(resp[n - 2]) ? 0 : -EPROTO;
+}
+
+static int restore(const uint8_t *apdu) {
+	uint8_t select[7] = {0xA0, 0xA4, 0x00, 0x00, 0x02, 0, 0};
+	uint16_t path[] = {sel_df[1], sel_df[2], sel_ef};
+	int ret = 0;
+
+	/* After the reset the card is at the MF. */
+	for (unsigned int i = 0; i < 3 && ret == 0; i++) {
+		if (path[i] == 0)
+			continue;
+		select[5] = (uint8_t)(path[i] >> 8);
+		select[6] = (uint8_t)path[i];
+		ret = replay(select, sizeof(select));
+	}
+	if (ret == 0 && chv1_known) {
+		uint8_t verify[5 + CHV_LEN] = {0xA0, 0x20, 0x00, 0x01, CHV_LEN};
+
+		for (unsigned int i = 0; i < CHV_LEN; i++)
+			verify[5 + i] = chv1[i];
+		ret = replay(verify, sizeof(verify));
+	}
+	if (ret == 0 && apdu != NULL && apdu[1] == 0xC0)
+		ret = prev_len > 0 ? replay(prev, prev_len) : -ENOENT;
+	return ret;
+}
+
+static int recover(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max, int ret) {
+	struct sim_atr atr;
+
+	for (unsigned int n = 1; n <= RECOVER_TRIES && repeatable(apdu[1]); n++) {
+		int r;
+
+		hal_sim_off();
+		hal_msleep(RETRY_MS);
+		r = power_up(&atr);
+		if (r != 0) {
+			hal_log(HAL_LOG_WARN, "sim: reset after %d: no card (%d)", ret, r);
+			return ret;
+		}
+		r = restore(apdu);
+		if (r == 0)
+			r = transfer(apdu, len, resp, max);
+		hal_log(r < 0 ? HAL_LOG_WARN : HAL_LOG_INFO,
+		        "sim: reset after %d, path %04x/%04x/%04x ef %04x%s, again %d: %d", ret,
+		        sel_df[0], sel_df[1], sel_df[2], sel_ef, chv1_known ? " chv1" : "", n, r);
+		if (r >= 0) {
+			status.recoveries++;
+			return r;
+		}
+		/* The card answers, but not as before the reset: a second reset won't change that. */
+		if (r == -EPROTO || r == -ENOENT)
+			break;
+	}
+	return ret;
+}
+
+int sim_apdu(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max) {
+	int ret;
+
+	/* Case 1 and 2: the header alone. Case 3: P3 data bytes. Case 4: those and Le. */
+	if (len < 5 || len > SIM_APDU_MAX || (len != 5u && len != 5u + apdu[4] &&
+	    len != 5u + apdu[4] + 1u) || (len != 5u && apdu[4] == 0))
+		return -EINVAL;
+	if (!up)
+		return -ENOTCONN;
+	lock_take();
+	exchange(true);
+	ret = transfer(apdu, len, resp, max);
+	if (ret == -ETIMEDOUT || ret == -EIO)
+		ret = recover(apdu, len, resp, max, ret);
+	if (ret >= 2)
+		note(apdu, len, resp, ret);
+	exchange(false);
+	hal_mutex_unlock(&lock);
+	return ret;
+}

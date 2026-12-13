@@ -1,0 +1,468 @@
+/* SPDX-License-Identifier: MIT */
+/*
+ * The frame scheduler: the TPU's frame interrupt runs one step per TDMA frame (l1_sched_frame),
+ * taking the thread side's requests, running the mode's step for the frame that just started and
+ * publishing the next frame's window (doc/hw/gsm-l1.md facts 6, 10, 19).
+ */
+#include <string.h>
+
+#include <hal/afc.h>
+#include <hal/dsp.h>
+#include <hal/rf.h>
+#include <hal/tpu.h>
+#include <platform/cpu.h>
+
+#include "l1_internal.h"
+
+struct l1_sched_state l1;
+
+_Static_assert((int)GSM_L1_BAND_GSM900 == HAL_RF_GSM900 && (int)GSM_L1_BAND_DCS1800 == HAL_RF_DCS1800 &&
+		       (int)GSM_L1_BAND_PCS1900 == HAL_RF_PCS1900 && (int)GSM_L1_BAND_GSM850 == HAL_RF_GSM850,
+        "the bands are the RF scan table's");
+
+/* ---- rings ---- */
+
+/* One core: the slot is copied before the index is published, the barrier keeps the compiler
+ * from moving the copy after the store. */
+#define L1_BARRIER() __asm__ volatile("" : : : "memory")
+
+bool l1_ring_put(struct l1_ring *r, const struct gsm_l1_msg *m) {
+	unsigned int head = r->head;
+	unsigned int next = head + 1 == r->size ? 0 : head + 1;
+
+	if (next == r->tail)
+		return false;
+	r->slot[head] = *m;
+	L1_BARRIER();
+	r->head = next;
+	return true;
+}
+
+bool l1_ring_get(struct l1_ring *r, struct gsm_l1_msg *m) {
+	unsigned int tail = r->tail;
+
+	if (tail == r->head)
+		return false;
+	*m = r->slot[tail];
+	L1_BARRIER();
+	r->tail = tail + 1 == r->size ? 0 : tail + 1;
+	return true;
+}
+
+/* ---- helpers ---- */
+
+/*
+ * RXLEV of a monitor level, the DSP's quarter dB (gsm-l1-dsp.md fact 12). Provisional until the
+ * calibration blocks are read (gsm-l1-calibration.md facts 3, 5): the emulator's only signal,
+ * −60 dBm, reads hal_rf_level_ref at the start-up gain, and a quarter dB of signal moves the
+ * level by one.
+ */
+uint8_t l1_rxlev_of(int16_t level) {
+	int32_t rxlev;
+
+	if (level <= 0)
+		return 0;
+	rxlev = 50 - (hal_rf_level_ref() - level) / 4;
+	if (rxlev < 0)
+		return 0;
+	if (rxlev > 63)
+		return 63;
+	return (uint8_t)rxlev;
+}
+
+/* The serving cell's monitor result at word L1_W_MON_VALUES + region, in quarter dB; 0 when
+ * nothing was measured. Read once: the stock marks the word with bit 15 (gsm-l1-dsp.md fact 9). */
+int16_t l1_serving_level(unsigned int region) {
+	uint16_t raw = hal_dsp_shared_get(L1_W_MON_VALUES + region);
+
+	if (raw & 0x8000u)
+		return L1_LEVEL_NONE;
+	hal_dsp_shared_set(L1_W_MON_VALUES + region, raw | 0x8000u);
+	return (int16_t)(raw >> 2);
+}
+
+/* ---- requests ---- */
+
+/* The start value with the output on, as the stock writes it at start and before each search. */
+static void afc_start(void) {
+	uint16_t v = l1_afc_start();
+
+	hal_afc_set(v, true);
+	l1.afc = v | 0x8000u;
+}
+
+/* Back to idle: the dedicated channel and the queued bursts are dropped, and a scan in
+ * progress is reported as far as it got. */
+static void to_idle(void) {
+	if (l1.mode == L1_MODE_SCAN)
+		l1_flush_scan();
+	l1.dm = false;
+	l1_tch_off();
+	l1.tx_dcch.pending = false;
+	l1.tx_acch.pending = false;
+	l1.rach_pending = false;
+	l1_pdch_reset();
+	l1.mode = L1_MODE_IDLE;
+}
+
+void l1_sched_apply(struct gsm_l1_msg *m) {
+	struct gsm_l1_msg conf;
+
+	memset(&conf, 0, sizeof(conf));
+	switch (m->type) {
+		case GSM_L1_RESET_REQ:
+			/* The channel keeps running until a block is read, and the DSP is stopped right
+			 * after that (l1_sched_frame), where the stock stops it: BB_OFF in the transmit state
+			 * the DSP keeps after a block, during a decode, long after a block or waiting for a
+			 * block's first burst crashed it (gsm-l1-dsp.md fact 30), and the frequency search that
+			 * follows found nothing for good. Requests wait, so the FBSB_REQ that comes next is
+			 * applied once the layer is idle (applied earlier, the search ran before the channel
+			 * was released, traced). A TPU restart instead did not help (fact 30). */
+			l1.block_read = false;
+			l1.reset_conf = true;
+			l1.reset_wait = 1;
+			l1.reset_frames = 0;
+			break;
+		case GSM_L1_PM_REQ:
+			to_idle();
+			l1.scan_bands = m->pm_req.band == GSM_L1_BAND_ANY ? 0 : (uint8_t)(1u << m->pm_req.band);
+			if (l1.scan_bands) {
+				unsigned int i = hal_rf_index(m->pm_req.band, m->pm_req.from);
+				l1.scan_from = i;
+				l1.scan_to = i;
+				/* to the index of the last channel <= to */
+				for (unsigned int j = i; j < HAL_RF_CHANNELS; j++) {
+					struct hal_rf_channel c = hal_rf_channel(j);
+					if (c.band != m->pm_req.band || c.arfcn > m->pm_req.to)
+						break;
+					l1.scan_to = j + 1;
+				}
+			} else {
+				l1.scan_from = 0;
+				l1.scan_to = HAL_RF_CHANNELS;
+			}
+			l1.scan_at = l1.scan_from;
+			l1.scan_tail = 0;
+			l1.scan_pass = 0;
+			memset(l1.hist, 0, sizeof(l1.hist));
+			for (unsigned int h = 0; h < 3; h++)
+				for (unsigned int m = 0; m < L1_NB_PER_FRAME; m++)
+					l1.hist[h].scan_req[m] = UINT16_MAX;
+			hal_dsp_shared_fill(L1_W_MON_VALUES, UINT16_MAX, 8);
+			l1.scan_ind.type = GSM_L1_PM_IND;
+			l1.scan_ind.flags = 0;
+			l1.scan_ind.pm_ind.n = 0;
+			l1_dsp_mon_index(4);
+			l1.mode = L1_MODE_SCAN;
+			break;
+		case GSM_L1_FBSB_REQ:
+			to_idle();
+			l1.cell = m->fbsb_req.cell;
+			l1.cell_dcs1800 = l1.cell.band == GSM_L1_BAND_DCS1800;
+			l1.fbsb_ccch_mode = m->fbsb_req.ccch_mode;
+			l1.fbsb_timeout_frames = m->fbsb_req.timeout_frames ? m->fbsb_req.timeout_frames : 20000u;
+			afc_start();
+			l1.fc_tries = 0;
+			memset(l1.fbsb_trace, 0, sizeof(l1.fbsb_trace));
+			l1.sch_tries = 0;
+			l1.count = 0;
+			l1.have_fn = false;
+			l1.fc_sent = false;
+			l1.fbsb = L1_FBSB_RF_QUIET;
+			l1.mode = L1_MODE_FBSB;
+			break;
+		case GSM_L1_CCCH_MODE_REQ:
+			l1.ccch_mode = m->ccch_mode.mode;
+			break;
+		case GSM_L1_RACH_REQ:
+			if (l1.mode != L1_MODE_CAMP || !l1.have_fn || l1.rach_pending)
+				break;
+			l1.rach_ra = m->rach_req.ra;
+			/* The request is taken at a frame start; the earliest burst is the frame being
+			 * published. L1CTL's offset counts from the frame that starts then, and a
+			 * burst never goes out in a frame TS0's uplink reserves for a dedicated
+			 * channel. */
+			l1.rach_fn = l1.fn + 1u + m->rach_req.offset;
+			while (!l1_rach_frame_ok(l1.rach_fn))
+				l1.rach_fn++;
+			l1.rach_pending = true;
+			break;
+		case GSM_L1_DM_EST_REQ: {
+			uint8_t nr = m->dm_est.chan_nr;
+
+			if (l1.mode != L1_MODE_CAMP || !l1.have_fn)
+				break;
+			/* A full-rate channel on timeslot nr & 7; other channel numbers than the SDCCHs' and
+			 * the TCH/F's are not run. One asked for again while it runs (a channel mode modify)
+			 * takes the command once more; on another timeslot (a reassignment) the frame goes
+			 * back first and the new channel starts from there (l1_tch_frame_start). */
+			bool tch = (nr & 0xF8u) == GSM_L1_CHAN_TCHF;
+			uint8_t tn = nr & 7u;
+			bool again = tch && l1.dm_tch && l1.tch_phase == 2u;
+
+			if (again && tn != l1.dm_tn) {
+				(void)l1_dsp_send(L1_CMD_IDLE, NULL, 0);
+				l1.tch_phase = 3;
+				l1.tch_again = true;
+			}
+			if (tch && !(again && tn == l1.dm_tn)) {
+				memset(&l1.tch_stat, 0, sizeof(l1.tch_stat));
+				if (!l1.tch_again)
+					l1.tch_phase = 1;
+			}
+			l1.tch_restart = again && tn == l1.dm_tn;
+			l1.dm_tch = tch;
+			l1.dm_tn = tn;
+			l1.dm_sdcch8 = (nr & 0xF0u) == 0x40u;
+			l1.dm_sub = nr & 7u;
+			l1.dm_chan_nr = nr;
+			l1.dm_tsc = m->dm_est.tsc & 7u;
+			l1.dm_ta = 0;
+			l1.dm_cipher = m->dm_est.cipher;
+			memcpy(l1.dm_key, m->dm_est.key, GSM_L1_KEY_BYTES);
+			if (l1.dm_cipher)
+				l1_cipher_key(l1.dm_cipher, l1.dm_key, m->dm_est.key_len);
+			l1.tx_dcch.pending = false;
+			l1.tx_acch.pending = false;
+			l1.dm = true;
+			l1_tx_dm_start();
+			/* The receive of the cell's common channels ends here, as the stock's does once it
+			 * has the assignment (T-EL71-IDLE 8.2890 s, before the channel's first receive at
+			 * 8.3352 s); the channel's receives follow at the mid-frame interrupt. */
+			(void)l1_dsp_send(L1_CMD_BB_OFF, NULL, 0);
+			break;
+		}
+		case GSM_L1_DM_REL_REQ:
+			l1.dm = false;
+			l1_tch_release();
+			l1.tx_dcch.pending = false;
+			l1.tx_acch.pending = false;
+			l1.dm_cipher = 0;
+			break;
+		case GSM_L1_DATA_REQ: {
+			struct l1_tx_slot *slot;
+
+			if (!l1.dm || m->data_req.chan_nr != l1.dm_chan_nr)
+				break;
+			slot = (m->data_req.link_id & GSM_L1_LINK_SACCH) ? &l1.tx_acch : &l1.tx_dcch;
+			if (slot->pending)
+				break; /* one block ahead is all the scheduler holds */
+			memcpy(slot->block, m->data_req.block, GSM_L1_BLOCK_BYTES);
+			slot->written = false;
+			slot->pending = true;
+			break;
+		}
+		case GSM_L1_PARAM_REQ:
+			l1.dm_ta = m->param.timing_advance & 0x3Fu;
+			l1_tx_param(m->param.tx_power);
+			break;
+		case GSM_L1_CRYPTO_REQ:
+			l1.dm_cipher = m->crypto.algo;
+			memcpy(l1.dm_key, m->crypto.key, GSM_L1_KEY_BYTES);
+			if (l1.dm_cipher)
+				l1_cipher_key(l1.dm_cipher, l1.dm_key, m->crypto.key_len);
+			break;
+		case GSM_L1_PDCH_REQ:
+		case GSM_L1_PDCH_UL_REQ:
+			if (l1.mode == L1_MODE_CAMP && l1.have_fn)
+				l1_pdch_apply(m);
+			break;
+		case GSM_L1_NEIGH_PM_REQ:
+			if (m->neigh_pm_req.n > L1_NB_MAX)
+				break;
+			l1.nb_n = m->neigh_pm_req.n;
+			for (unsigned int i = 0; i < l1.nb_n; i++) {
+				l1.nb[i].c = m->neigh_pm_req.n_cells[i].c;
+				l1.nb[i].tn = m->neigh_pm_req.n_cells[i].tn;
+				l1.nb[i].sum = 0;
+				l1.nb[i].count = 0;
+			}
+			l1.nb_at = 0;
+			break;
+		default:
+			break;
+	}
+}
+
+/* ---- the frame interrupt ---- */
+
+static unsigned int boot_frames;
+static enum cpu_level cpu_held, cpu_lifted;
+
+/* The scan, the synchronisation and a dedicated or packet channel keep the idle clock up (D70);
+ * the camp's idle frames don't, as on the stock (doc/hw/clocks.md fact 18). A dedicated or packet
+ * channel also lifts a 52 MHz cap to 104: at 52 the emulator's GPRS after a call failed on every
+ * board (D70, 2026-12-11; the owner: "lift the cap for radio/data too"). */
+static void cpu_hold(void) {
+	bool channel = l1.mode == L1_MODE_CAMP && (l1.dm || l1.pdch_tn != GSM_L1_PDCH_NONE);
+	bool busy = l1.mode == L1_MODE_SCAN || l1.mode == L1_MODE_FBSB || channel;
+	enum cpu_level want = busy ? CPU_LEVEL_52M : CPU_LEVEL_6M5;
+	enum cpu_level lift = channel ? CPU_LEVEL_104M : CPU_LEVEL_6M5;
+
+	if (want != cpu_held) {
+		cpu_held = want;
+		cpu_request(CPU_CLIENT_L1, want);
+	}
+	if (lift != cpu_lifted) {
+		cpu_lifted = lift;
+		cpu_request(CPU_CLIENT_RADIO, lift);
+	}
+}
+
+static void on_frame(int irq, void *arg) {
+	(void)irq;
+	(void)arg;
+	l1_sched_frame();
+	cpu_hold();
+}
+
+/* Mid-frame (INT1): the camp's step, once the frame's bursts are decoded (l1_camp.c). */
+static void on_mid(int irq, void *arg) {
+	(void)irq;
+	(void)arg;
+	if (l1.mode == L1_MODE_CAMP) {
+		l1_camp_frame_start();
+		l1_sched_camp_frame(l1.bank ^= 1u);
+	}
+	if (l1.ind.head != l1.ind_tail_seen && l1.wake)
+		hal_sem_post(l1.wake);
+	l1.ind_tail_seen = l1.ind.tail;
+}
+
+/*
+ * The frame interrupt (tick 0): the frame count, the requests, and the step of every mode but
+ * the camp's, whose windows and receives run at the mid-frame interrupt (so that its DSP
+ * commands follow the decode of the frame's last burst) and whose uplink blocks start here.
+ * Each step publishes the next frame's window in the other bank.
+ */
+void l1_sched_frame(void) {
+	struct gsm_l1_msg m;
+	struct gsm_l1_msg conf;
+	unsigned int bank = l1.bank;
+	unsigned int ind_tail = l1.ind_tail_seen;
+
+	l1.frames++;
+	if (l1.mode != L1_MODE_CAMP)
+		l1.bank = bank ^= 1u;
+
+	/* Requests wait while a reset is pending and the start-up sequence runs after it: the
+	 * FBSB_REQ that follows a RESET_REQ stays queued until the layer is idle again (applied
+	 * before the restart, it was lost with the restart, traced). */
+	while (l1.mode != L1_MODE_OFF && !l1.reset_wait && l1_ring_get(&l1.req, &m))
+		l1_sched_apply(&m);
+	if (l1.have_fn)
+		l1.fn++;
+	l1_pdch_frame_any();
+
+	switch (l1.mode) {
+		case L1_MODE_OFF:
+			/* The start-up sequence (gsm-l1.md fact 12): power-up, RF init, two quiet
+			 * frames, RF init again; then the idle windows. */
+			switch (boot_frames++) {
+				case 0:
+					hal_tpu_publish(bank, (const struct hal_tpu_event[]){{HAL_TPU_ADVANCE, 31, 0, 0}}, 1, 0x8000C000u);
+					break;
+				case 1:
+					l1_publish_rf_init(bank, true);
+					break;
+				case 2:
+				case 3:
+					l1_publish_quiet(bank);
+					break;
+				case 4:
+					l1_publish_rf_init(bank, false);
+					break;
+				default:
+					l1.mode = L1_MODE_IDLE;
+					l1_publish_idle(bank);
+					break;
+			}
+			break;
+		case L1_MODE_IDLE:
+			l1_publish_idle(bank);
+			break;
+		case L1_MODE_SCAN:
+			if (!l1_sched_scan_frame(bank)) {
+				l1_flush_scan();
+				l1.mode = L1_MODE_IDLE;
+				l1_publish_idle(bank);
+			}
+			break;
+		case L1_MODE_FBSB:
+			l1_sched_fbsb_frame(bank);
+			break;
+		case L1_MODE_CAMP:
+			hal_tpu_mid_irq_tick(L1_MID_FRAME_TICKS); /* the stock sets INT1 every frame; the packet
+			                                          * channel moves it (l1_pdch_frame_start) */
+			l1_dsp_frame_ack();
+			l1_tx_frame_ramp(); /* the frame's transmit, published the frame before */
+			if (l1.have_fn)
+				l1_tx_frame(l1.fn);
+			l1_camp_frame_tx(); /* the uplink block and CCH_TX, at the frame start as the stock's */
+			l1_tch_frame_start();
+			l1_pdch_frame_start();
+			break;
+	}
+	/* A pending reset ends the channel right after a block is read (the mid-frame step's, the
+	 * step before this interrupt), with BB_OFF, taken at the next frame task; without a block
+	 * for thirty frames the channel ends anyway. The confirmation follows the BB_OFF. */
+	if (l1.reset_wait == 1u && l1.mode != L1_MODE_OFF) {
+		if (l1.block_read || ++l1.reset_frames >= 30u) {
+			to_idle();
+			(void)l1_dsp_send(L1_CMD_BB_OFF, NULL, 0);
+			l1.reset_wait = l1_dsp_pending() ? 2u : 0u;
+		}
+	}
+	if (l1.reset_wait == 2u && !l1_dsp_pending())
+		l1.reset_wait = 0u;
+	if (l1.reset_wait == 0u && l1.reset_conf) {
+		l1.reset_conf = false;
+		memset(&conf, 0, sizeof(conf));
+		conf.type = GSM_L1_RESET_CONF;
+		(void)l1_ring_put(&l1.ind, &conf);
+	}
+
+	if (l1.ind.head != ind_tail && l1.wake)
+		hal_sem_post(l1.wake);
+	l1.ind_tail_seen = l1.ind.tail;
+}
+
+int l1_sched_start(void) {
+	int ret;
+
+	boot_frames = 0;
+	l1.mode = L1_MODE_OFF;
+	l1_agc_load();
+	l1_tx_load();
+	ret = hal_rf_board_init();
+	if (ret < 0)
+		return ret;
+	hal_afc_init();
+	afc_start();
+	hal_tpu_init(HAL_TPU_FRAME_TICKS);
+	/* After hal_tpu_init: the reset programs INT1, and on the phone a TPU register access before
+	 * the module's clock is on is a data abort (the emulator takes it). */
+	l1_pdch_reset();
+	ret = hal_tpu_irq_attach(on_frame, NULL, 8);
+	if (ret == 0)
+		ret = hal_tpu_mid_irq_attach(on_mid, NULL, 8);
+	if (ret < 0)
+		return ret;
+	l1.bank = 0;
+	hal_tpu_mid_irq_tick(L1_MID_FRAME_TICKS);
+	hal_tpu_irq_enable(true);
+	hal_tpu_mid_irq_enable(true);
+	hal_tpu_start();
+	return 0;
+}
+
+void l1_sched_stop(void) {
+	hal_tpu_stop();
+	hal_tpu_irq_enable(false);
+	hal_tpu_mid_irq_enable(false);
+	l1.mode = L1_MODE_OFF;
+	cpu_held = CPU_LEVEL_6M5;
+	cpu_request(CPU_CLIENT_L1, CPU_LEVEL_6M5);
+	cpu_lifted = CPU_LEVEL_6M5;
+	cpu_request(CPU_CLIENT_RADIO, CPU_LEVEL_6M5);
+}

@@ -1,0 +1,32 @@
+rlcmac: RLC arrays sized for GPRS, not EGPRS
+
+RLC_MAX_SNS sizes the RLC block store (RLC_MAX_SNS / 2 blocks of 112 bytes)
+and the uplink and downlink windows' state arrays, indexed by BSN modulo
+RLC_MAX_SNS / 2. Every window here is GPRS's: rlc_window.c starts it at
+RLC_GPRS_SNS (128) and GPRS_RLCMAC_GPRS_WS (64), and nothing calls
+gprs_rlcmac_rlc_window_set_sns() or _set_ws(); the MS doesn't announce EGPRS
+(gmm-ms-capabilities.patch). With RLC_EGPRS_SNS (2048) each uplink and downlink
+TBF took a 114,688-byte block store of which it used 128 blocks.
+
+RLC_MAX_SNS is now twice GPRS's sequence space: the arrays hold 128 entries,
+one for each BSN, so every BSN has the entry it had before (BSN & 1023 is BSN
+& 127 below 128). Not RLC_GPRS_SNS itself: with 64 entries, the window's size,
+gprs_rlcmac_rlc_dl_window_receive_bsn() marks the BSN received and then
+raise_v_r() marks V(R) - WS invalid, the same entry, so every downlink block
+was taken only when it came again (a TLS handshake over GPRS timed out).
+The block store is 14,336 bytes, each window's state array 512 instead of
+4,096.
+
+--- a/include/osmocom/gprs/rlcmac/rlc.h
++++ b/include/osmocom/gprs/rlcmac/rlc.h
+@@ -9,7 +9,9 @@
+ #define RLC_GPRS_SNS	128 /* GPRS, must be power of 2 */
+ #define RLC_EGPRS_SNS	2048 /* EGPRS, must be power of 2 */
+ #define RLC_EGPRS_MAX_BSN_DELTA	512
+-#define RLC_MAX_SNS	RLC_EGPRS_SNS
++/* FW89: GPRS only. RLC_MAX_SNS / 2 entries hold every BSN of GPRS's sequence space, so no two
++ * BSNs share an entry (raise_v_r() marks V(R) - WS invalid after the BSN received). */
++#define RLC_MAX_SNS	(2 * RLC_GPRS_SNS)
+ #define RLC_MAX_LEN	74 /* MCS-9 data unit */
+ 
+ struct gprs_rlcmac_rlc_li_field {

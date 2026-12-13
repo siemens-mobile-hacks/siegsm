@@ -1,0 +1,56 @@
+rlcmac: a downlink TBF assigned during the packet access aborts the access
+
+TS 44.018 3.5.2.1.2: "If the mobile station receives an IMMEDIATE
+ASSIGNMENT ... during the packet access procedure indicating a packet
+downlink assignment procedure, the mobile station shall abort the packet
+access procedure and respond to the IMMEDIATE ASSIGNMENT ... If the Packet
+Downlink Assignment IE ... indicates a downlink TBF, the mobile station shall
+then attempt an establishment of uplink TBF, using the procedure specified
+in 3GPP TS 44.060 which is applicable in packet transfer mode."
+
+The DL TBF was taken, but the UL TBF whose CHANNEL REQUEST was in flight
+stayed in WAIT_CCCH_IMM_ASS, which has no timer. On the PDCH the MS no
+longer reads the CCCH, so that IMMEDIATE ASSIGNMENT never came; the PACKET
+DOWNLINK ACK/NACK carries no Channel Request Description while the entity
+has an UL TBF; and when the DL TBF ended (T3192) the entity stayed in
+packet transfer mode because of that UL TBF, on the PDCH, with the data
+queued for it, for ever.
+
+The UL TBF waiting for its CCCH assignment is freed once the DL TBF is
+assigned (after the DL TBF is configured, so the lower layers see the DL
+TBF first). Its LLC frames stay queued in the entity, and the next PACKET
+DOWNLINK ACK/NACK asks for the UL TBF. An UL TBF in that state that had
+sent blocks before (a packet access begun again, TS 44.060 7.1.4) loses
+them; LLC's upper layers send them again.
+
+Applies on top of rlcmac-dl-ass-no-copy.patch. Against libosmo-gprs 47b03fe.
+
+--- a/src/rlcmac/tbf_dl_ass_fsm.c
++++ b/src/rlcmac/tbf_dl_ass_fsm.c
+@@ -29,6 +29,8 @@
+ #include <osmocom/gprs/rlcmac/types.h>
+ #include <osmocom/gprs/rlcmac/tbf_dl_ass_fsm.h>
+ #include <osmocom/gprs/rlcmac/tbf_dl.h>
++#include <osmocom/gprs/rlcmac/tbf_ul.h>
++#include <osmocom/gprs/rlcmac/tbf_ul_ass_fsm.h>
+ #include <osmocom/gprs/rlcmac/gre.h>
+ #include <osmocom/gprs/rlcmac/sched.h>
+ #include <osmocom/gprs/rlcmac/csn1_defs.h>
+@@ -216,6 +218,17 @@
+ 
+ 	/* Inform the main TBF state about the assignment completed: */
+ 	osmo_fsm_inst_dispatch(new_dl_tbf->state_fsm.fi, GPRS_RLCMAC_TBF_DL_EV_DL_ASS_COMPL, NULL);
++
++	/* TS 44.018 3.5.2.1.2: a downlink TBF assigned during the packet access procedure aborts
++	 * it; the uplink TBF is then asked for as in packet transfer mode (the Channel Request
++	 * Description of the PACKET DOWNLINK ACK/NACK, which is sent only when the entity has no
++	 * uplink TBF). The UL TBF waiting for its IMMEDIATE ASSIGNMENT would otherwise wait for
++	 * ever: the MS no longer reads the CCCH, and once the DL TBF ends the entity stays in
++	 * packet transfer mode with it. Its LLC frames stay queued in the entity. */
++	if (ctx->gre->ul_tbf && gprs_rlcmac_tbf_ul_ass_wait_ccch_imm_ass(ctx->gre->ul_tbf)) {
++		LOGPFSML(fi, LOGL_INFO, "DL TBF assigned during the packet access: access aborted\n");
++		gprs_rlcmac_ul_tbf_free(ctx->gre->ul_tbf);
++	}
+ 	/* Go back to IDLE state. */
+ 	tbf_dl_ass_fsm_state_chg(fi, GPRS_RLCMAC_TBF_DL_ASS_ST_IDLE);
+ }

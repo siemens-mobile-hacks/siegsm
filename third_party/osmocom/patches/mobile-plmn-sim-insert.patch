@@ -1,0 +1,26 @@
+layer23: a SIM inserted after it was removed starts the PLMN selection
+
+A SIM that could not be read at start (or was removed) puts the automatic
+PLMN selection into A6 "no SIM inserted". When the SIM is inserted again
+(the "sim reader" command; FW89's telephony service does it when the card
+answers again), gsm322_a_switch_on() starts a PLMN search without an RPLMN
+but stays in A6, and the search's EVENT_PLMN_SEARCH_END is handled in A0
+only: "Event EVENT_PLMN_SEARCH_END unhandled in state A6 no SIM inserted",
+no PLMN is selected, and MM waits in "PLMN search" for ever. The search now
+starts from A0, as at switch on.
+
+Against osmocom-bb 168b8c5.
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
+@@ -1373,6 +1373,11 @@
+ 
+ 	memset(&plmn->plmn, 0, sizeof(plmn->plmn));
+ 
++	/* the end of the search selects the first PLMN in state A0 only: a SIM inserted in
++	 * state A6 (removed earlier) starts from there as at switch on */
++	if (plmn->state != GSM322_A0_NULL)
++		new_a_state(plmn, GSM322_A0_NULL);
++
+ 	/* initiate search at cell selection */
+ 	LOGP(DSUM, LOGL_INFO, "Search for network\n");
+ 	LOGP(DPLMN, LOGL_INFO, "Switch on, no RPLMN, start PLMN search "

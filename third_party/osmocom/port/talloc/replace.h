@@ -1,0 +1,36 @@
+/* SPDX-License-Identifier: MIT */
+/* Stands in for Samba's lib/replace, which talloc.c includes; only what talloc.c uses. */
+#pragma once
+
+#include <errno.h>
+#include <limits.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define TALLOC_BUILD_VERSION_MAJOR 2
+#define TALLOC_BUILD_VERSION_MINOR 5
+#define TALLOC_BUILD_VERSION_RELEASE 0
+
+#define HAVE_VA_COPY 1
+#define HAVE_INTPTR_T 1
+/* No HAVE_CONSTRUCTOR_ATTRIBUTE: talloc's constructor randomises its magic, and in a static link
+ * it can run after libosmocore's constructor has allocated its contexts with the old magic, so
+ * talloc aborts on them later. talloc keeps its fixed magic instead. */
+
+#ifdef __NuttX__
+/* C23; talloc only zeroes newly grown memory with it. */
+#define memset_explicit(p, c, n) memset(p, c, n)
+#endif
+
+#ifndef PRINTF_ATTRIBUTE
+#define PRINTF_ATTRIBUTE(a, b) __attribute__((format(__printf__, a, b)))
+#endif
+#ifndef MIN
+#define MIN(a, b) ((a) < (b) ? (a) : (b))
+#endif

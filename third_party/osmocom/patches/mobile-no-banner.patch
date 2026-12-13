@@ -1,0 +1,29 @@
+layer23: the mobile app prints no copyright banner at start
+
+FW89 runs the mobile app as a thread of its telephony service, so the
+banner (copyright, contributors, the GPL's summary) landed in the middle
+of the phone's debug console at every start. The licence and the
+copyright stay where FW89 shows them to the user (Settings > About >
+Licences, THIRD_PARTY.md); only the console print goes.
+
+Against osmocom-bb 168b8c5.
+--- a/osmocom-bb/src/host/layer23/src/mobile/main.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/main.c
+@@ -203,7 +203,7 @@
+ 	}
+ }
+ 
+-static void print_copyright(void)
++static void __attribute__((unused)) print_copyright(void)
+ {
+ 	printf("%s"
+ 	       "%s\n"
+@@ -250,8 +250,6 @@
+ {
+ 	int rc;
+ 
+-	print_copyright();
+-
+ 	rc = handle_options(argc, argv);
+ 	if (rc) { /* Abort in case of parsing errors */
+ 		fprintf(stderr, "Error in command line options. Exiting.\n");

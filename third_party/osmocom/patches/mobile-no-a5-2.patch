@@ -1,0 +1,25 @@
+mobile: no A5/2 in the classmark
+
+The mobile app's support defaults (common/support.c) offered A5/2. Its
+settings copy them, so Classmark 2 had the A5/2 bit set, and the vty's
+"a5/2" could turn it back on. 3GPP TS 43.020 says an MS shall not
+support A5/2, and a network that offers it may pick it.
+
+Now the support has no A5/2: Classmark 2 says A5/2 not available, a
+CIPHERING MODE COMMAND for A5/2 gets an RR STATUS, and a configuration
+with "a5/2" is answered "A5/2 not supported". A5/1 stays; A5/3 stays
+off as before (layer 1's A5/3 key layout is not verified).
+
+Against osmocom-bb 168b8c5.
+
+--- a/osmocom-bb/src/host/layer23/src/common/support.c
++++ b/osmocom-bb/src/host/layer23/src/common/support.c
+@@ -52,7 +52,7 @@
+ 	sup->loc_serv = 0; /* no */
+ 	/* cipher support */
+ 	sup->a5_1 = 1;
+-	sup->a5_2 = 1;
++	sup->a5_2 = 0; /* 3GPP TS 43.020: an MS shall not support A5/2 */
+ 	sup->a5_3 = 0;
+ 	sup->a5_4 = 0;
+ 	sup->a5_5 = 0;

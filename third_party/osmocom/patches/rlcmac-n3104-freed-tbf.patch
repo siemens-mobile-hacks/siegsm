@@ -1,0 +1,29 @@
+rlcmac: no T3180 on an uplink TBF that N3104_MAX freed
+
+In contention resolution, N3104_MAX makes the uplink FSM restart the
+packet access (TS 44.060 7.1.4); when that restart fails the TBF is
+freed inside create_ul_acked_block(). gprs_rlcmac_ul_tbf_data_create()
+then started T3180 on the freed TBF, and its expiry freed it again:
+a NULL assignment-FSM instance dereferenced in osmo_fsm_inst_free()
+(seen on osmo-pcu cells that never answer the uplink blocks).
+
+Against libosmo-gprs 47b03fe.
+
+--- a/src/rlcmac/tbf_ul.c
++++ b/src/rlcmac/tbf_ul.c
+@@ -1216,9 +1216,15 @@
+ 	if (may_combine)
+ 		bsn2 = take_next_bsn(ul_tbf, bi, bsn, &may_combine);
+ 
++	struct gprs_rlcmac_entity *gre = ul_tbf->tbf.gre;
++
+ 	msg = create_ul_acked_block(ul_tbf, bi, bsn, bsn2);
+ 	if (!msg)
+ 		return NULL;
++	/* N3104_MAX can have freed the TBF (a failed restart of the packet access): no T3180 on
++	 * freed memory, which would free it a second time when it expires. */
++	if (gre->ul_tbf != ul_tbf)
++		return msg;
+ 	gprs_rlcmac_ul_tbf_t3180_start(ul_tbf);
+ 	return msg;
+ }

@@ -1,0 +1,265 @@
+modem: the GPRS stack inside the mobile app
+
+The modem app's GPRS stack (libosmo-gprs and the glue of src/modem) can
+run inside the mobile app, which has the circuit-switched side (MM, CC):
+the circuit-switched RR then owns ms->rrlayer and layer23's own VTY has
+installed its commands already. Three things of src/modem are made usable
+there (FW89's "both" build, third_party/osmocom/port/nuttx/l23_gprs.c):
+
+grr.c   The GPRS radio resource FSM kept the state of its random access in
+        the circuit-switched RR's layer (ms->rrlayer): the request
+        reference history, the request's cause and attempt counter, and it
+        set the RR's state to "connection pending" and "dedicated" while it
+        accessed or transferred. The mobile app's RR uses the same fields
+        for its own channel requests, at the same time. The packet access
+        now has a private grr_ra, and the packet transfer no longer touches
+        the RR's state.
+        SYSTEM INFORMATION 13 was forwarded to RLC/MAC only when it
+        differed from the selected cell's copy, which the circuit-switched
+        RR decodes into first: RLC/MAC never got it and ran on its defaults
+        (T3168 5 s, T3192 0 ms where the cell said 2 s and 1.5 s). The
+        packet FSM keeps the SI13 it forwarded apart.
+
+vty.c   The APN commands and their node are installed by their own
+        function, modem_vty_apn_init(), for an app whose modem_vty_init()
+        is not the one that runs.
+
+vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
+        app has five nodes of its own starting where the modem app's APN
+        node does.
+
+--- a/osmocom-bb/src/host/layer23/src/modem/grr.c
++++ b/osmocom-bb/src/host/layer23/src/modem/grr.c
+@@ -52,6 +52,17 @@
+ 
+ #include <l1ctl_proto.h>
+ 
++/* The random access of the packet transfer keeps its own state: the request reference history
++ * and the "connection pending" flag. The radio resource layer's (ms->rrlayer) belongs to the
++ * circuit-switched RR, which may be waiting for an assignment of its own at the same time. */
++static struct {
++	bool conn_pend;
++	uint8_t chan_req_val;
++	uint8_t n_chan_req;
++	uint8_t cr_ra;
++	struct gsm48_cr_hist hist[3];
++} grr_ra;
++
+ static uint32_t _gsm48_req_ref2fn(const struct gsm48_req_ref *ref)
+ {
+ 	const struct gsm_time time = {
+@@ -76,13 +87,10 @@
+ 	return 0x78 | (rnd & 0x07);
+ }
+ 
+-static bool grr_match_req_ref(struct osmocom_ms *ms,
+-			      const struct gsm48_req_ref *ref)
++static bool grr_match_req_ref(const struct gsm48_req_ref *ref)
+ {
+-	struct gsm48_rrlayer *rr = &ms->rrlayer;
+-
+-	for (unsigned int i = 0; i < ARRAY_SIZE(rr->cr_hist); i++) {
+-		const struct gsm48_cr_hist *hist = &rr->cr_hist[i];
++	for (unsigned int i = 0; i < ARRAY_SIZE(grr_ra.hist); i++) {
++		const struct gsm48_cr_hist *hist = &grr_ra.hist[i];
+ 		if (!hist->valid)
+ 			continue;
+ 		if (memcmp(&hist->ref, ref, sizeof(*ref)) == 0)
+@@ -188,14 +196,19 @@
+ 	struct gsm322_cellsel *cs = &ms->cellsel;
+ 	int rc;
+ 
++	static uint8_t forwarded[GSM_MACBLOCK_LEN];
++
+ 	if (msgb_l3len(msg) != GSM_MACBLOCK_LEN)
+ 		return -EINVAL;
+-	if (!memcmp(&cs->sel_si.si13_msg[0], msgb_l3(msg), msgb_l3len(msg)))
++	/* The circuit-switched RR decodes SI13 into the same sel_si, often first: what RLC/MAC
++	 * has been given is kept apart, or it never gets SI13 (T3168, T3192, BS_CV_MAX). */
++	if (!memcmp(forwarded, msgb_l3(msg), msgb_l3len(msg)))
+ 		return 0; /* this message is already handled */
+ 
+ 	rc = gsm48_decode_sysinfo13(&cs->sel_si, msgb_l3(msg), msgb_l3len(msg));
+ 	if (rc != 0)
+ 		return rc;
++	memcpy(forwarded, msgb_l3(msg), sizeof(forwarded));
+ 
+ 	/* Forward SI13 to RLC/MAC layer */
+ 	return forward_to_rlcmac(ms, msg);
+@@ -227,7 +240,6 @@
+ static int grr_rx_imm_ass(struct osmocom_ms *ms, struct msgb *msg)
+ {
+ 	const struct gsm48_imm_ass *ia = msgb_l3(msg);
+-	struct gsm48_rrlayer *rr = &ms->rrlayer;
+ 
+ 	/* 3GPP TS 44.018, section 10.5.2.25b "Dedicated mode or TBF".
+ 	 * As per table 9.1.18.1, only the value part (4 bits) is present in the
+@@ -254,12 +266,12 @@
+ 	 * Checking this IE in Downlink TBF assignment makes no sense because
+ 	 * no CHANNEL REQUEST was sent by the MS prior to it. */
+ 	if ((dm_or_tbf & (1 << 1)) == 0) {
+-		if (rr->state != GSM48_RR_ST_CONN_PEND) {
++		if (!grr_ra.conn_pend) {
+ 			LOGP(DRR, LOGL_INFO,
+-			     "%s(): rr_state != GSM48_RR_ST_CONN_PEND\n", __func__);
++			     "%s(): no CHANNEL REQUEST pending\n", __func__);
+ 			return 0;
+ 		}
+-		if (!grr_match_req_ref(ms, &ia->req_ref)) {
++		if (!grr_match_req_ref(&ia->req_ref)) {
+ 			LOGP(DRR, LOGL_INFO,
+ 			     "%s(): req_ref mismatch (RA=0x%02x, T1=%u, T3=%u, T2=%u, FN=%u)\n",
+ 			     __func__, ia->req_ref.ra, ia->req_ref.t1,
+@@ -458,17 +470,15 @@
+ 				   const struct osmo_gprs_rlcmac_l1ctl_prim *lp)
+ {
+ 	struct osmocom_ms *ms = fi->priv;
+-	struct gsm48_rrlayer *rr = &ms->rrlayer;
+-
+ 	if (lp->rach_req.is_11bit) { /* TODO: implement 11-bit RACH */
+ 		LOGPFSML(fi, LOGL_ERROR, "11-bit RACH is not supported\n");
+ 		return;
+ 	}
+ 
+-	memset(&rr->cr_hist[0], 0x00, sizeof(rr->cr_hist));
+-	rr->chan_req_val = lp->rach_req.ra & ~0x07;
+-	rr->n_chan_req = GRR_PACKET_ACCESS_MAX_CHAN_REQ;
+-	rr->state = GSM48_RR_ST_CONN_PEND;
++	memset(&grr_ra.hist[0], 0x00, sizeof(grr_ra.hist));
++	grr_ra.chan_req_val = lp->rach_req.ra & ~0x07;
++	grr_ra.n_chan_req = GRR_PACKET_ACCESS_MAX_CHAN_REQ;
++	grr_ra.conn_pend = true;
+ 
+ 	osmo_fsm_inst_state_chg_ms(fi, GRR_ST_PACKET_ACCESS,
+ 				   GRR_PACKET_ACCESS_DELAY_MS, 0);
+@@ -645,26 +655,24 @@
+ static void grr_st_packet_access_onenter(struct osmo_fsm_inst *fi, uint32_t prev_state)
+ {
+ 	struct osmocom_ms *ms = fi->priv;
+-	struct gsm48_rrlayer *rr = &ms->rrlayer;
+-
+-	if (rr->n_chan_req == 0) {
++	if (grr_ra.n_chan_req == 0) {
+ 		LOGPFSML(fi, LOGL_ERROR, "Packet access failed (no more attempts left)\n");
+ 		osmo_fsm_inst_state_chg(fi, GRR_ST_PACKET_NOT_READY, 0, 0);
+ 		return;
+ 	}
+ 
+ 	/* (re-)generate the RA value */
+-	if ((rr->chan_req_val >> 3) == 0x0e) /* 01110xxx */
+-		rr->cr_ra = grr_gen_chan_req(true);
++	if ((grr_ra.chan_req_val >> 3) == 0x0e) /* 01110xxx */
++		grr_ra.cr_ra = grr_gen_chan_req(true);
+ 	else /* 011110xx or 01111x0x or 01111xx0 */
+-		rr->cr_ra = grr_gen_chan_req(false);
+-	rr->n_chan_req--;
++		grr_ra.cr_ra = grr_gen_chan_req(false);
++	grr_ra.n_chan_req--;
+ 
+ 	LOGPFSML(fi, LOGL_INFO,
+ 		 "Sending CHANNEL REQUEST (ra=0x%02x, num_attempts=%u)\n",
+-		 rr->cr_ra, rr->n_chan_req);
++		 grr_ra.cr_ra, grr_ra.n_chan_req);
+ 
+-	l1ctl_tx_rach_req(ms, RSL_CHAN_RACH, 0x00, rr->cr_ra, 0,
++	l1ctl_tx_rach_req(ms, RSL_CHAN_RACH, 0x00, grr_ra.cr_ra, 0,
+ 			  ms->cellsel.ccch_mode == CCCH_MODE_COMBINED, 0xff);
+ }
+ 
+@@ -686,26 +694,25 @@
+ 		break;
+ 	case GRR_EV_CHAN_ACCESS_CNF:
+ 	{
+-		struct gsm48_rrlayer *rr = &ms->rrlayer;
+ 		const struct gsm48_req_ref *ref = data;
+ 
+ 		LOGPFSML(fi, LOGL_NOTICE,
+ 			 "Rx RACH.conf (RA=0x%02x, T1=%u, T3=%u, T2=%u, FN=%u)\n",
+-			 rr->cr_ra, ref->t1, ref->t3_high << 3 | ref->t3_low, ref->t2,
++			 grr_ra.cr_ra, ref->t1, ref->t3_high << 3 | ref->t3_low, ref->t2,
+ 			 _gsm48_req_ref2fn(ref));
+ 
+-		if (ms->rrlayer.state != GSM48_RR_ST_CONN_PEND) {
++		if (!grr_ra.conn_pend) {
+ 			LOGPFSML(fi, LOGL_ERROR, "Rx unexpected RACH.conf\n");
+ 			return;
+ 		}
+ 
+ 		/* shift the CHANNEL REQUEST history buffer */
+-		memmove(&rr->cr_hist[1], &rr->cr_hist[0],
+-			sizeof(rr->cr_hist) - sizeof(rr->cr_hist[0]));
++		memmove(&grr_ra.hist[1], &grr_ra.hist[0],
++			sizeof(grr_ra.hist) - sizeof(grr_ra.hist[0]));
+ 		/* store the new entry */
+-		rr->cr_hist[0].ref = *ref;
+-		rr->cr_hist[0].ref.ra = rr->cr_ra;
+-		rr->cr_hist[0].valid = 1;
++		grr_ra.hist[0].ref = *ref;
++		grr_ra.hist[0].ref.ra = grr_ra.cr_ra;
++		grr_ra.hist[0].valid = 1;
+ 		break;
+ 	}
+ 	case GRR_EV_PDCH_ESTABLISH_REQ:
+@@ -716,20 +723,6 @@
+ 	}
+ }
+ 
+-static void grr_st_packet_transfer_onenter(struct osmo_fsm_inst *fi, uint32_t prev_state)
+-{
+-	struct osmocom_ms *ms = fi->priv;
+-
+-	ms->rrlayer.state = GSM48_RR_ST_DEDICATED;
+-}
+-
+-static void grr_st_packet_transfer_onleave(struct osmo_fsm_inst *fi, uint32_t next_state)
+-{
+-	struct osmocom_ms *ms = fi->priv;
+-
+-	ms->rrlayer.state = GSM48_RR_ST_IDLE;
+-}
+-
+ static void grr_st_packet_transfer_action(struct osmo_fsm_inst *fi,
+ 					  uint32_t event, void *data)
+ {
+@@ -839,8 +832,6 @@
+ 				| S(GRR_EV_PDCH_RTS_IND)
+ 				| S(GRR_EV_PDCH_RELEASE_REQ),
+ 		.action = &grr_st_packet_transfer_action,
+-		.onenter = &grr_st_packet_transfer_onenter,
+-		.onleave = &grr_st_packet_transfer_onleave,
+ 	},
+ };
+ 
+--- a/osmocom-bb/src/host/layer23/src/modem/vty.c
++++ b/osmocom-bb/src/host/layer23/src/modem/vty.c
+@@ -436,6 +436,13 @@
+ 	install_element_ve(&test_sm_act_pdp_ctx_cmd);
+ 	install_element(CONFIG_NODE, &l23_cfg_ms_cmd);
+ 
++	return modem_vty_apn_init();
++}
++
++/* The APN commands and their node, for an app that has layer23's own commands already:
++ * the mobile app, running this GPRS stack beside its circuit-switched side. */
++int modem_vty_apn_init(void)
++{
+ 	install_element(MS_NODE, &cfg_ms_apn_cmd);
+ 	install_element(MS_NODE, &cfg_ms_no_apn_cmd);
+ 	install_node(&apn_node, NULL);
+--- a/osmocom-bb/src/host/layer23/include/osmocom/bb/modem/vty.h
++++ b/osmocom-bb/src/host/layer23/include/osmocom/bb/modem/vty.h
+@@ -3,8 +3,14 @@
+ #include <osmocom/bb/common/vty.h>
+ 
+ enum modem_vty_node {
++#ifdef MODEM_APN_NODE
++	/* The number given by an app that runs this stack beside nodes of its own. */
++	APN_NODE = MODEM_APN_NODE,
++#else
+ 	APN_NODE = _LAST_L23VTY_NODE + 1,
++#endif
+ };
+ 
+ int modem_vty_init(void);
++int modem_vty_apn_init(void);
+ int modem_vty_go_parent(struct vty *vty);

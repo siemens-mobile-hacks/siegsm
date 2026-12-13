@@ -1,0 +1,375 @@
+/* SPDX-License-Identifier: MIT */
+/*
+ * The frame steps of the power scan and of the FCCH/SCH search (doc/hw/gsm-l1.md facts 15-16,
+ * gsm-l1-dsp.md facts 11-13): the gsm-sync test's sequence, run from the frame interrupt.
+ */
+#include <string.h>
+
+#include <hal/dsp.h>
+#include <hal/rf.h>
+#include <hal/tpu.h>
+
+#include "l1_internal.h"
+
+
+#define FCCH_FRAMES   60u /* frames one FC_INIT may take before it counts as lost */
+#define TICKS_PER_BIT 8u
+
+static const uint16_t FC_INIT[] = {0, 0x73, 0x23}; /* MODE, THRSH, HYST */
+
+/* ---- the power scan: three channels a frame ---- */
+
+/*
+ * The stock measures each channel about four times in its scan (4.4 in T-EL71-IDLE), its gain
+ * moving after each (gsm-l1-rf.md fact 13): from the start-up gain an empty channel reaches the
+ * highest gain in three readings and a cell's level settles (T-S75-IDLE: R2 0x8F, 0x1A-0x1F,
+ * 0x2D). So the scan runs its channels four times and reports the last pass; the S68 keeps one
+ * pass at its fixed gain.
+ */
+#define SCAN_PASSES  4u
+#define SCAN_REPORT  0x4000u /* in scan_req: a reading of the last pass */
+
+static void scan_measure(unsigned int at, uint16_t used, int16_t level, bool report) {
+	struct hal_rf_channel ch = hal_rf_channel(at);
+	struct gsm_l1_channel c = {.band = ch.band, .arfcn = ch.arfcn};
+	uint8_t rxlev = l1_agc_measured(c, used, level == L1_LEVEL_NONE ? 0 : level);
+
+	if (!report)
+		return;
+	struct gsm_l1_meas *m = &l1.scan_ind.pm_ind.m[l1.scan_ind.pm_ind.n++];
+
+	m->c = c;
+	m->rxlev = rxlev;
+	if (l1.scan_ind.pm_ind.n == GSM_L1_PM_MAX) {
+		(void)l1_ring_put(&l1.ind, &l1.scan_ind);
+		l1.scan_ind.pm_ind.n = 0;
+	}
+}
+
+void l1_flush_scan(void) {
+	if (l1.scan_ind.pm_ind.n == 0)
+		return;
+	l1.scan_ind.flags |= GSM_L1_F_LAST;
+	(void)l1_ring_put(&l1.ind, &l1.scan_ind);
+	l1.scan_ind.pm_ind.n = 0;
+}
+
+/*
+ * Three channels a frame, into the result region of the frame's parity. The window published
+ * here runs next frame and is read three interrupts on (hist[frames % 3]), so two more windows
+ * go out after the last channel: their results are not counted.
+ */
+bool l1_sched_scan_frame(unsigned int bank) {
+	struct gsm_l1_channel c[L1_NB_PER_FRAME] = {0};
+	struct l1_mon_hist *read = &l1.hist[l1.frames % 3u];
+	struct l1_mon_hist *pub = read; /* the new window's record takes the read one's place */
+	unsigned int n = 0;
+
+	unsigned int passes = l1_agc_on() ? SCAN_PASSES : 1u;
+
+	for (unsigned int m = 0; m < L1_NB_PER_FRAME; m++) {
+		int16_t level = l1_dsp_mon_level(L1_MON_REGION + m);
+		uint16_t req = read->scan_req[m];
+
+		/* the uncalibrated (S68) scan skips negative readings, as before */
+		if (req != UINT16_MAX && level != L1_LEVEL_NONE && (l1_agc_on() || level >= 0))
+			scan_measure(req & ~SCAN_REPORT, read->gain[m], level, (req & SCAN_REPORT) != 0);
+		read->scan_req[m] = UINT16_MAX;
+	}
+	while (n < L1_NB_PER_FRAME) {
+		if (l1.scan_at >= l1.scan_to) {
+			if (l1.scan_pass + 1u >= passes)
+				break;
+			l1.scan_pass++;
+			l1.scan_at = l1.scan_from;
+		}
+		struct hal_rf_channel ch = hal_rf_channel(l1.scan_at);
+
+		l1.scan_at++;
+		if (l1.scan_bands && !(l1.scan_bands & (1u << ch.band)))
+			continue;
+		c[n].band = ch.band;
+		c[n].arfcn = ch.arfcn;
+		pub->scan_req[n] = (uint16_t)((l1.scan_at - 1) | (l1.scan_pass + 1u == passes ? SCAN_REPORT : 0));
+		n++;
+	}
+	if (l1.scan_tail >= 2u)
+		return false;
+	if (n == 0) {
+		l1.scan_tail++;
+		for (unsigned int m = 0; m < L1_NB_PER_FRAME; m++)
+			pub->scan_req[m] = UINT16_MAX;
+	}
+	for (unsigned int k = 0; k < L1_NB_PER_FRAME; k++)
+		pub->gain[k] = l1_slots_neighbour(bank, k, c[k]);
+	l1_publish_scan(bank);
+	l1_dsp_mon_index(L1_MON_REGION);
+	return true;
+}
+
+/* ---- FCCH and SCH ---- */
+
+/* The FCCH result's start counts bits from the frame start: the burst's tick in its frame. */
+static uint32_t fcch_burst_tick(uint16_t start) {
+	return (start % 1250u) * TICKS_PER_BIT;
+}
+
+/*
+ * Next frame's tick at which the frame after the FCCH burst starts: L1_FRAME_ADVANCE ticks
+ * before the burst, as the stock's CORRECTION (T-EL71-IDLE: 0x10E7 for start 0x2E15, the stock
+ * taking 6 off the start; gsm-l1.md fact 15).
+ */
+static uint16_t fcch_tick(uint16_t start) {
+	int32_t t = (int32_t)fcch_burst_tick(start) - (int32_t)L1_FRAME_ADVANCE;
+
+	return (uint16_t)(t < 0 ? t + (int32_t)HAL_TPU_FRAME_TICKS : t);
+}
+
+/*
+ * CORRECTION sets the length of the frame the TPU is in. Written once the frame has passed the
+ * tick, it moves to the next frame instead (emulator tpu.c: a correction at or below the counter
+ * is the next frame's), which would misplace the window by a frame. Within the margin the frame
+ * is cut a whole frame later and the SCH is a FCCH period out (below).
+ */
+#define L1_CUT_MARGIN 8u
+
+static bool cut_frame(uint32_t tick) {
+	bool late = (uint32_t)hal_tpu_counter() + L1_CUT_MARGIN >= tick;
+
+	hal_tpu_frame_ticks(late ? tick + HAL_TPU_FRAME_TICKS : tick);
+	return late;
+}
+
+/*
+ * The SCH burst comes a frame after the FCCH, at the same tick of the frame the result interrupt
+ * is in -- when the DSP got its result out before that frame began. A burst late in the frame
+ * may still be being decoded then, and the interrupt comes a frame later with the SCH gone by:
+ * the next one is a FCCH period away. The tries alternate between the two
+ * readings of a late result; a burst at the very start of the frame is always gone by.
+ */
+#define L1_SCH_LATE_TICKS 7000u
+#define L1_SCH_WAIT_FRAMES 9u /* interrupts to wait after a late cut */
+
+static bool sch_behind(uint16_t start) {
+	uint32_t tick = fcch_burst_tick(start);
+
+	return tick + L1_FRAME_ADVANCE < 2u * L1_CUT_MARGIN ||
+	       (tick >= L1_SCH_LATE_TICKS && (l1.fc_tries & 1u) != 0);
+}
+
+struct sch_info {
+	uint8_t bsic;
+	uint32_t fn;
+};
+
+/* SCH data (gsm-l1-dsp.md fact 13; 3GPP TS 45.002 3.3.2.2.1). */
+static struct sch_info sch_decode(uint32_t d) {
+	uint32_t t3p = ((d >> 24) & 1u) | ((d >> 15) & 6u);
+	uint16_t t1 = (uint16_t)(((d >> 23) & 1u) | ((d >> 7) & 0x1FEu) | ((d << 9) & 0x600u));
+	uint8_t t2 = (uint8_t)((d >> 18) & 0x1Fu);
+	uint8_t t3 = (uint8_t)(t3p * 10u + 1u);
+	struct sch_info s;
+
+	s.bsic = (uint8_t)((d >> 2) & 0x3Fu);
+	s.fn = 51u * 26u * t1 + 51u * ((t3 + 26u - t2) % 26u) + t3;
+	return s;
+}
+
+static void fbsb_conf(uint8_t result) {
+	struct gsm_l1_msg conf;
+
+	memset(&conf, 0, sizeof(conf));
+	conf.type = GSM_L1_FBSB_CONF;
+	conf.fbsb_conf.cell = l1.cell;
+	conf.fbsb_conf.result = result;
+	conf.fbsb_conf.bsic = l1.bsic;
+	conf.fbsb_conf.fn = l1.fn;
+	conf.fbsb_conf.freq_err = (int16_t)l1.fcch[4];
+	(void)l1_ring_put(&l1.ind, &conf);
+}
+
+static void fbsb_fail(uint8_t result) {
+	l1.mode = L1_MODE_IDLE;
+	fbsb_conf(result);
+}
+
+bool gsm_l1_camped(struct gsm_l1_channel *cell, uint8_t *bsic, uint32_t *fn, int16_t *freq_err) {
+	if (l1.mode != L1_MODE_CAMP)
+		return false;
+	*cell = l1.cell;
+	if (bsic)
+		*bsic = l1.bsic;
+	if (fn)
+		*fn = l1.fn;
+	if (freq_err)
+		*freq_err = (int16_t)l1.fcch[4];
+	return true;
+}
+
+/* The search again, as the stock's refinement does after a bad SCH; result when the tries
+ * are used up. */
+static void fbsb_retry(unsigned int bank, uint8_t result) {
+	l1.fbsb_trace[l1.fc_tries].outcome = result;
+	if (++l1.fc_tries >= L1_FBSB_TRIES) {
+		fbsb_fail(result);
+		return;
+	}
+	l1.fbsb = L1_FBSB_FC_PREP;
+	l1.count = 1;
+	l1_slots_receive_sync(bank, l1.cell);
+	l1_publish_fcch(bank, L1_FCCH_PREP);
+}
+
+void l1_sched_fbsb_frame(unsigned int bank) {
+	bool late;
+
+	if (l1.fbsb_timeout_frames-- == 0) {
+		fbsb_fail(GSM_L1_FBSB_TIMEOUT);
+		return;
+	}
+	switch (l1.fbsb) {
+		case L1_FBSB_RF_QUIET:
+			/* The receiver off first (the stock's BB_OFF before FC_INIT, gsm-l1-dsp.md fact 5):
+			 * after a dedicated or the packet channel the DSP is still decoding there. */
+			if (!l1.fc_sent && l1_dsp_send(L1_CMD_BB_OFF, NULL, 0) == 0)
+				l1.fc_sent = true;
+			l1_slots_rf_init(bank);
+			l1_publish_quiet(bank);
+			if (++l1.count >= 2 && (!l1.fc_sent || !l1_dsp_pending()))
+				l1.fbsb = L1_FBSB_RF_INIT;
+			return;
+		case L1_FBSB_RF_INIT:
+			l1_publish_rf_init(bank, true);
+			l1.fbsb = L1_FBSB_FC_PREP;
+			l1.count = 0;
+			return;
+		case L1_FBSB_FC_PREP:
+			l1.fbsb_trace[l1.fc_tries].gain = l1_slots_receive_sync(bank, l1.cell);
+			l1_publish_fcch(bank, L1_FCCH_PREP);
+			if (++l1.count >= 2) {
+				l1_dsp_fcch_arm();
+				l1.fc_sent = false;
+				l1.fbsb = L1_FBSB_FC_WAIT_CMD;
+			}
+			return;
+		case L1_FBSB_FC_WAIT_CMD:
+			l1_slots_receive_sync(bank, l1.cell);
+			if (!l1.fc_sent && l1_dsp_send(L1_CMD_FC_INIT, FC_INIT, 3) == 0)
+				l1.fc_sent = true;
+			if (!l1.fc_sent || l1_dsp_pending()) {
+				l1_publish_fcch(bank, L1_FCCH_HOLD);
+				return;
+			}
+			/* Taken: the detection window runs from the next frame on. */
+			(void)l1_dsp_reply();
+			l1_publish_fcch(bank, L1_FCCH_START);
+			l1.fbsb = L1_FBSB_FC_WAIT;
+			l1.fc_frames = 0;
+			return;
+		case L1_FBSB_FC_WAIT:
+			l1.fc_frames++;
+			if (l1_dsp_fcch_done(l1.fcch) && l1.fcch[0] == 2) {
+				/* This frame ends where the SCH frame starts: the SCH window goes out
+				 * now, for the frame that begins at the correction. */
+				bool behind = sch_behind(l1.fcch[1]);
+
+				l1.fc_tick = fcch_tick(l1.fcch[1]);
+				late = cut_frame(l1.fc_tick);
+				l1.fbsb_trace[l1.fc_tries] = (struct gsm_l1_fbsb_trace){
+					.start = l1.fcch[1], .tick = l1.fc_tick, .counter = hal_tpu_counter(),
+					.late = late, .outcome = 0xFF, .gain = l1.fbsb_trace[l1.fc_tries].gain,
+					.fc_quality = l1.fcch[2], .fc_freq = (int16_t)l1.fcch[4] };
+				if (behind || late) {
+					/* The next SCH, a FCCH period on: the tenth frame after a cut in
+					 * place, the ninth after one a frame late. The FCCH job ends here
+					 * so the equaliser's starts clean after the idle frames. */
+					l1.sch_wait = late ? L1_SCH_WAIT_FRAMES : L1_SCH_WAIT_FRAMES + 1u;
+					(void)l1_dsp_send(L1_CMD_BB_OFF, NULL, 0);
+					l1.fbsb = L1_FBSB_SCH_WAIT;
+					l1_publish_idle(bank);
+					return;
+				}
+				l1_dsp_sch_arm();
+				l1_publish_sch(bank);
+				l1.count = 0; /* frames whole since the SCH burst's */
+				l1.sch_reads = 0;
+				l1.fbsb = L1_FBSB_SCH_RX;
+				return;
+			}
+			if (l1.fc_frames < FCCH_FRAMES) {
+				l1_publish_fcch(bank, L1_FCCH_HOLD);
+				return;
+			}
+			fbsb_retry(bank, GSM_L1_FBSB_NOT_FOUND);
+			return;
+		case L1_FBSB_SCH_WAIT:
+			/* To the next SCH: the window goes out for the frame it is in. */
+			if (--l1.sch_wait > 0) {
+				l1_publish_idle(bank);
+				return;
+			}
+			l1_slots_receive_sync(bank, l1.cell);
+			l1_dsp_sch_arm();
+			l1_publish_sch(bank);
+			l1.count = 0;
+			l1.sch_reads = 0;
+			l1.fbsb = L1_FBSB_SCH_RX;
+			return;
+		case L1_FBSB_SCH_RX:
+			/* The SCH burst's frame: once the DSP's job is over, it ends at the stock's boundary
+			 * and the next frame is the one after the SCH. Until then the frames run on. */
+			if (l1_dsp_sch_busy() || cut_frame(L1_SCH_BOUNDARY)) {
+				l1_publish_idle(bank);
+				l1.count++;
+				return;
+			}
+			l1_publish_idle(bank);
+			l1.fbsb = L1_FBSB_SCH_READ;
+			return;
+		case L1_FBSB_SCH_READ:
+			if (l1.sch_reads++ == 0) {
+				/* This frame runs to the stock's long boundary: the rest of the SCH frame
+				 * and the whole frame after it, so the next frame starts L1_FRAME_ADVANCE
+				 * ticks before a burst. */
+				hal_tpu_frame_ticks(L1_AFTER_SCH_TICKS);
+			}
+			l1_publish_idle(bank);
+			/* The DSP decodes the burst in its own time: the stock reads the result a few
+			 * frames after the window. */
+			struct gsm_l1_fbsb_trace *tr = &l1.fbsb_trace[l1.fc_tries];
+			bool done = l1_dsp_sch_done(l1.sch, &l1.sch_position);
+
+			tr->count = l1.count;
+			tr->reads = l1.sch_reads;
+			memcpy(tr->result, l1.sch, sizeof(tr->result));
+			tr->position = l1.sch_position;
+			if (!done) {
+				if (l1.sch_reads < 4u)
+					return;
+				fbsb_retry(bank, GSM_L1_FBSB_BAD_SCH);
+				return;
+			}
+			if (l1.sch[1] == 0) {
+				struct sch_info s = sch_decode(l1.sch[2] | (uint32_t)l1.sch[3] << 16);
+
+				l1.sch_tries++;
+				l1.bsic = s.bsic;
+				/* The frame that starts now is the SCH's (count + 1)th successor; the block
+				 * schedule counts from here. */
+				l1.fn = s.fn + l1.count + 1u;
+				l1.have_fn = true;
+				l1.ccch_mode = l1.fbsb_ccch_mode;
+				l1.rx_bursts = 0;
+				(void)l1_dsp_send(L1_CMD_BB_OFF, NULL, 0); /* the FCCH job ends here */
+				l1_dsp_rearm_modulator();
+				l1_camp();
+				l1.fbsb_trace[l1.fc_tries].outcome = GSM_L1_FBSB_OK;
+				fbsb_conf(GSM_L1_FBSB_OK);
+				/* The frame after this one is the first the camp's schedule can plan for. */
+				l1_publish_idle(bank);
+				return;
+			}
+			fbsb_retry(bank, GSM_L1_FBSB_BAD_SCH);
+			return;
+	}
+}

@@ -1,0 +1,85 @@
+Osmocom upper stack (S8.3 spike, D30): libosmocore, libosmo-gprs, OsmocomBB layer23, talloc
+
+Nothing from upstream is committed here yet. tools/telephony/fetch_osmocom.py fetches the trees
+into build/osmocom-src/ at these pins; the build uses only FW89's CMakeLists.txt in this
+directory, never upstream's autotools or Makefiles.
+
+Upstream:
+  libosmocore   https://gitea.osmocom.org/osmocom/libosmocore
+                commit 09d23d61c350ecfbee594e98559e3793fe0b3a0b (2026-12-03, after 1.14.2)
+  libosmo-gprs  https://gitea.osmocom.org/osmocom/libosmo-gprs
+                commit 47b03fe1aef8148ac6594eeb857601a5ca57bc61 (2026-11-03, after 0.2.1)
+  osmocom-bb    https://gitea.osmocom.org/phone-side/osmocom-bb
+                commit 168b8c5fe49e84a8a8142e64519085b363b4982a (2026-10-19)
+                used: src/host/layer23 (common, mobile, modem), include/l1ctl_proto.h; on the
+                host also src/host/virt_phy and src/shared (virtual layer 1, for tests only)
+  talloc        https://www.samba.org/ftp/talloc/talloc-2.5.0.tar.gz
+                sha256 912afa237510ae542a7733998eb18a12bcda35ab6729c8e2ddb43e8d0ebab007
+                used: talloc.c, talloc.h (LGPL-3.0-or-later)
+
+Licences (from the file headers; full inventory in doc/spikes/S8.3-osmocom.md):
+  libosmocore   GPL-2.0-or-later; a few AGPL-3.0-or-later files; milenage/ and kdf/ are
+                GPL-2.0 or BSD (BSD taken). GPL-2.0-only crc16.c and isdnhdlc.c are not built.
+  libosmo-gprs  AGPL-3.0-or-later; csn1/ and parts of rlcmac/ GPL-2.0-or-later (from
+                Wireshark); sndcp/v42bis.c LGPL-2.1-only (SpanDSP); sndcp/slhc.c BSD-like
+  layer23       GPL-2.0-or-later; modem/ and a few common/ files AGPL-3.0-or-later
+  talloc        LGPL-3.0-or-later
+A firmware built with telephony is AGPL-3.0 as a whole (D30).
+
+Local changes: none to the fetched tree. The "both" build applies one patch to its copies of
+osmocom-bb (patches/modem-gprs-in-mobile.patch, git apply in CMakeLists.txt), as the host build
+does with patches/virtphy-ul-block-cnf.patch:
+  modem/grr.c    the packet access keeps its own request reference and state (it used the
+                 circuit-switched RR's ms->rrlayer, which the mobile app owns); SI13 goes to
+                 RLC/MAC (the RR decoded it into the shared sel_si first, so it never did)
+  modem/vty.c    modem_vty_apn_init(): the APN commands and their node on their own
+  modem/vty.h    its declaration; MODEM_APN_NODE gives the node its number when the mobile app's
+                 five nodes start where the modem app's APN node does
+and seven, in this order, to its copies of libosmo-gprs's src/rlcmac/tbf_ul.c,
+tbf_ul_ass_fsm.c, tbf_dl_ass_fsm.c, include/osmocom/gprs/rlcmac/rlc.h, tbf_dl_ass_fsm.h and
+src/gmm/gmm_pdu.c:
+  rlcmac-n3104-freed-tbf.patch     no T3180 on a TBF that N3104_MAX freed
+  rlcmac-t3168-single-block.patch  T3168 after a single block allocation: a new packet access
+                                   (it waited for a block that had passed, for ever)
+  rlcmac-final-ack-no-poll.patch   a final PACKET UPLINK ACK/NACK without a valid RRBP ends the
+                                   TBF (it waited for T3180)
+  gmm-ms-capabilities.patch        the MS network and radio access capability of what FW89 does
+                                   (GPRS class 1, A5/1, GEA/0; the test vector claimed EGPRS,
+                                   DTM, HSCSD, UMTS); test/host/osmocom decodes them
+  rlcmac-dl-ass-no-copy.patch      no unread copy of the assignment message (a 123,700-byte
+                                   RlcMacDownlink_t) in every RLC/MAC entity
+  rlcmac-gprs-sns.patch            the RLC block store and window arrays sized for GPRS's
+                                   sequence space (a 14 KB block store per TBF, not 115 KB);
+                                   GPRS only: EDGE needs it sized per TBF instead (D77 note)
+  rlcmac-dl-ass-aborts-access.patch  a downlink TBF assigned during the packet access aborts the
+                                   access (TS 44.018 3.5.2.1.2; the UL TBF waited for its CCCH
+                                   assignment for ever, the MS on the PDCH with nothing to send)
+  (port/rlcmac_size.c fails the build if the entity or the block store grows back)
+and one to its copy of osmocom-bb's src/host/layer23/src/common/support.c:
+  mobile-no-a5-2.patch             no A5/2 in the mobile's support, so none in Classmark 2
+                                   (3GPP TS 43.020); test/emu/telephony.py --both decodes the
+                                   classmarks on the air
+and one to its copy of osmocom-bb's src/host/layer23/src/common/l1ctl.c:
+  l1ctl-fbsb-fail-info.patch       a cell search that finds nothing is logged at info, not as an
+                                   error (most channels of a sweep end so)
+and one to its copy of osmocom-bb's src/host/layer23/src/mobile/gsm48_mm.c:
+  mobile-mm-no-cell-quiet.patch    MM's "no cell found" while idle is logged at debug (two lines
+                                   per power scan while no network is in reach)
+and one to its copy of osmocom-bb's src/host/layer23/src/mobile/gsm322.c:
+  mobile-plmn-sim-insert.patch     a SIM inserted again after it was removed (or not read at
+                                   start) starts the PLMN selection (the search's end was
+                                   dropped in state A6, and the phone never registered)
+and one to its copy of osmocom-bb's src/host/layer23/src/mobile/main.c (the phone's build):
+  mobile-no-banner.patch           no copyright banner on the debug console at every start (the
+                                   licences stay in Settings > About and THIRD_PARTY.md)
+Everything FW89 needs is here, MIT:
+  CMakeLists.txt        the build, with the source lists and per-file compile options
+  port/linux/config.h   config.h for the host build
+  port/nuttx/           config.h, osmo_nuttx.h (forced include), osmo_port.c (stubs and
+                        replacements), l1ctl_inproc.c and api/osmo_l1ctl_inproc.h (in-process
+                        L1CTL), include/ (Linux and telnet header shims)
+  port/talloc/replace.h the minimal libreplace talloc.c needs
+  port/rlcmac_size.c    build-time limits on the RLC/MAC entity and block store (both ports)
+In port/nuttx/ for the both build: l23_gprs.c (the modem app's GPRS stack inside the mobile
+app, doc/decisions.md D64), api/osmo_l23_pdp.h, l23_pdp.c (the PDP context's PCO and the SNDCP
+cap). The firmware with either app is AGPL-3.0 as a whole.

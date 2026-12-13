@@ -1,0 +1,558 @@
+/* SPDX-License-Identifier: MIT */
+/*
+ * GSM layer 1 internals (doc/hw/gsm-l1*.md): the state shared between the frame interrupt (the
+ * scheduler: l1_sched_frame(), l1_sched_*.c) and the thread side (platform/gsm_l1.h), the TPU
+ * windows and the DSP's pipe-0 protocol.
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include <hal/tpu.h>
+
+#include <platform/gsm_l1.h>
+
+#define L1_FBSB_TRIES   12u /* FCCH searches one FBSB may take */
+
+/* Neighbour measurements: three monitors a frame, up to twelve cells. */
+#define L1_NB_MAX       12u
+#define L1_NB_PER_FRAME 3u
+
+/* ---- DSP pipe 0 (gsm-l1-dsp.md) ---- */
+
+#define L1_CMD_FC_INIT    1u
+#define L1_CMD_MODU_INIT  2u
+#define L1_CMD_IQ_SWAP_1  3u
+#define L1_CMD_IQ_SWAP_2  4u
+#define L1_CMD_DEC_INIT   5u
+#define L1_CMD_CIPH_KEY   6u
+#define L1_CMD_CCH_RX     7u
+#define L1_CMD_CCH_TX     8u
+#define L1_CMD_TCH_26     9u
+#define L1_CMD_PDCH       11u
+#define L1_CMD_BB_OFF     13u
+#define L1_CMD_IDLE       14u
+#define L1_CMD_RF_ADAPT   67u
+
+/* Shared words (gsm-l1-dsp.md fact 9). */
+#define L1_W_FCCH_RESULT  89u /* status, start, quality, rms, frequency */
+#define L1_W_SCH_POSITION 103u
+#define L1_W_SCH_RESULT   112u /* metric, status, data low, data high */
+#define L1_W_FRAME_STATUS 0xC0u /* the DSP's per-frame result, the monitor's first slot, taken with bit 15 */
+#define L1_W_MON_INDEX    191u
+#define L1_W_MON_VALUES   192u
+#define L1_W_AFC_STATE    0x57Au
+#define L1_W_RACH         0xC8u /* type, sync, ?, ra, ? */
+#define L1_W_UL_BLOCK     0xCDu /* 23 bytes, little-endian, in 12 words */
+#define L1_W_DL_STATUS    0xDAu
+#define L1_W_DL_BLOCK     0xDBu /* 23 bytes, little-endian, in 12 words */
+#define L1_W_TCH_UL_FACCH  0x11Du /* the uplink FACCH block, 23 bytes in 12 words; written for the DSP
+                                  * by L1_W_TCH_UL_GO */
+#define L1_W_TCH_UL_GO    0x11Cu /* 1: send the block in L1_W_TCH_UL_FACCH */
+#define L1_W_TCH_UL_SACCH  0x129u /* the uplink SACCH block: its two header bytes, then 21, in 12 words */
+#define L1_W_TCH_DL_FACCH  0x141u /* status: 1 a block is in the 12 words from 0x143; the ARM writes 3 */
+#define L1_W_TCH_DL_SACCH  0x151u /* status: 0 a block (header and 21 bytes) is in the words from 0x152;
+                                  * the ARM writes 3 */
+
+/* The DSP's block status word after a receive: bits 15:4 are the UNK5 class of the block, the
+ * low nibble 0 says a new block is in L1_W_UL_BLOCK.., 3 that the ARM took it and 6 that the
+ * fourth burst is still being decoded (stock traces, 2026-12-07). */
+#define L1_DL_NEW      0x0u
+#define L1_DL_TAKEN    0x3u
+#define L1_DL_BUSY     0x6u
+#define L1_DL_SUSPECT  0x8u /* the low nibble's other value: a block the DSP flagged (bit 1 is the CRC) */
+
+/*
+ * A thread-context command: blocks until the DSP took it (and returns 0) or -EIO when it refused
+ * it. dsp_l1_send() from the frame interrupt returns at once (-EBUSY while the DSP has not taken
+ * the previous one); dsp_l1_reply() then tells the outcome.
+ */
+int l1_dsp_cmd(uint16_t id, const uint16_t *params, size_t n);
+int l1_dsp_send(uint16_t id, const uint16_t *params, size_t n);
+bool l1_dsp_pending(void);
+int l1_dsp_reply(void);
+
+/*
+ * The GSM set-up the stock sends after BRANCH (gsm-l1-dsp.md fact 3), less the speech decoder
+ * profiles: holds the DSP awake (until l1_dsp_release()), loads the audio personality's GSM
+ * values and leaves the receiver off. 0, or the negative errno of the first refused command.
+ */
+int l1_dsp_setup(void);
+void l1_dsp_release(void);
+/*
+ * After BB_OFF the modulator needs MODU_INIT again before it transmits (the stock: 8.0444 s):
+ * queued by l1_dsp_rearm_modulator() for the frame interrupt, sent by l1_dsp_setup_poll()
+ * once the pipe is free; true once nothing is pending.
+ */
+void l1_dsp_rearm_modulator(void);
+bool l1_dsp_setup_poll(void);
+/* BB_OFF and IDLE, as the stock ends a session. */
+void l1_dsp_sleep(void);
+
+/* The AFC state word the FCCH job uses. */
+void l1_dsp_afc_state(uint16_t state);
+
+/* ---- results the scheduler reads in the frame interrupt ---- */
+
+void l1_dsp_fcch_arm(void);
+/* Once the status word changed: out[5] is the job's result. */
+bool l1_dsp_fcch_done(uint16_t out[5]);
+bool l1_dsp_sch_busy(void);
+void l1_dsp_sch_arm(void);
+bool l1_dsp_sch_done(uint16_t out[4], int16_t *position);
+/* The monitor results: the DSP writes them from word L1_W_MON_VALUES + index, one per MONON of
+ * the window. */
+void l1_dsp_mon_index(unsigned int index);
+void l1_dsp_frame_ack(void);
+/* The monitor's result at word L1_W_MON_VALUES + m: the level in quarter dB, or < 0 when none;
+ * the slot is reset for the next window. */
+int16_t l1_dsp_mon_level(unsigned int m);
+
+/* Access burst: ra, with the cell's BSIC in the sync word (inference from the stock's values). */
+void l1_dsp_rach_words(uint8_t ra, uint8_t bsic);
+/* The next uplink block, in little-endian words. */
+void l1_dsp_ul_block(const uint8_t block[GSM_L1_BLOCK_BYTES]);
+/* The downlink block when a new one arrived; marks it taken. */
+bool l1_dsp_dl_block(uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int *status);
+
+/* ---- CCH_RX / CCH_TX parameter sets (gsm-l1-dsp.md fact 9) ---- */
+
+/* UNK3, UNK4, UNK5, UNK6 as the stock sends them for each block class. */
+enum l1_blk_class {
+	L1_BLK_DED = 0,   /* SDCCH, FACCH: 0, 0, 0, 0 */
+	L1_BLK_BCCH = 1,  /* 7, 0, 1, 1 */
+	L1_BLK_PCH = 2,   /* 7, 0, 2, 3 */
+	L1_BLK_SACCH = 3, /* 7, 0, 3, 0 */
+};
+
+/* cipher: 0 off, else the A5 algorithm number (the DSP takes it as mode + 1). */
+int l1_dsp_cch_rx(unsigned int tsc, uint8_t cipher, enum l1_blk_class cls, uint32_t fn);
+int l1_dsp_cch_tx(unsigned int tsc, uint8_t cipher, uint32_t fn);
+/* Both are non-blocking: 0, or -EBUSY (the DSP still busy with the previous command). */
+/* TCH_26 (gsm-l1-dsp.md fact 34): the stock's full-rate speech channel. Non-blocking. */
+int l1_dsp_tch26(unsigned int tsc, uint8_t cipher, uint32_t fn);
+/* The uplink block of the traffic channel, written from its last word as the stock does. */
+void l1_dsp_tch_ul(const uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int base);
+void l1_dsp_tch_facch_go(void);
+/* The downlink block at base, 23 bytes. */
+void l1_dsp_tch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int base);
+
+/* ---- the packet channel's mode (gsm-l1-dsp.md facts 38-43) ---- */
+
+/* PDCH for one timeslot, its blocks from fn on; usf the uplink TBF's (L1_PDCH_NO_USF: none).
+ * Non-blocking: 0 or -EBUSY. */
+#define L1_PDCH_NO_USF 8u
+int l1_dsp_pdch(unsigned int tsc, unsigned int usf, uint32_t fn);
+/* The uplink of the next block: a block (CS-1 data, or control when control is set) or none
+ * (block NULL), written two frames before the block's first. */
+void l1_dsp_pdch_ul(const uint8_t *block, bool control);
+/* The downlink block the DSP decoded last, once: true when there was a new one; *good: its CRC
+ * held; *data: a block of the channel's (not the DSP's own filler). */
+bool l1_dsp_pdch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], bool *good, bool *data);
+
+/* ---- the TPU windows (l1_windows.c) ---- */
+
+/* Telegram slots of a bank (20): the receivers, the monitors, the transmitter. */
+#define L1_SLOT_RX_CHANNEL  0u /* BCCH/CCCH/SDCCH receive: R1, three bytes */
+#define L1_SLOT_RX_GAIN     1u /* and R2, two bytes; FCCH and SCH use them too */
+#define L1_SLOT_MON_CHANNEL 3u /* the serving cell's monitor, R1 and R2 */
+#define L1_SLOT_MON_GAIN    4u
+#define L1_SLOT_TX_CHANNEL  5u /* the uplink burst: R1 and R3 */
+#define L1_SLOT_TX_POWER    6u /* then R3, three bytes */
+#define L1_SLOT_NB_CHANNEL  7u /* monitors k = 0..2: R1 at 7 + k */
+#define L1_SLOT_NB_GAIN     10u /* and R2 at 10 + k */
+#define L1_SLOT_TX_R4       14u /* R4 = 0 ends a receive and a transmit */
+#define L1_SLOT_RX_END      14u
+#define L1_SLOT_RF_INIT     0u /* the RF init telegrams: slots 0-6, 0-7 on the S68 (gsm-l1-rf.md fact 8) */
+
+/* Event groups: the stock's numbering (gsm-l1.md fact 13). */
+#define L1_G_FRAME 0u
+#define L1_G_TX    1u  /* the uplink burst */
+#define L1_G_BAND  3u  /* T_OUT8, the RF chip's band bit: group 2 on GSM900 */
+#define L1_G_MON   6u  /* the serving cell's monitor */
+#define L1_G_RX    10u
+#define L1_G_NB    11u /* the neighbour monitors */
+#define L1_G_ADC   15u
+#define L1_G_PA    20u /* the power telegram and the PA control strobe */
+#define L1_G_CLOSE 31u
+
+struct l1_win {
+	struct hal_tpu_event ev[HAL_TPU_MAX_EVENTS];
+	unsigned int n;
+	uint32_t groups;
+};
+
+/* Appends an event; the groups accumulate. */
+void l1_win_add(struct l1_win *w, uint16_t op, unsigned int group, uint16_t tick, uint32_t tr);
+#define L1_WIN_SET(w, g, t, tr) l1_win_add((w), HAL_TPU_SET, (g), (t), (tr))
+#define L1_WIN_CLR(w, g, t, tr) l1_win_add((w), HAL_TPU_CLEAR, (g), (t), (tr))
+
+/*
+ * A window is composed in one static buffer (interrupt context only) and published for the next
+ * frame with the groups it names: l1_win_begin(), the parts, l1_publish().
+ */
+struct l1_win *l1_win_begin(void);
+void l1_publish(unsigned int bank, const struct l1_win *w);
+void l1_win_frame(struct l1_win *w);
+void l1_win_close(struct l1_win *w);
+/* A normal burst: the receiver on from 0x01BE, the equaliser strobe at 0x0256, off at 0x075C. */
+void l1_win_rx(struct l1_win *w);
+/* The serving cell's monitor at 0x1C52 (MONON at 0x1EBE). */
+void l1_win_monitor(struct l1_win *w);
+/* Neighbour monitor k of the frame at the stock's bases 0x0A10, 0x1000, 0x15F0 (the second and
+ * third overlap an uplink burst: no neighbours in a frame that transmits). */
+void l1_win_neighbour(struct l1_win *w, unsigned int k);
+/* An uplink burst (access or normal), moved by the timing advance. */
+void l1_win_tx(struct l1_win *w, bool dcs1800, unsigned int timing_advance, bool normal);
+
+/* The sync windows, published with the stock's group enables. */
+enum l1_fcch_step {
+	L1_FCCH_START = 0, /* FCCH detection runs in the next frame */
+	L1_FCCH_PREP = 1,  /* receiver settling */
+	L1_FCCH_HOLD = 2,  /* the command is still with the DSP */
+};
+void l1_publish_idle(unsigned int bank);
+void l1_publish_fcch(unsigned int bank, enum l1_fcch_step step);
+void l1_publish_sch(unsigned int bank);
+void l1_publish_rf_init(unsigned int bank, bool first);
+void l1_publish_quiet(unsigned int bank);
+/* The scan's window: three monitors, the same as the camp's neighbour frames. */
+void l1_publish_scan(unsigned int bank);
+
+/* Telegram slots of a bank. */
+/* The receive window at gain state (the S68: its fixed R2). */
+void l1_slots_receive(unsigned int bank, struct gsm_l1_channel c, uint16_t state);
+uint16_t l1_slots_receive_sync(unsigned int bank, struct gsm_l1_channel c);
+void l1_slots_monitor(unsigned int bank, struct gsm_l1_channel c);
+/* The sync and scan slots return the gain state they were written with (l1_agc_gain()), for
+ * the reading that comes of them; the camp's neighbour slots 0. */
+uint16_t l1_slots_neighbour(unsigned int bank, unsigned int k, struct gsm_l1_channel c);
+void l1_slots_transmit(unsigned int bank, struct gsm_l1_channel c);
+void l1_slots_rf_init(unsigned int bank);
+
+/* The stock's group enables of the sync windows (gsm-l1.md facts 15-16). */
+#define L1_SCH_BOUNDARY   0x0E8Bu /* the CORRECTION after the SCH window: the SCH frame ends there */
+#define L1_AFTER_SCH_TICKS 16266u /* the next frame: the rest of the SCH frame and one whole frame */
+#define L1_FRAME_ADVANCE  48u      /* the frame boundary before the FCCH burst: the stock's CORRECTION (T-EL71-IDLE: 0x10E7 for start 11797) */
+#define L1_MID_FRAME_TICKS 0x2300u /* INT1: the camp's step, after the monitor windows (0x20D0) */
+
+/* ---- queues between the thread side and the scheduler ---- */
+
+/* A single-producer, single-consumer ring of messages. */
+struct l1_ring {
+	struct gsm_l1_msg *slot;
+	unsigned int size;
+	volatile unsigned int head; /* written by the producer */
+	volatile unsigned int tail; /* written by the consumer */
+};
+
+bool l1_ring_put(struct l1_ring *r, const struct gsm_l1_msg *m);
+bool l1_ring_get(struct l1_ring *r, struct gsm_l1_msg *m);
+
+/* ---- the scheduler's state (l1_sched.c) ---- */
+
+enum l1_mode {
+	L1_MODE_OFF,   /* TPU stopped */
+	L1_MODE_IDLE,  /* frames run, nothing received */
+	L1_MODE_SCAN,  /* the power scan */
+	L1_MODE_FBSB,  /* FCCH and SCH on l1.cell */
+	L1_MODE_CAMP,  /* on l1.cell: BCCH, CCCH, dedicated channels */
+};
+
+enum l1_tx_kind {
+	L1_TX_NONE = 0,
+	L1_TX_RACH,
+	L1_TX_BLOCK, /* the first or a later burst of an uplink block */
+};
+
+enum l1_fbsb_phase {
+	L1_FBSB_RF_QUIET,
+	L1_FBSB_RF_INIT,
+	L1_FBSB_FC_PREP,
+	L1_FBSB_FC_WAIT_CMD,
+	L1_FBSB_FC_WAIT,
+	L1_FBSB_SCH_WAIT,
+	L1_FBSB_SCH_RX,
+	L1_FBSB_SCH_READ,
+};
+
+/* An uplink block: pending from the thread side, active from its first burst to the frame
+ * after its fourth. */
+#define L1_PDCH_TX_SLOTS 6u /* the packet channel's uplink blocks: those going out and waiting */
+
+struct l1_tx_slot {
+	volatile bool pending;
+	bool written; /* the words are in the shared RAM, the command is not sent yet */
+	bool active;
+	uint32_t last_fn;
+	uint8_t block[GSM_L1_BLOCK_BYTES];
+};
+
+struct l1_sched_state {
+	volatile enum l1_mode mode;
+	volatile uint32_t frames; /* interrupts so far */
+	volatile uint32_t fn;     /* the frame that just started, once have_fn */
+	volatile bool have_fn;
+	volatile uint8_t reset_wait; /* RESET_REQ pending: 1 until a block is read, 2 until its BB_OFF is taken */
+	uint8_t reset_frames;    /* the frames the reset waited for a block (thirty at most) */
+	bool reset_conf;         /* its confirmation follows the BB_OFF */
+	volatile bool block_read; /* a downlink block was read at the mid-frame step (the reset stops the DSP after it) */
+	unsigned int bank;
+	struct gsm_l1_channel cell;
+	bool cell_dcs1800;
+	hal_sem_t *wake; /* posted when an indication arrives (the thread side's) */
+
+	/* the power scan */
+	unsigned int scan_at;    /* next channel index into the scan table */
+	unsigned int scan_from, scan_to; /* index range, to exclusive */
+	uint8_t scan_bands;      /* 1 << enum hal_rf_band, or 0: all bands */
+	unsigned int scan_tail;  /* windows after the last channel: two, so the last results arrive */
+	struct gsm_l1_msg scan_ind; /* the PM_IND being filled */
+
+	/*
+	 * What the monitors measured. A window published at an interrupt runs in the next frame,
+	 * and the DSP writes its results at the next window's first MONON, into the result region
+	 * that window's MON_INDEX names (words 192 + 4 * parity, up to four monitors). So the results
+	 * of the window published at interrupt F are in the region of interrupt F + 1 when F + 3
+	 * runs: each interrupt reads the record of three interrupts ago (hist[frames % 3]) from the
+	 * region it is about to publish into. A monitor window with no monitor window after it is
+	 * never reported.
+	 */
+	struct l1_mon_hist {
+		bool serving;    /* the serving cell's monitor ran (word 192) */
+		bool neighbours; /* or the neighbours of nb_slots (words 192..) */
+		uint8_t nb_slots[L1_NB_PER_FRAME];
+		uint16_t scan_req[L1_NB_PER_FRAME]; /* the scan's channel indices */
+		uint16_t gain[L1_NB_PER_FRAME]; /* the gain state each scan monitor ran at */
+	} hist[3];
+	unsigned int scan_pass;  /* the scan's passes over its channels; only the last one is reported */
+	uint16_t rx_gain;        /* the gain state of the camp's receive windows, set at a block's first */
+	uint16_t afc;            /* AFCVAL as written, bit 15 the output enable */
+
+	/* FCCH and SCH */
+	volatile enum l1_fbsb_phase fbsb;
+	unsigned int count;
+	unsigned int fc_tries;
+	unsigned int fc_frames;
+	unsigned int sch_tries;
+	unsigned int sch_reads; /* interrupts since the SCH frame was cut */
+	unsigned int sch_wait;  /* interrupts before a late SCH window goes out */
+	bool fc_sent;
+	uint16_t fcch[5];
+	uint16_t fc_tick;
+	uint16_t sch[4];
+	int16_t sch_position;
+	struct gsm_l1_fbsb_trace fbsb_trace[L1_FBSB_TRIES];
+	uint8_t fbsb_ccch_mode;
+	uint16_t fbsb_timeout_frames;
+
+	/* camped */
+	uint8_t ccch_mode;
+	uint8_t bsic;
+	uint8_t tsc; /* the serving cell's */
+	uint8_t rxlev; /* its level, RXLEV */
+
+	/* the dedicated channel: chan_nr as L1CTL has it (0x20 | s for SDCCH/4, 0x40 | s for
+	 * SDCCH/8) */
+	volatile bool dm;
+	uint8_t dm_chan_nr;
+	uint8_t dm_sub;
+	bool dm_sdcch8;
+	/* the traffic channel (l1_tch.c): full rate on timeslot dm_tn of the serving cell. Its
+	 * phase: 1 the TCH_26 command is not sent, 2 the TPU frame runs on the timeslot, 3 released
+	 * and the frame moves back at the next frame start. */
+	bool dm_tch;
+	uint8_t dm_tn;
+	uint8_t tch_phase;
+	bool tch_restart; /* the command is to go again, the frame staying on the timeslot */
+	bool tch_again;   /* a channel asked for while its predecessor is released: it starts after */
+	struct {
+		uint32_t facch_tx, facch_rx, sacch_tx, sacch_rx, bad; /* bad: a block the DSP flagged */
+		uint32_t fn; /* the frame the channel started on */
+		uint8_t ta;
+	} tch_stat;
+	uint8_t dm_ta;
+	uint8_t dm_power; /* the power control level ordered last (PARAM_REQ) */
+	uint8_t tx_level; /* the one the bursts take (l1_txpower.c) */
+	bool tx_stepping; /* moving to dm_power: a step, then tx_step_wait frames to the next */
+	uint8_t tx_step_wait;
+	uint8_t dm_tsc;
+	uint8_t dm_cipher; /* 0: off, else the A5 algorithm number */
+	uint8_t dm_key[GSM_L1_KEY_BYTES];
+	struct l1_tx_slot tx_dcch;
+	struct l1_tx_slot tx_acch;
+	uint8_t tx_kind; /* enum l1_tx_kind: what the frame after the one being published carries */
+	bool dsp_ready; /* the set-up commands queued for the interrupt are through */
+	/* the downlink block being received */
+	uint8_t rx_chan_nr;
+	uint8_t rx_link_id;
+	uint32_t rx_fn; /* of the block's first burst */
+	unsigned int rx_bursts; /* 0 when none is expected */
+
+	/* the packet data channel (l1_pdch.c): tn GSM_L1_PDCH_NONE when off */
+	volatile uint8_t pdch_tn;
+	uint8_t pdch_tsc;
+	volatile bool pdch_ul;   /* an uplink TBF: RTS_INDs are wanted */
+	uint8_t pdch_phase;      /* enum l1_pdch_phase (l1_pdch.c) */
+	uint8_t pdch_cmd_frames; /* frame starts since the last command went out (0: none in flight) */
+	uint8_t pdch_dsp_usf;    /* the USF the DSP's mode was started with (L1_PDCH_NO_USF: none) */
+	uint8_t pdch_new_usf;    /* the one the upper layers' data blocks answer (L1_PDCH_NO_USF: none yet) */
+	uint32_t pdch_on_fn;     /* the first block of the mode */
+	uint32_t pdch_ul_fn;     /* the block whose uplink record is written (0: none) */
+	uint8_t pdch_usf;        /* the USF of the block received last */
+	uint32_t pdch_rts_fn;    /* the block of the RTS_IND sent last (0: none) */
+	uint8_t pdch_rts_usf[4]; /* the USF the RTS_IND of each of the last four blocks carried */
+	uint8_t pdch_rxlev;      /* its level, RXLEV */
+	uint8_t pdch_release_frames; /* the release asked for: frames since (0: none; thirty end it whatever came) */
+	struct {
+		struct l1_tx_slot slot;
+		uint32_t fn;        /* the block it is for (pending), or goes out in (active) */
+		uint32_t req_fn;    /* the frame the upper layers named (confirmed as such) */
+	} pdch_tx[L1_PDCH_TX_SLOTS]; /* the uplink blocks: pending for fn, then active until confirmed */
+	/* counters for the report (gsm_l1_pdch_trace) */
+	struct gsm_l1_pdch_trace pdch_stat;
+
+	/* an access burst to send */
+	volatile bool rach_pending;
+	uint8_t rach_ra;
+	uint32_t rach_fn;
+
+	/* neighbour cells measured in the free frames */
+	uint8_t nb_n;
+	struct {
+		struct gsm_l1_channel c;
+		uint8_t tn;
+		uint16_t sum;
+		uint8_t count;
+	} nb[L1_NB_MAX];
+	unsigned int nb_at;
+
+	struct l1_ring req; /* thread -> scheduler */
+	struct l1_ring ind; /* scheduler -> thread */
+	unsigned int ind_tail_seen; /* by the wake-up */
+};
+
+extern struct l1_sched_state l1;
+
+/* Scheduler start and end (l1_sched.c): the RF board, the AFC and the TPU with its interrupt. */
+int l1_sched_start(void);
+void l1_sched_stop(void);
+/* The frame interrupt: takes the requests, runs the mode's step, publishes the next window. */
+void l1_sched_frame(void);
+
+/* l1_sched_sync.c: the power scan's frame step (false when done) and FCCH/SCH's. */
+bool l1_sched_scan_frame(unsigned int bank);
+void l1_sched_fbsb_frame(unsigned int bank);
+void l1_flush_scan(void); /* the PM_IND being filled, as the last */
+
+/* l1_tch.c: the traffic channel. l1_tch_frame_start() at the frame start, l1_tch_frame_step()
+ * at the mid-frame interrupt (the downlink blocks, the uplink ones, the next frame's window);
+ * true once the step published the window. l1_tch_off() leaves it at once. */
+void l1_tch_frame_start(void);
+bool l1_tch_frame_step(unsigned int bank);
+void l1_tch_release(void); /* DM_REL_REQ */
+void l1_tch_off(void);    /* the camp ends */
+void l1_tch_xram_release(void); /* layer 1 stops */
+void l1_pdch_staging_release(void); /* layer 1 stops */
+
+/* l1_sched_camp.c: camped on the cell. */
+void l1_camp(void);
+void l1_camp_frame_tx(void);    /* the frame start before an uplink block: it goes to the DSP */
+void l1_camp_frame_start(void); /* the mid-frame interrupt's first part: the uplink the next frame carries */
+bool l1_rach_frame_ok(uint32_t fn);
+void l1_tx_conf(uint8_t link_id);
+void l1_read_burst_level(void);
+void l1_read_monitors(const struct l1_mon_hist *h); /* TS0's uplink is a RACH frame in this configuration */
+void l1_sched_camp_frame(unsigned int bank);
+
+/* Applies a request from the thread side (scheduler context). */
+void l1_sched_apply(struct gsm_l1_msg *m);
+
+/* l1_pdch.c: the packet data channel. The blocks of the 52-frame multiframe: four frames from
+ * every frame with fn % 13 in {0, 4, 8}; the frames with fn % 13 == 12 are idle. */
+#define L1_PDCH_PERIOD 13u
+bool l1_pdch_block_start(uint32_t fn);
+/* The mid-frame step (next: the frame published now): the RTS_IND of the block start RTS_LEAD
+ * frames on. While the channel is on, the step runs at L1_PDCH_TICK (set at every frame start). */
+#define L1_PDCH_TICK 9850u
+void l1_pdch_frame_step(uint32_t next);
+/* At the frame start: the DSP's mode started and ended, the block it decoded last, the uplink
+ * record of the block two frames on, and the confirmation of the block sent. */
+void l1_pdch_frame_start(void);
+/* At every frame interrupt, in every mode: the staging words given back once a BB_OFF is taken. */
+void l1_pdch_frame_any(void);
+/* Whether the packet channel holds the DSP (its mode starting, on or ending): no other receive. */
+bool l1_pdch_busy(void);
+/* Whether the TPU frame runs on the channel's timeslot; then l1_pdch_window() is the mid-frame
+ * step's window instead of the camp's. */
+bool l1_pdch_moved(void);
+void l1_pdch_window(unsigned int bank);
+/* l1_sched.c's PDCH_REQ and PDCH_UL_REQ; the channel off (at the start, back in idle). */
+void l1_pdch_apply(const struct gsm_l1_msg *m);
+void l1_pdch_reset(void);
+
+/* Helpers shared by the steps. */
+#define L1_LEVEL_NONE INT16_MIN /* no reading */
+uint8_t l1_rxlev_of(int16_t level); /* of a monitor level in quarter dB, uncalibrated (the S68's) */
+int16_t l1_serving_level(unsigned int region); /* the serving monitor's result, marked read */
+
+/*
+ * The receive gains (l1_agc.c, l1_agc.h): l1_agc_load() at the layer's start reads the phone's
+ * calibration once and puts every channel at the start-up gain; l1_agc_gain() is a channel's
+ * state, l1_agc_measured() takes a level read at state used, moves the channel's state as the
+ * stock does and returns the reading's RXLEV. l1_agc_status(): 0 calibrated, -ENOENT or -EINVAL
+ * (nominal gains; *bad_block_id the block at fault), 1 not loaded.
+ */
+void l1_agc_load(void);
+struct l1_agc_src;
+/* The EELITE blocks ids[0..n) into src[0..n); a block the index holds itself goes to copy[i]. */
+void l1_find_blocks(const uint16_t *ids, unsigned int n, struct l1_agc_src *src, uint8_t (*copy)[16]);
+
+/*
+ * The transmit power (l1_txpower.c, l1_txpwr.h). l1_tx_load() at the layer's start reads the
+ * phone's transmit calibration and hands the AM loop's pairs to the RF telegrams. The level:
+ * l1_tx_param() takes a PARAM_REQ's, at once outside a dedicated channel; on one it moves there
+ * from the next reporting period on (l1_tx_frame() at every frame start, 2 dB every 13 frames,
+ * 3GPP TS 45.008 4.7); l1_tx_dm_start() puts the channel at the level ordered last.
+ * l1_tx_window() when a window transmits on c: false when the band can't (no calibration for it),
+ * the window is then left without its transmit; the ramp goes to the TPU at the next frame start
+ * (l1_tx_frame_ramp()), as the stock writes it. l1_tx_battery() takes a battery reading and
+ * l1_tx_temperature() a board temperature reading (thread); l1_tx_temp_info() what the report shows.
+ */
+int l1_tx_check(unsigned int *bad_block_id); /* 0 or -errno with the block's id */
+void l1_tx_load(void);
+void l1_tx_param(uint8_t pcl);
+void l1_tx_dm_start(void);
+void l1_tx_frame(uint32_t fn);
+bool l1_tx_window(struct gsm_l1_channel c);
+void l1_tx_frame_ramp(void);
+void l1_tx_battery(int mv);
+void l1_tx_temperature(int err, int dk); /* err: 0, or the reading's -errno */
+void l1_tx_temp_info(int16_t *dk, uint8_t *state, uint8_t *status);
+/*
+ * The AFC start value (l1_afc.c): l1_afc_update() reads the VCXO temperature and works the value
+ * out (thread: at the layer's start and for each FBSB_REQ); l1_afc_start() is the value to write
+ * with the output enable (any context); l1_afc_info() what the report shows (enum l1_afc_status).
+ */
+void l1_afc_update(void);
+uint16_t l1_afc_start(void);
+void l1_afc_info(int16_t *dc, int32_t *f, uint8_t *status, uint8_t *mode);
+/* The camp's reporting period starts at fn (l1_camp.c). */
+bool l1_report_period_start(uint32_t fn);
+/* Transmitting allowed (gsm_l1_set_transmit()): the requests that transmit and the TXON window. */
+extern volatile bool l1_tx_allowed;
+int l1_agc_status(unsigned int *bad_block_id);
+uint16_t l1_agc_gain(struct gsm_l1_channel c);
+uint8_t l1_agc_measured(struct gsm_l1_channel c, uint16_t used, int16_t level);
+bool l1_agc_on(void);
+#define L1_MON_REGION (4u * (l1.frames & 1u)) /* of the window being published */
+
+/*
+ * Ciphering (l1_dsp.c): l1_cipher_key() notes the key (any context); l1_cipher_poll() sends
+ * it from the frame interrupt when pipe 2 is free, true when nothing is pending.
+ */
+void l1_cipher_key(uint8_t algo, const uint8_t key[GSM_L1_KEY_BYTES], uint8_t len);
+bool l1_cipher_poll(void);
+

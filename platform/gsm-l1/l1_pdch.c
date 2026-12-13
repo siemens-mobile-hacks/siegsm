@@ -1,0 +1,571 @@
+/* SPDX-License-Identifier: MIT */
+/*
+ * The packet data channel (platform/gsm_l1.h PDCH_*): the serving cell's timeslot carries GPRS
+ * blocks, four frames each, back to back but for the idle frame of every thirteen. As the stock
+ * runs it (gsm-l1-dsp.md facts 38-43), the DSP carries the channel from one PDCH command: it
+ * receives and decodes every block into its downlink record, and sends the block of its uplink
+ * record when the record is set for it (a data block only when the block before granted it the
+ * USF it was started with). The TPU frame runs on the timeslot meanwhile, as for a traffic
+ * channel, so the windows keep timeslot 0's places: the receive and the monitor in every frame,
+ * the transmit in the four frames of a block sent. Layer 1 moves the blocks between the upper
+ * layers and the records.
+ *
+ * The timing (frames are the air's; l1.fn at the frame interrupt):
+ *   S       the frame start before a block's first frame: BB_OFF went before, then PDCH, with
+ *           words 2-4 naming S+1, and the frame moved onto the timeslot
+ *   B..B+3  a downlink block's four bursts
+ *   B+4     the frame start: its record is read and reported (DL_LAG); the poll it carries is
+ *           for B+13, whose RTS_IND goes at the mid-frame step of B+4 (RTS_LEAD)
+ *   U-2     the frame start: the uplink record of the block at U is written, or cleared
+ *           (UL_LEAD); the DSP sends it at U..U+3
+ *   U+5     the frame start: the block is confirmed
+ * The upper layers name the block with the USF of the last block received; they answer with a
+ * data block when that USF is theirs, and with a control block whenever the network polled for
+ * one there. The DSP is started without a USF (8: it sends any data block) and again with the
+ * TBF's once a data block names it, between two blocks (the stock starts it again when the
+ * assignment changes: fact 39).
+ */
+#include <string.h>
+
+#include <hal/dsp.h>
+#include <hal/tpu.h>
+#include <platform/dsp.h>
+
+#include "l1_internal.h"
+
+#define BLOCK 4u
+#define RTS_LEAD 9u /* frames between an RTS_IND's step and the block it names */
+#define TX_SLOTS L1_PDCH_TX_SLOTS
+#define USF_FREE 7u
+#define DL_LAG   4u /* frames from a block's first to the frame start its record is read at */
+#define UL_LEAD  2u /* frames from the frame start an uplink record is written at to its block */
+#define RELEASE_MAX_FRAMES 30u
+#define TS_TICKS 1250u
+
+enum l1_pdch_phase {
+	PHASE_OFF,     /* no channel */
+	PHASE_STOP,    /* BB_OFF to go: the camp's receive ends, or the channel's start */
+	PHASE_START,   /* the PDCH command to go */
+	PHASE_ON,
+	PHASE_RELEASE, /* the uplink still going out, then BB_OFF */
+	PHASE_BACK,    /* BB_OFF sent: the frame goes back onto timeslot 0 */
+};
+
+/* No XRAM claim: the packet mode leaves FW89's decoders' and MIDI's XRAM alone
+ * (doc/hw/dsp-memory-map.md fact 27). Its records are in the shared words FW89's DSP code stages
+ * in, though (fact 28): those are claimed from before the PDCH command's words are written until
+ * the DSP has taken the BB_OFF. Not in l1, which the start clears. */
+static bool staging_claimed;
+static bool staging_release_due; /* the reset sent a BB_OFF: released once the DSP took it */
+static bool moved; /* the TPU frame runs on the timeslot */
+static struct {
+	bool on; /* a channel asked for while the frame goes back: it starts after */
+	uint8_t tn, tsc, ul;
+} again;
+
+static void pdch_staging(bool claim) {
+	staging_release_due = false;
+	if (claim == staging_claimed)
+		return;
+	staging_claimed = claim;
+	if (claim)
+		dsp_staging_claim();
+	else
+		dsp_staging_release();
+}
+
+void l1_pdch_staging_release(void) {
+	pdch_staging(false);
+}
+
+/* Off, with nothing received or pending (l1_sched.c at the start and back in idle). A DSP still
+ * in the mode is stopped as the stock does (BB_OFF). */
+void l1_pdch_reset(void) {
+	bool bb_off = l1.pdch_phase == PHASE_ON || l1.pdch_phase == PHASE_RELEASE;
+
+	if (bb_off)
+		(void)l1_dsp_send(L1_CMD_BB_OFF, NULL, 0);
+	if (bb_off && staging_claimed)
+		staging_release_due = true;
+	else
+		pdch_staging(false);
+	if (moved) {
+		hal_tpu_frame_ticks(HAL_TPU_FRAME_TICKS + TS_TICKS * (8u - l1.pdch_tn));
+		l1.fn++;
+		moved = false;
+	}
+	l1.pdch_tn = GSM_L1_PDCH_NONE;
+	l1.pdch_ul = false;
+	l1.pdch_phase = PHASE_OFF;
+	l1.pdch_cmd_frames = 0;
+	l1.pdch_dsp_usf = L1_PDCH_NO_USF;
+	l1.pdch_new_usf = L1_PDCH_NO_USF;
+	l1.pdch_ul_fn = 0;
+	l1.pdch_rts_fn = 0;
+	l1.pdch_release_frames = 0;
+	for (unsigned int i = 0; i < TX_SLOTS; i++) {
+		l1.pdch_tx[i].slot.pending = false;
+		l1.pdch_tx[i].slot.active = false;
+	}
+	hal_tpu_mid_irq_tick(L1_MID_FRAME_TICKS);
+}
+
+bool l1_pdch_busy(void) {
+	return l1.pdch_phase != PHASE_OFF;
+}
+
+bool l1_pdch_moved(void) {
+	return moved;
+}
+
+bool l1_pdch_block_start(uint32_t fn) {
+	unsigned int pos = fn % L1_PDCH_PERIOD;
+
+	return pos < L1_PDCH_PERIOD - 1u && pos % BLOCK == 0u; /* the frame at 12 is idle */
+}
+
+/* The block start at or before fn. */
+static uint32_t block_of(uint32_t fn) {
+	while (!l1_pdch_block_start(fn))
+		fn--;
+	return fn;
+}
+
+static bool is_control(const uint8_t *block) {
+	return (block[0] & 0xC0u) == 0x40u; /* 44.060's control MAC header: payload type 1 */
+}
+
+/* The DSP's answer to the last command: taken (-ID) at its next frame task, or refused. */
+static bool command_done(void) {
+	if (l1.pdch_cmd_frames == 0)
+		return true;
+	if (l1_dsp_pending()) {
+		if (++l1.pdch_cmd_frames < 4u)
+			return false;
+		hal_dsp_flags_clear(0x0001u);
+		l1.pdch_stat.rejected++;
+	} else if (l1_dsp_reply() != 0) {
+		l1.pdch_stat.rejected++;
+	}
+	l1.pdch_cmd_frames = 0;
+	return true;
+}
+
+static bool send(uint16_t id) {
+	if (!l1.dsp_ready || l1_dsp_pending() || l1_dsp_send(id, NULL, 0) != 0) {
+		l1.pdch_stat.arm_refused++;
+		return false;
+	}
+	l1.pdch_cmd_frames = 1;
+	return true;
+}
+
+/* The PDCH command at the frame start before a block's first frame, which words 2-4 name: the DSP
+ * takes the command at that frame's task (as CCH_TX, l1_dsp_cch_tx()) and counts the blocks from
+ * there. The stock's went the same way (fact 39: FN mod 104 of 82, a block start). */
+static void start(void) {
+	unsigned int tsc = l1.pdch_tsc == 0xFFu ? l1.tsc : l1.pdch_tsc; /* 0xFF: the serving cell's */
+	uint32_t first = l1.fn + 1u;
+
+	if (!l1_pdch_block_start(first))
+		return;
+	if (!l1.dsp_ready || l1_dsp_pending()) {
+		l1.pdch_stat.arm_setup++;
+		return;
+	}
+	/* A FLAC command sent before the claim may still write the words: the next block start. */
+	pdch_staging(true);
+	if (dsp_staging_busy()) {
+		l1.pdch_stat.arm_setup++;
+		return;
+	}
+	if (l1_dsp_pdch(tsc, l1.pdch_new_usf, first) != 0) {
+		l1.pdch_stat.arm_refused++;
+		return;
+	}
+	l1.pdch_cmd_frames = 1;
+	l1.pdch_dsp_usf = l1.pdch_new_usf;
+	l1.pdch_stat.armed++;
+	l1.pdch_phase = PHASE_ON;
+	if (moved)
+		return;
+	/* The frame starting now runs to the end of its timeslot: the next interrupt is the
+	 * timeslot's frame, and the windows keep timeslot 0's places (as the stock's, fact 40). */
+	hal_tpu_frame_ticks(HAL_TPU_FRAME_TICKS + TS_TICKS * l1.pdch_tn);
+	moved = true;
+	l1.pdch_on_fn = first;
+}
+
+/* The block the DSP decoded last, reported as the one whose fourth burst came DL_LAG frames
+ * before. */
+static void downlink(void) {
+	struct gsm_l1_msg ind;
+	bool good, data;
+	uint32_t fn = block_of(l1.fn - DL_LAG);
+	int16_t level;
+
+	memset(&ind, 0, sizeof(ind));
+	if (!l1_dsp_pdch_dl(ind.pdch_dl.block, &good, &data))
+		return;
+	if (fn < l1.pdch_on_fn)
+		return;
+	if (!data || !good) {
+		l1.pdch_stat.lost++;
+		if (!data)
+			return;
+	}
+	l1.pdch_stat.read++;
+	l1.pdch_stat.last_fn = fn;
+	l1.pdch_stat.read_offset = l1.fn - fn;
+	ind.type = GSM_L1_PDCH_DL_IND;
+	ind.pdch_dl.tn = l1.pdch_tn;
+	ind.pdch_dl.fn = fn;
+	ind.pdch_dl.usf = ind.pdch_dl.block[0] & 7u; /* the first octet's last bits (44.060) */
+	ind.pdch_dl.fire_crc = good ? GSM_L1_CRC_OK : GSM_L1_CRC_BAD;
+	if (l1_agc_on()) {
+		l1.pdch_rxlev = l1.rxlev; /* from the serving monitor of every packet frame */
+	} else {
+		level = (int16_t)hal_dsp_shared_get(0x8Au);
+		if (level > 0)
+			l1.pdch_rxlev = l1_rxlev_of(level);
+	}
+	ind.pdch_dl.rx_level = l1.pdch_rxlev;
+	(void)l1_ring_put(&l1.ind, &ind);
+	if (good)
+		l1.pdch_usf = ind.pdch_dl.usf;
+	l1.block_read = true;
+}
+
+/*
+ * The block for the uplink record of the block at u: a control block first (one asked for at
+ * u, or one late for its own), then the oldest data block of u or before. Data blocks asked for
+ * later stay; those not taken by their block go at a later one (the network takes a data block in
+ * any block it grants).
+ */
+static int pick(uint32_t u) {
+	int best = -1;
+
+	for (unsigned int i = 0; i < TX_SLOTS; i++) {
+		const struct l1_tx_slot *slot = &l1.pdch_tx[i].slot;
+		uint32_t fn = l1.pdch_tx[i].fn;
+
+		if (!slot->pending || (int32_t)(fn - u) > 0)
+			continue;
+		if (best < 0) {
+			best = (int)i;
+			continue;
+		}
+		bool c = is_control(slot->block), cb = is_control(l1.pdch_tx[best].slot.block);
+
+		if ((c && !cb) || (c == cb && (int32_t)(fn - l1.pdch_tx[best].fn) < 0))
+			best = (int)i;
+	}
+	return best;
+}
+
+static void confirm(void) {
+	for (unsigned int i = 0; i < TX_SLOTS; i++) {
+		struct l1_tx_slot *slot = &l1.pdch_tx[i].slot;
+		struct gsm_l1_msg conf;
+
+		if (!slot->active || l1.fn <= l1.pdch_tx[i].fn + BLOCK)
+			continue;
+		memset(&conf, 0, sizeof(conf));
+		conf.type = GSM_L1_PDCH_UL_CONF;
+		conf.pdch_conf.tn = l1.pdch_tn;
+		/* The frame the upper layers named, not the one sent at: they match a control
+		 * block's confirmation against it (libosmo-gprs frees the TBF on it). */
+		conf.pdch_conf.fn = l1.pdch_tx[i].req_fn;
+		memcpy(conf.pdch_conf.block, slot->block, GSM_L1_BLOCK_BYTES);
+		slot->active = false;
+		(void)l1_ring_put(&l1.ind, &conf);
+	}
+}
+
+/* The uplink record of the block UL_LEAD frames on, at every block start: set or cleared. */
+static void uplink(bool release) {
+	uint32_t u = l1.fn + UL_LEAD;
+	int i;
+
+	if (!l1_pdch_block_start(u) || u < l1.pdch_on_fn)
+		return;
+	i = pick(u);
+	if (i >= 0 && release && !is_control(l1.pdch_tx[i].slot.block))
+		i = -1;
+	if (i < 0) {
+		l1_dsp_pdch_ul(NULL, false);
+		return;
+	}
+	struct l1_tx_slot *slot = &l1.pdch_tx[i].slot;
+
+	l1_dsp_pdch_ul(slot->block, is_control(slot->block));
+	slot->pending = false;
+	slot->active = true;
+	l1.pdch_tx[i].fn = u;
+	l1.pdch_ul_fn = u;
+	l1.pdch_stat.tx++;
+	if (is_control(slot->block))
+		l1.pdch_stat.tx_control++;
+}
+
+static bool uplink_busy(void) {
+	for (unsigned int i = 0; i < TX_SLOTS; i++) {
+		const struct l1_tx_slot *slot = &l1.pdch_tx[i].slot;
+
+		if (slot->active || (slot->pending && is_control(slot->block)))
+			return true;
+	}
+	return false;
+}
+
+/*
+ * The frame start: the DSP's mode started (BB_OFF first, as the stock leaves the camp's receive
+ * for it, then PDCH; again with the TBF's USF once learnt), the downlink record read, the uplink
+ * record written, the blocks sent confirmed; released, the uplink still going out ends (a control
+ * block still waiting goes: the final PACKET DOWNLINK ACK/NACK, asked for just before the upper
+ * layers let the channel go), then BB_OFF.
+ */
+void l1_pdch_frame_any(void) {
+	if (staging_release_due && !l1_dsp_pending())
+		pdch_staging(false);
+}
+
+void l1_pdch_frame_start(void) {
+	if (l1.pdch_phase == PHASE_OFF)
+		return;
+	hal_tpu_mid_irq_tick(L1_PDCH_TICK);
+	if (!command_done())
+		return;
+	switch (l1.pdch_phase) {
+	case PHASE_STOP:
+		if (l1.rx_bursts == 0 && send(L1_CMD_BB_OFF))
+			l1.pdch_phase = PHASE_START;
+		break;
+	case PHASE_START:
+		start();
+		break;
+	case PHASE_ON:
+		downlink();
+		confirm();
+		if (l1.pdch_new_usf != l1.pdch_dsp_usf && l1_pdch_block_start(l1.fn + 1u)) {
+			/* The command again with the TBF's USF, between two blocks: the block whose record
+			 * is set for the next one waits for a later one. */
+			for (unsigned int i = 0; i < TX_SLOTS; i++) {
+				struct l1_tx_slot *slot = &l1.pdch_tx[i].slot;
+
+				if (slot->active && l1.pdch_tx[i].fn == l1.fn + 1u) {
+					slot->active = false;
+					slot->pending = true;
+				}
+			}
+			l1_dsp_pdch_ul(NULL, false);
+			start();
+			break;
+		}
+		uplink(false);
+		break;
+	case PHASE_RELEASE:
+		downlink();
+		confirm();
+		uplink(true);
+		if ((uplink_busy() && ++l1.pdch_release_frames < RELEASE_MAX_FRAMES) || !send(L1_CMD_BB_OFF))
+			break;
+		l1.pdch_phase = PHASE_BACK;
+		break;
+	case PHASE_BACK:
+		/* The frame runs on to timeslot 0 of the frame after the next, which the next interrupt
+		 * starts: that frame is the one skipped (l1_pdch_reset). */
+		l1_pdch_reset();
+		if (again.on) {
+			again.on = false;
+			l1.pdch_tn = again.tn;
+			l1.pdch_tsc = again.tsc;
+			l1.pdch_ul = again.ul != 0;
+			l1.pdch_phase = PHASE_STOP;
+		}
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * The request to transmit the block at fn (an uplink TBF runs): every block start is named
+ * once, at the step RTS_LEAD frames before it, which leaves the upper layers that long to answer
+ * (they take a frame or two; the console must not slow them, l1.c), with the USF of the last
+ * block received.
+ */
+static void request_to_transmit(uint32_t fn) {
+	struct gsm_l1_msg rts;
+
+	l1.pdch_rts_fn = fn;
+	memset(&rts, 0, sizeof(rts));
+	rts.type = GSM_L1_PDCH_RTS_IND;
+	rts.pdch_rts.tn = l1.pdch_tn;
+	rts.pdch_rts.fn = fn;
+	rts.pdch_rts.usf = l1.pdch_usf;
+	l1.pdch_rts_usf[(fn / BLOCK) % 4u] = l1.pdch_usf;
+	l1.pdch_stat.rts++;
+	(void)l1_ring_put(&l1.ind, &rts);
+}
+
+/* The mid-frame step (next: the frame published now). */
+void l1_pdch_frame_step(uint32_t next) {
+	uint32_t from = l1.fn + RTS_LEAD;
+
+	(void)next;
+	if (l1.pdch_phase != PHASE_ON || !l1.pdch_ul)
+		return;
+	if (l1_pdch_block_start(from) && from > l1.pdch_rts_fn && from >= l1.pdch_on_fn)
+		request_to_transmit(from);
+}
+
+/*
+ * The window of the frame published now, while the frame runs on the timeslot: the receive and
+ * the serving cell's monitor in every frame (the DSP takes the bursts of its blocks), the transmit
+ * in the four frames of a block whose record is set. Ending, the window is empty.
+ */
+void l1_pdch_window(unsigned int bank) {
+	uint32_t next = l1.fn + 1u;
+	struct l1_mon_hist *hist = &l1.hist[l1.frames % 3u];
+	struct l1_win *w = l1_win_begin();
+	bool on = l1.pdch_phase != PHASE_BACK;
+	bool tx = false;
+
+	l1_pdch_frame_step(next);
+	(void)l1_cipher_poll();
+	l1_read_monitors(hist);
+	memset(hist, 0, sizeof(*hist));
+	for (unsigned int i = 0; i < TX_SLOTS; i++) {
+		if (l1.pdch_tx[i].slot.active && (uint32_t)(next - l1.pdch_tx[i].fn) < BLOCK)
+			tx = true;
+	}
+	l1_win_frame(w);
+	if (on) {
+		l1_slots_receive(bank, l1.cell, l1_agc_gain(l1.cell));
+		l1_win_rx(w);
+		if (tx && l1_tx_window(l1.cell)) {
+			l1_slots_transmit(bank, l1.cell);
+			l1_win_tx(w, l1.cell_dcs1800, l1.dm_ta, true);
+		}
+		l1_slots_monitor(bank, l1.cell);
+		l1_win_monitor(w);
+		hist->serving = true;
+	}
+	l1_win_close(w);
+	l1_dsp_mon_index(UINT16_MAX);
+	l1_publish(bank, w);
+}
+
+/* The USF a data block answers: the one its RTS_IND carried. */
+static void learn_usf(uint32_t fn) {
+	uint8_t usf = l1.pdch_rts_usf[(fn / BLOCK) % 4u];
+
+	if (usf != USF_FREE)
+		l1.pdch_new_usf = usf;
+}
+
+/* A packet access's CHANNEL REQUEST (TS 44.018 table 9.1.8.1: 0111xxxx) still waiting for its
+ * slot when a packet channel is established: the channel ended the access, answered or aborted by
+ * a downlink assignment (3.5.2.1.2), and the burst is dropped. Sent after the channel, as it
+ * waited for, it asked the network for an uplink TBF nobody would use. */
+static void drop_packet_access(void) {
+	struct gsm_l1_msg conf;
+
+	if (!l1.rach_pending || (l1.rach_ra & 0xF0u) != 0x70u)
+		return;
+	l1.rach_pending = false;
+	memset(&conf, 0, sizeof(conf));
+	conf.type = GSM_L1_RACH_CONF;
+	conf.flags = GSM_L1_F_DROPPED;
+	conf.rach_conf.fn = l1.rach_fn;
+	(void)l1_ring_put(&l1.ind, &conf);
+}
+
+/* l1_sched.c: PDCH_REQ and PDCH_UL_REQ. */
+void l1_pdch_apply(const struct gsm_l1_msg *m) {
+	switch (m->type) {
+	case GSM_L1_PDCH_REQ:
+		if (m->pdch_req.tn == GSM_L1_PDCH_NONE) {
+			if (l1.pdch_phase == PHASE_ON) {
+				/* Data blocks waiting are dropped; a control block still goes. */
+				for (unsigned int i = 0; i < TX_SLOTS; i++) {
+					if (!is_control(l1.pdch_tx[i].slot.block))
+						l1.pdch_tx[i].slot.pending = false;
+				}
+				l1.pdch_release_frames = 0;
+				l1.pdch_phase = PHASE_RELEASE;
+				l1.pdch_ul = false;
+			} else if (l1.pdch_phase == PHASE_BACK) {
+				again.on = false;
+			} else if (l1.pdch_phase != PHASE_RELEASE) {
+				l1_pdch_reset();
+			}
+			break;
+		}
+		drop_packet_access();
+		if (l1.pdch_phase == PHASE_BACK) {
+			again.on = true;
+			again.tn = m->pdch_req.tn & 7u;
+			again.tsc = m->pdch_req.tsc;
+			again.ul = m->pdch_req.uplink;
+			break;
+		}
+		if (l1.pdch_phase == PHASE_OFF) {
+			l1.pdch_phase = PHASE_STOP;
+			l1.pdch_new_usf = L1_PDCH_NO_USF;
+		} else if (l1.pdch_phase == PHASE_RELEASE) {
+			l1.pdch_phase = PHASE_ON; /* the channel again before it ended: it goes on */
+		} else if (m->pdch_req.tsc != l1.pdch_tsc && moved) {
+			l1.pdch_phase = PHASE_START; /* the command again, on the frame as it runs */
+		}
+		l1.pdch_tn = m->pdch_req.tn & 7u;
+		l1.pdch_tsc = m->pdch_req.tsc;
+		l1.pdch_ul = m->pdch_req.uplink != 0;
+		break;
+	case GSM_L1_PDCH_UL_REQ: {
+		unsigned int idx = TX_SLOTS;
+
+		l1.pdch_stat.ul_req++;
+		if (l1.pdch_phase != PHASE_ON || m->pdch_ul.tn != l1.pdch_tn ||
+		    !l1_pdch_block_start(m->pdch_ul.fn)) {
+			l1.pdch_stat.tx_late++;
+			break;
+		}
+		if (m->pdch_ul.block[0] == 0x7Fu) {
+			l1.pdch_stat.tx_dummy++; /* the upper layers' filler on a grant: the network skips it */
+			break;
+		}
+		if (!is_control(m->pdch_ul.block))
+			learn_usf(m->pdch_ul.fn);
+		for (unsigned int i = 0; i < TX_SLOTS; i++) {
+			if (!l1.pdch_tx[i].slot.pending && !l1.pdch_tx[i].slot.active)
+				idx = i;
+		}
+		if (idx == TX_SLOTS && is_control(m->pdch_ul.block)) {
+			/* No slot: a control block takes the place of a data block waiting (the network
+			 * polls for the control block, and the data block comes again on its nack). */
+			for (unsigned int i = 0; i < TX_SLOTS; i++) {
+				if (l1.pdch_tx[i].slot.pending && !is_control(l1.pdch_tx[i].slot.block))
+					idx = i;
+			}
+			if (idx != TX_SLOTS)
+				l1.pdch_stat.tx_preempted++;
+		}
+		if (idx == TX_SLOTS) {
+			l1.pdch_stat.tx_full++;
+			break;
+		}
+		if ((int32_t)(m->pdch_ul.fn - (l1.fn + UL_LEAD)) <= 0)
+			l1.pdch_stat.tx_late++; /* past its block's record: it goes at the next block */
+		memcpy(l1.pdch_tx[idx].slot.block, m->pdch_ul.block, GSM_L1_BLOCK_BYTES);
+		l1.pdch_tx[idx].fn = m->pdch_ul.fn;
+		l1.pdch_tx[idx].req_fn = m->pdch_ul.fn;
+		l1.pdch_tx[idx].slot.pending = true;
+		break;
+	}
+
+	default:
+		break;
+	}
+}

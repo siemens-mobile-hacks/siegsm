@@ -1,0 +1,42 @@
+rlcmac: T3168 after a single block allocation starts a new packet access
+
+A two-phase access on the CCCH (the network answers the one-phase
+CHANNEL REQUEST with a single block allocation) sends its PACKET
+RESOURCE REQUEST in that one block. When no PACKET UPLINK ASSIGNMENT
+comes (the network addressed it by a downlink TFI the MS doesn't know,
+or the block was lost), T3168 expires and the assignment FSM went back
+to SCHED_PKT_RES_REQ to send the request again: with a single block
+allocation it may send only at the allocation's starting time, which
+has passed, and the state has no timer. The UL TBF stayed in ASSIGN
+for ever: no data block, no T3180, and no new access either, since the
+MS is not in packet idle mode while the TBF exists.
+
+TS 44.060 7.1.3.3: on expiry of T3168 the mobile station shall
+reinitiate the packet access procedure. The TBF is freed, as for an
+assignment requested on a PACKET DOWNLINK ACK/NACK: the data still
+queued starts a new packet access on the CCCH (or on the DL TBF's next
+PACKET DOWNLINK ACK/NACK).
+
+Against libosmo-gprs 47b03fe.
+
+--- a/src/rlcmac/tbf_ul_ass_fsm.c
++++ b/src/rlcmac/tbf_ul_ass_fsm.c
+@@ -610,6 +610,18 @@
+ 			gprs_rlcmac_ul_tbf_free(ctx->ul_tbf);
+ 			return 0;
+ 		}
++		/* A single block allocation's PACKET RESOURCE REQUEST cannot be sent again: its
++		 * block has passed, and SCHED_PKT_RES_REQ would wait for it for ever (it has no
++		 * timer), the TBF keeping the MS out of packet idle mode. Reinitiate the packet
++		 * access procedure (7.1.3.3): the TBF goes, and the data still queued starts a new
++		 * access on the CCCH (or, with a DL TBF, on its next PACKET DOWNLINK ACK/NACK). */
++		if (ctx->sba) {
++			LOGPFSML(ctx->fi, LOGL_NOTICE,
++				 "UL TBF establishment failure (T3168 timeout attempts=%u, single block allocation)\n",
++				 ctx->pkt_res_req_proc_attempts);
++			gprs_rlcmac_ul_tbf_free(ctx->ul_tbf);
++			return 0;
++		}
+ 		/* TS 44.060 7.1.3.3: "the mobile station shall then reinitiate the packet access
+ 		 * procedure unless the packet access procedure has already been attempted four
+ 		 * times. In that case, TBF failure has occurred and an RLC/MAC error should be

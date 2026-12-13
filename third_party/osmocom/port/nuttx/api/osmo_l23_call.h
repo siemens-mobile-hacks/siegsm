@@ -1,0 +1,55 @@
+/* SPDX-License-Identifier: MIT */
+/*
+ * Calls through the mobile app's built-in MNCC handler (l23_call.c): services/telephony polls
+ * osmo_l23_call_status() and sends its requests with osmo_l23_call_*(). Plain data, so that
+ * service needs no Osmocom header.
+ */
+#pragma once
+
+#include <stdint.h>
+
+#define L23_NUMBER_MAX 32
+
+/* The same values as the telephony service's enum telephony_call_state. */
+enum l23_call_state {
+	L23_CALL_NONE = 0,   /* no call, and none just ended */
+	L23_CALL_DIALING,    /* outgoing: the number is being called (SETUP sent, CALL PROCEEDING) */
+	L23_CALL_ALERTING,   /* outgoing: the other phone rings (ALERTING) */
+	L23_CALL_INCOMING,   /* incoming: the network offers a call */
+	L23_CALL_ACTIVE,     /* connected */
+	L23_CALL_HELD,       /* connected, on hold */
+	L23_CALL_ENDED,      /* the call is over; cause says why (0: it ended normally) */
+};
+
+struct l23_call {
+	uint8_t state;   /* enum l23_call_state */
+	uint8_t dir;     /* 0: outgoing, 1: incoming */
+	uint8_t cause;   /* of an ended call: the GSM 04.08 cause value the network or the stack gave,
+	                  * 0 when none */
+	char number[L23_NUMBER_MAX + 1]; /* the other party: "+" or "0-" and the digits; "" when
+	                                  * anonymous or none */
+};
+
+/* osmo_l23_call_init() runs in layer23's thread, from the L1CTL transport's layer2_open(), once
+ * the app has chosen its MNCC handler. */
+void osmo_l23_call_init(void);
+
+/* The call now. 0, or -ENOTCONN when no app runs. */
+int osmo_l23_call_status(struct l23_call *out);
+
+/* Voice call to a number: digits, and a leading + (international), * # and spaces as dialled.
+ * 0: queued for layer23's thread (the call's progress is in the status); -ENOTCONN: no app runs;
+ * -EINVAL: not a number; -EBUSY: the queue is full. */
+int osmo_l23_call_dial(const char *number);
+
+/* Answer the incoming call; end the active or alerting call; reject the incoming call. */
+int osmo_l23_call_answer(void);
+int osmo_l23_call_hangup(void);
+int osmo_l23_call_reject(void);
+
+/* Forget an ended call (L23_CALL_ENDED becomes L23_CALL_NONE): what the UI asks once it showed
+ * how the call ended. */
+int osmo_l23_call_clear(void);
+
+/* DTMF tones during a call: digits, * and #. */
+int osmo_l23_call_dtmf(const char *digits);

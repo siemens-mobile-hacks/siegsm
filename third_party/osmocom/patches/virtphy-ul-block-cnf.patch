@@ -1,0 +1,28 @@
+virt_phy: confirm GPRS UL blocks (L1CTL_GPRS_UL_BLOCK_CNF), as trxcon does
+
+Without the confirmation the layer23 modem keeps a finished UL TBF in
+RELEASING until T3180 expires, so every GMM answer is delayed by one
+timer period and the SGSN's T3370/T3360 fire first.
+
+--- a/src/host/virt_phy/src/virt_prim_pdch.c
++++ b/src/host/virt_phy/src/virt_prim_pdch.c
+@@ -52,6 +52,7 @@ void l1ctl_rx_gprs_ul_block_req(struct l1_model_ms *ms, struct msgb *msg)
+ {
+ 	const struct l1ctl_hdr *l1h = (struct l1ctl_hdr *)msg->data;
+ 	struct l1gprs_prim_ul_block_req req;
++	struct msgb *cnf;
+ 
+ 	if (OSMO_UNLIKELY(ms->gprs == NULL)) {
+ 		LOGPMS(DL1P, LOGL_ERROR, ms, "l1gprs is not initialized\n");
+@@ -66,6 +67,11 @@ void l1ctl_rx_gprs_ul_block_req(struct l1_model_ms *ms, struct msgb *msg)
+ 	}
+ 	msg->l2h = (void *)&req.data[0];
+ 
++	cnf = l1gprs_handle_ul_block_cnf(ms->gprs, req.hdr.fn, req.hdr.tn,
++					 req.data, req.data_len);
++	if (cnf != NULL)
++		l1ctl_sap_tx_to_l23_inst(ms, cnf);
++
+ 	virt_l1_sched_schedule(ms, msg, req.hdr.fn, req.hdr.tn,
+ 			       &gsmtapl1_tx_to_virt_um_inst);
+ }

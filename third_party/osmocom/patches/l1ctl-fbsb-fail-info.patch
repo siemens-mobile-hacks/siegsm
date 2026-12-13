@@ -1,0 +1,23 @@
+layer23: a cell search that finds nothing is not an error
+
+l1ctl.c logs every FBSB confirmation with a non-zero result at ERROR.
+A search that finds no cell on a channel is the normal outcome for most
+channels of a sweep (no coverage, no SIM, a channel nobody uses), so a
+two-minute search with no network made 187 ERROR lines. The message is
+now INFO, as the per-confirmation line before it; layer23's reaction
+(S_L1CTL_FBSB_ERR, the next channel) is unchanged. FW89's debug console
+summarises the searches itself (telephony: fbsb sweep).
+
+Against osmocom-bb 168b8c5.
+
+--- a/osmocom-bb/src/host/layer23/src/common/l1ctl.c
++++ b/osmocom-bb/src/host/layer23/src/common/l1ctl.c
+@@ -138,7 +138,7 @@
+ 		ntohs(dl->band_arfcn), sb->result);
+ 
+ 	if (sb->result != 0) {
+-		LOGP(DL1C, LOGL_ERROR, "FBSB RESP: result=%u\n", sb->result);
++		LOGP(DL1C, LOGL_INFO, "FBSB RESP: result=%u\n", sb->result);
+ 		fr.ms = ms;
+ 		fr.band_arfcn = ntohs(dl->band_arfcn);
+ 		osmo_signal_dispatch(SS_L1CTL, S_L1CTL_FBSB_ERR, &fr);
