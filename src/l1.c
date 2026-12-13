@@ -500,13 +500,10 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 		struct l1ctl_info_dl dl;
 
 		if (ind->flags & GSM_L1_F_DROPPED) {
-			/* L1CTL has no message for it: the transport tells the side that asked, in
-			 * order with the confirmations before it. */
 #ifdef FW89_DEBUG
 			printf("telephony: rach fn %u dropped: access ended\n",
 			       (unsigned)ind->rach_conf.fn);
 #endif
-			(void)osmo_l1ctl_inproc_rach_dropped();
 			break;
 		}
 #ifdef FW89_DEBUG
@@ -514,7 +511,8 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 #endif
 		memset(&dl, 0, sizeof(dl));
 		dl.frame_nr = htonl(ind->rach_conf.fn);
-		send_l23(L1CTL_RACH_CONF, 0, &dl, sizeof(dl));
+		bool packet = (ind->rach_conf.ra & 0xF0u) == 0x70u;
+		send_l23(L1CTL_RACH_CONF, packet ? INPROC_PACKET_RACH : 0, &dl, sizeof(dl));
 		break;
 	}
 	case GSM_L1_DATA_CONF:

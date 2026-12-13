@@ -25,10 +25,9 @@ int osmo_l1ctl_inproc_rx(const uint8_t *msg, size_t len);
  * stopped and started again (fw89 radio off/on). Returns 0 or -ENOTCONN. */
 int osmo_l1ctl_inproc_loss(void);
 
-/* Tells layer23 that a pending channel request was dropped by layer 1 when its access ended.
- * Its owner stops waiting for confirmation.
- * Queued behind the messages before it. Returns 0 or a negative errno as osmo_l1ctl_inproc_rx. */
-int osmo_l1ctl_inproc_rach_dropped(void);
+/* Ring-private RACH_CONF flag, transferred to msgb metadata before LAPDm. */
+#define INPROC_PACKET_RACH 0x80u
+#define INPROC_RACH_CB 4
 
 struct osmo_l1ctl_inproc_stats {
 	uint32_t tx, tx_dropped, rx, rx_dropped;

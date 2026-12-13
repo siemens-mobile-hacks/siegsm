@@ -14,11 +14,8 @@
  *              the mobile RR (the LAPDm entities' L3 callback), as RSLms messages in the form
  *              the FSM's own callback takes.
  *   the RACH   both sides request a channel on the CCCH, each with its own request reference
- *              (patches/modem-gprs-in-mobile.patch). The layer confirms each burst without
- *              saying whose it was, so the requests are counted (osmo_l23_l1ctl_tx_hook) and a
- *              confirmation goes to the side that asked, to both when both are asking. A packet
- *              access's request that layer 1 dropped (the packet channel ended the access) is
- *              told apart by the transport (osmo_l23_rach_dropped).
+ *              (patches/modem-gprs-in-mobile.patch). Layer 1 tags confirmations by the
+ *              transmitted request, so each side receives only its own confirmations.
  *   the PDCH   the packet channel is released when the packet FSM has no transfer left
  *              (osmo_l23_gprs_pdch_release). The app's re-sync of the layer 1 after it, for the
  *              CalypSo layer 1's sake, is not done: the camp never stopped.
@@ -36,6 +33,7 @@
 #include <string.h>
 
 #include <l1ctl_proto.h>
+#include "osmo_l1ctl_inproc.h"
 #include <osmocom/bb/common/l1ctl.h>
 #include <osmocom/bb/common/logging.h>
 #include <osmocom/bb/common/ms.h>
@@ -76,10 +74,6 @@ int osmo_send_l1(struct osmocom_ms *ms, struct msgb *msg);
 
 static struct osmocom_ms *gprs_ms;
 static lapdm_cb_t rr_rcv[2]; /* the mobile RR's L3 callback, by LAPDm entity */
-enum rach_owner { RACH_RR, RACH_GRR };
-static enum rach_owner rach_owner[8]; /* the channel requests in flight, oldest first */
-static unsigned rach_n;
-
 /* ---- the SIM's signals: upstream's modem_l23_subscr_signal_cb ---- */
 
 /* GMM waits for the card's answer to an authentication it asked for; a circuit-switched
@@ -127,10 +121,6 @@ static bool camped(const struct osmocom_ms *ms) {
 	                                          cs->state == GSM322_C7_CAMPED_ANY_CELL);
 }
 
-static bool rr_access(const struct osmocom_ms *ms) {
-	return ms->rrlayer.state == GSM48_RR_ST_CONN_PEND;
-}
-
 static bool grr_access(const struct osmocom_ms *ms) {
 	return ms->grr_fi->state == GRR_ST_PACKET_ACCESS;
 }
@@ -166,20 +156,11 @@ static int rsl_tap(struct msgb *msg, struct lapdm_entity *le, void *ctx) {
 	bool cell_block = false;
 
 	if ((rllh->c.msg_discr & 0xfe) == ABIS_RSL_MDISC_COM_CHAN) {
-		if (rllh->c.msg_type == RSL_MT_CHAN_CONF && rach_n > 0) {
-			/* A RACH confirmation: the oldest request in flight's. */
-			enum rach_owner owner = rach_owner[0];
-
-			memmove(rach_owner, rach_owner + 1, --rach_n * sizeof(rach_owner[0]));
-			if (owner == RACH_GRR) {
+		if (rllh->c.msg_type == RSL_MT_CHAN_CONF && msg->cb[INPROC_RACH_CB] == INPROC_PACKET_RACH) {
+			if (grr_access(ms))
 				to_grr(ms, msg, le);
-				if (!rr_access(ms)) {
-					/* the RR counts its retransmissions from confirmations: not
-					 * the packet access's */
-					msgb_free(msg);
-					return 0;
-				}
-			}
+			msgb_free(msg);
+			return 0;
 		}
 	} else if ((rllh->c.msg_discr & 0xfe) == ABIS_RSL_MDISC_RLL &&
 	           rllh->c.msg_type == RSL_MT_UNIT_DATA_IND && camped(ms) && !grr_transfer(ms) &&
@@ -189,29 +170,6 @@ static int rsl_tap(struct msgb *msg, struct lapdm_entity *le, void *ctx) {
 	if (cell_block)
 		to_grr(ms, msg, le);
 	return rr_rcv[entity](msg, le, ctx);
-}
-
-/* ---- the layer-1 side: whose channel request, and the packet channel's release ---- */
-
-/* Called by the L1CTL transport for every message layer23 sends (l1ctl_inproc.c). */
-void osmo_l23_l1ctl_tx_hook(struct osmocom_ms *ms, const struct msgb *msg) {
-	const struct l1ctl_hdr *h = (const struct l1ctl_hdr *)msg->data;
-	bool packet;
-
-	if (!ms->grr_fi || h->msg_type != L1CTL_RACH_REQ || rach_n >= sizeof(rach_owner) / sizeof(rach_owner[0]))
-		return;
-	/* The request of a side in its access state; the RR's when both are (it counts its
-	 * retransmissions from the confirmations, the packet FSM's would follow). */
-	packet = grr_access(ms) && !rr_access(ms);
-	rach_owner[rach_n++] = packet ? RACH_GRR : RACH_RR;
-}
-
-/* Layer 1 dropped the request in flight (osmo_l1ctl_inproc_rach_dropped):
- * the confirmations before it came first, so it is the oldest. */
-void osmo_l23_rach_dropped(struct osmocom_ms *ms) {
-	(void)ms;
-	if (rach_n > 0)
-		memmove(rach_owner, rach_owner + 1, --rach_n * sizeof(rach_owner[0]));
 }
 
 /* In place of the app's modem_sync_to_cell() in grr.c: the layer stays where the cell selection

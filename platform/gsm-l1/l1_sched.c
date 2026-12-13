@@ -175,8 +175,14 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			l1.ccch_mode = m->ccch_mode.mode;
 			break;
 		case GSM_L1_RACH_REQ:
-			if (l1.mode != L1_MODE_CAMP || !l1.have_fn || l1.rach_pending)
+			if (l1.mode != L1_MODE_CAMP || !l1.have_fn || l1.dm)
 				break;
+			if (l1.rach_pending) {
+				/* A circuit request takes precedence over packet access. */
+				if ((l1.rach_ra & 0xF0u) != 0x70u || (m->rach_req.ra & 0xF0u) == 0x70u)
+					break;
+				l1_cancel_rach();
+			}
 			l1.rach_ra = m->rach_req.ra;
 			/* The request is taken at a frame start; the earliest burst is the frame being
 			 * published. L1CTL's offset counts from the frame that starts then, and a

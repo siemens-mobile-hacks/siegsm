@@ -155,6 +155,7 @@ struct gsm_l1_msg {
 		} rach_req;
 		struct {
 			uint32_t fn; /* the frame the burst went out in */
+			uint8_t ra; /* channel request actually transmitted */
 			uint8_t combined;
 		} rach_conf;
 		/* DM_EST_REQ: a dedicated channel on the serving cell from the next block boundary.

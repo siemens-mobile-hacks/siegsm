@@ -184,6 +184,7 @@ static void rach_conf(uint32_t fn, bool combined) {
 	memset(&conf, 0, sizeof(conf));
 	conf.type = GSM_L1_RACH_CONF;
 	conf.rach_conf.fn = fn;
+	conf.rach_conf.ra = l1.rach_ra;
 	conf.rach_conf.combined = combined;
 	(void)l1_ring_put(&l1.ind, &conf);
 }

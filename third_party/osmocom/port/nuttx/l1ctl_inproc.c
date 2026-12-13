@@ -4,8 +4,7 @@
  * src/common/l1l2_interface.c (a Unix socket to the layer-1 process) with the same three
  * functions: layer2_open(), layer2_close(), osmo_send_l1().
  *
- * The "both" build hangs two hooks on it (l23_gprs.c): the GPRS stack starts with the transport,
- * and sees every message layer23 sends.
+ * The GPRS stack starts with the transport in the "both" build.
  *
  * talloc isn't thread-safe, so layer 1 never allocates msgbs: osmo_l1ctl_inproc_rx() copies the
  * bytes into a ring under a mutex and signals an eventfd; layer23's osmo_select_main() loop reads
@@ -19,6 +18,7 @@
 #include <sys/eventfd.h>
 #include <unistd.h>
 
+#include <l1ctl_proto.h>
 #include <osmocom/bb/common/l1ctl.h>
 #include <osmocom/bb/common/l1l2_interface.h>
 #include <osmocom/bb/common/logging.h>
@@ -48,16 +48,7 @@ static void *sink_data;
 static struct osmo_l1ctl_inproc_stats stats;
 static bool loss_pending;
 
-/* Weak: only the "both" build has more than layer23's own user of the layer (the mobile RR and
- * the packet FSM, port/nuttx/l23_gprs.c), which must tell their channel requests apart. Called
- * in layer23's thread for every message before it goes to the sink. */
 __attribute__((weak)) void osmo_l23_gprs_start(struct osmocom_ms *ms);
-__attribute__((weak)) void osmo_l23_l1ctl_tx_hook(struct osmocom_ms *ms, const struct msgb *msg);
-__attribute__((weak)) void osmo_l23_rach_dropped(struct osmocom_ms *ms);
-
-/* The ring's own message for osmo_l1ctl_inproc_rach_dropped(): an L1CTL header (msg_type, flags,
- * two padding octets) with a type L1CTL does not use, taken out before l1ctl_recv(). */
-#define RACH_DROPPED 0xF0u
 
 static void ring_put(const uint8_t *p, size_t n) {
 	for (size_t i = 0; i < n; i++) {
@@ -97,12 +88,6 @@ int osmo_l1ctl_inproc_rx(const uint8_t *msg, size_t len) {
 	pthread_mutex_unlock(&lock);
 	eventfd_write(fd, 1);
 	return 0;
-}
-
-int osmo_l1ctl_inproc_rach_dropped(void) {
-	static const uint8_t h[4] = {RACH_DROPPED};
-
-	return osmo_l1ctl_inproc_rx(h, sizeof(h));
 }
 
 int osmo_l1ctl_inproc_loss(void) {
@@ -149,11 +134,14 @@ static int efd_cb(struct osmo_fd *ofd, unsigned int what) {
 		ring_get(msg->l1h, n);
 		stats.rx++;
 		pthread_mutex_unlock(&lock);
-		if (n >= 1 && msg->l1h[0] == RACH_DROPPED) {
-			if (osmo_l23_rach_dropped)
-				osmo_l23_rach_dropped(rx_ms);
-			msgb_free(msg);
-			continue;
+		/* LAPDm converts the RACH confirmation to RSL_MT_CHAN_CONF in this
+		 * same msgb. Keep the owner with it even when earlier requests were
+		 * refused, dropped during a cell search, or cancelled on assignment. */
+		if (n >= sizeof(struct l1ctl_hdr) && msg->l1h[0] == L1CTL_RACH_CONF) {
+			struct l1ctl_hdr *h = (struct l1ctl_hdr *)msg->l1h;
+
+			msg->cb[INPROC_RACH_CB] = h->flags & INPROC_PACKET_RACH;
+			h->flags &= ~INPROC_PACKET_RACH;
 		}
 		l1ctl_recv(rx_ms, msg);
 	}
@@ -205,8 +193,6 @@ int osmo_send_l1(struct osmocom_ms *ms, struct msgb *msg) {
 
 	(void)ms;
 	DEBUGP(DL1C, "Sending: '%s'\n", osmo_hexdump(msg->data, msg->len));
-	if (osmo_l23_l1ctl_tx_hook)
-		osmo_l23_l1ctl_tx_hook(ms, msg);
 	if (sink) {
 		stats.tx++;
 		rc = sink(sink_data, msg->data, msg->len);
