@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Two phones using the local Osmocom network, each calling and answering from the keypad.
+
+Run alone with the tools/gsmnet prerequisites of doc/research/emulator-gsm.md. Pass two
+debug fullflashes, or use --no-build to create them from existing debug builds.
+emu.py copies both. The test uses the default virtual SIMs, captures
+both displays, checks alerting and connection, sees SACCH progress in guest frames on
+both phones, then requires normal clearing on both. This checks signalling, not speech.
+
+  test/emu/gsmnet_pair.py --el71 build/kit/el71/fw89-el71-emu.bin \
+      --s75 build/kit/s75/fw89-s75-emu.bin
+"""
+import argparse
+import os
+import subprocess
+import re
+import shutil
+import sys
+import time
+from pathlib import Path
+
+from gsmnet_call import ROOT, SKIP, emu, net, read
+
+PERIOD = 104  # SACCH on TCH/F, 480 ms
+HYPERFRAME = 26 * 51 * 2048
+
+
+class Failure(Exception):
+	pass
+
+
+def check(command, *args):
+	result = command(*args)
+	if result.returncode:
+		raise Failure(f"{args[0]} failed: {result.stdout[-240:]}")
+
+
+class Phone:
+	def __init__(self, prefix, board, number, flash):
+		self.name = f"{prefix}-{board}"
+		self.board = board
+		self.number = number
+		self.imsi = f"00101000000{number}"
+		self.flash = flash
+		self.log = ROOT / "build/run" / self.name / "serial.log"
+		self.pos = 0
+
+	def start(self, trace_audio):
+		trace = ["--trace-io", "DSP,PMIC", "--trace-time", "--wav"] if trace_audio else []
+		check(emu, "start", self.name, "--device", f"siemens-{self.board}", "--flash",
+		      self.flash, "--serial", "--gsm", "trxmux", "--sim-imsi", self.imsi, *trace)
+
+	def await_line(self, pattern, timeout=90):
+		deadline = time.monotonic() + timeout
+		while time.monotonic() < deadline:
+			text = read(self.log, self.pos)
+			match = re.search(pattern, text)
+			if match:
+				print(self.board, match.group().strip(), flush=True)
+				return
+			before_release = "telephony: call" in pattern
+			if re.search(r"PANIC|up_assert", text) or (before_release and "telephony: call ended" in text):
+				break
+			time.sleep(0.2)
+		raise Failure(f"{self.name}: expected {pattern}, see {self.log}")
+
+	def wake(self):
+		self.await_line("telephony: start both 0")
+		check(emu, "serial", self.name, "--send", r"fw89 test-cfg hold=1 noanim=1 trace=1\r",
+		      "--expect", "test-cfg: OK", "--timeout", "20")
+
+	def press(self, *keys):
+		check(emu, "key", self.name, *keys)
+
+	def shot(self, folder, label):
+		check(emu, "shot", self.name, folder / f"{self.board}-{label}.png")
+
+
+def sustain(phones, seconds):
+	# Measure a live link with decoded downlink frames, independent of host load.
+	deadline = time.monotonic() + max(60, seconds * 8)
+	minimum = (seconds * 1000 + 479) // 480 * PERIOD
+	start = [p.log.stat().st_size for p in phones]
+	while time.monotonic() < deadline:
+		elapsed = []
+		for phone, offset in zip(phones, start):
+			text = read(phone.log, offset)
+			if re.search(r"telephony: (?:call ended|tch end)|PANIC|up_assert", text):
+				raise Failure(f"{phone.board}: call dropped before End")
+			frames = [int(fn) for fn in re.findall(r"tch dl sacch fn (\d+) crc 0:", text)]
+			elapsed.append((frames[-1] - frames[0]) % HYPERFRAME if frames else 0)
+		if min(elapsed) >= minimum:
+			print(f"active for {min(elapsed)} GSM frames on both phones", flush=True)
+			return
+		time.sleep(0.2)
+	raise Failure("no sustained downlink on both traffic channels")
+
+
+def call(caller, receiver, folder, seconds):
+	print(f"{caller.board} -> {receiver.board}", flush=True)
+	phones = (caller, receiver)
+	for phone in phones:
+		phone.await_line(r"telephony: registered 001-01 signal [1-9]", timeout=420)
+		phone.pos = phone.log.stat().st_size
+	caller.press(*receiver.number)
+	caller.shot(folder, "dial")
+	caller.press("f3")
+	caller.await_line(f"telephony: call outgoing dialing {receiver.number}")
+	receiver.await_line(f"telephony: call incoming incoming {caller.number}")
+	caller.await_line(f"telephony: call outgoing alerting {receiver.number}")
+	receiver.shot(folder, "ringing")
+	receiver.press("f3")
+	caller.await_line(f"telephony: call outgoing active {receiver.number}")
+	receiver.await_line(f"telephony: call incoming active {caller.number}")
+	for phone in phones:
+		phone.shot(folder, f"active-{caller.number}")
+	sustain(phones, seconds)
+	for phone in phones:
+		phone.shot(folder, f"connected-{caller.number}")
+	for phone in phones:
+		end = phone.log.stat().st_size
+		if re.search(r"telephony: (?:call ended|tch end)", read(phone.log, phone.pos)):
+			raise Failure(f"{phone.board}: call dropped before End")
+		phone.pos = end
+	caller.press("f4")
+	for phone in phones:
+		phone.await_line(r"telephony: call ended \(cause 16\)")
+		phone.await_line(r"telephony: tch end facch=\d+/\d+ sacch=\d+/\d+ bad=0")
+		phone.shot(folder, f"ended-{caller.number}")
+		phone.press("kp_enter")
+		phone.await_line("ui: shown home keys", timeout=15)
+
+
+def flash_for(board, name):
+	flash = ROOT / "build/run" / f"{name}-{board}-flash" / "flash.bin"
+	flash.parent.mkdir(parents=True, exist_ok=True)
+	cmd = [sys.executable, "tools/fw89.py", "flash", "--board", board, "--debug",
+	       "--no-samples", "--out", str(flash)]
+	if subprocess.run(cmd, cwd=ROOT).returncode:
+		raise Failure(f"{board}: could not prepare a disposable flash")
+	return flash
+
+
+def main():
+	parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+	parser.add_argument("--el71", type=Path)
+	parser.add_argument("--s75", type=Path)
+	parser.add_argument("--name", default="gsmnet-pair")
+	parser.add_argument("--trace-audio", action="store_true", help="record DSP and PMIC access times and WAV")
+	parser.add_argument("--board", choices=["el71"], help="check.sh runs the pair once under EL71")
+	parser.add_argument("--seconds", type=int, default=5, help="minimum connected guest seconds per call")
+	parser.add_argument("--no-build", action="store_true", help="use existing EL71 and S75 debug builds")
+	args = parser.parse_args()
+	if not 1 <= args.seconds <= 600:
+		parser.error("use 1 to 600 seconds")
+	if (args.el71 or args.s75) and (args.no_build or not args.el71 or not args.s75):
+		parser.error("use --no-build or supply both --el71 and --s75")
+	if not args.no_build and not args.el71:
+		parser.error("supply both debug fullflashes or --no-build")
+	if not shutil.which("osmo-msc"):
+		print("skipped: no Osmocom network programs")
+		return SKIP
+	if not re.fullmatch("[a-zA-Z0-9_-]+", args.name):
+		parser.error("invalid instance prefix")
+	if args.no_build:
+		if not all(os.environ.get(f"FW89_FULLFLASH_{b}") for b in ("EL71", "S75")):
+			print("skipped: both EL71 and S75 fullflashes required")
+			return SKIP
+		args.el71 = flash_for("el71", args.name)
+		args.s75 = flash_for("s75", args.name)
+	if not args.el71.is_file() or not args.s75.is_file():
+		parser.error("supply both debug fullflashes")
+	if net("status").returncode == 0:
+		raise Failure("run alone, a GSM network is already running")
+	phones = (Phone(args.name, "el71", "1000", args.el71.resolve()),
+	          Phone(args.name, "s75", "1001", args.s75.resolve()))
+	started = []
+	check(net, "start", "--cells", "2", "--codecs", "fr")
+	try:
+		folder = ROOT / "build/gsmnet/logs"
+		for phone in phones:
+			check(net, "subscriber", phone.imsi)
+		for phone in phones:
+			phone.start(args.trace_audio)
+			started.append(phone)
+		for phone in phones:
+			phone.wake()
+		call(phones[0], phones[1], folder, args.seconds)
+		call(phones[1], phones[0], folder, args.seconds)
+		if re.search(r"Assignment failed|TCH_F\) CONNECTION FAIL", read(folder / "bsc.log")):
+			raise Failure("the BSC reported a traffic-channel failure")
+	finally:
+		for phone in started:
+			emu("stop", phone.name)
+		net("stop")
+	print("PASS EL71 and S75 dialled, answered, stayed connected and cleared in both directions")
+	return 0
+
+
+if __name__ == "__main__":
+	try:
+		sys.exit(main())
+	except Failure as error:
+		print(f"FAIL {error}")
+		sys.exit(1)
