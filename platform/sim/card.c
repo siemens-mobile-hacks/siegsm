@@ -323,9 +323,11 @@ static int power_up(struct sim_atr *atr) {
 			hal_sim_off();
 			hal_msleep(RETRY_MS);
 		}
+		/* No attempt has begun or the retry already deactivated the card. */
 		if (resetting) {
-			ret = -ECANCELED;
-			break;
+			up = false;
+			status.err = -ECANCELED;
+			return -ECANCELED;
 		}
 		status.attempts = (uint8_t)(i + 1u);
 		ret = attempt(atr, &tries, &extra);
@@ -363,7 +365,7 @@ int sim_start(struct sim_atr *atr) {
 	exchange(true);
 	ret = power_up(atr);
 	/* A card started again after a failure: where layer23 left it (sim_apdu's recovery). */
-	if (ret == 0 && restore(NULL) != 0)
+	if (ret == 0 && !resetting && restore(NULL) != 0)
 		hal_log(HAL_LOG_WARN, "sim: the selection before the stop not restored");
 	exchange(false);
 	hal_mutex_unlock(&lock);
@@ -659,7 +661,7 @@ static int restore(const uint8_t *apdu) {
 static int recover(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max, int ret) {
 	struct sim_atr atr;
 
-	for (unsigned int n = 1; n <= RECOVER_TRIES && repeatable(apdu[1]); n++) {
+	for (unsigned int n = 1; !resetting && n <= RECOVER_TRIES && repeatable(apdu[1]); n++) {
 		int r;
 
 		hal_sim_off();
@@ -669,8 +671,10 @@ static int recover(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max, i
 			hal_log(HAL_LOG_WARN, "sim: reset after %d: no card (%d)", ret, r);
 			return ret;
 		}
+		if (resetting)
+			return ret;
 		r = restore(apdu);
-		if (r == 0)
+		if (r == 0 && !resetting)
 			r = transfer(apdu, len, resp, max);
 		hal_log(r < 0 ? HAL_LOG_WARN : HAL_LOG_INFO,
 		        "sim: reset after %d, path %04x/%04x/%04x ef %04x%s, again %d: %d", ret,

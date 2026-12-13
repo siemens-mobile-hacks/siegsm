@@ -36,7 +36,11 @@ The emulator argument tests run when the FW89 driver is present.
 ## Firmware interface
 
 * `hal` supplies AFC, RF, SIM and TPU drivers. The board port supplies
-  register descriptions, interrupt handling, clocks and GPIO.
+  register descriptions, interrupt handling, clocks and GPIO. For restart,
+  the firmware adapter also provides `hal_mutex_timedlock` (milliseconds)
+  and `hal_pmic_inhibit_sim` to prevent re-enabling the rail until reset.
+  Call `sim_prepare_reset` only for a terminal restart and check its return
+  value before resetting. The Linux PPS library needs no hardware adapter.
 * `platform/gsm-l1` schedules the DSP, handles physical channels and uses
   the board's calibration reader. `platform/sim` implements the SIM protocol.
   The firmware builds these sources into its chip port and exposes
