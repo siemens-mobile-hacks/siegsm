@@ -1,0 +1,175 @@
+/* SPDX-License-Identifier: MIT */
+/* Exercise the real SS encoder, decoder, transaction list and event loop.
+ * Replace only the MM transport, with traffic shaped like the web relay. */
+#undef NDEBUG
+#include <assert.h>
+#include <errno.h>
+#include <string.h>
+#include <osmocom/core/application.h>
+#include <osmocom/core/logging.h>
+#include <osmocom/core/select.h>
+#include <osmocom/core/talloc.h>
+#include <osmocom/bb/common/ms.h>
+#include <osmocom/bb/common/osmocom_data.h>
+#include <osmocom/bb/common/vty.h>
+#include <osmocom/bb/mobile/gsm480_ss.h>
+#include <osmocom/bb/mobile/gsm48_mm.h>
+#include <osmocom/bb/mobile/mncc.h>
+#include <osmocom/bb/mobile/transaction.h>
+#include <siegsm/ussd.h>
+#include "osmo_l23_ussd.h"
+
+LLIST_HEAD(ms_list);
+static struct osmocom_ms *phone;
+static uint32_t ref;
+static unsigned results;
+static int status;
+static bool more;
+static char text[L23_USSD_TEXT];
+static uint8_t sent[256];
+static size_t sent_len;
+
+void _gsm48_cc_trans_free(struct gsm_trans *trans) { assert(0); }
+void _gsm411_sms_trans_free(struct gsm_trans *trans) { assert(0); }
+void _gsm44068_gcc_bcc_trans_free(struct gsm_trans *trans) { assert(0); }
+void l23_vty_ms_notify(struct osmocom_ms *ms, const char *fmt, ...) {}
+struct gsm_trans *trans_find_ongoing_gcc_bcc(struct osmocom_ms *ms) { return NULL; }
+const char *get_mmxx_name(int value) { return "test"; }
+
+struct msgb *gsm48_mmxx_msgb_alloc(int type, uint32_t callref, uint8_t ti, uint8_t sapi) {
+	struct msgb *msg = msgb_alloc(512, "test");
+	struct gsm48_mmxx_hdr *h = (void *)msgb_put(msg, sizeof(*h));
+	*h = (struct gsm48_mmxx_hdr){.msg_type = type, .ref = callref, .transaction_id = ti};
+	return msg;
+}
+
+int gsm48_mmxx_downmsg(struct osmocom_ms *ms, struct msgb *msg) {
+	struct gsm48_mmxx_hdr *h = (void *)msg->data;
+	assert(ms == phone);
+	if (h->msg_type == GSM48_MMSS_EST_REQ)
+		ref = h->ref;
+	else
+		assert(h->ref == ref);
+	if (h->msg_type == GSM48_MMSS_DATA_REQ) {
+		sent_len = msgb_l3len(msg);
+		assert(sent_len <= sizeof(sent));
+		memcpy(sent, msgb_l3(msg), sent_len);
+	}
+	msgb_free(msg);
+	return 0;
+}
+
+static void feed(int type, const uint8_t *data, size_t bytes) {
+	struct msgb *msg = gsm48_mmxx_msgb_alloc(type, ref, 0, 0);
+	if (bytes) {
+		msg->l3h = msgb_put(msg, bytes);
+		memcpy(msg->l3h, data, bytes);
+	}
+	assert(gsm480_rcv_ss(phone, msg) == 0);
+	msgb_free(msg);
+}
+
+static void result(uint32_t id, int rc, const char *s, bool prompt) {
+	assert(id == 42 && strlen(s) < sizeof(text));
+	strcpy(text, s);
+	status = rc;
+	more = prompt;
+	results++;
+}
+
+static void start(void) {
+	static const uint8_t request[] = {
+		0x0b,0x3b,0x1c,20,0xa1,18,2,1,5,2,1,0x3b,0x30,10,
+		4,1,0x0f,4,5,0xaa,0x18,0x0c,0x36,2
+	};
+	results = 0;
+	sent_len = 0;
+	assert(osmo_l23_ussd_send(42, "*100#") == 0);
+	assert(osmo_l23_ussd_send(43, "*101#") == -EBUSY);
+	assert(osmo_l23_ussd_cancel(43) == -ENOENT);
+	assert(osmo_l23_ussd_reply(42, "1") == -EBUSY);
+	osmo_select_main(1);
+	assert(!results && !llist_empty(&phone->trans_list));
+	feed(GSM48_MMSS_EST_CNF, NULL, 0);
+	assert(sent_len == sizeof(request) && !memcmp(sent, request, sent_len));
+}
+
+int main(void) {
+	struct log_info log = {0};
+	osmo_init_logging2(NULL, &log);
+	osmo_gettimeofday_override = true;
+	osmo_select_init();
+	phone = talloc_zero(NULL, struct osmocom_ms);
+	phone->started = true;
+	phone->name = "test";
+	INIT_LLIST_HEAD(&phone->trans_list);
+	osmo_l23_ussd_init();
+	osmo_l23_ussd_callback(result);
+	assert(osmo_l23_ussd_send(0, "*100#") == -EINVAL);
+	assert(osmo_l23_ussd_send(42, "*100") == -EINVAL);
+	assert(osmo_l23_ussd_send(42, "*A#") == -EINVAL);
+	assert(osmo_l23_ussd_send(42, "*100#") == 0);
+	osmo_select_main(1);
+	assert(results == 1 && status == -ENOTCONN);
+	llist_add(&phone->entity, &ms_list);
+
+	/* 80 Cyrillic letters with BER long-form lengths. */
+	start();
+	uint8_t answer[185] = {
+		0x8b,0x2a,0x1c,181,0xa2,0x81,178,2,1,5,0x30,0x81,172,2,1,0x3b,
+		0x30,0x81,166,4,1,0x48,4,0x81,160
+	};
+	for (unsigned i = 25; i < sizeof(answer); i += 2) {
+		answer[i] = 4;
+		answer[i + 1] = 0x11;
+	}
+	feed(GSM48_MMSS_DATA_IND, answer, sizeof(answer));
+	assert(results == 1 && !status && !more && strlen(text) == 160);
+	for (unsigned i = 0; i < 160; i += 2)
+		assert(!memcmp(text + i, "Б", 2));
+	assert(llist_empty(&phone->trans_list));
+
+	start();
+	const uint8_t prompt[] = {
+		0x8b,0x3a,16,0xa1,14,2,1,7,2,1,0x3c,0x30,6,4,1,15,4,1,'?'
+	};
+	feed(GSM48_MMSS_DATA_IND, prompt, sizeof(prompt));
+	assert(results == 1 && more && !status && !strcmp(text, "?"));
+	assert(osmo_l23_ussd_reply(42, "1") == 0);
+	assert(osmo_l23_ussd_reply(42, "2") == -EBUSY);
+	osmo_select_main(1);
+	const uint8_t reply[] = {
+		0x0b,0x3a,18,0xa2,16,2,1,7,0x30,11,2,1,0x3c,0x30,6,4,1,15,4,1,'1'
+	};
+	assert(sent_len == sizeof(reply) && !memcmp(sent, reply, sent_len));
+	feed(GSM48_MMSS_DATA_IND, answer, sizeof(answer));
+	assert(results == 2 && !status && !more && strlen(text) == 160);
+
+	start();
+	assert(osmo_l23_ussd_cancel(42) == 0);
+	osmo_select_main(1);
+	assert(results == 1 && status == -ECANCELED && !more && !text[0]);
+	assert(sent_len == 2 && sent[1] == 0x2a && llist_empty(&phone->trans_list));
+
+	start();
+	osmo_gettimeofday_override_add(31, 0);
+	osmo_timers_update();
+	assert(results == 1 && status == -ETIMEDOUT && !more && !text[0]);
+	assert(llist_empty(&phone->trans_list));
+	start();
+	feed(GSM48_MMSS_ERR_IND, NULL, 0);
+	assert(results == 1 && status == -ECONNRESET && !text[0]);
+
+	assert(osmo_l23_ussd_send(42, "*100#") == 0);
+	assert(osmo_l23_ussd_cancel(42) == 0);
+	osmo_select_main(1);
+	assert(results == 2 && status == -ECANCELED && llist_empty(&phone->trans_list));
+	assert(siegsm_ussd_decode(0x48, answer, 1, text) == -EINVAL);
+	assert(siegsm_ussd_decode(0x48, answer, 162, text) == -EINVAL);
+	assert(siegsm_ussd_decode(0x44, answer, 2, text) == -ENOTSUP);
+	assert(siegsm_ussd_decode(0x48, (uint8_t[]){0xd8,0}, 2, text) == -EILSEQ);
+	const uint8_t padded[] = {0x31,0xd9,0x8c,0x56,0xb3,0xdd,0x1a};
+	assert(!siegsm_ussd_decode(15, padded, sizeof(padded), text));
+	assert(!strcmp(text, "1234567"));
+	return 0;
+}
