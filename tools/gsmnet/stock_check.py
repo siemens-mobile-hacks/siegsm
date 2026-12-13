@@ -19,8 +19,10 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'emu'))
-import emu  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from siegsm_paths import ROOT  # noqa: E402
+
+sys.path.insert(0, str(ROOT / 'tools/emu'))
 import gsmnet  # noqa: E402
 
 IMSI = {'a': '001010000001000', 'b': '001010000001001'}
@@ -185,6 +187,8 @@ def run(a):
 
 
 def main():
+    global emu
+    import emu
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--out', required=True)

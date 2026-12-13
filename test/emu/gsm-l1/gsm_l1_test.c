@@ -15,7 +15,7 @@
 
 #include "../../../platform/gsm-l1/l1_internal.h"
 
-#include "../../hal/tap.h"
+#include "tap.h"
 
 #define CELL_BAND  GSM_L1_BAND_DCS1800
 #define CELL_ARFCN 512u

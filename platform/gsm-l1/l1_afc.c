@@ -12,7 +12,7 @@
 #include <board.h>
 #include <platform/power.h>
 
-#include "../power/eelite.h"
+#include "eelite.h"
 #include "l1_afc.h"
 #include "l1_internal.h"
 

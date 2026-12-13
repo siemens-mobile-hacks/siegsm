@@ -24,8 +24,8 @@
 #include <hal/tpu.h>
 #include <hal/wdt.h>
 
-#include "../../../platform/dsp/stream.h"
-#include "../../hal/tap.h"
+#include "stream.h"
+#include "tap.h"
 
 /* ---- TPU windows (doc/hw/gsm-l1.md facts 11-16), through hal/tpu ---- */
 

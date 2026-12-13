@@ -11,7 +11,7 @@
 #include <board.h>
 #include <hal/rf.h>
 
-#include "../tap.h"
+#include "tap.h"
 
 static bool check(unsigned int index, uint8_t band, uint16_t arfcn) {
 	struct hal_rf_channel c = hal_rf_channel(index);

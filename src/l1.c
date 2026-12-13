@@ -59,8 +59,8 @@
 #include <osmo_l1ctl_inproc.h>
 #include <platform/gsm_l1.h>
 
-#include "l1.h"
-#include "status.h"
+#include <siegsm/l1.h>
+#include <siegsm/port.h>
 
 #define MSG_MAX 512
 #define ARFCN_PCS 0x8000u /* layer23's flag on the PCS 1900 channels */
@@ -1047,7 +1047,7 @@ static int request(const uint8_t *msg, size_t len) {
 				tries = (uint8_t)(3u - pin_fails);
 				result = TELEPHONY_PIN_WRONG;
 			}
-			telephony_pin_result(result, tries);
+			siegsm_port_pin_result(result, tries);
 		}
 		send_l23(L1CTL_SIM_CONF, 0, resp, r > 0 ? (size_t)r : 0);
 		return r > 0 ? 0 : r;
@@ -1143,7 +1143,7 @@ static void radio_off(void) {
 	pdch_tn = GSM_L1_PDCH_NONE;
 	ul_slotmask = dl_slotmask = 0;
 	pthread_mutex_unlock(&radio_lock);
-	telephony_status_radio(false);
+	siegsm_port_radio(false);
 	printf("telephony: radio off\n");
 	fflush(stdout);
 }
@@ -1162,7 +1162,7 @@ static void radio_on(void) {
 	}
 	pthread_mutex_unlock(&radio_lock);
 	if (radio_up)
-		telephony_status_radio(true);
+		siegsm_port_radio(true);
 	printf("telephony: radio on %d\n", ret);
 	fflush(stdout);
 }

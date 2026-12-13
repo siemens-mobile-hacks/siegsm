@@ -16,7 +16,8 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tools'))
+from siegsm_paths import ROOT, SIEGSM  # noqa: E402
 sys.path.insert(0, str(ROOT / "tools/emu"))
 
 import haltest  # noqa: E402
@@ -28,7 +29,7 @@ FILES = [HERE / "gsm_l1_test.c", HERE / "pcm_stub.c", HERE.parent / "gsm-sync" /
          PLATFORM / "dsp" / "sha256.c", PLATFORM / "dsp" / "personality.c",
          PLATFORM / "dsp" / "flac.c",
          PLATFORM / "pmic" / "route.c", PLATFORM / "power" / "eelite.c",
-         *(PLATFORM / "gsm-l1").glob("*.c")]
+         *(SIEGSM / "platform/gsm-l1").glob("*.c")]
 
 
 def main():

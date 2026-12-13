@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: MIT
+cmake_minimum_required(VERSION 3.20)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+	project(siegsm LANGUAGES C)
+	include(CTest)
+	set(OSMO_PORT linux)
+endif()
+
+set(FW89_OSMOCOM_SRC "${CMAKE_CURRENT_SOURCE_DIR}/build/osmocom-src" CACHE PATH
+	"Pinned sources from tools/telephony/fetch_osmocom.py")
+option(SIEGSM_OSMOCOM "Build the Osmocom upper layers" ON)
+
+add_library(siegsm_pps STATIC EXCLUDE_FROM_ALL platform/sim/pps.c)
+target_include_directories(siegsm_pps PUBLIC platform/sim hal/include)
+target_compile_features(siegsm_pps PUBLIC c_std_17)
+
+if(SIEGSM_OSMOCOM)
+	add_subdirectory(third_party/osmocom)
+endif()
+
+if(OSMO_PORT STREQUAL "nuttx")
+	if(NOT SIEGSM_OSMOCOM)
+		message(FATAL_ERROR "The NuttX service requires the full Osmocom stack")
+	endif()
+	add_library(siegsm STATIC src/l1.c)
+	target_include_directories(siegsm PUBLIC include platform/include)
+	target_link_libraries(siegsm PUBLIC l23_both_main l23_gprs)
+	target_compile_definitions(siegsm PRIVATE _POSIX_C_SOURCE=200809L)
+	target_compile_features(siegsm PRIVATE c_std_17)
+	# The firmware supplies the exit hook and the GPRS startup hook.
+	target_link_options(siegsm INTERFACE -Wl,--wrap=exit -Wl,--wrap=_exit -Wl,--wrap=l23_vty_init)
+elseif(BUILD_TESTING)
+	add_executable(test_sim_pps test/host/platform/test_sim_pps.c)
+	target_link_libraries(test_sim_pps PRIVATE siegsm_pps)
+	add_test(NAME platform.test_sim_pps COMMAND test_sim_pps)
+	find_package(Python3 REQUIRED COMPONENTS Interpreter)
+	add_test(NAME tools.test_gsmnet COMMAND "${Python3_EXECUTABLE}" -B -m unittest -v test_gsmnet
+		WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/test/host/tools")
+	if(SIEGSM_OSMOCOM)
+		set(FW89_PYTHON "${Python3_EXECUTABLE}")
+		add_subdirectory(test/host/osmocom)
+	endif()
+endif()

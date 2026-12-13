@@ -15,7 +15,8 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tools'))
+from siegsm_paths import ROOT  # noqa: E402
 sys.path.insert(0, str(ROOT / "tools/emu"))
 
 import haltest  # noqa: E402

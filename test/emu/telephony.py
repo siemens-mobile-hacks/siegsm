@@ -61,9 +61,10 @@ import tomllib
 import zlib
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
+from siegsm_paths import ROOT  # noqa: E402
 SKIP = 77
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(ROOT / "test/emu"))
 from uidemo import CAMPED, TRANSMIT, transmits  # noqa: E402
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
@@ -269,7 +270,7 @@ LOADED = re.compile(rb"browser: (loaded|failed) [^\r\n]*\r?\n")
 
 def both_pass(board, name, args):
 	"""One boot: GSM service and GPRS data together (D64)."""
-	sys.path.insert(0, str(Path(__file__).resolve().parent))
+	sys.path.insert(0, str(ROOT / "test/emu"))
 	from uidemo import Phone, emu_ok
 
 	inst = name

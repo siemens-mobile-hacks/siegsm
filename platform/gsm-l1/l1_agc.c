@@ -13,7 +13,7 @@
 #include <board.h>
 #include <hal/os.h>
 
-#include "../power/eelite.h"
+#include "eelite.h"
 #include "l1_agc.h"
 #include "l1_internal.h"
 

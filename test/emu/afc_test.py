@@ -22,7 +22,8 @@ import sys
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
+from siegsm_paths import ROOT  # noqa: E402
 sys.path.insert(0, str(ROOT / "tools/emu"))
 import emu as emu_driver  # noqa: E402
 

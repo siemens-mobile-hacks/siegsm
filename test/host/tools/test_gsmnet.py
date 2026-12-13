@@ -1,0 +1,199 @@
+# SPDX-License-Identifier: MIT
+"""GSM tooling: emu.py's network and SIM options, gsmtap.py's parsers on synthetic frames, and
+gsmnet.py's config rendering on synthetic templates (the bts project's own are not in FW89)."""
+import contextlib
+import io
+import struct
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tools'))
+from siegsm_paths import ROOT, SIEGSM  # noqa: E402
+sys.path.insert(0, str(ROOT / 'tools' / 'emu'))
+sys.path.insert(0, str(SIEGSM / 'tools' / 'gsmnet'))
+
+if (ROOT / 'tools/emu/emu.py').is_file():
+    import emu  # noqa: E402
+else:
+    emu = None
+import gsmnet  # noqa: E402
+import gsmtap  # noqa: E402
+import stock_check  # noqa: E402
+
+
+def gsmtap_frame(sub, payload, arfcn=512, uplink=False, ts=0):
+    arfcn |= gsmtap.UPLINK if uplink else 0
+    header = struct.pack('!BBBBHbbIBBBB', 2, 4, 0x01, ts, arfcn, 0, 0, 0, sub, 0, 0, 0)
+    return header + payload
+
+
+def write_pcap(path, datagrams):
+    with open(path, 'wb') as f:
+        f.write(gsmtap.pcap_header())
+        for i, d in enumerate(datagrams):
+            frame = gsmtap.wrap(d, ('127.0.0.1', 40000))
+            f.write(struct.pack('<IIII', 1000 + i, 0, len(frame), len(frame)) + frame)
+
+
+def rlc_ul_block(bsn, data, lis=(), countdown=15):
+    """CS-1 uplink RLC data block: 3-byte header, length indicators, data, padded to 23 bytes."""
+    header = bytes([countdown << 2, 0, (bsn << 1) | (0 if lis else 1)])
+    octets = bytes((li << 2) | (more << 1) | (1 if i == len(lis) - 1 else 0)
+                   for i, (li, more) in enumerate(lis))
+    block = header + octets + data
+    return block + b'\x2b' * (23 - len(block))
+
+
+@unittest.skipIf(emu is None, "requires FW89 emulator driver")
+class EmuOptions(unittest.TestCase):
+    def test_gsm_modes(self):
+        self.assertEqual(emu.gsm_args(), [])
+        self.assertEqual(emu.gsm_args('cell', 600, False, '127.0.0.1'),
+                         ['--gsm-arfcn', '600', '--gsm-gsmtap', '127.0.0.1'])
+        self.assertEqual(emu.gsm_args('off'), ['--gsm-off'])
+        self.assertEqual(emu.gsm_args('trxmux'), ['--gsm-trxmux', '127.0.0.1:5750'])
+        self.assertEqual(emu.gsm_args('trxmux:10.0.0.1:6000'), ['--gsm-trxmux', '10.0.0.1:6000'])
+        self.assertEqual(emu.gsm_args('osmotrx:127.0.0.1:5700'),
+                         ['--gsm-osmotrx', '127.0.0.1:5700'])
+
+    def test_gsm_rejects(self):
+        for bad in (('osmotrx',), ('foo',), ('trxmux', 512), ('off', None, False, 'h')):
+            with self.assertRaises(emu.EmuError):
+                emu.gsm_args(*bad)
+
+    def test_sim(self):
+        self.assertEqual(emu.sim_args(), [])
+        args = emu.sim_args(imsi='001010000001001', pin1='1234', storage='x.json')
+        self.assertEqual(args[:4], ['--sim-imsi', '001010000001001', '--sim-pin1', '1234'])
+        self.assertEqual(args[4], '--sim-storage')
+        self.assertTrue(Path(args[5]).is_absolute())
+
+
+class Gsmtap(unittest.TestCase):
+    def test_summary_names_messages(self):
+        si3 = bytes([0x49, 0x06, 0x1b]) + b'\x2b' * 20
+        sabm_lu = bytes([0x01, 0x3f, (3 << 2) | 1, 0x05, 0x08, 0x70]) + b'\x2b' * 17
+        ua = bytes([0x01, 0x73, (3 << 2) | 1, 0x05, 0x08, 0x70]) + b'\x2b' * 17
+        reject = bytes([0x01, 0x00, (3 << 2) | 1, 0x05, 0x22, 0x20]) + b'\x2b' * 17
+        with tempfile.TemporaryDirectory() as d:
+            pcap = Path(d) / 'a.pcap'
+            write_pcap(pcap, [gsmtap_frame(0x01, si3),
+                              gsmtap_frame(0x07, sabm_lu, uplink=True),
+                              gsmtap_frame(0x07, ua),
+                              gsmtap_frame(0x07, reject)])
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                gsmtap.summary(pcap, True)
+        text = out.getvalue()
+        self.assertIn('RR SI3', text)
+        self.assertIn('LAPDm SABM [MM Location Updating Request]', text)
+        self.assertIn('LAPDm UA [MM Location Updating Request]', text)
+        self.assertIn('MM CM Service Reject', text)
+
+    def test_uplink_llc_reassembly_and_xid(self):
+        xid = bytes([0x03, 0xfb, 0x16, 0x05, 0xf0, 0xaa, 0xbb, 0xcc])
+        big = bytes([0x03, 0xc0, 0x05]) + bytes(range(30))
+        blocks = [rlc_ul_block(0, xid + big[:11], lis=[(len(xid), 1)]),
+                  rlc_ul_block(1, big[11:31]),
+                  rlc_ul_block(2, big[31:], lis=[(len(big) - 31, 0)], countdown=0)]
+        with tempfile.TemporaryDirectory() as d:
+            pcap = Path(d) / 'b.pcap'
+            write_pcap(pcap, [gsmtap_frame(0x0d, b, uplink=True, ts=7) for b in blocks])
+            frames = [f for _, f in gsmtap.uplink_llc_frames(pcap)]
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                gsmtap.llc(pcap)
+        self.assertEqual(frames, [xid, big])
+        self.assertIn('XID', out.getvalue())
+        self.assertIn('N201-U=1520', out.getvalue())
+
+
+TEMPLATES = {
+    'osmo-bsc-bts.cfg': ' bts @CELL@\n  gprs mode gprs\n  trx 0\n   arfcn @ARFCN@\n',
+    'osmo-bsc.cfg': 'network\n network country code @OPERATOR_MCC@\n@BTS@\nmsc 0\n codec-list fr1\n',
+    'osmo-msc.cfg': 'network\n authentication optional\n encryption a5 0\nsmsc\n',
+    'osmo-sgsn.cfg': 'sgsn\n@AUTH@\n',
+    'osmo-ggsn.cfg': 'ggsn ggsn0\n gtp state-dir /tmp\n',
+    'osmo-bts-trx.cfg': 'phy 0\n osmotrx base-port local @TRX_LOCAL_PORT@\nbts 0\n'
+                        ' pcu-socket /tmp/pcu_bts_@CELL@\n',
+    'osmo-pcu.cfg': 'pcu\n pcu-socket /tmp/pcu_bts_@CELL@\n',
+    'osmo-stp.cfg': 'cs7 instance 0\n', 'osmo-hlr.cfg': 'hlr\n', 'osmo-mgw.cfg': 'mgcp\n',
+    'osmo-cbc.cfg': 'cbc\n',
+}
+
+
+class Render(unittest.TestCase):
+    def render(self, **opts):
+        base = {'cells': 2, 'a5': '0', 'codecs': ['fr'], 'egprs': False, 'gprs_ciphering': True,
+                'auth_required': False, 'trxmux_port': 5750}
+        with tempfile.TemporaryDirectory() as d:
+            bts = Path(d) / 'bts'
+            (bts / 'config').mkdir(parents=True)
+            for name, text in TEMPLATES.items():
+                (bts / 'config' / name).write_text(text)
+            saved, gsmnet.BTS = gsmnet.BTS, bts
+            try:
+                run = Path(d) / 'run'
+                argv = gsmnet.render(base | opts, run)
+                cfg = {p.stem: p.read_text().replace(str(run), 'RUN')
+                       for p in (run / 'cfg').iterdir()}
+            finally:
+                gsmnet.BTS = saved
+        return argv, cfg
+
+    def test_defaults(self):
+        argv, cfg = self.render()
+        self.assertIn('arfcn 512', cfg['bsc'])
+        self.assertIn('arfcn 517', cfg['bsc'])
+        self.assertIn('codec-list fr1', cfg['bsc'])
+        self.assertIn('encryption a5 0\n', cfg['msc'])
+        self.assertIn('encryption gea 0 3', cfg['sgsn'])
+        self.assertIn('pcu-socket RUN/pcu_bts_1', cfg['bts1'])
+        self.assertIn('pcu-socket RUN/pcu_bts_1', cfg['pcu1'])
+        self.assertIn('state-dir RUN', cfg['ggsn'])
+        self.assertIn('base-port local 6709', cfg['bts1'])
+        self.assertEqual(gsmnet.element_order(argv)[:3], ['stp', 'hlr', 'mgw'])
+        self.assertIn('--cells', argv['trxmux'])
+
+    def test_variations(self):
+        _, cfg = self.render(a5='1', codecs=['fr', 'efr', 'amr'], egprs=True,
+                             gprs_ciphering=False, auth_required=True)
+        self.assertIn('codec-list fr1 fr2 fr3', cfg['bsc'])
+        self.assertIn('encryption a5 0 1', cfg['bsc'])
+        self.assertIn('encryption a5 0 1', cfg['msc'])
+        self.assertIn('authentication required', cfg['msc'])
+        self.assertIn('gprs mode egprs', cfg['bsc'])
+        self.assertIn('auth-policy accept-all', cfg['sgsn'])
+
+    def test_other_sgsn(self):
+        argv, _ = self.render(sgsn='/opt/sgsn/osmo-sgsn')
+        self.assertEqual(argv['sgsn'][0], '/opt/sgsn/osmo-sgsn')
+
+    def test_changed_template_is_an_error(self):
+        saved = TEMPLATES['osmo-bsc.cfg']
+        TEMPLATES['osmo-bsc.cfg'] = 'network\n@BTS@\n'
+        try:
+            with self.assertRaises(gsmnet.NetError):
+                self.render()
+        finally:
+            TEMPLATES['osmo-bsc.cfg'] = saved
+
+    def test_msisdn(self):
+        self.assertEqual(gsmnet.msisdn('001010000001000'), '1000')
+        self.assertEqual(gsmnet.msisdn('001010000001001'), '1001')
+
+
+class StockCheck(unittest.TestCase):
+    def test_submit_pdu(self):
+        # The PDU the MSC accepted and delivered in the S8.1 runs.
+        self.assertEqual(stock_check.submit_pdu('1001', 'FW89 S8.1').hex().upper(),
+                         '1100048101100000AA09C62B2E079AE25C31')
+
+    def test_gsm7_pack(self):
+        self.assertEqual(stock_check.gsm7_pack('hellohello').hex(), 'e8329bfd4697d9ec37')
+
+
+if __name__ == '__main__':
+    unittest.main()

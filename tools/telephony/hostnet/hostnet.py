@@ -30,7 +30,8 @@ import sys
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tools'))
+from siegsm_paths import ROOT, SIEGSM  # noqa: E402
 CFG = Path(__file__).resolve().parent / 'cfg'
 RUN = ROOT / 'build' / 'osmocom-net'
 HOST = ROOT / 'build' / 'osmocom-host'
@@ -104,8 +105,8 @@ def spawn(name, argv, cwd=RUN, env=None):
 
 
 def cmd_build(args):
-	subprocess.run(['cmake', '-S', str(ROOT / 'third_party' / 'osmocom'), '-B', str(HOST),
-		'-G', 'Ninja', '-DOSMO_PORT=linux', '-DCMAKE_BUILD_TYPE=RelWithDebInfo'], check=True)
+	subprocess.run(['cmake', '-S', str(SIEGSM / 'third_party' / 'osmocom'), '-B', str(HOST),
+		'-G', 'Ninja', '-DOSMO_PORT=linux', f'-DFW89_OSMOCOM_SRC={ROOT / "build/osmocom-src"}', '-DCMAKE_BUILD_TYPE=RelWithDebInfo'], check=True)
 	subprocess.run(['cmake', '--build', str(HOST)], check=True)
 
 

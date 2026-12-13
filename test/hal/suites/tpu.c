@@ -7,7 +7,7 @@
 
 #include <hal/tpu.h>
 
-#include "../tap.h"
+#include "tap.h"
 
 static const struct hal_tpu_event WINDOW[] = {
         {HAL_TPU_SET, 0, 0x0001, HAL_TPU_DEC(HAL_TPU_FRAME)},

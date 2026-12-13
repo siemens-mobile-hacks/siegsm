@@ -14,7 +14,7 @@
 
 #include <board.h>
 
-#include "../lib/check.h"
+#include "check.h"
 #include "eelite.h"
 #include "l1_agc.h"
 #include "l1_txpwr.h"

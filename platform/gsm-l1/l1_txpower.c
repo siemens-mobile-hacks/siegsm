@@ -14,7 +14,7 @@
 #include <platform/gsm_l1.h>
 #include <platform/power.h>
 
-#include "../power/eelite.h"
+#include "eelite.h"
 #include "l1_agc.h"
 #include "l1_internal.h"
 #include "l1_txpwr.h"

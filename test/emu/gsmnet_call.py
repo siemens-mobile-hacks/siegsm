@@ -33,7 +33,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
+from siegsm_paths import ROOT, SIEGSM  # noqa: E402
 SKIP = 77
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 IMSI = "001010000001000"
@@ -50,7 +51,7 @@ def emu(*args):
 
 
 def net(*args):
-	return subprocess.run([sys.executable, str(ROOT / "tools/gsmnet/gsmnet.py"), *args], cwd=ROOT,
+	return subprocess.run([sys.executable, str(SIEGSM / "tools/gsmnet/gsmnet.py"), *args], cwd=ROOT,
 	                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
 	                      errors="replace")
 

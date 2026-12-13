@@ -4,7 +4,7 @@
 
 #include <hal/afc.h>
 
-#include "../tap.h"
+#include "tap.h"
 
 HALTEST_SUITE(afc) {
 	hal_afc_init();

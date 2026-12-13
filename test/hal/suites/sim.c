@@ -17,7 +17,7 @@
 #include <platform/sim.h>
 #include <pmb887x.h>
 
-#include "../tap.h"
+#include "tap.h"
 
 static uint8_t resp[SIM_APDU_MAX];
 static int last;
