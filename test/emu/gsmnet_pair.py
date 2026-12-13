@@ -148,7 +148,7 @@ def sustain(phones, seconds):
 	raise Failure("no sustained downlink on both traffic channels")
 
 
-def call(caller, receiver, folder, seconds):
+def dial(caller, receiver, folder):
 	print(f"{caller.board} -> {receiver.board}", flush=True)
 	phones = (caller, receiver)
 	for phone in phones:
@@ -161,10 +161,15 @@ def call(caller, receiver, folder, seconds):
 	receiver.await_line(f"telephony: call incoming incoming {caller.number}")
 	caller.await_line(f"telephony: call outgoing alerting {receiver.number}")
 	receiver.shot(folder, "ringing")
+
+
+def call(caller, receiver, folder, seconds, *, centre=False):
+	dial(caller, receiver, folder)
+	phones = (caller, receiver)
 	for phone in phones:
 		if phone.oracle:
 			phone.trace_start = phone.trace.stat().st_size
-	receiver.press("f3")
+	receiver.press("kp_enter" if centre else "f3")
 	caller.await_line(f"telephony: call outgoing active {receiver.number}")
 	receiver.await_line(f"telephony: call incoming active {caller.number}")
 	for phone in phones:
@@ -181,7 +186,10 @@ def call(caller, receiver, folder, seconds):
 		if re.search(r"telephony: (?:call ended|tch end)", read(phone.log, phone.pos)):
 			raise Failure(f"{phone.board}: call dropped before End")
 		phone.pos = end
-	caller.press("f4")
+	if centre:
+		receiver.press("kp_enter")
+	else:
+		caller.press("f4")
 	for phone in phones:
 		phone.await_line(r"telephony: call ended \(cause 16\)")
 		phone.await_line(r"telephony: tch end facch=\d+/\d+ sacch=\d+/\d+ bad=0")
@@ -202,23 +210,17 @@ def flash_for(board, name):
 	return flash
 
 
-def main():
-	parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+def pair_parser(description, name):
+	parser = argparse.ArgumentParser(description=description)
 	parser.add_argument("--el71", type=Path)
 	parser.add_argument("--s75", type=Path)
-	parser.add_argument("--name", default="gsmnet-pair")
-	parser.add_argument("--trace-audio", action="store_true", help="compare handset DSP and PMIC routing and record WAV")
-	parser.add_argument("--microphones", action="store_true",
-	                    help="use web QEMU MIC, trace handset routing and verify far-end tones (minimum 8 s)")
+	parser.add_argument("--name", default=name)
 	parser.add_argument("--board", choices=["el71"], help="check.sh runs the pair once under EL71")
-	parser.add_argument("--seconds", type=int, default=5, help="minimum connected guest seconds per call")
 	parser.add_argument("--no-build", action="store_true", help="use existing EL71 and S75 debug builds")
-	args = parser.parse_args()
-	if not 1 <= args.seconds <= 600:
-		parser.error("use 1 to 600 seconds")
-	if args.microphones:
-		args.trace_audio = True
-		args.seconds = max(8, args.seconds)
+	return parser
+
+
+def run_pair(parser, args, scenario, *, trace_audio=False, microphones=False):
 	if (args.el71 or args.s75) and (args.no_build or not args.el71 or not args.s75):
 		parser.error("use --no-build or supply both --el71 and --s75")
 	if not args.no_build and not args.el71:
@@ -247,23 +249,45 @@ def main():
 		for phone in phones:
 			check(net, "subscriber", phone.imsi)
 		for phone in phones:
-			if args.microphones:
+			if microphones:
 				phone.microphone = folder / f"{phone.board}-mic.pcm"
-			phone.start(args.trace_audio)
+			phone.start(trace_audio)
 			started.append(phone)
 		for phone in phones:
 			phone.wake()
-		call(phones[0], phones[1], folder, args.seconds)
-		call(phones[1], phones[0], folder, args.seconds)
+		scenario(phones, folder)
 		if re.search(r"Assignment failed|TCH_F\) CONNECTION FAIL", read(folder / "bsc.log")):
 			raise Failure("the BSC reported a traffic-channel failure")
 	finally:
 		for phone in started:
 			emu("stop", phone.name)
 		net("stop")
-	if args.microphones:
+	if microphones:
 		for phone, peer in zip(phones, reversed(phones)):
 			phone.check_microphone(peer.board)
+	return 0
+
+
+def main():
+	parser = pair_parser(__doc__.splitlines()[0], "gsmnet-pair")
+	parser.add_argument("--trace-audio", action="store_true", help="compare handset DSP and PMIC routing and record WAV")
+	parser.add_argument("--microphones", action="store_true",
+	                    help="use web QEMU MIC, trace handset routing and verify far-end tones (minimum 8 s)")
+	parser.add_argument("--seconds", type=int, default=5, help="minimum connected guest seconds per call")
+	args = parser.parse_args()
+	if not 1 <= args.seconds <= 600:
+		parser.error("use 1 to 600 seconds")
+	if args.microphones:
+		args.trace_audio = True
+		args.seconds = max(8, args.seconds)
+
+	def both_ways(phones, folder):
+		call(phones[0], phones[1], folder, args.seconds)
+		call(phones[1], phones[0], folder, args.seconds)
+
+	result = run_pair(parser, args, both_ways, trace_audio=args.trace_audio, microphones=args.microphones)
+	if result:
+		return result
 	print("PASS EL71 and S75 dialled, answered, stayed connected and cleared in both directions")
 	return 0
 
