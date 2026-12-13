@@ -13,12 +13,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tools'))
 from siegsm_paths import ROOT, SIEGSM  # noqa: E402
 sys.path.insert(0, str(ROOT / 'tools' / 'emu'))
 sys.path.insert(0, str(SIEGSM / 'tools' / 'gsmnet'))
+sys.path.insert(0, str(SIEGSM / 'test' / 'emu'))
 
 if (ROOT / 'tools/emu/emu.py').is_file():
     import emu  # noqa: E402
 else:
     emu = None
 import gsmnet  # noqa: E402
+import gsmnet_audio  # noqa: E402
 import gsmtap  # noqa: E402
 import stock_check  # noqa: E402
 
@@ -44,6 +46,29 @@ def rlc_ul_block(bsn, data, lis=(), countdown=15):
                    for i, (li, more) in enumerate(lis))
     block = header + octets + data
     return block + b'\x2b' * (23 - len(block))
+
+
+class HandsetAudio(unittest.TestCase):
+    def test_mic_loop_and_far_end_detection(self):
+        with tempfile.TemporaryDirectory() as folder:
+            pcm = Path(folder, 'mic.pcm')
+            wav = Path(folder, 'audio.wav')
+            gsmnet_audio.microphone(pcm, 'el71')
+            data = pcm.read_bytes()
+            self.assertEqual(len(data), 48000)
+            self.assertEqual(data[24000:], bytes(24000))
+            # Stereo 48 kHz with blank lengths as in a capture still in progress.
+            header = struct.pack('<4sI8sIHHIIHH4sI', b'RIFF', 0, b'WAVEfmt ', 16,
+                                 1, 2, 48000, 192000, 4, 16, b'data', 0)
+            loop = b''.join(data[i:i+2] * 12 for i in range(0, len(data), 2))
+            wav.write_bytes(header + loop * 2)
+            end = wav.stat().st_size
+            quiet, active = gsmnet_audio.levels(wav, 44, end, 'el71')
+            self.assertLess(quiet, 1)
+            self.assertGreater(active, 8000)
+            self.assertLess(gsmnet_audio.levels(wav, 44, end, 's75')[1], 1)
+            with self.assertRaises(ValueError):
+                gsmnet_audio.levels(wav, 44, 44 + len(loop), 'el71')
 
 
 @unittest.skipIf(emu is None, "requires FW89 emulator driver")
