@@ -208,11 +208,11 @@ void l1_queue_data(const struct gsm_l1_msg *m) {
 	struct l1_tx_slot *slot = (m->data_req.link_id & GSM_L1_LINK_SACCH) ? &l1.tx_acch : &l1.tx_dcch;
 	if (slot->pending) {
 		/* LAPDm can submit the RR acknowledgement of CM SERVICE ACCEPT
-		 * and the first I frame in the same scheduler tick. Preserve both
+		 * or CONNECT and the next I frame in one scheduler tick. Keep both
 		 * in order, even when the DSP already has the first block's words. */
-		if (!l1.dm_tch && slot == &l1.tx_dcch && !l1.sdcch_queued) {
-			memcpy(l1.sdcch_next, m->data_req.block, GSM_L1_BLOCK_BYTES);
-			l1.sdcch_queued = true;
+		if (slot == &l1.tx_dcch && !l1.dcch_queued) {
+			memcpy(l1.dcch_next, m->data_req.block, GSM_L1_BLOCK_BYTES);
+			l1.dcch_queued = true;
 		}
 		return;
 	}
@@ -221,14 +221,14 @@ void l1_queue_data(const struct gsm_l1_msg *m) {
 	slot->pending = true;
 }
 
-static void block_started(struct l1_tx_slot *slot, uint32_t fn) {
+void l1_block_started(struct l1_tx_slot *slot, uint32_t last_fn) {
 	slot->written = false;
 	slot->active = true;
-	slot->last_fn = fn + BLOCK; /* the fourth burst's frame */
-	slot->pending = slot == &l1.tx_dcch && l1.sdcch_queued;
+	slot->last_fn = last_fn;
+	slot->pending = slot == &l1.tx_dcch && l1.dcch_queued;
 	if (slot->pending) {
-		memcpy(slot->block, l1.sdcch_next, GSM_L1_BLOCK_BYTES);
-		l1.sdcch_queued = false;
+		memcpy(slot->block, l1.dcch_next, GSM_L1_BLOCK_BYTES);
+		l1.dcch_queued = false;
 	}
 }
 
@@ -263,7 +263,7 @@ void l1_camp_frame_tx(void) {
 	if (!slot->written)
 		l1_dsp_ul_block(slot->block);
 	(void)l1_dsp_cch_tx(l1.dm_tsc, l1.dm_cipher, l1.fn + 1u);
-	block_started(slot, l1.fn + 1u);
+	l1_block_started(slot, l1.fn + 1u + BLOCK);
 }
 
 void l1_camp_frame_start(void) {
@@ -333,7 +333,7 @@ void l1_camp_frame_start(void) {
 	} else if (slot->pending) {
 		l1_dsp_ul_block(slot->block);
 		(void)l1_dsp_cch_tx(l1.dm_tsc, l1.dm_cipher, next);
-		block_started(slot, next);
+		l1_block_started(slot, next + BLOCK);
 		l1.tx_kind = L1_TX_BLOCK;
 	}
 }

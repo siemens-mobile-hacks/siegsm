@@ -52,11 +52,27 @@ static int check_burst(bool late) {
 	for (; l1.fn < 90; l1.fn++)
 		l1_camp_frame_tx();
 	return writes != 2 || commands != 2 || sent[0] != 3 || sent[1] != 1 ||
-	       l1.tx_dcch.pending || l1.sdcch_queued;
+	       l1.tx_dcch.pending || l1.dcch_queued;
+}
+
+static int check_facch(void) {
+	l1 = (struct l1_sched_state){.dm = true, .dm_tch = true, .dm_chan_nr = GSM_L1_CHAN_TCHF};
+	struct gsm_l1_msg m = {.type = GSM_L1_DATA_REQ, .data_req.chan_nr = l1.dm_chan_nr};
+	m.data_req.block[0] = 3;
+	l1_queue_data(&m);
+	m.data_req.block[0] = 1;
+	l1_queue_data(&m);
+	if (l1.tx_dcch.block[0] != 3)
+		return 1;
+	l1_block_started(&l1.tx_dcch, 18);
+	if (!l1.tx_dcch.pending || l1.tx_dcch.block[0] != 1 || l1.tx_dcch.last_fn != 18)
+		return 1;
+	l1_block_started(&l1.tx_dcch, 27);
+	return l1.tx_dcch.pending || l1.dcch_queued;
 }
 
 int main(void) {
-	int errors = check_burst(false) + check_burst(true);
+	int errors = check_burst(false) + check_burst(true) + check_facch();
 	for (int traffic = 0; traffic < 2; traffic++) {
 		l1 = (struct l1_sched_state){
 		        .dm = true, .dsp_ready = true, .dm_tch = traffic, .dm_sub = 2, .dm_tn = 2};

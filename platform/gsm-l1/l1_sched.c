@@ -98,7 +98,7 @@ static void to_idle(void) {
 		l1_flush_scan();
 	l1.dm = false;
 	l1_tch_off();
-	l1.tx_dcch.pending = l1.sdcch_queued = false;
+	l1.tx_dcch.pending = l1.dcch_queued = false;
 	l1.tx_acch.pending = false;
 	l1_cancel_rach();
 	l1_pdch_reset();
@@ -231,7 +231,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			memcpy(l1.dm_key, m->dm_est.key, GSM_L1_KEY_BYTES);
 			if (l1.dm_cipher)
 				l1_cipher_key(l1.dm_cipher, l1.dm_key, m->dm_est.key_len);
-			l1.tx_dcch.pending = l1.sdcch_queued = false;
+			l1.tx_dcch.pending = l1.dcch_queued = false;
 			l1.tx_acch.pending = false;
 			l1.dm = true;
 			l1_tx_dm_start();
@@ -246,7 +246,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 				l1_cancel_rach();
 			l1.dm = false;
 			l1_tch_release();
-			l1.tx_dcch.pending = l1.sdcch_queued = false;
+			l1.tx_dcch.pending = l1.dcch_queued = false;
 			l1.tx_acch.pending = false;
 			l1.dm_cipher = 0;
 			break;

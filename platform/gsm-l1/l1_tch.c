@@ -97,18 +97,14 @@ void uplink_tch(void) {
 	if (l1.tx_dcch.pending && !l1.tx_dcch.active) {
 		l1_dsp_tch_ul(l1.tx_dcch.block, L1_W_TCH_UL_FACCH);
 		l1_dsp_tch_facch_go();
-		l1.tx_dcch.pending = false;
-		l1.tx_dcch.active = true;
-		l1.tx_dcch.last_fn = next + FACCH_FRAMES;
+		l1_block_started(&l1.tx_dcch, next + FACCH_FRAMES);
 		l1.tch_stat.facch_tx++;
 	}
 	/* The SACCH block goes to its buffer in the frame before its first burst; one asked for later
 	 * waits for the next period. */
 	if (l1.tx_acch.pending && !l1.tx_acch.active && l1.fn % SACCH_MF == SACCH_UL - 1u) {
 		l1_dsp_tch_ul(l1.tx_acch.block, L1_W_TCH_UL_SACCH);
-		l1.tx_acch.pending = false;
-		l1.tx_acch.active = true;
-		l1.tx_acch.last_fn = next + BLOCK;
+		l1_block_started(&l1.tx_acch, next + BLOCK);
 		l1.tch_stat.sacch_tx++;
 	}
 }
