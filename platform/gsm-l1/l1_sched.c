@@ -100,7 +100,7 @@ static void to_idle(void) {
 	l1_tch_off();
 	l1.tx_dcch.pending = false;
 	l1.tx_acch.pending = false;
-	l1.rach_pending = false;
+	l1_cancel_rach();
 	l1_pdch_reset();
 	l1.mode = L1_MODE_IDLE;
 }
@@ -213,8 +213,11 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			l1.tch_restart = again && tn == l1.dm_tn;
 			l1.dm_tch = tch;
 			l1.dm_tn = tn;
-			l1.dm_sdcch8 = (nr & 0xF0u) == 0x40u;
-			l1.dm_sub = nr & 7u;
+			/* TS 48.058 channel number: bits 0..2 are the timeslot. */
+			l1.dm_sdcch8 = (nr & 0xC0u) == 0x40u;
+			l1.dm_sub = (nr >> 3) & (l1.dm_sdcch8 ? 7u : 3u);
+			/* A queued retry would claim the uplink during SABM. */
+			l1_cancel_rach();
 			l1.dm_chan_nr = nr;
 			l1.dm_tsc = m->dm_est.tsc & 7u;
 			l1.dm_ta = 0;
@@ -233,6 +236,8 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			break;
 		}
 		case GSM_L1_DM_REL_REQ:
+			if ((l1.rach_ra & 0xF0u) != 0x70u)
+				l1_cancel_rach();
 			l1.dm = false;
 			l1_tch_release();
 			l1.tx_dcch.pending = false;

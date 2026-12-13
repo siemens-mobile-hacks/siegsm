@@ -43,13 +43,15 @@ static unsigned int ccch_block(unsigned int t3, bool combined) {
 /* The SDCCH sub-channel's block starts: SDCCH downlink and uplink (T3), and SACCH (a position
  * in the SACCH multiframe, which wraps past its end for the uplink). */
 static unsigned int dl_sdcch(bool sdcch8, unsigned int s) {
-	return sdcch8 ? 4u * s : 22u + 4u * s;
+	return sdcch8 ? 4u * s : 22u + 4u * s + (s >= 2u ? 2u : 0u);
 }
 static unsigned int ul_sdcch(bool sdcch8, unsigned int s) {
-	return sdcch8 ? 15u + 4u * s : 37u + 4u * s;
+	return (dl_sdcch(sdcch8, s) + 15u) % MF;
 }
 static unsigned int dl_sacch(bool sdcch8, unsigned int s) {
-	return sdcch8 ? 32u + 4u * s + (s >= 4u ? MF : 0u) : 42u + 4u * s + (s >= 2u ? MF : 0u);
+	unsigned int half = sdcch8 ? 4u : 2u;
+
+	return (sdcch8 ? 32u : 42u) + 4u * (s % half) + (s >= half ? MF : 0u);
 }
 static unsigned int ul_sacch(bool sdcch8, unsigned int s) {
 	return (dl_sacch(sdcch8, s) + 15u) % SACCH_MF;
@@ -183,6 +185,19 @@ static void rach_conf(uint32_t fn, bool combined) {
 	conf.type = GSM_L1_RACH_CONF;
 	conf.rach_conf.fn = fn;
 	conf.rach_conf.combined = combined;
+	(void)l1_ring_put(&l1.ind, &conf);
+}
+
+void l1_cancel_rach(void) {
+	struct gsm_l1_msg conf;
+
+	if (!l1.rach_pending)
+		return;
+	l1.rach_pending = false;
+	memset(&conf, 0, sizeof(conf));
+	conf.type = GSM_L1_RACH_CONF;
+	conf.flags = GSM_L1_F_DROPPED;
+	conf.rach_conf.fn = l1.rach_fn;
 	(void)l1_ring_put(&l1.ind, &conf);
 }
 

@@ -40,8 +40,8 @@ enum gsm_l1_ccch_mode {
  * SDCCH/8 s (timeslot 0), and TCH/F with its SACCH on timeslot tn. */
 #define GSM_L1_CHAN_BCCH    0x80u
 #define GSM_L1_CHAN_CCCH    0x90u
-#define GSM_L1_CHAN_SDCCH4(s) (0x20u | (s))
-#define GSM_L1_CHAN_SDCCH8(s) (0x40u | (s))
+#define GSM_L1_CHAN_SDCCH4(s) (0x20u | ((s) << 3))
+#define GSM_L1_CHAN_SDCCH8(s) (0x40u | ((s) << 3))
 #define GSM_L1_CHAN_TCHF      0x08u /* | tn: full rate, signalled as speech; its FACCH and SACCH
                                     * carry the blocks, the speech frames stay in the DSP */
 #define GSM_L1_LINK_SACCH   0x40u /* link_id bit: the slow associated control channel */
@@ -108,7 +108,8 @@ struct gsm_l1_neigh {
 
 /* The last of a series of indications (PM_IND). */
 #define GSM_L1_F_LAST 0x01u
-/* RACH_CONF: the burst was not sent. A packet access's CHANNEL REQUEST still waiting when a
+/* RACH_CONF: the burst was not sent. A circuit retry is cancelled on assignment or release. A
+ * packet access's CHANNEL REQUEST still waiting when a
  * packet channel is established belongs to an access that is over (TS 44.018 3.5.2.1.2: a
  * downlink assignment aborts it), and is dropped. */
 #define GSM_L1_F_DROPPED 0x02u

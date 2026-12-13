@@ -15,6 +15,27 @@ int l1_dsp_cch_tx(unsigned int tsc, uint8_t cipher, uint32_t fn) {
 	commands++;
 	return 0;
 }
+static int drops;
+bool l1_ring_put(struct l1_ring *r, const struct gsm_l1_msg *m) {
+	if (r == &l1.ind && m->type == GSM_L1_RACH_CONF && m->flags == GSM_L1_F_DROPPED &&
+	    m->rach_conf.fn == 123)
+		drops++;
+	return true;
+}
+
+static int check_slot(bool eight, unsigned int sub, unsigned int dcch, unsigned int acch) {
+	l1 = (struct l1_sched_state){.dm = true, .dsp_ready = true, .dm_sdcch8 = eight, .dm_sub = sub};
+	l1.tx_dcch.pending = l1.tx_acch.pending = true;
+	writes = commands = 0;
+	for (l1.fn = 101; l1.fn < 203; l1.fn++) {
+		l1_camp_frame_tx();
+		if (l1.tx_dcch.active != (l1.fn + 1 >= 102 + dcch) ||
+		    l1.tx_acch.active != (l1.fn + 1 >= 102 + acch))
+			return 1;
+	}
+	return writes != 2 || commands != 2;
+}
+
 int main(void) {
 	int errors = 0;
 	for (int traffic = 0; traffic < 2; traffic++) {
@@ -22,12 +43,28 @@ int main(void) {
 		        .dm = true, .dsp_ready = true, .dm_tch = traffic, .dm_sub = 2, .dm_tn = 2};
 		l1.tx_acch.pending = true;
 		writes = commands = 0;
-		for (l1.fn = 12; l1.fn <= 13; l1.fn++)
+		for (l1.fn = 4; l1.fn <= 5; l1.fn++)
 			l1_camp_frame_tx();
 		printf("traffic=%d writes=%d CCH_TX=%d pending=%d active=%d\n", traffic, writes, commands,
 		       l1.tx_acch.pending, l1.tx_acch.active);
 		errors += writes != !traffic || commands != !traffic || l1.tx_acch.pending != traffic ||
 		          l1.tx_acch.active != !traffic;
 	}
+	/* TS 45.002: uplink positions in the 51/102 frame cycles. */
+	static const unsigned int dcch4[] = {37, 41, 47, 0};
+	static const unsigned int acch4[] = {57, 61, 6, 10};
+	static const unsigned int dcch8[] = {15, 19, 23, 27, 31, 35, 39, 43};
+	static const unsigned int acch8[] = {47, 51, 55, 59, 98, 0, 4, 8};
+
+	for (unsigned int i = 0; i < 4; i++)
+		errors += check_slot(false, i, dcch4[i], acch4[i]);
+	for (unsigned int i = 0; i < 8; i++)
+		errors += check_slot(true, i, dcch8[i], acch8[i]);
+	errors += GSM_L1_CHAN_SDCCH4(3) != 0x38 || GSM_L1_CHAN_SDCCH8(7) != 0x78;
+	l1.rach_pending = true;
+	l1.rach_fn = 123;
+	l1_cancel_rach();
+	l1_cancel_rach();
+	errors += l1.rach_pending || drops != 1;
 	return errors;
 }

@@ -25,8 +25,8 @@ int osmo_l1ctl_inproc_rx(const uint8_t *msg, size_t len);
  * stopped and started again (fw89 radio off/on). Returns 0 or -ENOTCONN. */
 int osmo_l1ctl_inproc_loss(void);
 
-/* Tells layer23 that the last channel request it sent was dropped by layer 1, not sent (a packet
- * access that a packet channel ended): the request's side stops waiting for its confirmation.
+/* Tells layer23 that a pending channel request was dropped by layer 1 when its access ended.
+ * Its owner stops waiting for confirmation.
  * Queued behind the messages before it. Returns 0 or a negative errno as osmo_l1ctl_inproc_rx. */
 int osmo_l1ctl_inproc_rach_dropped(void);
 

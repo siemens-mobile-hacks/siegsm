@@ -462,6 +462,7 @@ void l1_camp(void);
 void l1_camp_frame_tx(void);    /* the frame start before an uplink block: it goes to the DSP */
 void l1_camp_frame_start(void); /* the mid-frame interrupt's first part: the uplink the next frame carries */
 bool l1_rach_frame_ok(uint32_t fn);
+void l1_cancel_rach(void);
 void l1_tx_conf(uint8_t link_id);
 void l1_read_burst_level(void);
 void l1_read_monitors(const struct l1_mon_hist *h); /* TS0's uplink is a RACH frame in this configuration */

@@ -470,16 +470,8 @@ static void learn_usf(uint32_t fn) {
  * a downlink assignment (3.5.2.1.2), and the burst is dropped. Sent after the channel, as it
  * waited for, it asked the network for an uplink TBF nobody would use. */
 static void drop_packet_access(void) {
-	struct gsm_l1_msg conf;
-
-	if (!l1.rach_pending || (l1.rach_ra & 0xF0u) != 0x70u)
-		return;
-	l1.rach_pending = false;
-	memset(&conf, 0, sizeof(conf));
-	conf.type = GSM_L1_RACH_CONF;
-	conf.flags = GSM_L1_F_DROPPED;
-	conf.rach_conf.fn = l1.rach_fn;
-	(void)l1_ring_put(&l1.ind, &conf);
+	if ((l1.rach_ra & 0xF0u) == 0x70u)
+		l1_cancel_rach();
 }
 
 /* l1_sched.c: PDCH_REQ and PDCH_UL_REQ. */

@@ -206,8 +206,8 @@ void osmo_l23_l1ctl_tx_hook(struct osmocom_ms *ms, const struct msgb *msg) {
 	rach_owner[rach_n++] = packet ? RACH_GRR : RACH_RR;
 }
 
-/* Layer 1 dropped the request in flight (osmo_l1ctl_inproc_rach_dropped(): a packet access that
- * the packet channel ended); the confirmations before it came first, so it is the oldest. */
+/* Layer 1 dropped the request in flight (osmo_l1ctl_inproc_rach_dropped):
+ * the confirmations before it came first, so it is the oldest. */
 void osmo_l23_rach_dropped(struct osmocom_ms *ms) {
 	(void)ms;
 	if (rach_n > 0)

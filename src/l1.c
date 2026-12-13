@@ -503,7 +503,7 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 			/* L1CTL has no message for it: the transport tells the side that asked, in
 			 * order with the confirmations before it. */
 #ifdef FW89_DEBUG
-			printf("telephony: rach fn %u dropped: the packet channel ended its access\n",
+			printf("telephony: rach fn %u dropped: access ended\n",
 			       (unsigned)ind->rach_conf.fn);
 #endif
 			(void)osmo_l1ctl_inproc_rach_dropped();
@@ -957,6 +957,7 @@ static int request(const uint8_t *msg, size_t len) {
 			       (unsigned long)t.facch_tx, (unsigned long)t.facch_rx, (unsigned long)t.sacch_tx,
 			       (unsigned long)t.sacch_rx, (unsigned long)t.bad, t.ta, (unsigned long)t.fn);
 		}
+		dm_chan_nr = 0;
 		break;
 	}
 	case L1CTL_DATA_REQ:
