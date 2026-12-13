@@ -171,4 +171,8 @@ HALTEST_SUITE(sim) {
 	tap_ok(r == 0 && atr.len == 3, "sim_start again");
 	r = apdu(select_mf, sizeof(select_mf));
 	tap_ok(r == 2 && resp[0] == 0x9F, "and the card answers again");
+	tap_ok(sim_prepare_reset(100) == 1 && !sim_up(), "restart releases an active card");
+	tap_ok(sim_start(&atr) == -ECANCELED, "restart prevents reactivation");
+	tap_ok(apdu(select_mf, sizeof(select_mf)) == -ENOTCONN, "no APDU after restart");
+	tap_ok(sim_prepare_reset(100) == 0, "restart leaves an inactive card alone");
 }

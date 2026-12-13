@@ -379,15 +379,32 @@ uint32_t hal_sim_ris(void) {
 	return SIM_RIS;
 }
 
-void hal_sim_off(void) {
+static int deactivate(void) {
 	SIM_CON &= ~SIM_CON_UARTON;
 	SIM_CON &= ~SIM_CON_SIMRST;
 	hal_udelay(OFF_STEP_US);
 	SIM_CON &= ~SIM_CON_SIMON;
 	hal_udelay(OFF_STEP_US);
 	SIM_CON &= ~SIM_CON_SIMIOL;
-	supply(false);
+	int ret = supply(false);
 	SIM_CON = 0;
 	flush();
 	SIM_CLC = (4u << MOD_CLC_RMC_SHIFT) | MOD_CLC_DISR;
+	return ret;
+}
+
+void hal_sim_off(void) {
+	deactivate();
+}
+
+int hal_sim_prepare_reset(void) {
+	int ret = hal_pmic_inhibit_sim();
+	if (ret == 0)
+		ret = deactivate();
+	if (ret < 0)
+		return ret;
+	int16_t value = read_back(D1094XX_SUPPLY_ENABLE_1);
+	if (value < 0)
+		return value;
+	return (value & SUPPLY_ON) ? -EIO : 0;
 }

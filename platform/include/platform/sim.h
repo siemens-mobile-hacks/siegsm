@@ -89,6 +89,9 @@ int sim_apdu(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max);
 void sim_test_lose_answers(unsigned int n);
 /* The card off until the next sim_start(). */
 void sim_stop(void);
+/* Restart only. Reject further activations and exchanges until reset. Returns 1 if
+ * deactivated, 0 if already inactive, or a negative error if reset is unsafe. */
+int sim_prepare_reset(uint32_t timeout_ms);
 /* The card is up (sim_start() succeeded and nothing stopped it since). */
 bool sim_up(void);
 void sim_status(struct sim_status *out);

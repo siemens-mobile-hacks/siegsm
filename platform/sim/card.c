@@ -36,16 +36,26 @@
 
 static hal_mutex_t lock;
 static bool lock_ready, up;
+static volatile bool resetting;
 static unsigned int etu_us;
 static struct sim_status status;
 static uint8_t logged_state = SIM_OFF;
 static int logged_err;
 
-static void lock_take(void) {
+/* The restart task can race the first activation, including lock initialization. */
+static void lock_prepare(bool reset) {
+	hal_irqstate_t state = hal_irq_save();
 	if (!lock_ready) {
 		hal_mutex_init(&lock);
 		lock_ready = true;
 	}
+	if (reset)
+		resetting = true;
+	hal_irq_restore(state);
+}
+
+static void lock_take(void) {
+	lock_prepare(false);
 	hal_mutex_lock(&lock);
 }
 
@@ -313,6 +323,10 @@ static int power_up(struct sim_atr *atr) {
 			hal_sim_off();
 			hal_msleep(RETRY_MS);
 		}
+		if (resetting) {
+			ret = -ECANCELED;
+			break;
+		}
 		status.attempts = (uint8_t)(i + 1u);
 		ret = attempt(atr, &tries, &extra);
 		if (ret == 0)
@@ -334,6 +348,10 @@ int sim_start(struct sim_atr *atr) {
 	int ret;
 
 	lock_take();
+	if (resetting) {
+		hal_mutex_unlock(&lock);
+		return -ECANCELED;
+	}
 	if (up) {
 		for (unsigned int i = 0; i < status.len; i++)
 			atr->bytes[i] = status.bytes[i];
@@ -352,14 +370,35 @@ int sim_start(struct sim_atr *atr) {
 	return ret;
 }
 
+static void stopped(int err) {
+	up = false;
+	status.state = SIM_OFF;
+	status.err = err;
+	log_change();
+}
+
 void sim_stop(void) {
 	lock_take();
-	up = false;
-	hal_sim_off();
-	status.state = SIM_OFF;
-	status.err = 0;
-	log_change();
+	if (!resetting) {
+		hal_sim_off();
+		stopped(0);
+	}
 	hal_mutex_unlock(&lock);
+}
+
+int sim_prepare_reset(uint32_t timeout_ms) {
+	lock_prepare(true);
+	if (!hal_mutex_timedlock(&lock, timeout_ms))
+		return -ETIMEDOUT;
+	int ret = 0;
+	if (up) {
+		ret = hal_sim_prepare_reset();
+		stopped(ret);
+		if (ret == 0)
+			ret = 1;
+	}
+	hal_mutex_unlock(&lock);
+	return ret;
 }
 
 void sim_test_lose_answers(unsigned int n) {
@@ -654,12 +693,14 @@ int sim_apdu(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max) {
 	if (len < 5 || len > SIM_APDU_MAX || (len != 5u && len != 5u + apdu[4] &&
 	    len != 5u + apdu[4] + 1u) || (len != 5u && apdu[4] == 0))
 		return -EINVAL;
-	if (!up)
-		return -ENOTCONN;
 	lock_take();
+	if (!up || resetting) {
+		hal_mutex_unlock(&lock);
+		return -ENOTCONN;
+	}
 	exchange(true);
 	ret = transfer(apdu, len, resp, max);
-	if (ret == -ETIMEDOUT || ret == -EIO)
+	if (!resetting && (ret == -ETIMEDOUT || ret == -EIO))
 		ret = recover(apdu, len, resp, max, ret);
 	if (ret >= 2)
 		note(apdu, len, resp, ret);
