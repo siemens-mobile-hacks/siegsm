@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include <siegsm/sms.h>
+#include <siegsm/ussd.h>
 
 static const uint16_t alphabet[128] = {
 	0x0040, 0x00a3, 0x0024, 0x00a5, 0x00e8, 0x00e9, 0x00f9, 0x00ec,
@@ -125,16 +126,7 @@ static char *append(char *p, uint16_t c) {
 	return p;
 }
 
-int siegsm_sms_decode(uint8_t dcs, unsigned udl, const uint8_t *data, size_t bytes,
-        char text[SIEGSM_SMS_TEXT]) {
-	if (!text || !data)
-		return -EINVAL;
-	bool ucs = (dcs & 0xfc) == 0x18 || dcs == 8 || (dcs & 0xf0) == 0xe0;
-	if (!ucs && dcs != 0 && (dcs & 0xfc) != 0x10 && (dcs & 0xfc) != 0xf0 &&
-	        (dcs & 0xe0) != 0xc0)
-		return -ENOTSUP;
-	if (udl > 160 || (ucs && (udl > 140 || udl % 2)) || bytes < (ucs ? udl : (7 * udl + 7) / 8))
-		return -EINVAL;
+static int decode(bool ucs, unsigned udl, const uint8_t *data, char *text) {
 	char *p = text;
 	bool escaped = false;
 	for (unsigned i = 0; i < udl; i++) {
@@ -161,4 +153,41 @@ int siegsm_sms_decode(uint8_t dcs, unsigned udl, const uint8_t *data, size_t byt
 	}
 	*p = 0;
 	return escaped ? -EILSEQ : 0;
+}
+
+int siegsm_sms_decode(uint8_t dcs, unsigned udl, const uint8_t *data, size_t bytes,
+        char text[SIEGSM_SMS_TEXT]) {
+	if (!text || !data)
+		return -EINVAL;
+	bool ucs = (dcs & 0xfc) == 0x18 || dcs == 8 || (dcs & 0xf0) == 0xe0;
+	if (!ucs && dcs != 0 && (dcs & 0xfc) != 0x10 && (dcs & 0xfc) != 0xf0 &&
+	        (dcs & 0xe0) != 0xc0)
+		return -ENOTSUP;
+	if (udl > 160 || (ucs && (udl > 140 || udl % 2)) || bytes < (ucs ? udl : (7 * udl + 7) / 8))
+		return -EINVAL;
+	return decode(ucs, udl, data, text);
+}
+
+int siegsm_ussd_decode(uint8_t dcs, const uint8_t *data, size_t bytes,
+        char text[SIEGSM_USSD_TEXT]) {
+	if (!text || !data || !bytes || bytes > 160)
+		return -EINVAL;
+	bool ucs = dcs == 0x48 || (dcs & 0xfc) == 0x58;
+	if (!ucs && dcs > 0x0f && dcs != 0x40 && (dcs & 0xfc) != 0x50)
+		return -ENOTSUP;
+	if (ucs && bytes % 2)
+		return -EINVAL;
+	int rc = decode(ucs, ucs ? bytes : bytes * 8 / 7, data, text);
+	if (rc)
+		return rc;
+
+	/* TS 23.038 section 6.1.2.3.1. Strip the CR used as padding. */
+	size_t len = strlen(text);
+	if (!ucs && len && text[len - 1] == '\r' &&
+	        (bytes % 7 == 0 || (len > 1 && text[len - 2] == '\r')))
+		text[--len] = 0;
+	for (size_t i = 0; i < len; i++)
+		if (text[i] == '\r')
+			text[i] = '\n';
+	return len ? 0 : -EINVAL;
 }

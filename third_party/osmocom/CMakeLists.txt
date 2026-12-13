@@ -323,12 +323,12 @@ if(OSMO_PORT STREQUAL "nuttx")
 endif()
 
 
-osmo_lib(l23_mobile "${l23}/src/mobile" gsm480_ss.c gsm48_cc.c
+osmo_lib(l23_mobile "${l23}/src/mobile" gsm48_cc.c
 	gsm44068_gcc_bcc.c gsm48_rr.c gsm414.c mnccms.c mncc_sock.c primitives.c tch.c
 	tch_data.c tch_data_sock.c tch_voice.c transaction.c vty_interface.c script_nolua.c
 	app_mobile.c)
 if(OSMO_PORT STREQUAL "nuttx")
-	target_sources(l23_common PRIVATE "${port}/l23_sms.c")
+	target_sources(l23_common PRIVATE "${port}/l23_sms.c" "${port}/l23_ussd.c")
 	target_include_directories(l23_common PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../include")
 	set(sms_patch "${CMAKE_CURRENT_LIST_DIR}/patches/mobile-sms.patch")
 	set(sms_patched "${gen}/patched-sms")
@@ -344,8 +344,22 @@ if(OSMO_PORT STREQUAL "nuttx")
 			apply -p2 "${sms_patch}"
 		DEPENDS "${l23}/src/mobile/gsm411_sms.c" "${sms_patch}" VERBATIM)
 	target_sources(l23_mobile PRIVATE "${sms_patched_file}")
+	set(ussd_patch "${CMAKE_CURRENT_LIST_DIR}/patches/mobile-ussd.patch")
+	set(ussd_patched "${gen}/patched-ussd")
+	set(ussd_patched_file "${ussd_patched}/src/host/layer23/src/mobile/gsm480_ss.c")
+	add_custom_command(OUTPUT "${ussd_patched_file}"
+		COMMAND ${CMAKE_COMMAND} -E remove_directory "${ussd_patched}"
+		COMMAND ${CMAKE_COMMAND} -E make_directory "${ussd_patched}/src/host/layer23/src/mobile"
+		COMMAND ${CMAKE_COMMAND} -E copy "${l23}/src/mobile/gsm480_ss.c"
+			"${ussd_patched}/src/host/layer23/src/mobile"
+		COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${gen}" git -C "${ussd_patched}"
+			apply -p2 --check "${ussd_patch}"
+		COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${gen}" git -C "${ussd_patched}"
+			apply -p2 "${ussd_patch}"
+		DEPENDS "${l23}/src/mobile/gsm480_ss.c" "${ussd_patch}" VERBATIM)
+	target_sources(l23_mobile PRIVATE "${ussd_patched_file}")
 else()
-	target_sources(l23_mobile PRIVATE "${l23}/src/mobile/gsm411_sms.c")
+	target_sources(l23_mobile PRIVATE "${l23}/src/mobile/gsm411_sms.c" "${l23}/src/mobile/gsm480_ss.c")
 endif()
 # gsm48_mm.c from a patched copy (patches/mobile-mm-no-cell-quiet.patch: MM's "no cell found"
 # while idle at debug, two lines per power scan without it).

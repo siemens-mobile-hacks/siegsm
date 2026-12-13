@@ -1,0 +1,110 @@
+mobile: bind phone USSD sessions to their own SS transaction and expose raw DCS
+
+Against osmocom-bb 168b8c5. Leave other transactions and VTY routing alone.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm480_ss.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm480_ss.c
+@@ -37,4 +37,6 @@
+ #include <osmocom/bb/mobile/gsm44068_gcc_bcc.h>
+ #include <osmocom/bb/mobile/vty.h>
++
++#include "l23_ussd_hooks.h"
+ 
+ static uint32_t new_callref = 0x80000001;
+@@ -260,4 +262,5 @@
+ void _gsm480_ss_trans_free(struct gsm_trans *trans)
+ {
++	l23_ussd_closed(trans);
+ 	if (trans->ss.msg) {
+ 		LOGP(DSS, LOGL_INFO, "Free pending SS request\n");
+@@ -564,5 +567,6 @@
+ 
+ /* create and send service code */
+-int ss_send(struct osmocom_ms *ms, const char *code, int new_trans)
++static int ss_send_impl(struct osmocom_ms *ms, const char *code, int new_trans,
++	struct gsm_trans **session)
+ {
+ 	struct gsm_trans *trans = NULL, *transt;
+@@ -601,5 +605,5 @@
+ 
+ 	/* internal codes */
+-	if (!strcmp(code, "*#06#")) {
++	if (!session && !strcmp(code, "*#06#")) {
+ 		return return_imei(ms);
+ 	}
+@@ -639,4 +643,11 @@
+ 	/* FIXME: generate invoke ID */
+ 	trans->ss.invoke_id = 5;
++
++	/* The phone requested USSD explicitly. Do not reinterpret the code
++	 * as a local MMI operation such as forwarding or barring. */
++	if (session) {
++		*session = trans;
++		return gsm480_tx_ussd(trans, GSM0480_MTYPE_REGISTER, code);
++	}
+ 
+ 	/* interrogate */
+@@ -696,4 +707,23 @@
+ 	/* other codes */
+ 	return gsm480_tx_ussd(trans, GSM0480_MTYPE_REGISTER, code);
++}
++
++int ss_send(struct osmocom_ms *ms, const char *code, int new_trans)
++{
++	return ss_send_impl(ms, code, new_trans, NULL);
++}
++
++int l23_ussd_begin(struct osmocom_ms *ms, const char *code, struct gsm_trans **session)
++{
++	return ss_send_impl(ms, code, 1, session);
++}
++
++int l23_ussd_continue(struct gsm_trans *trans, const char *reply)
++{
++	if (reply)
++		return gsm480_tx_ussd(trans, GSM0480_MTYPE_FACILITY, reply);
++	if (!trans->ss.msg)
++		gsm480_tx_release_compl(trans, 0);
++	return gsm480_trans_free(trans);
+ }
+ 
+@@ -732,6 +762,7 @@
+ 
+ static int gsm480_rx_ussd(struct gsm_trans *trans, const uint8_t *data,
+-	int len)
+-{
++	int len, bool prompt)
++{
++	uint8_t dcs;
+ 	int num_chars;
+ 	char text[256];
+@@ -761,8 +792,5 @@
+ 		return -EINVAL;
+ 	}
+-	if (tag_data[0] != 0x0f) {
+-		LOGP(DSS, LOGL_NOTICE, "DSC not 0x0f\n");
+-		return -EINVAL;
+-	}
++	dcs = tag_data[0];
+ 	len -= tag_data - data + tag_len;
+ 	data = tag_data + tag_len;
+@@ -775,4 +803,10 @@
+ 	if (data[0] != ASN1_OCTET_STRING_TAG) {
+ 		LOGP(DSS, LOGL_NOTICE, "Expecting text tag\n");
++		return -EINVAL;
++	}
++	if (l23_ussd_received(trans, dcs, tag_data, tag_len, prompt))
++		return 0;
++	if (dcs != 0x0f) {
++		LOGP(DSS, LOGL_NOTICE, "DSC not 0x0f\n");
+ 		return -EINVAL;
+ 	}
+@@ -986,5 +1020,7 @@
+ 	case GSM0480_OP_CODE_PROCESS_USS_REQ:
+ 	case GSM0480_OP_CODE_USS_REQUEST:
+-		rc = gsm480_rx_ussd(trans, data, len);
++		rc = gsm480_rx_ussd(trans, data, len,
++			msg_type == GSM0480_CTYPE_INVOKE &&
++			tag_data[0] == GSM0480_OP_CODE_USS_REQUEST);
+ 		break;
+ 	case GSM0480_OP_CODE_INTERROGATE_SS:
