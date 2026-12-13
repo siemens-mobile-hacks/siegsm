@@ -4,8 +4,10 @@
 #include "l1_internal.h"
 struct l1_sched_state l1;
 static int writes, commands;
+static uint8_t sent[2];
 void l1_dsp_ul_block(const uint8_t block[GSM_L1_BLOCK_BYTES]) {
-	(void)block;
+	if (writes < 2)
+		sent[writes] = block[0];
 	writes++;
 }
 int l1_dsp_cch_tx(unsigned int tsc, uint8_t cipher, uint32_t fn) {
@@ -36,8 +38,25 @@ static int check_slot(bool eight, unsigned int sub, unsigned int dcch, unsigned 
 	return writes != 2 || commands != 2;
 }
 
+static int check_burst(bool late) {
+	l1 = (struct l1_sched_state){.dm = true, .dsp_ready = true, .dm_chan_nr = GSM_L1_CHAN_SDCCH4(0)};
+	struct gsm_l1_msg m = {.type = GSM_L1_DATA_REQ, .data_req.chan_nr = l1.dm_chan_nr};
+	writes = commands = 0;
+	m.data_req.block[0] = 3; /* LAPDm RR */
+	l1_queue_data(&m);
+	l1.fn = 35;
+	if (late)
+		l1_camp_frame_tx(); /* first block already written to shared RAM */
+	m.data_req.block[0] = 1; /* first I frame */
+	l1_queue_data(&m);
+	for (; l1.fn < 90; l1.fn++)
+		l1_camp_frame_tx();
+	return writes != 2 || commands != 2 || sent[0] != 3 || sent[1] != 1 ||
+	       l1.tx_dcch.pending || l1.sdcch_queued;
+}
+
 int main(void) {
-	int errors = 0;
+	int errors = check_burst(false) + check_burst(true);
 	for (int traffic = 0; traffic < 2; traffic++) {
 		l1 = (struct l1_sched_state){
 		        .dm = true, .dsp_ready = true, .dm_tch = traffic, .dm_sub = 2, .dm_tn = 2};

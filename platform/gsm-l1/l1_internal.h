@@ -382,6 +382,8 @@ struct l1_sched_state {
 	uint8_t dm_cipher; /* 0: off, else the A5 algorithm number */
 	uint8_t dm_key[GSM_L1_KEY_BYTES];
 	struct l1_tx_slot tx_dcch;
+	bool sdcch_queued;
+	uint8_t sdcch_next[GSM_L1_BLOCK_BYTES];
 	struct l1_tx_slot tx_acch;
 	uint8_t tx_kind; /* enum l1_tx_kind: what the frame after the one being published carries */
 	bool dsp_ready; /* the set-up commands queued for the interrupt are through */
@@ -459,6 +461,7 @@ void l1_pdch_staging_release(void); /* layer 1 stops */
 
 /* l1_sched_camp.c: camped on the cell. */
 void l1_camp(void);
+void l1_queue_data(const struct gsm_l1_msg *m);
 void l1_camp_frame_tx(void);    /* the frame start before an uplink block: it goes to the DSP */
 void l1_camp_frame_start(void); /* the mid-frame interrupt's first part: the uplink the next frame carries */
 bool l1_rach_frame_ok(uint32_t fn);

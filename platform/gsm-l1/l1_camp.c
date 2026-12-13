@@ -202,6 +202,36 @@ void l1_cancel_rach(void) {
 	(void)l1_ring_put(&l1.ind, &conf);
 }
 
+void l1_queue_data(const struct gsm_l1_msg *m) {
+	if (!l1.dm || m->data_req.chan_nr != l1.dm_chan_nr)
+		return;
+	struct l1_tx_slot *slot = (m->data_req.link_id & GSM_L1_LINK_SACCH) ? &l1.tx_acch : &l1.tx_dcch;
+	if (slot->pending) {
+		/* LAPDm can submit the RR acknowledgement of CM SERVICE ACCEPT
+		 * and the first I frame in the same scheduler tick. Preserve both
+		 * in order, even when the DSP already has the first block's words. */
+		if (!l1.dm_tch && slot == &l1.tx_dcch && !l1.sdcch_queued) {
+			memcpy(l1.sdcch_next, m->data_req.block, GSM_L1_BLOCK_BYTES);
+			l1.sdcch_queued = true;
+		}
+		return;
+	}
+	memcpy(slot->block, m->data_req.block, GSM_L1_BLOCK_BYTES);
+	slot->written = false;
+	slot->pending = true;
+}
+
+static void block_started(struct l1_tx_slot *slot, uint32_t fn) {
+	slot->written = false;
+	slot->active = true;
+	slot->last_fn = fn + BLOCK; /* the fourth burst's frame */
+	slot->pending = slot == &l1.tx_dcch && l1.sdcch_queued;
+	if (slot->pending) {
+		memcpy(slot->block, l1.sdcch_next, GSM_L1_BLOCK_BYTES);
+		l1.sdcch_queued = false;
+	}
+}
+
 /* The slot whose uplink block starts at fn: the frame CCH_TX goes in (gsm-l1.md fact 22). */
 static struct l1_tx_slot *block_start_slot(uint32_t fn) {
 	if (fn % MF == ul_sdcch(l1.dm_sdcch8, l1.dm_sub))
@@ -233,10 +263,7 @@ void l1_camp_frame_tx(void) {
 	if (!slot->written)
 		l1_dsp_ul_block(slot->block);
 	(void)l1_dsp_cch_tx(l1.dm_tsc, l1.dm_cipher, l1.fn + 1u);
-	slot->pending = false;
-	slot->written = false;
-	slot->active = true;
-	slot->last_fn = l1.fn + 1u + BLOCK; /* the fourth burst's frame: the DSP starts a frame late */
+	block_started(slot, l1.fn + 1u);
 }
 
 void l1_camp_frame_start(void) {
@@ -306,10 +333,7 @@ void l1_camp_frame_start(void) {
 	} else if (slot->pending) {
 		l1_dsp_ul_block(slot->block);
 		(void)l1_dsp_cch_tx(l1.dm_tsc, l1.dm_cipher, next);
-		slot->pending = false;
-		slot->written = false;
-		slot->active = true;
-		slot->last_fn = next + BLOCK; /* the fourth burst's frame */
+		block_started(slot, next);
 		l1.tx_kind = L1_TX_BLOCK;
 	}
 }

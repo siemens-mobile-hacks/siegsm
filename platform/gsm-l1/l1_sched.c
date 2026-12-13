@@ -98,7 +98,7 @@ static void to_idle(void) {
 		l1_flush_scan();
 	l1.dm = false;
 	l1_tch_off();
-	l1.tx_dcch.pending = false;
+	l1.tx_dcch.pending = l1.sdcch_queued = false;
 	l1.tx_acch.pending = false;
 	l1_cancel_rach();
 	l1_pdch_reset();
@@ -231,7 +231,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			memcpy(l1.dm_key, m->dm_est.key, GSM_L1_KEY_BYTES);
 			if (l1.dm_cipher)
 				l1_cipher_key(l1.dm_cipher, l1.dm_key, m->dm_est.key_len);
-			l1.tx_dcch.pending = false;
+			l1.tx_dcch.pending = l1.sdcch_queued = false;
 			l1.tx_acch.pending = false;
 			l1.dm = true;
 			l1_tx_dm_start();
@@ -246,23 +246,13 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 				l1_cancel_rach();
 			l1.dm = false;
 			l1_tch_release();
-			l1.tx_dcch.pending = false;
+			l1.tx_dcch.pending = l1.sdcch_queued = false;
 			l1.tx_acch.pending = false;
 			l1.dm_cipher = 0;
 			break;
-		case GSM_L1_DATA_REQ: {
-			struct l1_tx_slot *slot;
-
-			if (!l1.dm || m->data_req.chan_nr != l1.dm_chan_nr)
-				break;
-			slot = (m->data_req.link_id & GSM_L1_LINK_SACCH) ? &l1.tx_acch : &l1.tx_dcch;
-			if (slot->pending)
-				break; /* one block ahead is all the scheduler holds */
-			memcpy(slot->block, m->data_req.block, GSM_L1_BLOCK_BYTES);
-			slot->written = false;
-			slot->pending = true;
+		case GSM_L1_DATA_REQ:
+			l1_queue_data(m);
 			break;
-		}
 		case GSM_L1_PARAM_REQ:
 			l1.dm_ta = m->param.timing_advance & 0x3Fu;
 			l1_tx_param(m->param.tx_power);
