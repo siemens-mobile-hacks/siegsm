@@ -25,6 +25,11 @@ from siegsm_paths import ROOT  # noqa: E402
 sys.path.insert(0, str(ROOT / 'tools/emu'))
 import gsmnet  # noqa: E402
 
+if (ROOT / 'tools/emu/emu.py').is_file():
+    import emu  # noqa: E402
+else:
+    emu = None
+
 IMSI = {'a': '001010000001000', 'b': '001010000001001'}
 NUMBER = {'a': '1000', 'b': '1001'}
 SMS_TEXT = 'FW89 S8.1'
@@ -187,8 +192,6 @@ def run(a):
 
 
 def main():
-    global emu
-    import emu
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--out', required=True)
@@ -199,6 +202,8 @@ def main():
     ap.add_argument('--skip', default='', type=lambda s: set(filter(None, s.split(','))))
     ap.add_argument('--call-seconds', type=float, default=10)
     a = ap.parse_args()
+    if emu is None:
+        ap.error('set FW89_ROOT to a configured firmware checkout')
     try:
         results = run(a)
     except (emu.EmuError, OSError) as e:
