@@ -17,6 +17,7 @@ project has no licence. Rendered configs, databases and logs go to build/gsmnet/
 change the rendered copies only. See doc/research/emulator-gsm.md.
 """
 import argparse
+import errno
 import fcntl
 import json
 import os
@@ -56,15 +57,34 @@ class NetError(Exception):
     pass
 
 
+CAP_NET_ADMIN = 12
+
+
+def has_file_cap(path, cap):
+    """Whether the binary at path gets capability cap as permitted and effective from its file
+    capabilities (setcap cap_net_admin+ep)."""
+    try:
+        raw = os.getxattr(path, 'security.capability')
+    except OSError:
+        return False
+    magic, permitted = struct.unpack_from('<II', raw)
+    return bool(magic & 1) and bool(permitted & (1 << cap))
+
+
 def tun_error():
     """Why osmo-ggsn could not make its apn0 here, or None: it needs /dev/net/tun and
-    CAP_NET_ADMIN, which the development container lacks (TUNSETIFF fails even as root)."""
+    CAP_NET_ADMIN, which the development container lacks (TUNSETIFF fails even as root). In a
+    machine that allows TUN, an unprivileged user's probe still fails; osmo-ggsn is then fine
+    when it has the capability itself (setcap cap_net_admin+ep)."""
     tunsetiff, iff_tun, iff_no_pi = 0x400454CA, 0x0001, 0x1000
     try:
         with open('/dev/net/tun', 'r+b', buffering=0) as tun:
             # Not persistent: the interface goes with the descriptor.
             fcntl.ioctl(tun, tunsetiff, struct.pack('16sH', b'gsmnetprobe%d', iff_tun | iff_no_pi))
     except OSError as e:
+        ggsn = shutil.which('osmo-ggsn')
+        if e.errno == errno.EPERM and ggsn and has_file_cap(os.path.realpath(ggsn), CAP_NET_ADMIN):
+            return None
         return f'/dev/net/tun: {e.strerror}'
     return None
 
