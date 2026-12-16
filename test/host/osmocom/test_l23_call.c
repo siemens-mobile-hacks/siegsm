@@ -338,6 +338,25 @@ int main(void) {
 	CHECK(!osmo_l23_call_emergency("+112") && !osmo_l23_call_emergency("1120"));
 	CHECK(!osmo_l23_call_emergency("*112#") && !osmo_l23_call_emergency("911 "));
 	CHECK(osmo_l23_call_dial("emerg") == -EINVAL);
+	const uint8_t sim[] = {0x54, 0xf6, 0xff, 0x21, 0x43, 0x65, 0xff, 0xff, 0xff,
+	                       0x54, 0xfa, 0xff, 0xf7, 0xf7, 0xff, 0x87, 0xf9, 0xff};
+	const uint8_t device[] = {0x87, 0xf9, 0x32, 0x54};
+	osmo_l23_call_set_device_ecc(device);
+	CHECK(osmo_l23_call_emergency("789") && osmo_l23_call_emergency("2345"));
+	osmo_l23_call_set_sim_ecc(NULL, 0);
+	CHECK(osmo_l23_call_emergency("789") && !osmo_l23_call_emergency("234"));
+	osmo_l23_call_set_device_ecc(NULL);
+	osmo_l23_call_set_sim_ecc(sim, 2);
+	CHECK(!osmo_l23_call_emergency("456"));
+	osmo_l23_call_set_sim_ecc(sim, sizeof(sim));
+	CHECK(osmo_l23_call_emergency("456") && osmo_l23_call_emergency("123456"));
+	CHECK(!osmo_l23_call_emergency("45") && !osmo_l23_call_emergency("4567"));
+	CHECK(!osmo_l23_call_emergency("7") && !osmo_l23_call_emergency("789"));
+	CHECK(!osmo_l23_call_emergency("") && !osmo_l23_call_emergency(NULL));
+	CHECK(osmo_l23_call_dial("456") == 0);
+	osmo_l23_call_set_sim_ecc(NULL, 0);
+	dispatch();
+	CHECK(dials == 1 && !osmo_l23_call_emergency("456"));
 	expected_dial = "emerg";
 	CHECK(osmo_l23_call_dial("112") == 0);
 	dispatch();
@@ -349,6 +368,13 @@ int main(void) {
 	dispatch();
 	CHECK(dials == 3 && state() == L23_CALL_DIALING);
 	CHECK(osmo_l23_call_status(&status) == 0 && !strcmp(status.number, "911"));
+	notify(MNCC_CALL_PROC_IND, 14);
+	notify(MNCC_REL_CNF, 14);
+	osmo_l23_call_set_sim_ecc(sim, sizeof(sim));
+	CHECK(osmo_l23_call_dial("456") == 0);
+	dispatch();
+	CHECK(dials == 4 && state() == L23_CALL_DIALING);
+	CHECK(osmo_l23_call_status(&status) == 0 && !strcmp(status.number, "456"));
 	close(wake->fd);
 	return errors ? 1 : 0;
 }

@@ -292,14 +292,15 @@ osmo_lib(l23_common "${l23}/src/common" ${l23_common_src})
 # Decode the SIM network lists in the patched subscriber. Keep the home
 # PLMN comparison in networks.c consistent with the same SIM records.
 set(plmn_patch "${CMAKE_CURRENT_LIST_DIR}/patches/mobile-plmn-records.patch")
+set(ecc_patch "${CMAKE_CURRENT_LIST_DIR}/patches/mobile-sim-ecc.patch")
 set(plmn_root "${gen}/patched-plmn-records")
 set(plmn_src "${plmn_root}/src/host/layer23/src/common")
 add_custom_command(OUTPUT "${plmn_src}/subscriber.c" "${plmn_src}/networks.c"
 	COMMAND ${CMAKE_COMMAND} -E make_directory "${plmn_src}"
 	COMMAND ${CMAKE_COMMAND} -E copy "${l23}/src/common/subscriber.c" "${l23}/src/common/networks.c" "${plmn_src}"
 	COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${gen}"
-		git -C "${plmn_root}" apply -p2 "${plmn_patch}"
-	DEPENDS "${l23}/src/common/subscriber.c" "${l23}/src/common/networks.c" "${plmn_patch}" VERBATIM)
+		git -C "${plmn_root}" apply -p2 "${plmn_patch}" "${ecc_patch}"
+	DEPENDS "${l23}/src/common/subscriber.c" "${l23}/src/common/networks.c" "${plmn_patch}" "${ecc_patch}" VERBATIM)
 target_sources(l23_common PRIVATE "${plmn_src}/subscriber.c" "${plmn_src}/networks.c")
 set_property(TARGET l23_common PROPERTY PLMN_SRC "${plmn_src}")
 
@@ -353,6 +354,7 @@ if(OSMO_PORT STREQUAL "nuttx")
 	target_sources(l23_common PRIVATE "${port}/l1ctl_inproc.c" "${port}/l23_status.c" "${port}/l23_cell.c"
 		"${port}/l23_sim.c" "${port}/l23_call.c")
 	target_include_directories(l23_common PUBLIC "${port}/api")
+	target_compile_definitions(l23_common PRIVATE SIEGSM_SIM_ECC)
 	# The mobile app's l23_app_info has no TUN callback; the APNs take the modem app's (the one
 	# app_modem.c defines below under its own name).
 	set_source_files_properties("${l23}/src/common/apn.c" PROPERTIES COMPILE_DEFINITIONS

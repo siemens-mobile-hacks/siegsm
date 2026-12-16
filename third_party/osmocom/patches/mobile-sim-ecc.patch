@@ -1,0 +1,61 @@
+layer23: load optional EF-ECC and forget it on detach and teardown
+
+Against osmocom-bb 168b8c5 after mobile-plmn-records.patch.
+--- a/osmocom-bb/src/host/layer23/src/common/subscriber.c
++++ b/osmocom-bb/src/host/layer23/src/common/subscriber.c
+@@ -139,4 +139,15 @@
+ }
+ 
++#ifdef SIEGSM_SIM_ECC
++#include "osmo_l23_call.h"
++
++static int subscr_sim_ecc(struct osmocom_ms *ms, uint8_t *data, uint8_t length)
++{
++	if (ms->subscr.sim_valid)
++		osmo_l23_call_set_sim_ecc(data, length);
++	return 0;
++}
++#endif
++
+ int gsm_subscr_exit(struct osmocom_ms *ms)
+ {
+@@ -144,4 +155,7 @@
+ 	struct llist_head *lh, *lh2;
+ 
++#ifdef SIEGSM_SIM_ECC
++	osmo_l23_call_set_sim_ecc(NULL, 0);
++#endif
+ 	if (subscr->sim_handle_query) {
+ 		sim_close(ms, subscr->sim_handle_query);
+@@ -224,4 +238,7 @@
+ 
+ 	/* remove card */
++#ifdef SIEGSM_SIM_ECC
++	osmo_l23_call_set_sim_ecc(NULL, 0);
++#endif
+ 	osmo_signal_dispatch(SS_L23_SUBSCR, S_L23_SUBSCR_SIM_DETACHED, ms);
+ 
+@@ -1081,4 +1098,7 @@
+ 	{ 1, { 0x7f20, 0 }, 0x6f7e, SIM_JOB_READ_BINARY, subscr_sim_loci },
+ 	{ 1, { 0x7f20, 0 }, 0x6f53, SIM_JOB_READ_BINARY, subscr_sim_locigprs },
++#ifdef SIEGSM_SIM_ECC
++	{ 0, { 0x7f20, 0 }, 0x6fb7, SIM_JOB_READ_BINARY, subscr_sim_ecc },
++#endif
+ 	{ 0, { 0x7f20, 0 }, 0x6f20, SIM_JOB_READ_BINARY, subscr_sim_kc },
+ 	{ 0, { 0x7f20, 0 }, 0x6f60, SIM_JOB_READ_BINARY, subscr_sim_plmn_act },
+@@ -1202,4 +1222,7 @@
+ 			/* detach simcard */
+ 			subscr->sim_valid = 0;
++#ifdef SIEGSM_SIM_ECC
++			osmo_l23_call_set_sim_ecc(NULL, 0);
++#endif
+ 			osmo_signal_dispatch(SS_L23_SUBSCR, S_L23_SUBSCR_SIM_DETACHED, ms);
+ 		}
+@@ -1558,4 +1581,7 @@
+ 		/* Detach SIM */
+ 		subscr->sim_valid = 0;
++#ifdef SIEGSM_SIM_ECC
++		osmo_l23_call_set_sim_ecc(NULL, 0);
++#endif
+ 		osmo_signal_dispatch(SS_L23_SUBSCR, S_L23_SUBSCR_SIM_DETACHED, ms);
+ 
