@@ -45,7 +45,7 @@ static void config(void) {
 	assert(!cbch_si4(si4, 512, &tsc));
 	for (unsigned int tn = 0; tn < 8; tn++) {
 		si4[14] = 0x50 | tn;
-		assert(cbch_si4(si4, 512, &tsc) == (tn >= 1));
+		assert(cbch_si4(si4, 512, &tsc) == (tn >= 1 && tn <= 3));
 	}
 	si4[14] = 0x30;
 	assert(cbch_si4(si4, 512, &tsc) && tsc == 5);

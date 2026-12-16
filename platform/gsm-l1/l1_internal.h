@@ -421,8 +421,7 @@ struct l1_sched_state {
 	uint8_t ccch_mode;
 	bool cbch_enabled;
 	uint8_t cbch_tsc, cbch_tn;
-	bool cbch_selected;
-	uint8_t cbch_reserved;
+	bool cbch_reserved, cbch_selected;
 	uint16_t cbch_shift, grant_wait;
 	uint32_t cbch_skip_fn;
 	uint8_t bsic;
@@ -587,8 +586,7 @@ static inline bool l1_cbch_skipped(uint32_t next, uint32_t ended) {
 }
 
 static inline bool l1_cbch_can_preempt(const struct l1_sched_state *s) {
-	return s->cbch_enabled && s->cbch_tn &&
-	       s->cbch_reserved >= (s->cbch_tn >= 4 ? 2 : 1) &&
+	return s->cbch_enabled && s->cbch_tn && s->cbch_reserved &&
 	       s->ccch_mode != GSM_L1_CCCH_NONE && !s->grant_wait && !s->rach_pending &&
 	       !s->dm && !s->reset_wait && s->pdch_tn == GSM_L1_PDCH_NONE;
 }

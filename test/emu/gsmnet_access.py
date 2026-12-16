@@ -6,8 +6,10 @@ import re
 import sys
 import time
 
-from gsmnet_call import read
-from gsmnet_pair import Failure, pair_parser, run_pair
+from gsmnet_call import SIEGSM, read
+from gsmnet_pair import Failure, pair_parser, run_pair, serving_cell
+
+sys.path.insert(0, str(SIEGSM / "tools/gsmnet"))
 
 
 def allocation(log, pcu):
@@ -39,22 +41,42 @@ def allocation(log, pcu):
 			return f"request FN {fn} TN{tn}, class 1, grant TN{applied[1]} mask {mask:02x}"
 
 
+def access_trace(log, pcu):
+	slots = re.findall(r"Allocated a single block at SBFn=(\d+) TRX=\d+ TS=([0-7])", pcu)
+	events = re.findall(r"telephony: (?:rach fn|packet assignment fn|gprs pdch tn|gprs uplink tbf|gprs ul block)[^\r\n]*", log)
+	seen = ", ".join(f"{fn}/TN{tn}" for fn, tn in slots[-4:]) or "none"
+	return f"PCU reservations {seen}, phone events {events[-8:]}"
+
+
 def scenario(phones, folder):
-	for cell, phone in enumerate(phones):
-		deadline = time.monotonic() + 180
-		path = folder / f"pcu{cell}.log"
-		while time.monotonic() < deadline:
+	pending = list(phones)
+	cells = set()
+	deadline = time.monotonic() + 180
+	while pending and time.monotonic() < deadline:
+		for phone in pending[:]:
 			log = read(phone.log)
 			if re.search("PANIC|up_assert", log):
 				raise Failure(f"phone failure in {phone.log}")
-			if "gprs ul block cnf" in log:
-				result = allocation(log, read(path))
-				if result:
-					print(phone.board, result, flush=True)
-					break
+			cell = serving_cell(log)
+			if cell is None or "gprs ul block cnf" not in log:
+				continue
+			result = allocation(log, read(folder / f"pcu{cell}.log"))
+			if result:
+				if cell in cells:
+					raise Failure(f"both phones reported cell {cell}")
+				cells.add(cell)
+				pending.remove(phone)
+				print(phone.board, result, flush=True)
+		if pending:
 			time.sleep(1)
-		else:
-			raise Failure(f"{phone.board} missing class 1 request and grant in {phone.log} and {path}")
+	if pending:
+		missing = []
+		for phone in pending:
+			log = read(phone.log)
+			cell = serving_cell(log)
+			pcu = read(folder / f"pcu{cell}.log") if cell is not None else ""
+			missing.append(f"{phone.board} cell {cell} {access_trace(log, pcu)} in {phone.log}")
+		raise Failure("missing class 1 request and grant on " + " and ".join(missing))
 
 
 if __name__ == "__main__":

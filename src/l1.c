@@ -78,6 +78,12 @@ static struct gsm_l1_assignment packet_assignment;
 static uint8_t packet_tsc;
 static uint8_t ul_slotmask, dl_slotmask, pdch_tn = GSM_L1_PDCH_NONE; /* the packet channel */
 static uint32_t pdch_blocks, ul_blocks, ul_confs;
+/* TS 44.060 uplink control message type 5. Keep every single-block
+ * resource request visible, even after the initial access failed. */
+static bool resource_request(const uint8_t *block, unsigned len) {
+	return len == 23 && (block[0] >> 6) == 1 && (block[1] >> 2) == 5;
+}
+
 #define CHAN_PDCH 0xC0u /* RSL_CHAN_OSMO_PDCH: the packet channel's chan_nr (08.58's, Osmocom's) */
 static unsigned int pm_parts; /* power scan parts in flight: layer23 is told "done" at the end */
 /* The traffic with layer23, by message, for the report. */
@@ -141,8 +147,12 @@ static void cell_block_seen(const struct gsm_l1_msg *ind) {
 	last_cell_kind = kind;
 	if (ccch && b[2] == 0x3f) { /* IMMEDIATE ASSIGNMENT */
 		ia_count++;
-		if (!bad)
+		if (!bad) {
 			kind = 'i';
+			if ((b[7] & 0xf0) == 0x70)
+				printf("telephony: packet assignment fn %u tn %u ref %02x%02x%02x\n",
+				       (unsigned)fn, b[4] & 7u, b[7], b[8], b[9]);
+		}
 	}
 	if (rel_watch) {
 		printf("telephony: cell fn %u %c %02x %02x %02x %02x %02x %02x %02x %02x\n", (unsigned)fn, kind,
@@ -537,7 +547,7 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 			break;
 		}
 #ifdef FW89_DEBUG
-		printf("telephony: rach fn %u\n", (unsigned)ind->rach_conf.fn);
+		printf("telephony: rach fn %u ra %02x\n", (unsigned)ind->rach_conf.fn, ind->rach_conf.ra);
 #endif
 		memset(&dl, 0, sizeof(dl));
 		dl.frame_nr = htonl(ind->rach_conf.fn);
@@ -637,7 +647,8 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 		m.cnf.tn = ind->pdch_conf.tn;
 		memcpy(m.data, ind->pdch_conf.block, ind->pdch_conf.len);
 		send_l23(L1CTL_GPRS_UL_BLOCK_CNF, 0, &m, sizeof(m) - sizeof(m.data) + ind->pdch_conf.len);
-		if (ul_confs++ == 0 || (ul_confs & 0xFu) == 0)
+		if (ul_confs++ == 0 || (ul_confs & 0xFu) == 0 ||
+		    resource_request(ind->pdch_conf.block, ind->pdch_conf.len))
 			printf("telephony: gprs ul block cnf fn %u tn %u\n", (unsigned)ind->pdch_conf.fn, ind->pdch_conf.tn);
 		break;
 	}
@@ -1186,7 +1197,8 @@ static int request(const uint8_t *msg, size_t len) {
 		memcpy(m.pdch_ul.block, req->data, m.pdch_ul.len);
 		/* The console follows the packet traffic at a distance: a line per block would cost
 		 * the stack its block pace (the console drains at the baud rate). */
-		if (ul_blocks++ == 0 || (ul_blocks & 0x7u) == 0)
+		if (ul_blocks++ == 0 || (ul_blocks & 0x7u) == 0 ||
+		    resource_request(m.pdch_ul.block, m.pdch_ul.len))
 			printf("telephony: gprs ul block fn %u tn %u len %u: %02x %02x %02x %02x %02x\n", (unsigned)m.pdch_ul.fn,
 			       m.pdch_ul.tn, m.pdch_ul.len, m.pdch_ul.block[0], m.pdch_ul.block[1], m.pdch_ul.block[2],
 			       m.pdch_ul.block[3], m.pdch_ul.block[4]);
