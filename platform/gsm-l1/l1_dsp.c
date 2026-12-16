@@ -88,7 +88,7 @@ bool l1_cipher_poll(void) {
  * The stock's GSM set-up after BRANCH (gsm-l1-dsp.md fact 3), all on pipe 0: the decoder's
  * profiles (DEC_INIT, the DSP's channel modes and their equaliser tables, as the bsp carries them
  * from the stock's dsp_channel_decoder_init_profiles), MODU_INIT, RF_ADAPT with its sixth
- * parameter, the AFC word 0x57A at its start-up value, IDLE, the I/Q swaps, MODU_INIT again
+ * parameter, the receiver reference 0x57A at its start-up value, IDLE, the I/Q swaps, MODU_INIT again
  * with IQ_SETUP = 1, IDLE. Then DSET_SCAL as the audio start sends it (3.36 s, before the
  * stock's first BCCH read): the baseband's scaling, which the equaliser's soft output shift is
  * chosen against.
@@ -150,7 +150,7 @@ int l1_dsp_setup(void) {
 	if (ret == 0)
 		ret = l1_dsp_cmd(L1_CMD_RF_ADAPT, RF_ADAPT, 6);
 	if (ret == 0) {
-		l1_dsp_afc_state(0xC000);
+		l1_dsp_rx_reference(0xC000);
 		ret = l1_dsp_cmd(L1_CMD_IDLE, NULL, 0);
 	}
 	if (ret == 0)
@@ -241,8 +241,8 @@ void l1_dsp_sleep(void) {
 	(void)l1_dsp_cmd(L1_CMD_IDLE, NULL, 0);
 }
 
-void l1_dsp_afc_state(uint16_t state) {
-	hal_dsp_shared_set(L1_W_AFC_STATE, state);
+void l1_dsp_rx_reference(uint16_t state) {
+	hal_dsp_shared_set(L1_W_RX_REFERENCE, state);
 }
 
 /* ---- results ---- */

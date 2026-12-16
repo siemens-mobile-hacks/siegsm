@@ -43,7 +43,7 @@
 #define L1_W_FRAME_STATUS 0xC0u /* the DSP's per-frame result, the monitor's first slot, taken with bit 15 */
 #define L1_W_MON_INDEX    191u
 #define L1_W_MON_VALUES   192u
-#define L1_W_AFC_STATE    0x57Au
+#define L1_W_RX_REFERENCE    0x57Au
 #define L1_W_RACH         0xC8u /* type, sync, ?, ra, ? */
 #define L1_W_UL_BLOCK     0xCDu /* 23 bytes, little-endian, in 12 words */
 #define L1_W_DL_STATUS    0xDAu
@@ -95,7 +95,7 @@ bool l1_dsp_setup_poll(void);
 void l1_dsp_sleep(void);
 
 /* The AFC state word the FCCH job uses. */
-void l1_dsp_afc_state(uint16_t state);
+void l1_dsp_rx_reference(uint16_t state);
 
 /* ---- results the scheduler reads in the frame interrupt ---- */
 
