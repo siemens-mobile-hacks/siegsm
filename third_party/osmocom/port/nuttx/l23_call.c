@@ -25,11 +25,13 @@
 #include <osmocom/bb/mobile/mncc_ms.h>
 #include <osmocom/core/linuxlist.h>
 #include <osmocom/core/select.h>
+#include <osmocom/core/timer.h>
 #include <osmocom/gsm/protocol/gsm_04_08.h>
+#include <osmocom/gsm/protocol/gsm_04_80.h>
 
 #include "osmo_l23_call.h"
 
-enum req_op { REQ_DIAL = 0, REQ_ANSWER, REQ_REJECT, REQ_HANGUP, REQ_CLEAR, REQ_DTMF, REQ_HOLD, REQ_RETRIEVE };
+enum req_op { REQ_DIAL = 0, REQ_ANSWER, REQ_REJECT, REQ_HANGUP, REQ_CLEAR, REQ_DTMF, REQ_HOLD, REQ_RETRIEVE, REQ_JOIN };
 
 struct req {
 	uint8_t op;
@@ -38,6 +40,7 @@ struct req {
 };
 
 #define QUEUE_LEN 8
+#define JOIN_TIMEOUT_S 30
 
 static struct req queue[QUEUE_LEN];
 static unsigned queue_n;
@@ -51,6 +54,11 @@ static struct l23_call current;
 static struct l23_call other;
 static uint32_t other_ref;
 static bool answer_after_hold, swap_after_hold;
+static uint8_t joining, next_invoke;
+static struct osmo_timer_list join_timer;
+
+/* Exported by layer23's mnccms.c, absent from mncc_ms.h. */
+extern struct gsm_call *get_call_ref(uint32_t ref);
 static uint32_t callref;
 static bool have_ref;
 static bool dial_pending;
@@ -87,7 +95,51 @@ static void number_from(char *dst, const struct gsm_mncc_number *n) {
 	memcpy(dst + prefix, n->number, n_len + 1);
 }
 
+/* The phone's local deadline bounds an unanswered supplementary-service
+ * request. Expiry changes neither participant's call state. */
+static void join_timeout(void *data) {
+	(void)data;
+	pthread_mutex_lock(&mutex);
+	joining = 0;
+	pthread_mutex_unlock(&mutex);
+}
+
+static void cancel_join(void) {
+	if (joining) {
+		osmo_timer_del(&join_timer);
+		joining = 0;
+	}
+}
+
+/* GSM 04.80 ReturnResult may omit the result sequence for a void result.
+ * Only accept our one-octet invoke ID on the requesting connection. */
+static void join_result(const struct gsm_mncc_facility *facility) {
+	const uint8_t *p = (const uint8_t *)facility->info;
+	int len = facility->len;
+
+	if (!joining || len < 5 || len > (int)sizeof(facility->info) || p[1] != len - 2 ||
+	    p[2] != GSM0480_COMPIDTAG_INVOKE_ID || p[3] != 1 || p[4] != joining)
+		return;
+	if (p[0] == GSM0480_CTYPE_RETURN_ERROR || p[0] == GSM0480_CTYPE_REJECT) {
+		cancel_join();
+		return;
+	}
+	if (p[0] != GSM0480_CTYPE_RETURN_RESULT)
+		return;
+	if (len != 5 && !(len == 10 && p[5] == GSM_0480_SEQUENCE_TAG && p[6] == 3 &&
+	                  p[7] == GSM0480_OPERATION_CODE && p[8] == 1 && p[9] == GSM0480_OP_CODE_BUILD_MPTY))
+		return;
+	struct gsm_call *peer = get_call_ref(other_ref);
+	cancel_join();
+	if (peer && other.state == L23_CALL_HELD && current.state == L23_CALL_ACTIVE) {
+		peer->hold = false;
+		other.state = L23_CALL_ACTIVE;
+		generation++;
+	}
+}
+
 static void clear_other(void) {
+	cancel_join();
 	other = (struct l23_call){0};
 	answer_after_hold = swap_after_hold = false;
 	generation++;
@@ -189,6 +241,9 @@ static int call_recv(struct osmocom_ms *ms, int msg_type, void *arg) {
 		current.cause = 0;
 		if (current.number[0] == '\0' && (data->fields & MNCC_F_CONNECTED))
 			number_from(current.number, &data->connected);
+		break;
+	case MNCC_FACILITY_IND:
+		join_result(&data->facility);
 		break;
 	case MNCC_START_DTMF_RSP:
 	case MNCC_STOP_DTMF_RSP:
@@ -309,7 +364,43 @@ static void run_request(const struct req *r) {
 		}
 		break;
 	}
+	case REQ_JOIN: {
+		pthread_mutex_lock(&mutex);
+		if (joining || swap_after_hold || current.state != L23_CALL_ACTIVE || other.state != L23_CALL_HELD) {
+			pthread_mutex_unlock(&mutex);
+			break;
+		}
+		next_invoke = next_invoke % 127u + 1u;
+		joining = next_invoke;
+		osmo_timer_setup(&join_timer, join_timeout, NULL);
+		osmo_timer_schedule(&join_timer, JOIN_TIMEOUT_S, 0);
+		pthread_mutex_unlock(&mutex);
+		const uint8_t component[] = {GSM0480_CTYPE_INVOKE, 6,
+		        GSM0480_COMPIDTAG_INVOKE_ID, 1, joining,
+		        GSM0480_OPERATION_CODE, 1, GSM0480_OP_CODE_BUILD_MPTY};
+		memset(&rel, 0, sizeof(rel));
+		rel.callref = callref;
+		rel.fields = MNCC_F_FACILITY;
+		rel.facility.len = sizeof(component);
+		memcpy(rel.facility.info, component, sizeof(component));
+		if (mncc_tx_to_cc(ms, MNCC_FACILITY_REQ, &rel) < 0) {
+			pthread_mutex_lock(&mutex);
+			cancel_join();
+			pthread_mutex_unlock(&mutex);
+		}
+		break;
+	}
 	case REQ_HANGUP:
+		if (other.state == L23_CALL_ACTIVE) {
+			uint32_t refs[] = {callref, other_ref};
+			for (unsigned i = 0; i < 2; i++) {
+				memset(&rel, 0, sizeof(rel));
+				rel.callref = refs[i];
+				mncc_set_cause(&rel, GSM48_CAUSE_LOC_USER, GSM48_CC_CAUSE_NORM_CALL_CLEAR);
+				mncc_tx_to_cc(ms, MNCC_DISC_REQ, &rel);
+			}
+			break;
+		}
 		if (current.state != L23_CALL_HELD) {
 			mncc_hangup(ms);
 			break;
@@ -322,6 +413,8 @@ static void run_request(const struct req *r) {
 		break;
 	case REQ_HOLD:
 	case REQ_RETRIEVE:
+		if (joining || other.state == L23_CALL_ACTIVE)
+			break;
 		if (current.state != (r->op == REQ_HOLD ? L23_CALL_ACTIVE : L23_CALL_HELD))
 			break;
 		memset(&rel, 0, sizeof(rel));
@@ -422,7 +515,9 @@ int osmo_l23_call_status(struct l23_call *out) {
 			*out = other;
 			out->state = current.state == L23_CALL_HELD ? L23_CALL_WAITING_HELD : L23_CALL_WAITING;
 		} else if (other.state == L23_CALL_HELD && current.state == L23_CALL_ACTIVE) {
-			out->state = L23_CALL_TWO;
+			out->state = joining ? L23_CALL_JOINING : L23_CALL_TWO;
+		} else if (other.state == L23_CALL_ACTIVE) {
+			out->state = L23_CALL_CONFERENCE;
 		}
 		ret = 0;
 	}
@@ -436,11 +531,14 @@ static int submit(uint8_t op, const char *text) {
 	if (wake_fd < 0)
 		return -ENOTCONN;
 	pthread_mutex_lock(&mutex);
-	if (((op == REQ_HOLD || op == REQ_DTMF) &&
+	if ((op == REQ_JOIN && (current.state != L23_CALL_ACTIVE || other.state != L23_CALL_HELD)) ||
+	    (op == REQ_HOLD && other.state == L23_CALL_ACTIVE) ||
+	    ((op == REQ_HOLD || op == REQ_DTMF) &&
 	     (current.state != L23_CALL_ACTIVE || other.state == L23_CALL_INCOMING)) ||
 	    (op == REQ_RETRIEVE && current.state != L23_CALL_HELD)) {
 		ret = -EINVAL;
-	} else if (queue_n >= QUEUE_LEN || (op == REQ_DIAL && (busy() || dial_pending))) {
+	} else if ((joining && (op == REQ_JOIN || op == REQ_HOLD)) || queue_n >= QUEUE_LEN ||
+	           (op == REQ_DIAL && (busy() || dial_pending))) {
 		ret = -EBUSY;
 	} else {
 		queue[queue_n].op = op;
@@ -498,4 +596,8 @@ int osmo_l23_call_hold(void) {
 
 int osmo_l23_call_retrieve(void) {
 	return submit(REQ_RETRIEVE, NULL);
+}
+
+int osmo_l23_call_join(void) {
+	return submit(REQ_JOIN, NULL);
 }

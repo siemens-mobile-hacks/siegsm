@@ -4,6 +4,7 @@ gsmnet.py's config rendering on synthetic templates (the bts project's own are n
 import contextlib
 import ctypes.util
 import math
+import random
 import io
 import struct
 import socket
@@ -163,19 +164,24 @@ class CallMedia(unittest.TestCase):
         header = struct.pack('<4sI8sIHHIIHH4sI', b'RIFF', 0, b'WAVEfmt ', 16,
                              1, 2, 48000, 192000, 4, 16, b'data', 0)
 
-        def sound(*frequencies):
+        rng = random.Random(2)
+
+        def sound(*frequencies, volume=4000, noise=0):
             buf = bytearray()
             for i in range(4800):
-                x = round(4000 * sum(math.sin(2 * math.pi * f * i / 48000) for f in frequencies))
+                x = sum(volume * math.sin(2 * math.pi * f * i / 48000) for f in frequencies)
+                x = round(x) + rng.randint(-noise, noise)
                 buf += struct.pack('<hh', x, x)
             return buf + bytes(19200)
 
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / 'tones.wav'
-            prefix = header + sound(697)
-            path.write_bytes(prefix + sound(697, 1209) + sound(697, 1336))
-            self.assertEqual(gsmnet_audio.dtmf(path, 44, len(prefix)), '')
-            self.assertEqual(gsmnet_audio.dtmf(path, 44, path.stat().st_size), '12')
+            prefix = header + sound(697) + sound(770, 1209) + sound(697, 1477) + sound(noise=1200)
+            for gain in (4000, 25):
+                path.write_bytes(prefix + sound(697, 1209, volume=gain, noise=4)
+                                 + sound(697, 1336, volume=gain, noise=4))
+                self.assertEqual(gsmnet_audio.dtmf(path, 44, len(prefix)), '')
+                self.assertEqual(gsmnet_audio.dtmf(path, 44, path.stat().st_size), '12')
 
     @unittest.skipUnless(ctypes.util.find_library('gsm'), 'requires the GSM FR encoder')
     def test_connected_media(self):

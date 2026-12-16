@@ -67,17 +67,24 @@ def dtmf(path, start, end):
 	left = left_channel(path, start, end)
 	n = RATE // 25
 	window = [0.5 - 0.5 * math.cos(2 * math.pi * i / n) for i in range(n)]
-	digits = ''
+	# The handset route can attenuate the row much more than the
+	# column. Require each to dominate all competing keys for two
+	# adjacent windows (60 ms total), independent of output gain.
+	digits = previous = ''
 	for pos in range(0, len(left) - n + 1, n // 2):
 		chunk = left[pos:pos + n]
-		if max(chunk) - min(chunk) < 400:
+		if max(chunk) - min(chunk) < 48:
+			previous = ''
 			continue
 		samples = [sample * weight for sample, weight in zip(chunk, window)]
-		row, other, c1, c2, c3 = [amplitude(samples, f) for f in (697, 770, 1209, 1336, 1477)]
+		row, r2, r3, r4, c1, c2, c3, c4 = [
+		        amplitude(samples, f) for f in (697, 770, 852, 941, 1209, 1336, 1477, 1633)]
 		col = max(c1, c2)
-		if (row > max(150, 2 * other) and col > max(150, 2 * min(c1, c2), 2 * c3)
-		        and 0.3 < row / col < 3):
+		digit = ''
+		if (row > max(8, 4 * max(r2, r3, r4)) and col > max(8, 4 * max(min(c1, c2), c3, c4))
+		        and 0.2 < row / col < 5):
 			digit = '1' if c1 > c2 else '2'
-			if not digits.endswith(digit):
+			if digit == previous and not digits.endswith(digit):
 				digits += digit
+		previous = digit
 	return digits
