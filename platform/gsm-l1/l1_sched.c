@@ -205,11 +205,10 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			uint8_t tn = nr & 7u;
 			bool again = tch && l1.dm_tch && l1.tch_phase == 2u;
 
-			if (again && tn != l1.dm_tn) {
-				(void)l1_dsp_send(L1_CMD_IDLE, NULL, 0);
-				l1.tch_phase = 3;
+			if (again && tn != l1.dm_tn)
+				l1_tch_release();
+			if (tch && l1.tch_phase == 3u)
 				l1.tch_again = true;
-			}
 			if (tch && !(again && tn == l1.dm_tn)) {
 				memset(&l1.tch_stat, 0, sizeof(l1.tch_stat));
 				if (!l1.tch_again)

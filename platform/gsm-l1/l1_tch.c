@@ -27,6 +27,8 @@
 /* The channel's DSP work uses XRAM that FW89's DSP decoders use too (doc/hw/dsp-memory-map.md
  * fact 26): claimed while dm_tch, from before its TCH_26. Not in l1, which the start clears. */
 static bool xram_claimed;
+/* A reassignment updates dm_tn before the previous frame offset is undone. */
+static uint8_t frame_tn;
 
 static void tch_xram(bool claim) {
 	if (claim == xram_claimed)
@@ -131,11 +133,12 @@ void l1_tch_frame_start(void) {
 		l1.tx_dcch.active = l1.tx_acch.active = false;
 		/* The frame starting now runs to the end of its timeslot tn: the next interrupt is the
 		 * timeslot's frame. */
-		hal_tpu_frame_ticks(HAL_TPU_FRAME_TICKS + TS_TICKS * l1.dm_tn);
+		frame_tn = l1.dm_tn;
+		hal_tpu_frame_ticks(HAL_TPU_FRAME_TICKS + TS_TICKS * frame_tn);
 	} else if (l1.tch_phase == 3u) {
 		/* The frame runs on to timeslot 0 of the frame after the next, which the next interrupt
 		 * starts: that frame is the one skipped. */
-		hal_tpu_frame_ticks(HAL_TPU_FRAME_TICKS + TS_TICKS * (8u - l1.dm_tn));
+		hal_tpu_frame_ticks(HAL_TPU_FRAME_TICKS + TS_TICKS * (8u - frame_tn));
 		l1.fn++;
 		l1.tch_phase = l1.tch_again ? 1u : 0u;
 		l1.tch_again = false;
@@ -182,11 +185,11 @@ bool l1_tch_frame_step(unsigned int bank) {
  * (T-EL71-TCH 87.9793 s); the frame goes back on timeslot 0 at the next frame start (87.9840 s),
  * l1_tch_frame_start(). */
 void l1_tch_release(void) {
+	l1.tch_again = l1.tch_restart = false;
 	if (l1.tch_phase == 1u) {
 		l1.dm_tch = false;
 		l1.tch_phase = 0;
 	} else if (l1.tch_phase == 2u) {
-		l1.tch_again = false;
 		(void)l1_dsp_send(L1_CMD_IDLE, NULL, 0);
 		l1.tch_phase = 3;
 	}
@@ -195,13 +198,14 @@ void l1_tch_release(void) {
 /* The channel left at once, with the scheduler leaving the camp: IDLE, and the frame back on
  * timeslot 0 in the frame that starts now, whose successor is the frame after the next. */
 void l1_tch_off(void) {
+	l1.tch_again = l1.tch_restart = false;
 	tch_xram(false);
 	if (!l1.dm_tch)
 		return;
 	if (l1.tch_phase == 2u)
 		(void)l1_dsp_send(L1_CMD_IDLE, NULL, 0);
 	if (l1.tch_phase >= 2u) {
-		hal_tpu_frame_ticks(HAL_TPU_FRAME_TICKS + TS_TICKS * (8u - l1.dm_tn));
+		hal_tpu_frame_ticks(HAL_TPU_FRAME_TICKS + TS_TICKS * (8u - frame_tn));
 		l1.fn++;
 	}
 	l1.dm_tch = false;
