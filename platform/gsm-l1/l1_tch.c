@@ -15,6 +15,7 @@
 #include <platform/dsp.h>
 
 #include "l1_internal.h"
+#include "l1_txpwr.h"
 
 #define MF         26u
 #define SACCH_MF   104u /* the SACCH multiframe: four traffic multiframes */
@@ -177,6 +178,10 @@ void uplink_tch(void) {
 	/* The SACCH block goes to its buffer in the frame before its first burst; one asked for later
 	 * waits for the next period. */
 	if (l1.tx_acch.pending && !l1.tx_acch.active && l1_sacch_age(next, l1.dm_tn) == MF - 1u) {
+		/* EL71 A0BAE506 inserts the applied level and TA just before
+		 * handing the block to the DSP. A queued report can be stale. */
+		l1.tx_acch.block[0] = l1_txpwr_pcl(l1.dm_carrier.band, l1.tx_level);
+		l1.tx_acch.block[1] = l1.dm_ta;
 		l1_dsp_tch_ul(l1.tx_acch.block, L1_W_TCH_UL_SACCH);
 		l1_block_started(&l1.tx_acch, next + BLOCK);
 		l1.tch_stat.sacch_tx++;

@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT */
+#include <string.h>
 #include <stdio.h>
 
 #include "l1_internal.h"
@@ -71,7 +72,56 @@ static int check_burst(bool late) {
 	for (; l1.fn < 90; l1.fn++)
 		l1_camp_frame_tx();
 	return writes != 2 || commands != 2 || sent[0] != 3 || sent[1] != 1 ||
-	       l1.tx_dcch.pending || l1.dcch_queued;
+	       l1.tx_dcch.pending || l1.tx_dcch.queued;
+}
+
+static uint8_t sacch_header[4];
+static unsigned sacch_writes;
+
+void l1_dsp_tch_ul(const uint8_t block[GSM_L1_BLOCK_BYTES], unsigned base) {
+	if (base == L1_W_TCH_UL_SACCH) {
+		memcpy(sacch_header, block, sizeof(sacch_header));
+		sacch_writes++;
+	}
+}
+
+void l1_dsp_tch_facch_go(void) {
+}
+
+static void send_sacch(uint32_t fn, uint8_t level, uint8_t ta) {
+	l1.fn = fn;
+	l1.tx_level = level;
+	l1.dm_ta = ta;
+	l1.tx_acch.active = false;
+	uplink_tch();
+}
+
+/* LAPDm can ask for SAPI 3 between a report and its SACCH opportunity. */
+static int check_sacch_signalling(void) {
+	l1 = (struct l1_sched_state){.dm = true, .dm_tch = true, .dm_chan_nr = GSM_L1_CHAN_TCHF};
+	struct gsm_l1_msg m = {.type = GSM_L1_DATA_REQ, .data_req.chan_nr = l1.dm_chan_nr,
+	                       .data_req.link_id = GSM_L1_LINK_SACCH};
+	m.data_req.block[2] = 0x01;
+	m.data_req.block[3] = 0x03; /* SAPI 0 UI */
+	l1_queue_data(&m);
+	m.data_req.link_id |= 3;
+	m.data_req.block[2] = 0x0d;
+	m.data_req.block[3] = 0x3f; /* SAPI 3 SABM */
+	l1_queue_data(&m);
+	if (l1.tx_acch.block[2] != 1 || l1.tx_dcch.pending)
+		return 1;
+	l1.dm_carrier.band = GSM_L1_BAND_DCS1800;
+	sacch_writes = 0;
+	send_sacch(9, 5, 10);
+	if (sacch_writes)
+		return 1;
+	send_sacch(10, 7, 11);
+	if (sacch_writes != 1 || !l1.tx_acch.pending ||
+	    memcmp(sacch_header, (uint8_t[]){7, 11, 1, 3}, sizeof(sacch_header)))
+		return 1;
+	send_sacch(114, 9, 12);
+	return sacch_writes != 2 || l1.tx_acch.pending ||
+	       memcmp(sacch_header, (uint8_t[]){9, 12, 0x0d, 0x3f}, sizeof(sacch_header));
 }
 
 static int check_facch(void) {
@@ -87,7 +137,7 @@ static int check_facch(void) {
 	if (!l1.tx_dcch.pending || l1.tx_dcch.block[0] != 1 || l1.tx_dcch.last_fn != 18)
 		return 1;
 	l1_block_started(&l1.tx_dcch, 27);
-	return l1.tx_dcch.pending || l1.dcch_queued;
+	return l1.tx_dcch.pending || l1.tx_dcch.queued;
 }
 
 /* The stock's search checks (A0A6BC22): the FCCH's frequency within ±0x167, the frame after the
@@ -233,6 +283,7 @@ static int check_dedicated_monitor(void) {
 
 int main(void) {
 	int errors = check_burst(false) + check_burst(true) + check_facch() + check_sync_rules();
+	errors += check_sacch_signalling();
 	errors += check_neighbours();
 	errors += check_dedicated_monitor();
 	for (unsigned fn = 0; fn < 816; fn++) {
