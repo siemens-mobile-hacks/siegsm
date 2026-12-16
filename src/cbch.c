@@ -166,10 +166,12 @@ static void receive(uint32_t fn, bool good, const uint8_t *b) {
 	}
 }
 
-void cbch_block(uint32_t fn, bool good, const uint8_t block[23]) {
+bool cbch_block(uint32_t fn, bool good, const uint8_t block[23]) {
 	pthread_mutex_lock(&lock);
 	receive(fn, good, block);
+	bool more = partial.next != 0;
 	pthread_mutex_unlock(&lock);
+	return more;
 }
 
 int siegsm_cbch_read(unsigned page, struct siegsm_cbch_page *out) {

@@ -167,6 +167,12 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 		case GSM_L1_CBCH_REQ:
 			if (l1.mode == L1_MODE_CAMP && l1.cell.arfcn == m->cbch.cell.arfcn &&
 			    l1.cell.band == m->cbch.cell.band) {
+				if (m->cbch.skip_fn) {
+					if (l1.cbch_tn == m->cbch.tn && l1.cbch_tsc == m->cbch.tsc)
+						l1.cbch_skip_fn = m->cbch.skip_fn;
+					break;
+				}
+				l1.cbch_skip_fn = 0;
 				l1.cbch_enabled = m->cbch.enabled && m->cbch.tsc < 8 && m->cbch.tn < 4;
 				l1.cbch_tn = m->cbch.tn;
 				l1.cbch_selected = false;

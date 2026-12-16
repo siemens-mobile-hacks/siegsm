@@ -452,7 +452,8 @@ void l1_sched_camp_frame(unsigned int bank) {
 	/* Decide before the first burst of the overlapping CCCH block.
 	 * A late subscription cannot interrupt a page already in progress. */
 	if (t3 == 6)
-		l1.cbch_selected = next % 408u < 204u && l1_cbch_can_preempt(&l1) && !rach;
+		l1.cbch_selected = next % 408u < 204u && !l1_cbch_skipped(next, l1.cbch_skip_fn) &&
+		                   l1_cbch_can_preempt(&l1) && !rach;
 	else if (t3 == 8 && !l1_cbch_can_preempt(&l1))
 		l1.cbch_selected = false;
 	if (l1.dm) {
@@ -474,7 +475,8 @@ void l1_sched_camp_frame(unsigned int bank) {
 		chan_nr = GSM_L1_CHAN_CBCH8 | l1.cbch_tn;
 		tsc = l1.cbch_tsc;
 		start = 8;
-	} else if (combined && l1.cbch_enabled && !l1.cbch_tn && l1_cbch_frame(next, 32)) {
+	} else if (combined && l1.cbch_enabled && !l1.cbch_tn &&
+	           !l1_cbch_skipped(next, l1.cbch_skip_fn) && l1_cbch_frame(next, 32)) {
 		rx = true;
 		cls = L1_BLK_CBCH;
 		chan_nr = GSM_L1_CHAN_CBCH4;

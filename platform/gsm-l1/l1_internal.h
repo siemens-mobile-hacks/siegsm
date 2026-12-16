@@ -423,6 +423,7 @@ struct l1_sched_state {
 	uint8_t cbch_tsc, cbch_tn;
 	bool cbch_reserved, cbch_selected;
 	uint16_t cbch_shift, grant_wait;
+	uint32_t cbch_skip_fn;
 	uint8_t bsic;
 	uint8_t tsc; /* the serving cell's */
 	uint8_t rxlev; /* its level, RXLEV */
@@ -577,6 +578,11 @@ void l1_read_monitors(const struct l1_mon_hist *h); /* TS0's uplink is a RACH fr
  * the scheduler arms the next burst on T3=31, four times per 408 frames. */
 static inline bool l1_cbch_frame(uint32_t next, unsigned int first) {
 	return next % 408u < 204u && next % 51u - first < 4u;
+}
+
+/* An early page end never cancels the next first block (EL71 A098366C). */
+static inline bool l1_cbch_skipped(uint32_t next, uint32_t ended) {
+	return ended && next / 408u == ended / 408u && next / 51u > ended / 51u;
 }
 
 static inline bool l1_cbch_can_preempt(const struct l1_sched_state *s) {

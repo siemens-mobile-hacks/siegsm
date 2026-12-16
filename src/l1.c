@@ -551,8 +551,19 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 	case GSM_L1_DATA_IND:
 		if (ind->data_ind.chan_nr == GSM_L1_CHAN_CBCH4 ||
 		    (ind->data_ind.chan_nr & 0xf8u) == GSM_L1_CHAN_CBCH8) {
-			cbch_block(ind->data_ind.fn, ind->data_ind.fire_crc == GSM_L1_CRC_OK,
-			        ind->data_ind.block);
+			uint32_t fn = ind->data_ind.fn;
+			bool more = cbch_block(fn, ind->data_ind.fire_crc == GSM_L1_CRC_OK,
+			                       ind->data_ind.block);
+			if (!more && cbch_active && fn % 408u < 153u) {
+				struct gsm_l1_msg update = {.type = GSM_L1_CBCH_REQ};
+				update.cbch.cell = ind->data_ind.cell;
+				update.cbch.tn = cbch_tn;
+				update.cbch.tsc = cbch_tsc;
+				update.cbch.skip_fn = fn;
+				pthread_mutex_lock(&radio_lock);
+				(void)queue(&update);
+				pthread_mutex_unlock(&radio_lock);
+			}
 #ifdef FW89_DEBUG
 			printf("telephony: cbch fn %u crc %u header %02x\n", (unsigned)ind->data_ind.fn,
 			        ind->data_ind.fire_crc, ind->data_ind.block[0]);

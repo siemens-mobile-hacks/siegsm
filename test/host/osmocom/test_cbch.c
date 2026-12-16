@@ -119,12 +119,18 @@ static void blocks(void) {
 				b[0] = 0x2f;
 			if (test == 7 && i == 0)
 				b[5] = 0;
-			cbch_block(fn, test || i != 2, b);
+			bool more = cbch_block(fn, test || i != 2, b);
+			if (test == 8)
+				assert(more == (i < 3));
+			if ((!test && i == 2) || (test == 6 && i == 2) || (test == 7 && !i))
+				assert(!more);
 		}
 		if (test < 8)
 			assert(siegsm_cbch_read(1, &out) == -ENOENT);
 	}
 	assert(!siegsm_cbch_read(1, &out) && !strcmp(out.text, "A test"));
+	assert(!cbch_block(440, true, block[0])); /* repeated page */
+	assert(!cbch_block(848, true, (uint8_t[23]){0x2f}));
 	assert(out.serial == 0x123 && out.page == 1 && out.pages == 1);
 	struct siegsm_cbch_filter f = {.first = 62, .last = 62, .invert = true,
 	        .languages = SIEGSM_CBCH_ALL_LANGUAGES};
