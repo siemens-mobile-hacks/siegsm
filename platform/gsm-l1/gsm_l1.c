@@ -88,9 +88,27 @@ void gsm_l1_stop(void) {
 	memset(&l1, 0, sizeof(l1));
 }
 
+static bool valid_assignment(const struct gsm_l1_assignment *a) {
+	if (!a->count)
+		return !a->fixed || gsm_l1_pm_channel(&a->carrier);
+	if (a->fixed || a->count > 64 || a->hsn > 63 || a->maio >= a->count)
+		return false;
+	for (unsigned int i = 0; i < a->count; i++) {
+		struct gsm_l1_channel c = {a->carrier.band, a->ma[i]};
+		if (!gsm_l1_pm_channel(&c))
+			return false;
+	}
+	return true;
+}
+
 int gsm_l1_request(const struct gsm_l1_msg *req) {
 	if (!api.up)
 		return -ENOTCONN;
+	if ((req->type == GSM_L1_DM_EST_REQ && !valid_assignment(&req->dm_est.assignment)) ||
+	    (req->type == GSM_L1_DM_FREQ_REQ &&
+	     (req->dm_freq.fn >= 42432u || !valid_assignment(&req->dm_freq.assignment))) ||
+	    (req->type == GSM_L1_PDCH_REQ && !valid_assignment(&req->pdch_req.assignment)))
+		return -EINVAL;
 	if (req->type == GSM_L1_TCH_MODE_REQ && !gsm_l1_tch_type(req->tch_mode))
 		return -ENOTSUP;
 	if (req->type == GSM_L1_DM_EST_REQ && (req->dm_est.chan_nr & 0xF8u) == GSM_L1_CHAN_TCHF &&
@@ -99,6 +117,7 @@ int gsm_l1_request(const struct gsm_l1_msg *req) {
 	switch (req->type) {
 		case GSM_L1_RACH_REQ:
 		case GSM_L1_DM_EST_REQ:
+		case GSM_L1_DM_FREQ_REQ:
 		case GSM_L1_TCH_MODE_REQ:
 		case GSM_L1_DATA_REQ:
 		case GSM_L1_PDCH_REQ:

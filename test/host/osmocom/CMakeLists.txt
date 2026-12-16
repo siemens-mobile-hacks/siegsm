@@ -58,3 +58,12 @@ if(TARGET l23_common)
 	target_link_libraries(test_cs_leave_idle PRIVATE l23_common osmo_flags pthread m)
 	add_test(NAME osmocom.cs_leave_idle COMMAND test_cs_leave_idle)
 endif()
+
+if(TARGET osmo_gsm AND DEFINED FW89_ROOT)
+	add_executable(test_hopping test_hopping.c)
+	target_include_directories(test_hopping PRIVATE "${FW89_ROOT}/hal/include"
+		"${SIEGSM}/platform/gsm-l1" "${SIEGSM}/platform/include" "${SIEGSM}/hal/include")
+	target_compile_options(test_hopping PRIVATE -UNDEBUG)
+	target_link_libraries(test_hopping PRIVATE osmo_gsm osmo_flags)
+	add_test(NAME osmocom.hopping COMMAND test_hopping)
+endif()

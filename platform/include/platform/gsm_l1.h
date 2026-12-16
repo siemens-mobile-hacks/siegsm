@@ -98,6 +98,7 @@ enum gsm_l1_msg_type {
 	GSM_L1_PDCH_REQ,
 	GSM_L1_PDCH_UL_REQ,
 	GSM_L1_TCH_MODE_REQ,
+	GSM_L1_DM_FREQ_REQ,
 	/* confirmations and indications (the scheduler to the thread side) */
 	GSM_L1_RESET_CONF,
 	GSM_L1_PM_IND,
@@ -143,6 +144,8 @@ struct gsm_l1_neigh {
 struct gsm_l1_assignment {
 	struct gsm_l1_channel carrier;
 	bool fixed;
+	uint8_t count, hsn, maio; /* count > 0 selects a single-band mobile allocation */
+	uint16_t ma[64];
 };
 
 /* TS 44.018 channel mode to TCH_26 CHT (gsm-l1-dsp.md facts 34, 50).
@@ -214,6 +217,11 @@ struct gsm_l1_msg {
 			uint8_t key[GSM_L1_KEY_BYTES];
 			uint8_t key_len;  /* bytes of key that count (8 for A5/1, A5/3) */
 		} dm_est;
+		struct {
+			struct gsm_l1_assignment assignment;
+			uint16_t fn; /* starting time modulo 42432 */
+			uint8_t tsc;
+		} dm_freq;
 		uint8_t tch_mode; /* TCH_MODE_REQ */
 		struct {
 			uint8_t chan_nr;

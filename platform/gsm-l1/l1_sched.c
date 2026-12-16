@@ -97,6 +97,7 @@ static void to_idle(void) {
 	if (l1.mode == L1_MODE_SCAN)
 		l1_flush_scan();
 	l1.dm = false;
+	l1.freq_pending = false;
 	l1_tch_off();
 	l1.tx_dcch.pending = l1.dcch_queued = false;
 	l1.tx_acch.pending = false;
@@ -223,7 +224,8 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			l1.dm_sub = (nr >> 3) & (l1.dm_sdcch8 ? 7u : 3u);
 			/* A queued retry would claim the uplink during SABM. */
 			l1_cancel_rach();
-			l1.dm_carrier = l1_assigned_carrier(m->dm_est.assignment, l1.cell);
+			l1.dedicated = m->dm_est.assignment;
+			l1.freq_pending = false;
 			l1.dm_chan_nr = nr;
 			l1.dm_tsc = m->dm_est.tsc & 7u;
 			l1.dm_ta = 0;
@@ -250,7 +252,16 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			}
 			break;
 		}
+		case GSM_L1_DM_FREQ_REQ:
+			if (l1.dm) {
+				l1.pending_freq = m->dm_freq.assignment;
+				l1.freq_tsc = m->dm_freq.tsc & 7u;
+				l1.freq_fn = m->dm_freq.fn;
+				l1.freq_pending = true;
+			}
+			break;
 		case GSM_L1_DM_REL_REQ:
+			l1.freq_pending = false;
 			if ((l1.rach_ra & 0xF0u) != 0x70u)
 				l1_cancel_rach();
 			/* End the SDCCH before resuming common-channel reads. TCH uses IDLE
@@ -409,6 +420,8 @@ void l1_sched_frame(void) {
 			hal_tpu_mid_irq_tick(L1_MID_FRAME_TICKS);
 			l1_dsp_frame_ack();
 			l1_tx_frame_ramp(); /* the frame's transmit, published the frame before */
+			if (l1.dm)
+				l1_select_dedicated(&l1, l1.fn + 1u);
 			if (l1.have_fn)
 				l1_tx_frame(l1.fn);
 			l1_camp_frame_tx(); /* the uplink block and CCH_TX, at the frame start as the stock's */

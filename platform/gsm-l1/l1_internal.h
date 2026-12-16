@@ -299,9 +299,44 @@ struct l1_tx_slot {
 	uint8_t block[GSM_L1_BLOCK_BYTES];
 };
 
-static inline struct gsm_l1_channel l1_assigned_carrier(struct gsm_l1_assignment a,
-                                                        struct gsm_l1_channel serving) {
-	return a.fixed ? a.carrier : serving;
+/* TS 45.002 section 6.2.3. The caller passes the air frame of this burst. */
+static inline struct gsm_l1_channel l1_assigned_carrier(const struct gsm_l1_assignment *a,
+                                                        struct gsm_l1_channel serving, uint32_t fn) {
+	static const uint8_t rn[114] = {
+	        48, 98, 63, 1, 36, 95, 78, 102, 94, 73, 0, 64,
+	        25, 81, 76, 59, 124, 23, 104, 100, 101, 47, 118, 85,
+	        18, 56, 96, 86, 54, 2, 80, 34, 127, 13, 6, 89,
+	        57, 103, 12, 74, 55, 111, 75, 38, 109, 71, 112, 29,
+	        11, 88, 87, 19, 3, 68, 110, 26, 33, 31, 8, 45,
+	        82, 58, 40, 107, 32, 5, 106, 92, 62, 67, 77, 108,
+	        122, 37, 60, 66, 121, 42, 51, 126, 117, 114, 4, 90,
+	        43, 52, 53, 113, 120, 72, 16, 49, 7, 79, 119, 61,
+	        22, 84, 9, 97, 91, 15, 21, 24, 46, 39, 93, 105,
+	        65, 70, 125, 99, 17, 123,
+	};
+	if (!a->count)
+		return a->fixed ? a->carrier : serving;
+
+	unsigned int n = a->count;
+	fn %= 2715648u;
+	unsigned int index = fn;
+	if (a->hsn) {
+		unsigned int mask = 1;
+		while (mask < n)
+			mask = 2 * mask + 1;
+		unsigned int t3 = fn % 51;
+		unsigned int r = (a->hsn ^ ((fn / 1326) & 63u)) + t3;
+		index = (fn % 26 + rn[r]) & mask;
+		if (index >= n)
+			index += t3 & mask;
+	}
+	return (struct gsm_l1_channel){a->carrier.band, a->ma[(index + a->maio) % n]};
+}
+
+/* Same elapsed-time convention as layer 23's immediate assignment. */
+static inline bool l1_frequency_due(uint32_t fn, uint16_t start) {
+	unsigned int ahead = (start + 42432u - fn % 42432u) % 42432u;
+	return ahead == 0 || ahead >= 32024u;
 }
 
 struct l1_sched_state {
@@ -315,7 +350,12 @@ struct l1_sched_state {
 	volatile bool block_read; /* a downlink block was read at the mid-frame step (the reset stops the DSP after it) */
 	unsigned int bank;
 	struct gsm_l1_channel cell;
+	struct gsm_l1_channel tch_rx, sacch_rx;
 	struct gsm_l1_channel dm_carrier, pdch_carrier, rx_carrier;
+	struct gsm_l1_assignment dedicated, packet, pending_freq;
+	bool freq_pending;
+	uint16_t freq_fn;
+	uint8_t freq_tsc;
 	hal_sem_t *wake; /* posted when an indication arrives (the thread side's) */
 
 	/* the power scan */
@@ -454,6 +494,17 @@ struct l1_sched_state {
 	struct l1_ring ind; /* scheduler -> thread */
 	unsigned int ind_tail_seen; /* by the wake-up */
 };
+
+static inline void l1_select_dedicated(struct l1_sched_state *s, uint32_t air) {
+	if (s->freq_pending && l1_frequency_due(air, s->freq_fn)) {
+		s->dedicated = s->pending_freq;
+		if (s->dm_tch && s->tch_phase == 2 && s->dm_tsc != s->freq_tsc)
+			s->tch_restart = true;
+		s->dm_tsc = s->freq_tsc;
+		s->freq_pending = false;
+	}
+	s->dm_carrier = l1_assigned_carrier(&s->dedicated, s->cell, air);
+}
 
 extern struct l1_sched_state l1;
 

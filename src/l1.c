@@ -632,6 +632,28 @@ static bool channel_of(uint16_t band_arfcn, struct gsm_l1_channel *c) {
 	return true;
 }
 
+static bool assignment_of(uint8_t h, const struct l1ctl_h0 *fixed, const struct l1ctl_h1 *hop,
+                          struct gsm_l1_assignment *out) {
+	memset(out, 0, sizeof(*out));
+	if (h == 0) {
+		out->fixed = true;
+		return channel_of(ntohs(fixed->band_arfcn), &out->carrier);
+	}
+	if (h != 1 || !hop->n || hop->n > 64 || hop->hsn > 63 || hop->maio >= hop->n)
+		return false;
+	for (unsigned int i = 0; i < hop->n; i++) {
+		struct gsm_l1_channel c;
+		if (!channel_of(ntohs(hop->ma[i]), &c) || (i && c.band != out->carrier.band))
+			return false;
+		out->carrier.band = c.band;
+		out->ma[i] = c.arfcn;
+	}
+	out->count = hop->n;
+	out->hsn = hop->hsn;
+	out->maio = hop->maio;
+	return true;
+}
+
 static void note_unsupported(uint8_t type) {
 	if (type < 64 && (unsupported[type / 32] & (1u << (type % 32))) == 0) {
 		unsupported[type / 32] |= 1u << (type % 32);
@@ -902,12 +924,8 @@ static int request(const uint8_t *msg, size_t len) {
 			return -EINVAL;
 		chan_nr = ((const struct l1ctl_info_ul *)p)->chan_nr;
 		req = (const struct l1ctl_dm_est_req *)(p + sizeof(struct l1ctl_info_ul));
-		struct gsm_l1_assignment assignment = {.fixed = true};
-		if (req->h != 0) {
-			note_unsupported(h->msg_type);
-			return -ENOTSUP;
-		}
-		if (!channel_of(ntohs(req->h0.band_arfcn), &assignment.carrier))
+		struct gsm_l1_assignment assignment;
+		if (!assignment_of(req->h, &req->h0, &req->h1, &assignment))
 			return -EINVAL;
 		if ((chan_nr & 0xF8u) == CHAN_PDCH) {
 			/* The modem app establishes the packet channel this way (its PDCH
@@ -1138,7 +1156,18 @@ static int request(const uint8_t *msg, size_t len) {
 			send_l23(L1CTL_TCH_MODE_CONF, 0, p, sizeof(struct l1ctl_tch_mode_conf));
 		return rc;
 	}
-	case L1CTL_DM_FREQ_REQ:
+	case L1CTL_DM_FREQ_REQ: {
+		const struct l1ctl_dm_freq_req *req;
+		if (n < sizeof(struct l1ctl_info_ul) + sizeof(*req))
+			return -EINVAL;
+		req = (const struct l1ctl_dm_freq_req *)(p + sizeof(struct l1ctl_info_ul));
+		m.type = GSM_L1_DM_FREQ_REQ;
+		m.dm_freq.fn = ntohs(req->fn);
+		m.dm_freq.tsc = req->tsc;
+		if (!assignment_of(req->h, &req->h0, &req->h1, &m.dm_freq.assignment))
+			return -EINVAL;
+		break;
+	}
 	case L1CTL_TRAFFIC_REQ:
 	case L1CTL_EXT_RACH_REQ:
 		note_unsupported(h->msg_type);
