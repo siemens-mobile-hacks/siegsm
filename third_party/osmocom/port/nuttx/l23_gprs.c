@@ -65,6 +65,7 @@
 #include <osmocom/vty/command.h>
 #include <osmocom/vty/vty.h>
 
+#include "l23_packet_access.h"
 #include "l23_packet_page.h"
 
 int osmo_l23_gprs_pdch_release(struct osmocom_ms *ms);
@@ -80,6 +81,11 @@ int osmo_send_l1(struct osmocom_ms *ms, struct msgb *msg);
 static struct osmocom_ms *gprs_ms;
 static struct l23_packet_page circuit_page;
 static lapdm_cb_t rr_rcv[2]; /* the mobile RR's L3 callback, by LAPDm entity */
+
+int osmo_l23_packet_capability(MS_RA_capability_value_t *cap) {
+	return l23_packet_capability(gprs_ms, cap);
+}
+
 /* ---- the SIM's signals: upstream's modem_l23_subscr_signal_cb ---- */
 
 /* GMM waits for the card's answer to an authentication it asked for; a circuit-switched

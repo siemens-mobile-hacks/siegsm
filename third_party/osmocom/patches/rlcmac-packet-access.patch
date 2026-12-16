@@ -1,0 +1,21 @@
+Use the serving band capability in two-phase access.
+
+--- a/src/rlcmac/rlcmac_enc.c
++++ b/src/rlcmac/rlcmac_enc.c
+@@ -313,9 +313,11 @@
+ 	req->ID.UnionType = 1; /* Use TLLI */
+ 	req->ID.u.TLLI = gre->tlli; /* Use TLLI */
+-	req->Exist_MS_Radio_Access_capability2 = 1;
+-
+-	req->MS_Radio_Access_capability2.Count_MS_RA_capability_value = 1;
+-	/* TODO: fill Content_t: */
+-	/* req->MS_Radio_Access_capability2.MS_RA_capability_value[0].Content.* */
++	/* Only announce a capability when the mobile supplied it. */
++	extern int osmo_l23_packet_capability(MS_RA_capability_value_t *) __attribute__((weak));
++	if (osmo_l23_packet_capability &&
++	    osmo_l23_packet_capability(req->MS_Radio_Access_capability2.MS_RA_capability_value)) {
++		req->Exist_MS_Radio_Access_capability2 = 1;
++		req->MS_Radio_Access_capability2.Count_MS_RA_capability_value = 1;
++	}
+ 
+ 	/* 3GPP TS 24.008 Peak Throughput Class, range 1..9 */
