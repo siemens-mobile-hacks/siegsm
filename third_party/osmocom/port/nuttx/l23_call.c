@@ -33,8 +33,7 @@ enum req_op { REQ_DIAL = 0, REQ_ANSWER, REQ_REJECT, REQ_HANGUP, REQ_CLEAR, REQ_D
 
 struct req {
 	uint8_t op;
-	uint32_t ref;
-	bool known;
+	uint32_t generation;
 	char text[L23_NUMBER_MAX + 1];
 };
 
@@ -49,6 +48,12 @@ static int (*app_recv)(struct osmocom_ms *ms, int msg_type, void *arg);
 static struct l23_call current;
 static uint32_t callref;
 static bool have_ref;
+static bool dial_pending;
+static uint32_t generation; /* Changes on each new call, even before CC supplies a reference. */
+
+static bool busy(void) {
+	return current.state != L23_CALL_NONE && current.state != L23_CALL_ENDED;
+}
 static bool rejecting; /* we released an incoming call: its REL_CNF is not an ended call */
 
 static struct osmocom_ms *first_ms(void) {
@@ -84,12 +89,12 @@ static int call_recv(struct osmocom_ms *ms, int msg_type, void *arg) {
 	pthread_mutex_lock(&mutex);
 	/* This client shows one call. Let the MNCC application handle a second
 	 * offer (normally busy), without adopting its identity or its release. */
-	bool busy = current.state != L23_CALL_NONE && current.state != L23_CALL_ENDED;
-	if ((busy && msg_type == MNCC_SETUP_IND) ||
+	if ((busy() && msg_type == MNCC_SETUP_IND) ||
 	    (have_ref && data->callref != callref && msg_type != MNCC_SETUP_IND))
 		goto forward;
 	switch (msg_type) {
 	case MNCC_SETUP_IND:
+		generation++;
 		rejecting = false;
 		have_ref = true;
 		callref = data->callref;
@@ -177,12 +182,13 @@ static void run_request(const struct req *r) {
 		return;
 	/* A queued key must not reach a subsequent call. The layer23 thread
 	 * alone changes the call state, including while dispatching requests. */
-	if (r->known && (!have_ref || r->ref != callref))
+	if (r->generation != generation)
 		return;
 	switch (r->op) {
 	case REQ_DIAL:
 		if (mncc_call(ms, r->text, GSM_CALL_T_VOICE) == 0) {
 			pthread_mutex_lock(&mutex);
+			generation++;
 			have_ref = rejecting = false;
 			current.state = L23_CALL_DIALING;
 			current.dir = 0;
@@ -283,8 +289,14 @@ static int wake_read(struct osmo_fd *ofd, unsigned int what) {
 	}
 	pthread_mutex_unlock(&mutex);
 	hook_install();
-	if (have)
+	if (have) {
 		run_request(&r);
+		if (r.op == REQ_DIAL) {
+			pthread_mutex_lock(&mutex);
+			dial_pending = false;
+			pthread_mutex_unlock(&mutex);
+		}
+	}
 	return 0;
 }
 
@@ -329,12 +341,11 @@ static int submit(uint8_t op, const char *text) {
 	if (((op == REQ_HOLD || op == REQ_DTMF) && current.state != L23_CALL_ACTIVE) ||
 	    (op == REQ_RETRIEVE && current.state != L23_CALL_HELD)) {
 		ret = -EINVAL;
-	} else if (queue_n >= QUEUE_LEN) {
+	} else if (queue_n >= QUEUE_LEN || (op == REQ_DIAL && (busy() || dial_pending))) {
 		ret = -EBUSY;
 	} else {
 		queue[queue_n].op = op;
-		queue[queue_n].known = have_ref && op != REQ_DIAL;
-		queue[queue_n].ref = callref;
+		queue[queue_n].generation = generation;
 		if (text)
 			memcpy(queue[queue_n].text, text, strnlen(text, L23_NUMBER_MAX) + 1);
 		else
@@ -343,6 +354,8 @@ static int submit(uint8_t op, const char *text) {
 		ret = eventfd_write(wake_fd, 1) == 0 ? 0 : -EIO;
 		if (ret != 0)
 			queue_n--;
+		else if (op == REQ_DIAL)
+			dial_pending = true;
 	}
 	pthread_mutex_unlock(&mutex);
 	return ret;

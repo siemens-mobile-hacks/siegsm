@@ -22,7 +22,7 @@ LLIST_HEAD(ms_list);
 static struct osmocom_ms phone;
 static struct osmo_fd *wake;
 static int errors, answers, hangups, rejects, notifications;
-static int holds, retrieves, disconnects;
+static int dials, holds, retrieves, disconnects;
 static char digits[32];
 
 #define CHECK(expr) do { if (!(expr)) { \
@@ -47,6 +47,7 @@ static void dispatch(void) {
 }
 
 int mncc_call(struct osmocom_ms *ms, const char *number, enum gsm_call_type type) {
+	dials++;
 	CHECK(ms == &phone && strcmp(number, "1002") == 0 && type == GSM_CALL_T_VOICE);
 	return 0;
 }
@@ -118,7 +119,11 @@ int main(void) {
 		return 1;
 	dispatch();
 	CHECK(state() == L23_CALL_NONE);
+	CHECK(osmo_l23_call_dial("1002") == 0);
+	CHECK(osmo_l23_call_dial("1002") == -EBUSY);
 	notify(MNCC_SETUP_IND, 7);
+	dispatch();
+	CHECK(dials == 0);
 	CHECK(state() == L23_CALL_INCOMING);
 	CHECK(osmo_l23_call_answer() == 0);
 	dispatch();
@@ -135,6 +140,7 @@ int main(void) {
 	dispatch();
 	CHECK(retrieves == 1);
 	CHECK(state() == L23_CALL_HELD);
+	CHECK(osmo_l23_call_dial("1002") == -EBUSY);
 	notify(MNCC_RETRIEVE_CNF, 7);
 	CHECK(state() == L23_CALL_ACTIVE);
 	notify(MNCC_SETUP_IND, 8);
@@ -158,6 +164,8 @@ int main(void) {
 	CHECK(osmo_l23_call_dial("1002") == 0);
 	dispatch();
 	CHECK(state() == L23_CALL_DIALING);
+	CHECK(dials == 1);
+	CHECK(osmo_l23_call_dial("1002") == -EBUSY);
 	notify(MNCC_CALL_PROC_IND, 10);
 	notify(MNCC_REL_CNF, 9);
 	CHECK(state() == L23_CALL_DIALING);
@@ -182,6 +190,11 @@ int main(void) {
 	CHECK(strcmp(digits, "12*****") == 0);
 	notify(MNCC_REL_CNF, 11);
 	CHECK(state() == L23_CALL_ENDED);
+	CHECK(osmo_l23_call_dial("1002") == 0);
+	notify(MNCC_SETUP_IND, 12);
+	notify(MNCC_REL_IND, 12);
+	dispatch();
+	CHECK(dials == 1 && state() == L23_CALL_ENDED);
 	close(wake->fd);
 	return errors ? 1 : 0;
 }
