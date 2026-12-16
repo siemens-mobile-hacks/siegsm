@@ -645,6 +645,11 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 		m.ind.meas.ci_cb = htons((uint16_t)(int16_t)(ind->pdch_dl.snr * 10));
 		m.ind.usf = ind->pdch_dl.usf;
 		memcpy(m.data, ind->pdch_dl.block, ind->pdch_dl.len);
+#ifdef FW89_DEBUG
+		/* RLC/MAC control block without optional octets, Packet Paging Request. */
+		if (ind->pdch_dl.len == 23 && (m.data[0] >> 6) == 1 && (m.data[1] >> 2) == 0x22)
+			printf("telephony: PACCH page fn %u tn %u\n", (unsigned)ind->pdch_dl.fn, ind->pdch_dl.tn);
+#endif
 		send_l23(L1CTL_GPRS_DL_BLOCK_IND, 0, &m, sizeof(m) - sizeof(m.data) + ind->pdch_dl.len);
 		if (pdch_blocks++ == 0 || (pdch_blocks & 0x3Fu) == 0)
 			printf("telephony: gprs block fn %u tn %u usf %u crc %u\n", (unsigned)ind->pdch_dl.fn,

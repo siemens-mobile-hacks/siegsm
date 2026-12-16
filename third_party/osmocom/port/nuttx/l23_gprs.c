@@ -66,6 +66,7 @@
 #include <osmocom/vty/vty.h>
 
 #include "l23_packet_access.h"
+#include <stdio.h>
 #include "l23_packet_page.h"
 
 int osmo_l23_gprs_pdch_release(struct osmocom_ms *ms);
@@ -175,8 +176,17 @@ static uint32_t page_time_ms(void) {
 }
 
 void osmo_l23_packet_page(const Packet_Paging_Request_t *req) {
-	if (gprs_ms && grr_transfer(gprs_ms) && gprs_ms->rrlayer.state == GSM48_RR_ST_IDLE &&
-	    page_record(&circuit_page, gprs_ms, req, page_time_ms()))
+	if (!gprs_ms)
+		return;
+	bool matched = grr_transfer(gprs_ms) && gprs_ms->rrlayer.state == GSM48_RR_ST_IDLE &&
+	               page_record(&circuit_page, gprs_ms, req, page_time_ms());
+#ifdef FW89_DEBUG
+	printf("telephony: PACCH match=%u transfer=%u rr_idle=%u camp=%u lai=%u count=%u\n",
+	       matched, grr_transfer(gprs_ms), gprs_ms->rrlayer.state == GSM48_RR_ST_IDLE,
+	       camped(gprs_ms), !osmo_lai_cmp(&gprs_ms->subscr.lai, &gprs_ms->cellsel.sel_cgi.lai),
+	       req->Count_Repeated_Page_info);
+#endif
+	if (matched)
 		LOGP(DRR, LOGL_NOTICE, "PACCH circuit page pending, channel %u\n", circuit_page.need);
 	else
 		LOGP(DRR, LOGL_DEBUG, "No matching idle circuit subscriber for PACCH page\n");
