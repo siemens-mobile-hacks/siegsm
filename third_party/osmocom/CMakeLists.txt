@@ -403,7 +403,8 @@ target_sources(l23_mobile PRIVATE "${mm_patched_file}")
 # Apply the same cell-selection patches as the host neighbour test.
 osmo_mobile_patch(l23_mobile plmn-sim-insert gsm322.c
 	"${CMAKE_CURRENT_LIST_DIR}/patches/mobile-leave-idle-neighbour.patch"
-	"${CMAKE_CURRENT_LIST_DIR}/patches/mobile-reselection.patch")
+	"${CMAKE_CURRENT_LIST_DIR}/patches/mobile-reselection.patch"
+	"${CMAKE_CURRENT_LIST_DIR}/patches/mobile-idle-probe.patch")
 target_link_libraries(l23_mobile PUBLIC l23_common osmo_codec osmo_isdn)
 
 if(NOT OSMO_PORT STREQUAL "nuttx")

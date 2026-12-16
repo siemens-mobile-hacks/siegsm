@@ -540,6 +540,18 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 #endif
 		break;
 	case GSM_L1_FBSB_CONF:
+		if (ind->fbsb_conf.probe_token) {
+			struct osmo_l1ctl_probe_result r = {
+				.token = ind->fbsb_conf.probe_token,
+				.carrier = ind->fbsb_conf.probe_carrier,
+			};
+			send_l23(L1CTL_FBSB_CONF, INPROC_IDLE_NEIGHBOUR, &r, sizeof(r));
+#ifdef FW89_DEBUG
+			printf("telephony: idle neighbour %u fn %u carrier %d\n",
+			       ind->fbsb_conf.cell.arfcn, (unsigned)ind->fbsb_conf.fn, (int)r.carrier);
+#endif
+			break;
+		}
 		cbch_active = false;
 		cbch_resync();
 		send_fbsb_conf(&ind->fbsb_conf.cell, ind->fbsb_conf.bsic, ind->fbsb_conf.fn,
@@ -868,6 +880,22 @@ static bool pm_waiting;         /* a scan to ask again when the radio is back (r
 static uint16_t pm_from, pm_to; /* the stack's last scan */
 
 static int request(const uint8_t *msg, size_t len);
+
+static int probe_from_l23(uint16_t serving, uint16_t target, uint32_t token) {
+	struct gsm_l1_msg m = {.type = GSM_L1_FBSB_REQ};
+	struct gsm_l1_channel cell;
+	if (!channel_of(target, &m.fbsb_req.cell))
+		return -EINVAL;
+	m.fbsb_req.probe_token = token;
+	pthread_mutex_lock(&radio_lock);
+	int rc = -ENOTSUP;
+	if (radio_up && !reset_held && pdch_tn == GSM_L1_PDCH_NONE &&
+	    gsm_l1_camped(&cell, NULL, NULL, NULL) &&
+	    serving == band_arfcn_of(cell.band, cell.arfcn) && gsm_l1_can_probe(m.fbsb_req.cell))
+		rc = queue(&m) ? -EAGAIN : 0;
+	pthread_mutex_unlock(&radio_lock);
+	return rc;
+}
 
 static int paging_from_l23(const struct osmo_l1ctl_paging *p) {
 	struct gsm_l1_msg m = {.type = GSM_L1_CBCH_REQ};
@@ -1467,6 +1495,7 @@ int l1_start(void) {
 
 	osmo_l1ctl_inproc_set_bands(gsm_l1_band_mask());
 	osmo_l1ctl_inproc_set_sink(from_l23, NULL);
+	osmo_l1ctl_inproc_set_probe_sink(probe_from_l23);
 	osmo_l1ctl_inproc_set_paging_sink(paging_from_l23);
 	/* The worker carries layer 1's requests to the stack as they come: the stack answers them
 	 * within ten frames, so the worker must not wait behind an app (traced: the browser's TLS

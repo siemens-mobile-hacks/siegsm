@@ -91,6 +91,9 @@ static void clear_dedicated_blocks(void) {
 /* Back to idle: the dedicated channel and the queued bursts are dropped, and a scan in
  * progress is reported as far as it got. */
 static void to_idle(void) {
+	if (l1.probe.phase == PROBE_QUEUED)
+		l1_probe_reply(l1.probe.cell, l1.probe.token, -1);
+	l1.probe.phase = PROBE_OFF;
 	if (l1.mode == L1_MODE_SCAN)
 		l1_flush_scan();
 	if (l1.dm)
@@ -159,6 +162,17 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			l1.mode = L1_MODE_SCAN;
 			break;
 		case GSM_L1_FBSB_REQ:
+			if (m->fbsb_req.probe_token) {
+				if (l1.probe.phase != PROBE_OFF || !l1_probe_allowed(m->fbsb_req.cell)) {
+					l1_probe_reply(m->fbsb_req.cell, m->fbsb_req.probe_token, -1);
+					break;
+				}
+				l1.probe.phase = PROBE_QUEUED;
+				l1.probe.cell = m->fbsb_req.cell;
+				l1.probe.token = m->fbsb_req.probe_token;
+				l1.probe.queued_frame = l1.frames;
+				break;
+			}
 			to_idle();
 			l1.cell = m->fbsb_req.cell;
 			l1.fbsb_ccch_mode = m->fbsb_req.ccch_mode;
@@ -341,7 +355,7 @@ static enum cpu_level cpu_held, cpu_lifted;
  * board (D70, 2026-12-11; the owner: "lift the cap for radio/data too"). */
 static void cpu_hold(void) {
 	bool channel = l1.mode == L1_MODE_CAMP && (l1.dm || l1.pdch_tn != GSM_L1_PDCH_NONE);
-	bool busy = l1.mode == L1_MODE_SCAN || l1.mode == L1_MODE_FBSB || channel;
+	bool busy = l1.probe.phase > PROBE_QUEUED || l1.mode == L1_MODE_SCAN || l1.mode == L1_MODE_FBSB || channel;
 	enum cpu_level want = busy ? CPU_LEVEL_52M : CPU_LEVEL_6M5;
 	enum cpu_level lift = channel ? CPU_LEVEL_104M : CPU_LEVEL_6M5;
 
@@ -366,7 +380,7 @@ static void on_frame(int irq, void *arg) {
 static void on_mid(int irq, void *arg) {
 	(void)irq;
 	(void)arg;
-	if (l1.mode == L1_MODE_CAMP) {
+	if (l1.mode == L1_MODE_CAMP && l1.probe.phase <= PROBE_QUEUED) {
 		l1_camp_frame_start();
 		l1_sched_camp_frame(l1.bank ^= 1u);
 	}
@@ -398,7 +412,8 @@ void l1_sched_frame(void) {
 	 * Draining the next PM_REQ here used to discard a range before its
 	 * first measurement, leaving the bridge waiting forever for F_LAST. */
 	/* Hold requests across a shifted CBCH receive until TN0 is restored. */
-	while (!l1.cbch_shift && l1.mode != L1_MODE_OFF && l1.mode != L1_MODE_SCAN &&
+	while (l1.probe.phase <= PROBE_QUEUED && !l1.cbch_shift &&
+	       l1.mode != L1_MODE_OFF && l1.mode != L1_MODE_SCAN &&
 	       !l1.reset_wait && l1_ring_get(&l1.req, &m))
 		l1_sched_apply(&m);
 	if (l1.have_fn)
@@ -443,6 +458,8 @@ void l1_sched_frame(void) {
 			l1_sched_fbsb_frame(bank);
 			break;
 		case L1_MODE_CAMP:
+			if (l1.probe.phase != PROBE_OFF && l1_probe_frame())
+				break;
 			if (l1.cbch_shift && l1.fn == l1.rx_fn + 3u) {
 				/* EL71 A0A6F39E. End the fourth burst's frame on TN0. */
 				hal_tpu_frame_ticks(HAL_TPU_FRAME_TICKS - l1.cbch_shift);

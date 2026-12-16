@@ -388,3 +388,84 @@ void l1_sched_fbsb_frame(unsigned int bank) {
 			return;
 	}
 }
+
+bool gsm_l1_can_probe(struct gsm_l1_channel target) {
+	return l1_probe_allowed(target);
+}
+
+static bool probe_gap(void) {
+	/* EL71 A098254C. Require >17 frames until the next job. T3=16
+	 * is the last combined CCCH. Only take the DSP after its result,
+	 * without touching an overlapping CBCH at 32 or a shifted TN. */
+	unsigned t3 = l1.fn % 51u;
+	if (t3 < 20 || t3 > 22 || l1.rx_fn != l1.fn - t3 + 16u ||
+	    !l1.block_read || l1.rx_bursts || l1.cbch_shift || l1_dsp_pending())
+		return false;
+	uint32_t cb = l1.fn - t3 + 32u;
+	return !l1.cbch_enabled || l1.cbch_tn || !l1_cbch_frame(cb, 32) ||
+	       l1_cbch_skipped(cb, l1.cbch_skip_fn, l1.cbch_skip_pages);
+}
+
+bool l1_probe_frame(void) {
+	static const uint16_t neighbour[] = {1, 0x73, 0x21};
+	uint16_t result[5];
+
+	if (l1.probe.phase == PROBE_QUEUED) {
+		/* One complete CBCH schedule contains every eligible gap.
+		 * An interruption is never evidence that a cell is absent. */
+		if (!gsm_l1_can_probe(l1.probe.cell) || l1.frames - l1.probe.queued_frame >= 408u) {
+			l1.probe.phase = PROBE_OFF;
+			l1_probe_reply(l1.probe.cell, l1.probe.token, -1);
+			return false;
+		}
+		if (!probe_gap())
+			return false;
+		/* EL71 A0A6C61A, A0A74E5E and A0A74E70. */
+		l1_dsp_fcch_arm();
+		hal_dsp_flags_set(0x80);
+		if (l1_dsp_send(L1_CMD_FC_INIT, neighbour, 3) != 0)
+			return false;
+		l1.probe.age = l1.probe.windows = 0;
+		l1.probe.carrier = -1;
+		l1.block_read = false;
+		memset(l1.hist, 0, sizeof(l1.hist));
+		l1.probe.phase = PROBE_ARMED;
+		unsigned bank = l1.bank ^= 1u;
+		l1_slots_receive_sync(bank, l1.probe.cell);
+		l1_publish_fcch(bank, L1_FCCH_PREP);
+		return true;
+	}
+	if (l1.probe.phase == PROBE_CLEAR) {
+		l1.probe.phase = PROBE_OFF;
+		l1_probe_reply(l1.probe.cell, l1.probe.token, l1.probe.carrier);
+		return false;
+	}
+
+	unsigned bank = l1.bank ^= 1u;
+	l1.probe.age++;
+	if (l1.probe.phase == PROBE_ARMED) {
+		if (!l1_dsp_pending()) {
+			(void)l1_dsp_reply();
+			l1_slots_receive_sync(bank, l1.probe.cell);
+			l1_publish_fcch(bank, L1_FCCH_START);
+			l1.probe.phase = PROBE_LISTEN;
+			return true;
+		}
+		if (l1.probe.age < 4) {
+			l1_publish_fcch(bank, L1_FCCH_PREP);
+			return true;
+		}
+	} else {
+		/* A0A6C4DE polls up to twelve unsuccessful windows. Never
+		 * correct the serving timebase or AFC on a tentative result. */
+		l1.probe.carrier = l1_dsp_fcch_done(result) && (result[0] & 3u);
+		if (!l1.probe.carrier && ++l1.probe.windows < 12) {
+			l1_publish_fcch(bank, L1_FCCH_HOLD);
+			return true;
+		}
+	}
+	/* Group 6 clears FCON and RXON. Resume camp at the next INT0. */
+	l1_publish_fcch(bank, L1_FCCH_PREP);
+	l1.probe.phase = PROBE_CLEAR;
+	return true;
+}

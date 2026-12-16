@@ -401,6 +401,15 @@ struct l1_sched_state {
 	uint16_t rx_gain;        /* the gain state of the camp's receive windows, set at a block's first */
 	uint16_t afc;            /* AFCVAL as written, bit 15 the output enable */
 
+	/* EL71 A0983900. Queued separately from the serving camp. */
+	struct {
+		enum { PROBE_OFF, PROBE_QUEUED, PROBE_ARMED, PROBE_LISTEN, PROBE_CLEAR } phase;
+		struct gsm_l1_channel cell;
+		uint8_t windows, age;
+		uint32_t token, queued_frame;
+		int8_t carrier;
+	} probe;
+
 	/* FCCH and SCH */
 	volatile enum l1_fbsb_phase fbsb;
 	unsigned int count;
@@ -545,6 +554,26 @@ void l1_sched_frame(void);
 
 /* l1_sched_sync.c: the power scan's frame step (false when done) and FCCH/SCH's. */
 bool l1_sched_scan_frame(unsigned int bank);
+/* GSM322 asks for an idle neighbour after selecting its serving cell.
+ * Keep first acquisition and all-CCCH cells on the normal search path.
+ * All nine CCCH blocks on non-combined cells leave no 18-frame gap. */
+static inline bool l1_probe_allowed(struct gsm_l1_channel target) {
+	return l1.mode == L1_MODE_CAMP && l1.have_fn && target.band == l1.cell.band &&
+	       target.arfcn != l1.cell.arfcn && l1.ccch_mode == GSM_L1_CCCH_COMBINED &&
+	       !l1.reset_wait && !l1.dm && !l1.rach_pending && !l1.grant_wait &&
+	       l1.pdch_tn == GSM_L1_PDCH_NONE;
+}
+
+static inline void l1_probe_reply(struct gsm_l1_channel cell, uint32_t token, int carrier) {
+	struct gsm_l1_msg m = {.type = GSM_L1_FBSB_CONF};
+	m.fbsb_conf.cell = cell;
+	m.fbsb_conf.fn = l1.fn;
+	m.fbsb_conf.probe_token = token;
+	m.fbsb_conf.probe_carrier = carrier;
+	(void)l1_ring_put(&l1.ind, &m);
+}
+
+bool l1_probe_frame(void);
 void l1_sched_fbsb_frame(unsigned int bank);
 void l1_flush_scan(void); /* the PM_IND being filled, as the last */
 

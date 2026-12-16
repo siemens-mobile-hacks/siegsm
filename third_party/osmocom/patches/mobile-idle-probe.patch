@@ -1,0 +1,181 @@
+layer23: keep serving RR and paging active while L1 checks a neighbour carrier
+
+After mobile-reselection.patch.
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
+@@ -4091,5 +4091,9 @@
+ struct tracked_neighbour {
+-	struct gsm322_neighbour nb;
+-	bool monitored, fresh;
+-	uint8_t wins;
++	struct gsm322_neighbour nb;
++	bool monitored, fresh;
++	uint32_t probe;
++	uint16_t probe_serving;
++	uint8_t misses;
++	time_t queued_at;
++	uint8_t wins;
+ };
+@@ -4106,9 +4110,11 @@
+ {
+-	struct tracked_neighbour *track = (struct tracked_neighbour *)nb;
+-	if (!selected || !track->monitored) {
+-		track->wins = 0;
+-		nb->created = now;
+-	}
+-	track->monitored = selected;
+-	track->fresh = selected;
++	struct tracked_neighbour *track = (struct tracked_neighbour *)nb;
++	if (!selected || !track->monitored) {
++		track->wins = 0;
++		track->probe = 0;
++		track->misses = 0;
++		nb->created = now;
++	}
++	track->monitored = selected;
++	track->fresh = selected;
+ }
+@@ -4588,3 +4594,9 @@
+ /* a complete set of measurements are received, calculate the RLA_C, sort */
+-static int gsm322_nb_trigger_event(struct gsm322_cellsel *cs)
++/* An idle FCCH probe leaves the serving RR state intact. Only move
++ * GSM322 to the neighbour for a full FBSB after carrier detection.
++ * A transport without the probe follows the normal FBSB path. */
++extern int osmo_l1ctl_idle_probe(uint16_t, uint16_t, uint32_t) __attribute__((weak));
++static uint32_t probe_seq;
++
++static int gsm322_nb_trigger_event(struct gsm322_cellsel *cs, int detected)
+ {
+@@ -4631,32 +4643,53 @@
+
+-	/* trigger sync to neighbour cell, priorize the untested cell */
+-	if (nb_sync || nb_again) {
+-		if (nb_sync) {
+-			nb = nb_sync;
+-			cs->arfcn = nb->arfcn;
+-			cs->arfci = arfcn2index(cs->arfcn);
+-			LOGP(DNB, LOGL_INFO, "Syncing to new neighbour cell "
+-				"%s.\n", gsm_print_arfcn(cs->arfcn));
+-		} else {
+-			nb = nb_again;
+-			cs->arfcn = nb->arfcn;
+-			cs->arfci = arfcn2index(cs->arfcn);
+-			LOGP(DNB, LOGL_INFO, "Syncing again to neighbour cell "
+-				"%s after timerout.\n",
+-				gsm_print_arfcn(cs->arfcn));
+-		}
+-		/* Allocate/clean system information. */
+-		cs->list[cs->arfci].flags &= ~GSM322_CS_FLAG_SYSINFO;
+-		if (cs->list[cs->arfci].sysinfo)
+-			memset(cs->list[cs->arfci].sysinfo, 0,
+-				sizeof(struct gsm48_sysinfo));
+-		else
+-			cs->list[cs->arfci].sysinfo = talloc_zero(ms,
+-							struct gsm48_sysinfo);
+-		if (!cs->list[cs->arfci].sysinfo)
+-			exit(-ENOMEM);
+-		cs->si = cs->list[cs->arfci].sysinfo;
+-		cs->sync_retries = SYNC_RETRIES;
+-		return gsm322_sync_to_cell(cs, nb, 0);
+-	}
++	/* trigger sync to neighbour cell, priorize the untested cell */
++	if (nb_sync || nb_again) {
++		nb = nb_sync ? nb_sync : nb_again;
++		struct tracked_neighbour *track = (struct tracked_neighbour *)nb;
++		if (osmo_l1ctl_idle_probe && nb->arfcn != detected && cs->selected &&
++		    !cs->neighbour && !cs->sync_pending && cs->arfcn == cs->sel_arfcn) {
++			if (track->probe && track->probe_serving == cs->sel_arfcn &&
++			    now >= track->queued_at && now - track->queued_at < GSM58_TRY_AGAIN)
++				return 0;
++			if (!++probe_seq)
++				probe_seq++;
++			track->probe = 0;
++			int rc = osmo_l1ctl_idle_probe(cs->sel_arfcn, nb->arfcn, probe_seq);
++			if (!rc) {
++				track->queued_at = now;
++				track->probe_serving = cs->sel_arfcn;
++				track->probe = probe_seq;
++				return 0;
++			}
++			if (rc == -EAGAIN)
++				return 0;
++		}
++		track->misses = 0;
++		if (nb_sync) {
++			nb = nb_sync;
++			cs->arfcn = nb->arfcn;
++			cs->arfci = arfcn2index(cs->arfcn);
++			LOGP(DNB, LOGL_INFO, "Syncing to new neighbour cell "
++				"%s.\n", gsm_print_arfcn(cs->arfcn));
++		} else {
++			nb = nb_again;
++			cs->arfcn = nb->arfcn;
++			cs->arfci = arfcn2index(cs->arfcn);
++			LOGP(DNB, LOGL_INFO, "Syncing again to neighbour cell "
++				"%s after timerout.\n",
++				gsm_print_arfcn(cs->arfcn));
++		}
++		/* Allocate/clean system information. */
++		cs->list[cs->arfci].flags &= ~GSM322_CS_FLAG_SYSINFO;
++		if (cs->list[cs->arfci].sysinfo)
++			memset(cs->list[cs->arfci].sysinfo, 0,
++				sizeof(struct gsm48_sysinfo));
++		else
++			cs->list[cs->arfci].sysinfo = talloc_zero(ms,
++							struct gsm48_sysinfo);
++		if (!cs->list[cs->arfci].sysinfo)
++			exit(-ENOMEM);
++		cs->si = cs->list[cs->arfci].sysinfo;
++		cs->sync_retries = SYNC_RETRIES;
++		return gsm322_sync_to_cell(cs, nb, 0);
++	}
+
+@@ -4703,2 +4736,33 @@
+
++/* Results are dispatched on the Layer 23 thread. Never retain a
++ * neighbour pointer across that round trip or accept a stale hit. */
++void gsm322_idle_probe_result(struct osmocom_ms *ms, uint32_t token, int result)
++{
++	struct gsm322_cellsel *cs = &ms->cellsel;
++	struct gsm322_neighbour *nb;
++	if (!token)
++		return;
++	llist_for_each_entry(nb, &cs->nb_list, entry) {
++		struct tracked_neighbour *track = (struct tracked_neighbour *)nb;
++		if (track->probe != token)
++			continue;
++		track->probe = 0;
++		if (result < 0 || !cs->selected || cs->neighbour || cs->sync_pending ||
++		    cs->sel_arfcn != track->probe_serving || cs->arfcn != cs->sel_arfcn ||
++		    (cs->state != GSM322_C3_CAMPED_NORMALLY &&
++		     cs->state != GSM322_C7_CAMPED_ANY_CELL) ||
++		    ms->rrlayer.state != GSM48_RR_ST_IDLE || ms->rrlayer.dm_est) {
++			track->misses = 0;
++			return;
++		}
++		if (!result && ++track->misses > SYNC_RETRIES) {
++			track->misses = 0;
++			nb->state = GSM322_NB_NO_SYNC;
++			time(&nb->when);
++		}
++		gsm322_nb_trigger_event(cs, result > 0 ? nb->arfcn : -1);
++		return;
++	}
++}
++
+ /* we (successfully) synced to a neighbour */
+@@ -4720,3 +4784,3 @@
+
+-	return gsm322_nb_trigger_event(cs);
++	return gsm322_nb_trigger_event(cs, -1);
+ }
+@@ -4736,3 +4800,3 @@
+
+-	return gsm322_nb_trigger_event(cs);
++	return gsm322_nb_trigger_event(cs, -1);
+ }
+@@ -4841,3 +4905,3 @@
+
+-	return gsm322_nb_trigger_event(cs);
++	return gsm322_nb_trigger_event(cs, -1);
+ }

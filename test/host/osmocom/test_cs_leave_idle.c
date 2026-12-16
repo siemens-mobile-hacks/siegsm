@@ -185,6 +185,55 @@ static void incoming_page(bool ours, bool limited) {
 	talloc_free(ms);
 }
 
+static bool allow_probe;
+static uint32_t ticket;
+int osmo_l1ctl_idle_probe(uint16_t serv, uint16_t target, uint32_t token) {
+	if (!allow_probe)
+		return -ENOTSUP;
+	assert(serv == SERV && target == NEIGH && token && token != ticket);
+	ticket = token;
+	return 0;
+}
+void gsm322_idle_probe_result(struct osmocom_ms *ms, uint32_t token, int result);
+
+static void idle_probe(int carrier) {
+	camped();
+	ms->settings.min_rxlev_dbm = -100;
+	cs->arfcn = SERV;
+	cs->arfci = arfcn2index(SERV);
+	cs->si = serving;
+	cs->ccch_state = GSM322_CCCH_ST_DATA;
+	allow_probe = true;
+	ticket = 0;
+	measure_neighbour();
+	uint32_t first = ticket;
+	assert(first && !cs->neighbour && !cs->sync_pending && cs->arfcn == SERV);
+	assert(cs->si == serving && cs->ccch_state == GSM322_CCCH_ST_DATA);
+	measure_neighbour();
+	assert(first == ticket && llist_empty(&ms->l2_wq.msg_queue));
+	if (carrier == 2)
+		cs->state = GSM322_CONNECTED_MODE_1;
+	gsm322_idle_probe_result(ms, first, carrier);
+	if (carrier == 1) {
+		assert(cs->neighbour == nb && cs->sync_pending);
+		asked(NEIGH);
+	} else {
+		if (!carrier) {
+			assert(ticket != first);
+			gsm322_idle_probe_result(ms, first, 1);
+			assert(!cs->neighbour && !cs->sync_pending);
+			gsm322_idle_probe_result(ms, ticket, 0);
+			assert(nb->state == GSM322_NB_NO_SYNC && nb->when);
+		} else {
+			assert(nb->state == GSM322_NB_RLA_C);
+		}
+		assert(cs->arfcn == SERV && cs->si == serving && !cs->neighbour);
+		assert(!cs->sync_pending && llist_empty(&ms->l2_wq.msg_queue));
+	}
+	allow_probe = false;
+	talloc_free(ms);
+}
+
 static void packet_access(void) {
 	struct osmo_fsm_inst grr = {.state = GRR_ST_PACKET_ACCESS};
 	camped();
@@ -242,6 +291,10 @@ int main(void) {
 	camped();
 	test_reselection(ms, nb);
 	talloc_free(ms);
+	idle_probe(-1);
+	idle_probe(0);
+	idle_probe(1);
+	idle_probe(2);
 	idle_neighbour_failed(true);
 	idle_neighbour_failed(false);
 	incoming_page(false, false);

@@ -44,6 +44,15 @@ int osmo_l1ctl_inproc_rx(const uint8_t *msg, size_t len);
  * stopped and started again (fw89 radio off/on). Returns 0 or -ENOTCONN. */
 int osmo_l1ctl_inproc_loss(void);
 
+/* Ring-private carrier result. A hit still needs real SCH and BCCH. */
+#define INPROC_IDLE_NEIGHBOUR 0x40u
+struct osmo_l1ctl_probe_result {
+	uint32_t token;
+	int32_t carrier; /* 1 detected, 0 absent, -1 interrupted */
+};
+typedef int (*osmo_probe_sink_t)(uint16_t serving, uint16_t target, uint32_t token);
+void osmo_l1ctl_inproc_set_probe_sink(osmo_probe_sink_t callback);
+
 /* Ring-private RACH_CONF flag, transferred to msgb metadata before LAPDm. */
 #define INPROC_PACKET_RACH 0x80u
 #define INPROC_RACH_CB 4

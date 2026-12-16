@@ -162,7 +162,8 @@ if(TARGET l23_common)
 	add_executable(test_cs_leave_idle test_cs_leave_idle.c test_reselection.c)
 	osmo_mobile_patch(test_cs_leave_idle plmn-sim-insert gsm322.c
 		"${sms_root}/third_party/osmocom/patches/mobile-leave-idle-neighbour.patch"
-		"${sms_root}/third_party/osmocom/patches/mobile-reselection.patch")
+		"${sms_root}/third_party/osmocom/patches/mobile-reselection.patch"
+		"${sms_root}/third_party/osmocom/patches/mobile-idle-probe.patch")
 	set(cs_dir "${CMAKE_CURRENT_BINARY_DIR}/gen/patched-plmn-sim-insert/src/host/layer23/src/mobile")
 	set_source_files_properties("${cs_dir}/gsm322.c" PROPERTIES HEADER_FILE_ONLY ON)
 	target_include_directories(test_cs_leave_idle PRIVATE "${cs_dir}")

@@ -126,7 +126,8 @@ int gsm_l1_request(const struct gsm_l1_msg *req) {
 				return -EPERM;
 			return l1_ring_put(&l1.req, req) ? 0 : -ENOBUFS;
 		case GSM_L1_FBSB_REQ:
-			l1_afc_update();
+			if (!req->fbsb_req.probe_token)
+				l1_afc_update();
 			return l1_ring_put(&l1.req, req) ? 0 : -ENOBUFS;
 		case GSM_L1_RESET_REQ:
 		case GSM_L1_PM_REQ:

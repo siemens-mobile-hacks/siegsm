@@ -56,6 +56,18 @@ __attribute__((weak)) void osmo_l23_gprs_start(struct osmocom_ms *ms);
 
 __attribute__((weak)) bool osmo_l23_gprs_full_ccch(const struct osmocom_ms *ms);
 
+static osmo_probe_sink_t probe_sink;
+extern void gsm322_idle_probe_result(struct osmocom_ms *, uint32_t, int) __attribute__((weak));
+
+void osmo_l1ctl_inproc_set_probe_sink(osmo_probe_sink_t callback) {
+	probe_sink = callback;
+}
+
+int osmo_l1ctl_idle_probe(uint16_t serving, uint16_t target, uint32_t token) {
+	return probe_sink && gsm322_idle_probe_result ?
+	       probe_sink(serving, target, token) : -ENOTSUP;
+}
+
 static osmo_l1ctl_paging_sink_t paging_sink;
 static struct l23_paging_cache paging;
 
@@ -162,6 +174,15 @@ static int efd_cb(struct osmo_fd *ofd, unsigned int what) {
 
 			msg->cb[INPROC_RACH_CB] = h->flags & INPROC_PACKET_RACH;
 			h->flags &= ~INPROC_PACKET_RACH;
+		}
+		if (n == sizeof(struct l1ctl_hdr) + sizeof(struct osmo_l1ctl_probe_result) &&
+		    msg->l1h[0] == L1CTL_FBSB_CONF && msg->l1h[1] == INPROC_IDLE_NEIGHBOUR) {
+			struct osmo_l1ctl_probe_result r;
+			memcpy(&r, msg->l1h + sizeof(struct l1ctl_hdr), sizeof(r));
+			msgb_free(msg);
+			if (gsm322_idle_probe_result)
+				gsm322_idle_probe_result(rx_ms, r.token, r.carrier);
+			continue;
 		}
 		/* L1 ignores schedules queued while searching. Republish after
 		 * camp resumes even if Layer 23 still selects the same cell. */

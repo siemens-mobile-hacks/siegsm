@@ -216,6 +216,7 @@ struct gsm_l1_msg {
 		struct {
 			struct gsm_l1_channel cell;
 			uint8_t ccch_mode;
+			uint32_t probe_token; /* nonzero: idle FCCH probe only, keep camp */
 			uint16_t timeout_frames;
 		} fbsb_req;
 		struct {
@@ -224,6 +225,8 @@ struct gsm_l1_msg {
 			uint8_t bsic;
 			uint32_t fn; /* of the frame after the SCH burst */
 			int16_t freq_err; /* Hz / 10, from the FCCH result */
+			uint32_t probe_token;
+			int8_t probe_carrier; /* 1 detected, 0 absent, -1 interrupted */
 		} fbsb_conf;
 		struct {
 			uint8_t mode; /* enum gsm_l1_ccch_mode */
@@ -420,6 +423,8 @@ bool gsm_l1_pm_channel(const struct gsm_l1_channel *c);
  * in any other state. Not atomically with the frame interrupts.
  */
 bool gsm_l1_camped(struct gsm_l1_channel *cell, uint8_t *bsic, uint32_t *fn, int16_t *freq_err);
+/* The scheduler rechecks eligibility on receipt. */
+bool gsm_l1_can_probe(struct gsm_l1_channel target);
 
 /*
  * The last search's attempts, for diagnostics: the FCCH result's start word and the frame cut
