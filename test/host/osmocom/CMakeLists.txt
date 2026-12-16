@@ -134,6 +134,12 @@ if(TARGET l23_common)
 	target_link_libraries(test_dtmf PRIVATE osmo_core osmo_flags)
 	add_test(NAME osmocom.dtmf COMMAND test_dtmf)
 
+	add_executable(test_sms_rp test_sms_rp.c "${port}/l23_sms.c" "${l23}/src/mobile/transaction.c")
+	osmo_mobile_patch(test_sms_rp sms gsm411_sms.c)
+	target_include_directories(test_sms_rp PRIVATE "${port}/api" "${sms_root}/include" "${l23}/include")
+	target_link_libraries(test_sms_rp PRIVATE osmo_flags osmo_gsm pthread)
+	add_test(NAME osmocom.sms_rp COMMAND test_sms_rp)
+
 	add_executable(test_ussd test_ussd.c "${port}/l23_ussd.c" "${sms_root}/src/sms.c"
 		"${l23}/src/mobile/transaction.c")
 	osmo_mobile_patch(test_ussd ussd gsm480_ss.c)

@@ -43,3 +43,15 @@ Against osmocom-bb 168b8c5. The desktop store and text conversion remain host-on
 +		return gsm411_send_rp_error(trans, rph->msg_ref, GSM411_RP_CAUSE_INV_MAND_INF);
  	if (rpud_len)
  		rp_ud = &rph->data[1+src_len+1+dst_len+1];
+@@ -783,7 +794,9 @@
+ 	case GSM411_MMSMS_REL_REQ:
+ 		LOGP(DLSMS, LOGL_INFO, "Got MMSMS_REL_REQ, destroying "
+ 			"transaction.\n");
+-		gsm411_to_mm(msg, trans, msg_type);
+-		gsm411_trans_free(trans);
++		/* The SMC provided the release. gsm411_trans_free sends another. */
++		rc = gsm411_to_mm(msg, trans, msg_type);
++		trans->callref = 0;
++		trans_free(trans);
+ 		break;
+ 	default:
