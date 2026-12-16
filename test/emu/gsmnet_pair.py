@@ -109,7 +109,7 @@ class Phone:
 			match = re.search(pattern, text)
 			if match:
 				print(self.board, match.group().strip(), flush=True)
-				return
+				return match
 			before_release = "telephony: call" in pattern
 			if re.search(r"PANIC|up_assert", text) or (before_release and "telephony: call ended" in text):
 				break
@@ -194,7 +194,9 @@ def call(caller, receiver, folder, seconds, *, centre=False):
 		caller.press("f4")
 	for phone in phones:
 		phone.await_line(r"telephony: call ended \(cause 16\)")
-		phone.await_line(r"telephony: tch end facch=\d+/\d+ sacch=\d+/\d+ bad=0")
+		end = phone.await_line(r"telephony: tch end facch=\d+/\d+ sacch=\d+/\d+ bad=(\d+)\b")
+		if int(end.group(1)):
+			raise Failure(f"{phone.name}: {end.group(1)} failed FACCH decodes, see {phone.log}")
 		phone.await_line(r"audiod: handset call off 0", timeout=15)
 		phone.shot(folder, f"ended-{caller.number}")
 		phone.press("kp_enter")
