@@ -51,7 +51,7 @@ def decode(csn, data):
 def main():
     added = '\n'.join(l[1:] for l in PATCH.read_text().splitlines() if l.startswith('+') and not l.startswith('+++'))
     net = bytes(int(b, 16) for b in re.search(r'ms_net_cap\[\] = \{ ([^}]*) \}', added).group(1).split(','))
-    ra = bytes.fromhex(re.search(r'bitvec_unhex\(&bv, "([0-9a-f]+)"\)', added).group(1))
+    ra = bytes(int(b, 16) for b in re.search(r'ra\[\] = \{ ([^}]*) \}', added).group(1).split(','))
     failures = []
 
     def expect(what, got, want):

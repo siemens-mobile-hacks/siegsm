@@ -12,6 +12,10 @@ The GPRS attach and routing area update announced a test vector:
   uplink, SMS over GPRS (SAPI 7) is not handled, and there are no PFC
   procedures.
 
+Append the length and the payload together. Previously the bit vector
+pointed to the length byte, so storing the length overwrote the first
+access technology and the final byte was outside the encoded vector.
+
 Now (TS 24.008 10.5.5.12, 10.5.5.12a):
 - network capability 45 00: SMS over dedicated channels, SS screening
   indicator 1, Release 99, GEA/0 only, no PFC;
@@ -122,7 +126,7 @@ Against libosmo-gprs 47b03fe.
  
  /* 10.5.1.2 Ciphering Key Sequence Number */
  #define CIPH_CKSN_UNAVAIL 0x03
-@@ -176,22 +107,15 @@
+@@ -176,38 +107,25 @@
  
  static int encode_ms_net_cap(struct gprs_gmm_entity *gmme, struct msgb *msg)
  {
@@ -148,21 +152,31 @@ Against libosmo-gprs 47b03fe.
  }
  
  static int encode_ms_ra_acc_cap(struct gprs_gmm_entity *gmme, struct msgb *msg)
-@@ -205,8 +129,11 @@
- 
- 	l = msgb_put(msg, 1); /* len */
- 
+ {
+-	int rc;
+-	uint8_t *l; /* len */
+-	struct bitvec bv = {
+-		.data = msg->tail,
+-		.data_len = GSM_MACBLOCK_LEN,
+-	};
+-
+-	l = msgb_put(msg, 1); /* len */
+-
 -	/* TODO: we hardcode a MS Ra Cap for now. We may want to pass it from the app at some point: */
 -	rc = bitvec_unhex(&bv, "171933432b37159ef98879cba28c6621e72688b198879c00");
+-	*l = OSMO_BYTES_FOR_BITS(bv.cur_bit);
+-	msgb_put(msg, *l);
+-	return rc;
 +	/* What the MS does (the test vector this replaces claimed 8PSK power, DTM, HSCSD, ECSD and UMTS
 +	 * TDD, and no GPRS multislot class): GSM E with GMSK power class 4, A5/1, ES IND, GPRS
 +	 * multislot class 1, Release 99 and nothing later; GSM 1800, power class 1, as an additional
 +	 * access technology. Decoded in test/host/osmocom/test_ms_capability.py. */
-+	rc = bitvec_unhex(&bv, "14d3022840407c5cc800");
- 	*l = OSMO_BYTES_FOR_BITS(bv.cur_bit);
- 	msgb_put(msg, *l);
- 	return rc;
-@@ -231,7 +158,7 @@
++	static const uint8_t ra[] = { 0x14, 0xd3, 0x02, 0x28, 0x40, 0x40, 0x7c, 0x5c, 0xc8, 0x00 };
++
++	msgb_lv_put(msg, sizeof(ra), ra);
++	return 0;
+ }
+@@ -231,7 +149,7 @@
  	gh->msg_type = GSM48_MT_GMM_ATTACH_REQ;
  
  	/* 10.5.5.12 MS network capability */

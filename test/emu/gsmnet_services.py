@@ -5,14 +5,17 @@ import sys
 import gsmnet_audio
 from gsmnet_call import SKIP
 from gsmnet_mncc import Controller
-from gsmnet_pair import Failure, call, pair_parser, run_pair
+from gsmnet_pair import Failure, call, pair_parser, run_pair, sustain
 
 
 def main():
 	parser = pair_parser(__doc__, 'gsmnet-services')
 	parser.add_argument('--first', choices=('el71', 's75'), default='el71',
 	                    help='place this outgoing call first, still require both directions')
-	parser.add_argument('--waiting', action='store_true',
+	modes = parser.add_mutually_exclusive_group()
+	modes.add_argument('--conference', action='store_true',
+	                   help='join a local third participant and check mixed audio')
+	modes.add_argument('--waiting', action='store_true',
 	                    help='exercise rejection and answer of a second call instead of tones')
 	args = parser.parse_args()
 	if args.codecs != 'fr':
@@ -48,11 +51,34 @@ def main():
 				receiver.press('f1')
 			receiver.await_line(f'telephony: call incoming active {caller.number}', timeout=15)
 
+	def conference(caller, receiver):
+		receiver.pos = receiver.log.stat().st_size
+		controller.offer_waiting()
+		receiver.await_line('telephony: call incoming waiting 1002', timeout=20)
+		receiver.press('f3')
+		receiver.await_line('telephony: call incoming two 1002', timeout=15)
+		starts = {p: p.wav.stat().st_size for p in (caller, receiver)}
+		receiver.press('kp_enter')
+		receiver.await_line('telephony: call incoming conference 1002', timeout=35)
+		receiver.shot(receiver.log.parent, 'conference')
+		sustain((caller, receiver), 3)
+		for phone, start in starts.items():
+			if gsmnet_audio.dtmf(phone.wav, start, phone.wav.stat().st_size) != '12':
+				raise Failure(f'{phone.board} missing conference tones in {phone.wav}')
+			print(f'{phone.board} received both conference tones', flush=True)
+		controller.leave_conference()
+		receiver.await_line(f'telephony: call incoming active {caller.number}', timeout=15)
+		if not controller.released.wait(10):
+			raise Failure('conference guest failed to disconnect')
+
 	def scenario(phones, folder):
 		nonlocal offset
 		if args.first == 's75':
 			phones = phones[::-1]
 		for caller, receiver in (phones, phones[::-1]):
+			if args.conference:
+				call(caller, receiver, folder, 3, connected=conference)
+				continue
 			if args.waiting:
 				call(caller, receiver, folder, 3, connected=waiting)
 				continue
@@ -82,6 +108,8 @@ def main():
 	if result:
 		return result
 	service = 'reject, answer and retrieve waiting calls' if args.waiting else 'hold, resume and receive DTMF'
+	if args.conference:
+		service = 'join a third participant and verify mixed audio'
 	print(f'PASS {service} on EL71 and S75')
 	return 0
 

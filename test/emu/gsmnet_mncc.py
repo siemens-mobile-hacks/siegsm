@@ -11,6 +11,9 @@ import threading
 SETUP_REQ, SETUP_IND, SETUP_RSP, SETUP_CNF, COMPLETE_REQ, COMPLETE_IND = range(0x101, 0x107)
 PROCEEDING, ALERT_REQ, ALERT_IND = 0x108, 0x10a, 0x10b
 DISC_REQ, DISC_IND, REL_REQ, REL_IND, REL_CNF = range(0x10e, 0x113)
+FACILITY_REQ, FACILITY_IND = 0x113, 0x114
+# MNCC v8: four numbers, cause, progress, user-user after the bearer.
+FACILITY = 104 + 4 * 52 + 56 + 12 + 136
 START_IND, START_RSP, STOP_IND, STOP_RSP = 0x115, 0x116, 0x118, 0x119
 HOLD_IND, HOLD_CNF, RETRIEVE_IND, RETRIEVE_CNF = 0x11f, 0x120, 0x122, 0x123
 REJ_IND, RTP_CREATE, RTP_CONNECT = 0x128, 0x204, 0x205
@@ -29,18 +32,30 @@ class Encoder:
         lib.gsm_destroy.restype = None
         lib.gsm_encode.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_short), ctypes.c_void_p]
         lib.gsm_encode.restype = None
+        lib.gsm_decode.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_short)]
+        lib.gsm_decode.restype = ctypes.c_int
         self.state = lib.gsm_create()
         if not self.state:
             raise MemoryError('gsm_create')
+        self.decoder = lib.gsm_create()
+        if not self.decoder:
+            lib.gsm_destroy(self.state)
+            raise MemoryError('gsm_create')
         self.offset = 0
 
-    def frame(self, tone):
+    def decode(self, incoming):
         samples = (ctypes.c_short * 160)()
+        if len(incoming) != 33 or self.lib.gsm_decode(self.decoder, incoming, samples):
+            raise ValueError('invalid conference FR input')
+        return samples
+
+    def frame(self, tone, incoming=None):
+        samples = self.decode(incoming) if incoming is not None else (ctypes.c_short * 160)()
         if tone:
             row, col = TONE[tone]
             for i in range(160):
                 t = 2 * math.pi * (self.offset + i) / 8000
-                samples[i] = round(6000 * (math.sin(t * row) + math.sin(t * col)))
+                samples[i] = samples[i] // 2 + round(6000 * (math.sin(t * row) + math.sin(t * col)))
         self.offset += 160
         data = ctypes.create_string_buffer(33)
         self.lib.gsm_encode(self.state, samples, data)
@@ -48,6 +63,7 @@ class Encoder:
 
     def close(self):
         self.lib.gsm_destroy(self.state)
+        self.lib.gsm_destroy(self.decoder)
 
 
 class Controller:
@@ -55,6 +71,7 @@ class Controller:
         self.stop = threading.Event()
         self.failure = None
         self.media = {}
+        self.mixers = {}
         self.other = {}
         self.remote = 0x41000000
         self.released = threading.Event()
@@ -65,6 +82,12 @@ class Controller:
             sock.close()
         self.media.clear()
         self.other.clear()
+        self.stop_mixing()
+
+    def stop_mixing(self):
+        for mixer in self.mixers.values():
+            mixer.close()
+        self.mixers.clear()
 
     def reset(self):
         self.disconnect()
@@ -146,7 +169,13 @@ class Controller:
             return
         peer = next(s for s in self.media if s is not sock)
         self.frames += 1
-        if self.held:
+        if sock in self.mixers:
+            mixer = self.mixers[sock]
+            frame = mixer.offset // 160
+            # The local third participant plays 400 ms of each tone.
+            tone = ord('1') if 10 <= frame < 30 else ord('2') if 40 <= frame < 60 else 0
+            packet = packet[:12] + mixer.frame(tone, packet[12:])
+        elif self.held:
             packet = packet[:12] + self.encoder.frame(0)
             self.muted += 1
         elif self.tone and self.source == self.media[sock]:
@@ -171,6 +200,30 @@ class Controller:
         self.waiting = self.remote
         self.send(SETUP_REQ, self.waiting, data)
 
+    def join(self, packet):
+        fields, = struct.unpack_from('=I', packet, 8)
+        length, = struct.unpack_from('=I', packet, FACILITY)
+        invoke = packet[FACILITY + 4:FACILITY + 12]
+        if (not self.answered or self.held not in self.other or len(self.media) != 2 or
+                not fields & 0x200 or length != 8 or invoke[:4] != b'\xa1\x06\x02\x01' or
+                invoke[5:] != b'\x02\x01\x7c'):
+            raise ValueError('expected BuildMPTY on the answered waiting leg')
+        for sock in self.media:
+            self.mixers[sock] = Encoder()
+        data = bytearray(HELLO[2])
+        struct.pack_into('=I', data, 8, 0x200)
+        struct.pack_into('=I5B', data, FACILITY, 5, 0xa2, 3, 2, 1, invoke[4])
+        self.held = 0
+        self.send(FACILITY_REQ, self.waiting, data)
+
+    def leave_conference(self):
+        if not self.waiting or len(self.mixers) != 2:
+            raise ValueError('no live conference')
+        data = bytearray(HELLO[2])
+        struct.pack_into('=I', data, 8, 0x20)  # MNCC_F_CAUSE
+        struct.pack_into('=5i', data, HELLO[4] + 4 * 52, 0, 0, 0, 0, 16)
+        self.send(DISC_REQ, self.waiting, data)
+
     def message(self, packet):
         if len(packet) != HELLO[2]:
             raise ValueError(f'unexpected MNCC packet size {len(packet)}')
@@ -191,9 +244,12 @@ class Controller:
                     raise ValueError('waiting call answered before hold')
                 self.answered = True
                 self.send(COMPLETE_REQ, ref)
+            elif kind == FACILITY_IND:
+                self.join(packet)
             elif kind == DISC_IND:
                 self.send(REL_REQ, ref, packet)
             elif kind in (REL_IND, REL_CNF, REJ_IND):
+                self.stop_mixing()
                 self.waiting = None
                 self.released.set()
             return
