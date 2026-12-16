@@ -180,9 +180,20 @@ def call(caller, receiver, folder, seconds, *, centre=False, dtmf=False):
 	if dtmf:
 		caller.pos = caller.log.stat().st_size
 		caller.press("1", "2")
-		# await_line searches from pos without consuming matches.
-		caller.await_line(r"(?s)telephony: dtmf start.*?telephony: dtmf stop.*?"
-		                  r"telephony: dtmf start.*?telephony: dtmf stop", timeout=30)
+		# The internal MSC handler rejects DTMF. A supporting handler must
+		# acknowledge both START and STOP. Require the selected sequence exactly.
+		expected = ["rejected"] * 2 if dtmf == "reject" else ["start", "stop"] * 2
+		deadline = time.monotonic() + 30
+		while True:
+			log = read(caller.log, caller.pos)
+			events = re.findall(r"telephony: dtmf (start|stop|rejected)", log)
+			if events == expected:
+				print(f"{caller.board}: DTMF {events}", flush=True)
+				break
+			if (events != expected[:len(events)] or time.monotonic() > deadline or
+			        "telephony: call ended" in log or "PANIC" in log):
+				raise Failure(f"{caller.name}: expected DTMF {expected}, got {events}")
+			time.sleep(0.2)
 	starts = {p: p.wav.stat().st_size for p in phones if p.microphone}
 	sustain(phones, seconds)
 	for phone, start in starts.items():
@@ -291,7 +302,7 @@ def run_pair(parser, args, scenario, *, trace_audio=False, microphones=False, pe
 
 def main():
 	parser = pair_parser(__doc__.splitlines()[0], "gsmnet-pair")
-	parser.add_argument("--dtmf", action="store_true", help="require two acknowledged keypad tones per call")
+	parser.add_argument("--dtmf", choices=("ack", "reject"), help="require this network response for two tones per call")
 	parser.add_argument("--trace-audio", action="store_true", help="compare handset DSP and PMIC routing and record WAV")
 	parser.add_argument("--microphones", action="store_true",
 	                    help="use web QEMU MIC, trace handset routing and verify far-end tones (minimum 8 s)")
