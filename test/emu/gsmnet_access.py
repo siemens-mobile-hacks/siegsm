@@ -18,12 +18,33 @@ def request_reference(fn, ra):
 	              ((fn % 51) & 7) << 5 | fn % 26)).hex()
 
 
+def access_assignment(log, tn):
+	"""Pair the actual request with a grant, even if a retry intervened."""
+	requests = {}
+	matched = None
+	for event in re.finditer(r"rach fn (\d+) ra (7[0-9a-f])\b|"
+	                         r"packet assignment fn (\d+) tn ([0-7]) ref ([0-9a-f]{6})\b|"
+	                         r"gprs pdch released", log):
+		if event[1]:
+			requests[request_reference(int(event[1]), int(event[2], 16))] = event[1]
+		elif event[3]:
+			if event[4] == tn and event[5] in requests:
+				matched = (requests[event[5]], event[3], event[5])
+		else:
+			requests.clear()
+			matched = None
+	return matched
+
+
 def allocation(log, pcu):
 	# The first mask describes the temporary single block, not the final TBF.
 	for block in re.finditer(r"Allocated a single block at SBFn=(\d+) TRX=\d+ TS=([0-7])", pcu):
 		fn, tn = block.groups()
 		cnf = re.search(rf"gprs ul block cnf fn {fn} tn {tn}\b", log)
 		if not cnf:
+			continue
+		assignment = access_assignment(log[:cnf.start()], tn)
+		if not assignment:
 			continue
 		window = pcu[block.end():].split("Allocated a single block", 1)[0]
 		request = re.search(rf"ts={tn}\) FN={fn} PKT RESOURCE REQ: .*SBA", window)
@@ -48,7 +69,8 @@ def allocation(log, pcu):
 			for poll in re.compile(polls).finditer(window, decision.end() + grant.end()):
 				ack = rf"FN={poll[1]} Rx Packet Control Ack \(reason=UL_ASS\)"
 				if re.search(ack, window[poll.end():]):
-					return (f"request FN {fn} TN{tn}, class 1, grant TN{applied[1]} "
+					return (f"RACH {assignment[0]}, IA {assignment[1]} ref {assignment[2]}, "
+					        f"request FN {fn} TN{tn}, class 1, grant TN{applied[1]} "
 					        f"mask {mask:02x}, ACK FN {poll[1]}")
 
 
