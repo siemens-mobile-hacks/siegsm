@@ -121,6 +121,8 @@ class Phone:
 			if match:
 				print(self.board, match.group().strip(), flush=True)
 				return match
+			if "call outgoing dialing" in pattern and "telephony: dial refused" in text:
+				raise Failure(f"{self.board}: dial refused, see {self.log}")
 			before_release = "telephony: call" in pattern
 			if re.search(r"PANIC|up_assert", text) or (before_release and "telephony: call ended" in text):
 				break
@@ -186,6 +188,12 @@ def dial(caller, receiver, folder):
 		reserve_first_subslot()
 	caller.press(*receiver.number)
 	caller.shot(folder, "dial")
+	# The first registration can have expired during the other phone's bootstrap.
+	for phone in phones:
+		events = re.findall(r"telephony: (\w+) [^\r\n]* signal [0-9]", read(phone.log))
+		if events and events[-1] != "registered":
+			phone.pos = phone.log.stat().st_size
+			phone.await_line(r"telephony: registered 001-01 signal [1-9]")
 	caller.press("f3")
 	caller.await_line(f"telephony: call outgoing dialing {receiver.number}")
 	receiver.await_line(f"telephony: call incoming incoming {caller.number}")

@@ -253,6 +253,45 @@ class CallMedia(unittest.TestCase):
         self.assertEqual(sent[-1], (mncc.RETRIEVE_CNF, peer))
         self.assertEqual(control.other, {1: peer, peer: 1})
 
+    @unittest.skipUnless(ctypes.util.find_library('gsm'), 'requires the GSM FR encoder')
+    def test_conference(self):
+        control = mncc.Controller()
+        self.addCleanup(control.reset)
+        sent = []
+        control.send = lambda *args: sent.append(args)
+        control.other = {1: 2, 2: 1}
+        control.held, control.waiting, control.answered = 2, 3, True
+        control.media = {socket.socket(): 1, socket.socket(): 2}
+        packet = bytearray(mncc.HELLO[2])
+        struct.pack_into('=III', packet, 0, mncc.FACILITY_IND, 3, 0x200)
+        with self.assertRaises(ValueError):
+            control.message(packet)
+        struct.pack_into('=I8B', packet, 516, 8, 0xa1, 6, 2, 1, 42, 2, 1, 124)
+        struct.pack_into('=I', packet, 4, 4)
+        control.message(packet)
+        self.assertFalse(sent)
+        struct.pack_into('=I', packet, 4, 3)
+        control.message(packet)
+        self.assertEqual(sent[-1][:2], (mncc.FACILITY_REQ, 3))
+        self.assertEqual(sent[-1][2][520:525], bytes([0xa2, 3, 2, 1, 42]))
+        self.assertEqual(len(control.mixers), 2)
+        source, mixer = control.mixers.values()
+        for digit, column, other in [('1', 1209, 1336), ('2', 1336, 1209)]:
+            samples = []
+            for _ in range(10):
+                output = mixer.frame(ord(digit), source.frame(0))
+                samples.extend(v for v in source.decode(output) for _ in range(6))
+            for tone in (697, column):
+                self.assertGreater(gsmnet_audio.amplitude(samples, tone),
+                                   4 * gsmnet_audio.amplitude(samples, other))
+        control.leave_conference()
+        self.assertEqual(sent[-1][:2], (mncc.DISC_REQ, 3))
+        struct.pack_into('=I', packet, 0, mncc.REL_IND)
+        control.message(packet)
+        self.assertFalse(control.mixers)
+        self.assertTrue(control.released.is_set())
+        self.assertEqual(control.other[1], 2)
+
     @unittest.skipUnless(ctypes.util.find_library('gsm'), 'requires libgsm')
     def test_connected_media(self):
         control = mncc.Controller()
