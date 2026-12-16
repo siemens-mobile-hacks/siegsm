@@ -19,6 +19,8 @@
 #include <osmocom/core/talloc.h>
 #include <osmocom/core/utils.h>
 #include <osmocom/bb/mobile/gsm322.h>
+#include <osmocom/bb/modem/grr.h>
+#include <osmocom/core/fsm.h>
 #include <osmocom/gsm/gsm48.h>
 
 /* The app's globals (its main.c), the list the cell selection's cell is on. */
@@ -129,11 +131,39 @@ static void on_serving_cell(void) {
 	assert(cs->state == GSM322_CONNECTED_MODE_1);
 }
 
+static void measure_neighbour(void) {
+	struct osmobb_neigh_pm_ind ind = {.ms = ms, .band_arfcn = NEIGH, .rx_lev = 55};
+	for (int i = 0; i < 4; i++)
+		assert(gsm322_l1_signal(SS_L1CTL, S_L1CTL_NEIGH_PM_IND, NULL, &ind) == 0);
+}
+
+static void packet_access(void) {
+	struct osmo_fsm_inst grr = {.state = GRR_ST_PACKET_ACCESS};
+	camped();
+	ms->grr_fi = &grr;
+	ms->settings.min_rxlev_dbm = -100;
+	cs->arfcn = SERV;
+	cs->arfci = arfcn2index(SERV);
+	cs->si = serving;
+	measure_neighbour();
+	assert(nb->rla_c_dbm > -100 && cs->arfcn == SERV && !cs->neighbour);
+	assert(llist_empty(&ms->l2_wq.msg_queue));
+	grr.state = GRR_ST_PACKET_TRANSFER;
+	measure_neighbour();
+	assert(cs->arfcn == SERV && !cs->neighbour && llist_empty(&ms->l2_wq.msg_queue));
+	grr.state = GRR_ST_PACKET_IDLE;
+	measure_neighbour();
+	assert(cs->neighbour == nb && cs->sync_pending);
+	asked(NEIGH);
+	talloc_free(ms);
+}
+
 int main(void) {
 	struct log_info log = {0};
 
 	osmo_init_logging2(NULL, &log);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
+	packet_access();
 
 	/* The neighbour's search fails: the retry is the serving cell's search, not a second
 	 * one on the neighbour, and no neighbour is left selected when it succeeds. */

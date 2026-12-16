@@ -78,20 +78,22 @@ static lapdm_cb_t rr_rcv[2]; /* the mobile RR's L3 callback, by LAPDm entity */
 
 /* GMM waits for the card's answer to an authentication it asked for; a circuit-switched
  * authentication's answer is not GMM's. */
-static bool gmm_authenticating(void) {
+static bool gmm_authenticating(const struct osmocom_ms *ms) {
 	const struct gprs_gmm_entity *g;
 
 	if (!g_gmm_ctx)
 		return false;
 	g = llist_first_entry_or_null(&g_gmm_ctx->gmme_list, struct gprs_gmm_entity, list);
-	return g && (g->ms_fsm.fi->state == GPRS_GMM_MS_ST_REGISTERED_INITIATED ||
-	             g->ms_fsm.fi->state == GPRS_GMM_MS_ST_RAU_INITIATED);
+	return g && g->auth_ciph.req.ac_ref_nr != 0xff &&
+	       g->auth_ciph.req.ac_ref_nr == ms->gmmlayer.ac_ref_nr &&
+	       (g->ms_fsm.fi->state == GPRS_GMM_MS_ST_REGISTERED_INITIATED ||
+	        g->ms_fsm.fi->state == GPRS_GMM_MS_ST_RAU_INITIATED);
 }
 
 static int subscr_signal(unsigned int subsys, unsigned int signal, void *handler_data,
                          void *signal_data) {
 	struct osmobb_l23_subscr_sim_auth_resp_sig_data *auth = signal_data;
-	struct osmocom_ms *ms = signal_data;
+	struct osmocom_ms *ms = signal == S_L23_SUBSCR_SIM_AUTH_RESP ? auth->ms : signal_data;
 
 	(void)handler_data;
 	OSMO_ASSERT(subsys == SS_L23_SUBSCR);
@@ -103,7 +105,7 @@ static int subscr_signal(unsigned int subsys, unsigned int signal, void *handler
 	case S_L23_SUBSCR_SIM_DETACHED:
 		return modem_gmm_gmmreg_detach_req(ms);
 	case S_L23_SUBSCR_SIM_AUTH_RESP:
-		if (!gmm_authenticating())
+		if (!gmm_authenticating(ms))
 			return 0;
 		return modem_gmm_gmmreg_sim_auth_rsp(ms, auth->sres, ms->subscr.key,
 		                                      sizeof(ms->subscr.key));
