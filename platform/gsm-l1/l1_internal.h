@@ -234,24 +234,16 @@ void l1_slots_rf_init(unsigned int bank);
 
 /* The stock's group enables of the sync windows (gsm-l1.md facts 15-16). */
 #define L1_SCH_BOUNDARY   0x0E8Bu /* the CORRECTION after the SCH window: the SCH frame ends there */
-#define L1_SCH_STROBE     0x0256u /* the equaliser strobe of the receive window (l1_windows.c) */
-#define L1_FRAME_ADVANCE  48u      /* the frame boundary before the FCCH burst: the stock's CORRECTION (T-EL71-IDLE: 0x10E7 for start 11797) */
+#define L1_AFTER_SCH_TICKS 16266u /* the next frame: the rest of the SCH frame and one whole frame */
 #define L1_FRAME_ADVANCE  48u      /* the frame boundary before the FCCH burst: the stock's CORRECTION (T-EL71-IDLE: 0x10E7 for start 11797) */
 #define L1_MID_FRAME_TICKS 0x2300u /* INT1: the camp's step, after the monitor windows (0x20D0) */
 
 /*
- * The stock's two checks on a search's results (A0A6BC22). The FCCH's frequency result is
- * usable within ±0x167; otherwise the search is made again. The frame after the SCH (the rest of
- * the SCH frame and one whole one) is 0x1ADB ticks and the 10000 of that whole frame, moved by the
- * equaliser's position (DSP word 103) from the strobe's (the RF configuration's reference, the
- * equaliser strobe; A0A6BFF4, A0A6BBD0): 16266 for the position −11 of T-EL71-IDLE.
+ * The stock's check on an FCCH result (l1_sch_result_handler A0A6BC22): its frequency is usable
+ * within ±0x167; otherwise the search is made again.
  */
 static inline bool l1_fcch_freq_ok(int16_t freq) {
 	return freq <= 0x167 && freq >= -0x167;
-}
-
-static inline uint32_t l1_after_sch_ticks(int16_t position) {
-	return HAL_TPU_FRAME_TICKS + 0x1ADBu + (uint32_t)(int32_t)position - L1_SCH_STROBE;
 }
 
 /* ---- queues between the thread side and the scheduler ---- */

@@ -336,11 +336,13 @@ void l1_sched_fbsb_frame(unsigned int bank) {
 		case L1_FBSB_SCH_READ:
 			if (l1.sch_reads++ == 0) {
 				/* This frame runs to the stock's long boundary: the rest of the SCH frame
-				 * and the whole frame after it, moved by the equaliser's position (word 103,
-				 * there once the DSP's job is over, as the stock reads it: A0A6BC22). The
-				 * decoded burst comes later, so the position is read here and kept. */
-				l1.sch_position = (int16_t)hal_dsp_shared_get(L1_W_SCH_POSITION);
-				hal_tpu_frame_ticks(l1_after_sch_ticks(l1.sch_position));
+				 * and the whole frame after it, so the next frame starts L1_FRAME_ADVANCE
+				 * ticks before a burst. The stock moves this boundary by the equaliser's
+				 * position (A0A6BC22, A0A6BFF4: 0x1ADB + position - 0x256); FW89's two cuts
+				 * (this and L1_SCH_BOUNDARY) were placed without it, and applying the move
+				 * here read blocks flagged FACCH with good CRCs and garbage in them seconds
+				 * into a traffic channel (gsm-gap-list gap 5): not applied. */
+				hal_tpu_frame_ticks(L1_AFTER_SCH_TICKS);
 			}
 			l1_publish_idle(bank);
 			/* The DSP decodes the burst in its own time: the stock reads the result a few

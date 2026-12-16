@@ -70,17 +70,12 @@ static int check_facch(void) {
 	return l1.tx_dcch.pending || l1.dcch_queued;
 }
 
-/* The stock's search checks (A0A6BC22): the FCCH's frequency within ±0x167, the frame after the
- * SCH moved by the equaliser's position from the strobe's. */
+/* The stock's check on an FCCH result (A0A6BC22): its frequency within ±0x167. */
 static int check_sync_rules(void) {
 	int errors = 0;
 
 	errors += !l1_fcch_freq_ok(0) || !l1_fcch_freq_ok(0x167) || !l1_fcch_freq_ok(-0x167);
 	errors += l1_fcch_freq_ok(0x168) || l1_fcch_freq_ok(-0x168) || l1_fcch_freq_ok(0x7FFF);
-	errors += l1_after_sch_ticks(-11) != 16266; /* T-EL71-IDLE's position */
-	errors += l1_after_sch_ticks(0x256) != 10000u + 0x1ADB; /* on the strobe: no shift */
-	errors += l1_after_sch_ticks(0x257) - l1_after_sch_ticks(0x256) != 1;
-	errors += l1_after_sch_ticks(-11) - l1_after_sch_ticks(-60) != 49;
 	return errors;
 }
 
