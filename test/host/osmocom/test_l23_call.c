@@ -23,6 +23,7 @@ static struct osmocom_ms phone;
 static struct osmo_fd *wake;
 static int errors, answers, hangups, rejects, notifications;
 static int dials, holds, retrieves, disconnects;
+static unsigned last_ref;
 static char digits[32];
 
 #define CHECK(expr) do { if (!(expr)) { \
@@ -74,8 +75,9 @@ void mncc_set_cause(struct gsm_mncc *m, int loc, int value) {
 
 int mncc_tx_to_cc(void *ms, int type, void *arg) {
 	struct gsm_mncc *m = arg;
+	last_ref = m->callref;
 	if (type == MNCC_HOLD_REQ || type == MNCC_RETRIEVE_REQ || type == MNCC_DISC_REQ) {
-		CHECK(m->callref == 7);
+		CHECK(m->callref == 7 || m->callref == 8);
 		if (type == MNCC_HOLD_REQ)
 			holds++;
 		else if (type == MNCC_RETRIEVE_REQ)
@@ -98,7 +100,7 @@ static int receive(struct osmocom_ms *ms, int type, void *arg) {
 
 static void notify(int kind, unsigned ref) {
 	struct gsm_mncc m = {.callref = ref};
-	strcpy(m.calling.number, "1001");
+	strcpy(m.calling.number, ref == 8 ? "1008" : "1001");
 	int before = notifications;
 	CHECK(phone.mncc_entity.mncc_recv(&phone, kind, &m) == 0);
 	CHECK(notifications == before + 1);
@@ -108,6 +110,68 @@ static int state(void) {
 	struct l23_call c;
 	CHECK(osmo_l23_call_status(&c) == 0);
 	return c.state;
+}
+
+static void waiting_calls(void) {
+	struct l23_call status;
+
+	notify(MNCC_SETUP_IND, 8);
+	CHECK(state() == L23_CALL_WAITING && phone.settings.cw);
+	CHECK(osmo_l23_call_status(&status) == 0 && !strcmp(status.number, "1008"));
+	CHECK(osmo_l23_call_dtmf("1") == -EINVAL);
+	notify(MNCC_SETUP_IND, 9);
+	CHECK(!phone.settings.cw);
+	notify(MNCC_REL_IND, 9);
+	CHECK(state() == L23_CALL_WAITING);
+	CHECK(osmo_l23_call_reject() == 0);
+	dispatch();
+	CHECK(last_ref == 8 && rejects == 1);
+	notify(MNCC_REL_CNF, 8);
+	CHECK(state() == L23_CALL_ACTIVE);
+	CHECK(osmo_l23_call_status(&status) == 0 && !strcmp(status.number, "1001"));
+	notify(MNCC_SETUP_IND, 8);
+	CHECK(osmo_l23_call_answer() == 0);
+	dispatch();
+	CHECK(last_ref == 7 && holds == 2 && answers == 1);
+	notify(MNCC_HOLD_REJ, 7);
+	CHECK(state() == L23_CALL_WAITING && answers == 1);
+	CHECK(osmo_l23_call_answer() == 0);
+	dispatch();
+	notify(MNCC_REL_IND, 8);
+	notify(MNCC_HOLD_CNF, 7);
+	CHECK(answers == 1 && state() == L23_CALL_HELD);
+	notify(MNCC_SETUP_IND, 8);
+	CHECK(state() == L23_CALL_WAITING_HELD);
+	notify(MNCC_REL_IND, 8);
+	notify(MNCC_RETRIEVE_CNF, 7);
+	notify(MNCC_SETUP_IND, 8);
+	CHECK(osmo_l23_call_answer() == 0);
+	dispatch();
+	notify(MNCC_HOLD_CNF, 7);
+	CHECK(answers == 2 && state() == L23_CALL_WAITING_HELD);
+	notify(MNCC_SETUP_COMPL_IND, 8);
+	CHECK(state() == L23_CALL_TWO);
+	CHECK(osmo_l23_call_status(&status) == 0 && !strcmp(status.number, "1008"));
+	CHECK(osmo_l23_call_hold() == 0);
+	dispatch();
+	CHECK(last_ref == 8);
+	notify(MNCC_HOLD_CNF, 8);
+	CHECK(last_ref == 7 && retrieves == 2);
+	notify(MNCC_RETRIEVE_CNF, 7);
+	CHECK(state() == L23_CALL_TWO);
+	CHECK(osmo_l23_call_status(&status) == 0 && !strcmp(status.number, "1001"));
+	notify(MNCC_REL_IND, 8);
+	CHECK(state() == L23_CALL_ACTIVE);
+	notify(MNCC_SETUP_IND, 8);
+	CHECK(osmo_l23_call_answer() == 0);
+	dispatch();
+	notify(MNCC_HOLD_CNF, 7);
+	notify(MNCC_SETUP_COMPL_IND, 8);
+	notify(MNCC_DISC_IND, 8);
+	notify(MNCC_REL_CNF, 8);
+	CHECK(state() == L23_CALL_HELD);
+	CHECK(osmo_l23_call_status(&status) == 0 && !strcmp(status.number, "1001"));
+	notify(MNCC_RETRIEVE_CNF, 7);
 }
 
 int main(void) {
@@ -143,8 +207,7 @@ int main(void) {
 	CHECK(osmo_l23_call_dial("1002") == -EBUSY);
 	notify(MNCC_RETRIEVE_CNF, 7);
 	CHECK(state() == L23_CALL_ACTIVE);
-	notify(MNCC_SETUP_IND, 8);
-	notify(MNCC_REL_IND, 8);
+	waiting_calls();
 	CHECK(state() == L23_CALL_ACTIVE);
 	notify(MNCC_HOLD_CNF, 7);
 	CHECK(osmo_l23_call_hangup() == 0);
@@ -157,7 +220,7 @@ int main(void) {
 	notify(MNCC_SETUP_IND, 9);
 	CHECK(osmo_l23_call_reject() == 0);
 	dispatch();
-	CHECK(rejects == 1 && state() == L23_CALL_NONE);
+	CHECK(rejects == 2 && state() == L23_CALL_NONE);
 	notify(MNCC_REL_CNF, 9);
 	CHECK(state() == L23_CALL_NONE);
 

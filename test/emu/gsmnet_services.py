@@ -27,15 +27,22 @@ def main():
 		offset = receiver.wav.stat().st_size
 
 	def scenario(phones, folder):
+		nonlocal offset
 		for caller, receiver in (phones, phones[::-1]):
+			offset = 0
+			digits = ''
 			try:
 				call(caller, receiver, folder, 3, connected=connected, dtmf='ack')
 			finally:
+				if offset and receiver.wav.is_file():
+					digits = gsmnet_audio.dtmf(receiver.wav, offset, receiver.wav.stat().st_size)
+				print(f'{receiver.board} far-end tone pairs {len(digits)} in order {digits == "12"}',
+				      flush=True)
 				print(f'{caller.board} RTP frames {controller.frames} held {controller.muted} '
 				      f'tones {controller.tones}', flush=True)
 			if not controller.muted or not controller.tones:
 				raise Failure('no media during hold or tone playback')
-			if gsmnet_audio.dtmf(receiver.wav, offset, receiver.wav.stat().st_size) != '12':
+			if digits != '12':
 				raise Failure(f'{receiver.board}: expected two DTMF tones in order in {receiver.wav}')
 
 	try:

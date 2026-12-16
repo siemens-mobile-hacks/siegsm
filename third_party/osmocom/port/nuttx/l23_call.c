@@ -46,6 +46,11 @@ static struct osmo_fd wake_oftd;
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 static int (*app_recv)(struct osmocom_ms *ms, int msg_type, void *arg);
 static struct l23_call current;
+/* The second leg is either an incoming offer or the held party. Keep
+ * the active identity until the network confirms the other connection. */
+static struct l23_call other;
+static uint32_t other_ref;
+static bool answer_after_hold, swap_after_hold;
 static uint32_t callref;
 static bool have_ref;
 static bool dial_pending;
@@ -82,16 +87,72 @@ static void number_from(char *dst, const struct gsm_mncc_number *n) {
 	memcpy(dst + prefix, n->number, n_len + 1);
 }
 
+static void clear_other(void) {
+	other = (struct l23_call){0};
+	answer_after_hold = swap_after_hold = false;
+	generation++;
+}
+
+static void switch_party(void) {
+	struct l23_call old = current;
+	uint32_t ref = callref;
+
+	current = other;
+	callref = other_ref;
+	other = old;
+	other_ref = ref;
+	answer_after_hold = swap_after_hold = false;
+	generation++;
+}
+
 static int call_recv(struct osmocom_ms *ms, int msg_type, void *arg) {
 	const struct gsm_mncc *data = arg;
 	uint8_t cause = data->cause.value;
 
+	bool answer = false, retrieve = false;
+	struct gsm_mncc req = {0};
+
 	pthread_mutex_lock(&mutex);
-	/* This client shows one call. Let the MNCC application handle a second
-	 * offer (normally busy), without adopting its identity or its release. */
-	if ((busy() && msg_type == MNCC_SETUP_IND) ||
-	    (have_ref && data->callref != callref && msg_type != MNCC_SETUP_IND))
+	if (msg_type == MNCC_SETUP_IND && busy()) {
+		/* The internal MNCC handler sends USER BUSY when cw is clear. */
+		ms->settings.cw = have_ref && data->callref != callref &&
+		                  (current.state == L23_CALL_ACTIVE || current.state == L23_CALL_HELD) &&
+		                  other.state == L23_CALL_NONE;
+		if (ms->settings.cw) {
+			other = (struct l23_call){.state = L23_CALL_INCOMING, .dir = 1};
+			other_ref = data->callref;
+			number_from(other.number, &data->calling);
+			generation++;
+		}
 		goto forward;
+	}
+	if (other.state && data->callref == other_ref) {
+		switch (msg_type) {
+		case MNCC_SETUP_COMPL_IND:
+		case MNCC_RETRIEVE_CNF:
+			if (current.state == L23_CALL_HELD &&
+			    other.state == (msg_type == MNCC_SETUP_COMPL_IND ? L23_CALL_INCOMING : L23_CALL_HELD)) {
+				switch_party();
+				current.state = L23_CALL_ACTIVE;
+			}
+			break;
+		case MNCC_DISC_IND:
+		case MNCC_REL_IND:
+		case MNCC_REL_CNF:
+		case MNCC_REJ_IND:
+			clear_other();
+			break;
+		}
+		goto forward;
+	}
+	if (have_ref && data->callref != callref && msg_type != MNCC_SETUP_IND)
+		goto forward;
+	if (other.state && (msg_type == MNCC_DISC_IND || msg_type == MNCC_REL_IND ||
+	    msg_type == MNCC_REL_CNF || msg_type == MNCC_REJ_IND)) {
+		switch_party();
+		clear_other();
+		goto forward;
+	}
 	switch (msg_type) {
 	case MNCC_SETUP_IND:
 		generation++;
@@ -138,8 +199,16 @@ static int call_recv(struct osmocom_ms *ms, int msg_type, void *arg) {
 		break;
 	case MNCC_HOLD_CNF:
 	case MNCC_HOLD_IND:
-		if (current.state == L23_CALL_ACTIVE)
+		if (current.state == L23_CALL_ACTIVE) {
 			current.state = L23_CALL_HELD;
+			answer = answer_after_hold && other.state == L23_CALL_INCOMING;
+			retrieve = swap_after_hold && other.state == L23_CALL_HELD;
+			req.callref = other_ref;
+		}
+		answer_after_hold = swap_after_hold = false;
+		break;
+	case MNCC_HOLD_REJ:
+		answer_after_hold = swap_after_hold = false;
 		break;
 	case MNCC_RETRIEVE_CNF:
 	case MNCC_RETRIEVE_IND:
@@ -171,7 +240,13 @@ static int call_recv(struct osmocom_ms *ms, int msg_type, void *arg) {
 	}
 forward:
 	pthread_mutex_unlock(&mutex);
-	return app_recv ? app_recv(ms, msg_type, arg) : 0;
+	/* mncc_answer checks the MNCC list. Its HOLD_CNF must run first. */
+	int result = app_recv ? app_recv(ms, msg_type, arg) : 0;
+	if (answer)
+		mncc_answer(ms);
+	else if (retrieve)
+		mncc_tx_to_cc(ms, MNCC_RETRIEVE_REQ, &req);
+	return result;
 }
 
 static void run_request(const struct req *r) {
@@ -198,7 +273,17 @@ static void run_request(const struct req *r) {
 		}
 		break;
 	case REQ_ANSWER:
-		mncc_answer(ms);
+		if (other.state == L23_CALL_INCOMING && current.state == L23_CALL_ACTIVE) {
+			if (answer_after_hold)
+				break;
+			memset(&rel, 0, sizeof(rel));
+			rel.callref = callref;
+			answer_after_hold = true;
+			if (mncc_tx_to_cc(ms, MNCC_HOLD_REQ, &rel) < 0)
+				answer_after_hold = false;
+		} else if (current.state == L23_CALL_INCOMING || other.state == L23_CALL_INCOMING) {
+			mncc_answer(ms);
+		}
 		break;
 	case REQ_REJECT: {
 		bool known;
@@ -207,7 +292,11 @@ static void run_request(const struct req *r) {
 		pthread_mutex_lock(&mutex);
 		rel.callref = callref;
 		known = have_ref && current.state == L23_CALL_INCOMING;
-		if (known) {
+		if (other.state == L23_CALL_INCOMING) {
+			known = true;
+			rel.callref = other_ref;
+			clear_other();
+		} else if (known) {
 			rejecting = true;
 			current.state = L23_CALL_NONE;
 			current.cause = 0;
@@ -236,7 +325,9 @@ static void run_request(const struct req *r) {
 			break;
 		memset(&rel, 0, sizeof(rel));
 		rel.callref = callref;
-		mncc_tx_to_cc(ms, r->op == REQ_HOLD ? MNCC_HOLD_REQ : MNCC_RETRIEVE_REQ, &rel);
+		swap_after_hold = r->op == REQ_HOLD && other.state == L23_CALL_HELD;
+		if (mncc_tx_to_cc(ms, r->op == REQ_HOLD ? MNCC_HOLD_REQ : MNCC_RETRIEVE_REQ, &rel) < 0)
+			swap_after_hold = false;
 		break;
 	case REQ_CLEAR:
 		pthread_mutex_lock(&mutex);
@@ -326,6 +417,12 @@ int osmo_l23_call_status(struct l23_call *out) {
 	pthread_mutex_lock(&mutex);
 	if (app_recv) {
 		*out = current;
+		if (other.state == L23_CALL_INCOMING) {
+			*out = other;
+			out->state = current.state == L23_CALL_HELD ? L23_CALL_WAITING_HELD : L23_CALL_WAITING;
+		} else if (other.state == L23_CALL_HELD && current.state == L23_CALL_ACTIVE) {
+			out->state = L23_CALL_TWO;
+		}
 		ret = 0;
 	}
 	pthread_mutex_unlock(&mutex);
@@ -338,7 +435,8 @@ static int submit(uint8_t op, const char *text) {
 	if (wake_fd < 0)
 		return -ENOTCONN;
 	pthread_mutex_lock(&mutex);
-	if (((op == REQ_HOLD || op == REQ_DTMF) && current.state != L23_CALL_ACTIVE) ||
+	if (((op == REQ_HOLD || op == REQ_DTMF) &&
+	     (current.state != L23_CALL_ACTIVE || other.state == L23_CALL_INCOMING)) ||
 	    (op == REQ_RETRIEVE && current.state != L23_CALL_HELD)) {
 		ret = -EINVAL;
 	} else if (queue_n >= QUEUE_LEN || (op == REQ_DIAL && (busy() || dial_pending))) {
