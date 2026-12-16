@@ -69,6 +69,7 @@ enum gsm_l1_ccch_mode {
 #define GSM_L1_LINK_SACCH   0x40u /* link_id bit: the slow associated control channel */
 
 /* A packet data channel (GPRS) on timeslot 0xFF: none. Data blocks use CS-1 through CS-4. */
+#define GSM_L1_HYPERFRAME 2715648u
 #define GSM_L1_PDCH_NONE 0xFFu
 
 static inline uint8_t gsm_l1_pdch_slot(uint8_t mask, uint8_t current) {

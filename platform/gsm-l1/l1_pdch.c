@@ -224,7 +224,7 @@ static void downlink(void) {
 	l1.pdch_stat.read_offset = l1.fn - fn;
 	ind.type = GSM_L1_PDCH_DL_IND;
 	ind.pdch_dl.tn = l1.pdch_tn;
-	ind.pdch_dl.fn = fn;
+	ind.pdch_dl.fn = fn % GSM_L1_HYPERFRAME;
 	ind.pdch_dl.usf = ind.pdch_dl.block[0] & 7u; /* the first octet's last bits (44.060) */
 	ind.pdch_dl.fire_crc = GSM_L1_CRC_OK;
 	if (l1_agc_on()) {
@@ -416,7 +416,7 @@ static void request_to_transmit(uint32_t fn) {
 	memset(&rts, 0, sizeof(rts));
 	rts.type = GSM_L1_PDCH_RTS_IND;
 	rts.pdch_rts.tn = l1.pdch_tn;
-	rts.pdch_rts.fn = fn;
+	rts.pdch_rts.fn = fn % GSM_L1_HYPERFRAME;
 	rts.pdch_rts.usf = l1.pdch_usf;
 	l1.pdch_rts_usf[(fn / BLOCK) % 4u] = l1.pdch_usf;
 	l1.pdch_stat.rts++;
@@ -545,6 +545,7 @@ void l1_pdch_apply(const struct gsm_l1_msg *m) {
 		break;
 	case GSM_L1_PDCH_UL_REQ: {
 		unsigned int idx = TX_SLOTS;
+		uint32_t local_fn = l1_pdch_local_fn(l1.fn, m->pdch_ul.fn);
 
 		l1.pdch_stat.ul_req++;
 		if (l1.pdch_phase != PHASE_ON || m->pdch_ul.tn != l1.pdch_tn ||
@@ -559,7 +560,7 @@ void l1_pdch_apply(const struct gsm_l1_msg *m) {
 			break;
 		}
 		if (!is_control(m->pdch_ul.block))
-			learn_usf(m->pdch_ul.fn);
+			learn_usf(local_fn);
 		for (unsigned int i = 0; i < TX_SLOTS; i++) {
 			if (!l1.pdch_tx[i].slot.pending && !l1.pdch_tx[i].slot.active)
 				idx = i;
@@ -578,11 +579,11 @@ void l1_pdch_apply(const struct gsm_l1_msg *m) {
 			l1.pdch_stat.tx_full++;
 			break;
 		}
-		if ((int32_t)(m->pdch_ul.fn - (l1.fn + UL_LEAD)) <= 0)
+		if ((int32_t)(local_fn - (l1.fn + UL_LEAD)) <= 0)
 			l1.pdch_stat.tx_late++; /* past its block's record: it goes at the next block */
 		l1.pdch_tx[idx].slot.len = m->pdch_ul.len;
 		memcpy(l1.pdch_tx[idx].slot.block, m->pdch_ul.block, m->pdch_ul.len);
-		l1.pdch_tx[idx].fn = m->pdch_ul.fn;
+		l1.pdch_tx[idx].fn = local_fn;
 		l1.pdch_tx[idx].req_fn = m->pdch_ul.fn;
 		l1.pdch_tx[idx].slot.pending = true;
 		break;
