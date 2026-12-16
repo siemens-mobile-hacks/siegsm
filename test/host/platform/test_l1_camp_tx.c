@@ -306,15 +306,7 @@ int main(void) {
 	l1 = (struct l1_sched_state){.cbch_enabled = true, .cbch_tn = 1,
 	                             .ccch_mode = GSM_L1_CCCH_COMBINED, .pdch_tn = GSM_L1_PDCH_NONE};
 	errors += l1_cbch_can_preempt(&l1);
-	for (unsigned tn = 1; tn < 8; tn++) {
-		l1.cbch_tn = tn;
-		l1.cbch_reserved = 1;
-		errors += l1_cbch_can_preempt(&l1) != (tn < 4);
-		l1.cbch_reserved = 2;
-		errors += !l1_cbch_can_preempt(&l1);
-	}
-	l1.cbch_tn = 1;
-	l1.cbch_reserved = 1;
+	l1.cbch_reserved = true;
 	errors += !l1_cbch_can_preempt(&l1);
 	l1.grant_wait = 1;
 	errors += l1_cbch_can_preempt(&l1);

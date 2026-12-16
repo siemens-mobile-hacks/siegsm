@@ -140,8 +140,6 @@ def render(opts, run):
                                   r'\g<1>SDCCH8+CBCH', block)
             if hits != 1:
                 raise NetError(f'expected a free timeslot {tn} per cell')
-            if tn >= 4:
-                block = replace_line(block, 'trx 0', 'channel-description bs-ag-blks-res 2\n  trx 0')
         if opts['egprs']:
             block = replace_line(block, r'gprs mode gprs', 'gprs mode egprs')
         blocks += block
@@ -458,7 +456,7 @@ def main():
                         'allows), from fr,efr,amr,hr,amr-hr')
     p.add_argument('--fixed-hr', action='store_true', help='reserve timeslot 2 for TCH/H')
     cbch = p.add_mutually_exclusive_group()
-    cbch.add_argument('--cbch-tn', type=int, choices=range(1, 8), default=1,
+    cbch.add_argument('--cbch-tn', type=int, choices=range(1, 4), default=1,
                       help='SDCCH/8 timeslot carrying CBCH')
     cbch.add_argument('--cbch-combined', action='store_true',
                    help='place CBCH on the combined CCCH/SDCCH4 timeslot')

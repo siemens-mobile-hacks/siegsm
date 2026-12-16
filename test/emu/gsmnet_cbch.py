@@ -66,7 +66,7 @@ def scenario(phones, folder, first=32):
 
 if __name__ == "__main__":
 	parser = pair_parser(__doc__, "gsmnet-cbch")
-	parser.add_argument("--sdcch8", nargs="?", const=1, type=int, choices=range(1, 8),
+	parser.add_argument("--sdcch8", nargs="?", const=1, type=int, choices=range(1, 4),
 	                    help="use SDCCH/8 on this timeslot (default TN1)")
 	args = parser.parse_args()
 	args.cbch_combined = not args.sdcch8
