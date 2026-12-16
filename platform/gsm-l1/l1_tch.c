@@ -123,8 +123,9 @@ static void dl_ind(uint8_t link_id, uint32_t fn, uint16_t errors,
 	ind.data_ind.num_biterr = errors > UINT8_MAX ? UINT8_MAX : (uint8_t)errors;
 	l1_read_burst_level();
 	ind.data_ind.rx_level = l1.rxlev;
-	ind.data_ind.fire_crc = GSM_L1_CRC_OK;
-	memcpy(ind.data_ind.block, block, GSM_L1_BLOCK_BYTES);
+	ind.data_ind.fire_crc = block ? GSM_L1_CRC_OK : GSM_L1_CRC_BAD;
+	if (block)
+		memcpy(ind.data_ind.block, block, GSM_L1_BLOCK_BYTES);
 	(void)l1_ring_put(&l1.ind, &ind);
 }
 
@@ -149,11 +150,16 @@ static void downlink(uint32_t next) {
 	}
 	/* The block is read in the frames after its fourth burst; the stock reads it once a period. */
 	unsigned int age = l1_sacch_age(next, l1.dm_tn);
-	if (age >= BLOCK && age < 4u * BLOCK && next >= age &&
-	    l1_dsp_tch_dl(block, false, &errors) > 0) {
-		dl_ind(GSM_L1_LINK_SACCH, next - age, errors, block);
-		l1.tch_stat.sacch_rx++;
-		sacch = errors;
+	if (age >= BLOCK && age < 4u * BLOCK && next >= age) {
+		/* Count a failed decode for link supervision and RXQUAL, but
+		 * never pass its header or payload (gsm-l1-dsp.md fact 60). */
+		result = l1_dsp_tch_dl(block, false, &errors);
+		if (result) {
+			dl_ind(GSM_L1_LINK_SACCH, next - age, errors, result > 0 ? block : NULL);
+			if (result > 0)
+				l1.tch_stat.sacch_rx++;
+			sacch = errors;
+		}
 	}
 	l1_tch_measure(l1.fn, facch, hal_dsp_shared_get(L1_W_SPEECH_ERRORS), sacch);
 }

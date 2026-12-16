@@ -93,12 +93,15 @@ int main(void) {
 				assert(!l1_dsp_tch_dl(rx, true, &count));
 			assert(count == 99);
 			ram[0x141] = 1;
-			int expected = value < 2 ? 1 : facch ? -EBADMSG : 0;
+			rx[0] = 0xaa;
+			int expected = value < 2 ? 1 : -EBADMSG;
 			assert(l1_dsp_tch_dl(rx, facch, &count) == expected);
-			assert(count == (expected ? 300 + facch : 99));
-			assert(ram[0x141] == 1 && ram[word] == (expected ? 3 : value));
+			assert(count == 300 + facch);
+			assert(ram[0x141] == 1 && ram[word] == 3);
 			if (value < 2)
 				assert(rx[0] == 0x10 && rx[1] == 0x32);
+			else
+				assert(rx[0] == 0xaa);
 			assert(!l1_dsp_tch_dl(rx, facch, &count));
 		}
 	}

@@ -452,7 +452,7 @@ int l1_dsp_tch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], bool facch, uint16_t *error
 	if (facch && !hal_dsp_shared_get(L1_W_TCH_FACCH_PRESENT))
 		return 0;
 	uint16_t result = hal_dsp_shared_get(status);
-	if (facch && result == 2) {
+	if (result == 2) {
 		*errors = hal_dsp_shared_get(status - 1u);
 		hal_dsp_shared_set(status, 3);
 		return -EBADMSG;
