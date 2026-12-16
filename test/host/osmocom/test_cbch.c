@@ -119,7 +119,7 @@ static void blocks(void) {
 				b[0] = 0x2f;
 			if (test == 7 && i == 0)
 				b[5] = 0;
-			bool more = cbch_block(fn, test || i != 2, b);
+			bool more = cbch_block(fn, test || i != 2, b) == CBCH_MORE;
 			if (test == 8)
 				assert(more == (i < 3));
 			if ((!test && i == 2) || (test == 6 && i == 2) || (test == 7 && !i))
@@ -131,6 +131,16 @@ static void blocks(void) {
 	assert(!siegsm_cbch_read(1, &out) && !strcmp(out.text, "A test"));
 	assert(!cbch_block(440, true, block[0])); /* repeated page */
 	assert(!cbch_block(848, true, (uint8_t[23]){0x2f}));
+	uint8_t filtered[23] = {0x20, 0x01, 0x24, 0, 40, 1, 0x1f};
+	assert(cbch_block(848, true, filtered) == 14);
+	filtered[6] = 0x35;
+	assert(cbch_block(848, true, filtered) == 2);
+	assert(cbch_block(848, false, filtered) == 0);
+	filtered[0] = 0x28; /* schedule message */
+	assert(cbch_block(848, true, filtered) == 0);
+	filtered[0] = 0x20;
+	filtered[6] = 0x05;
+	assert(cbch_block(848, true, filtered) == 0);
 	assert(out.serial == 0x123 && out.page == 1 && out.pages == 1);
 	struct siegsm_cbch_filter f = {.first = 62, .last = 62, .invert = true,
 	        .languages = SIEGSM_CBCH_ALL_LANGUAGES};

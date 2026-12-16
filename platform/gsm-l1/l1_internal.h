@@ -420,7 +420,7 @@ struct l1_sched_state {
 	/* camped */
 	uint8_t ccch_mode;
 	bool cbch_enabled;
-	uint8_t cbch_tsc, cbch_tn;
+	uint8_t cbch_tsc, cbch_tn, cbch_skip_pages;
 	bool cbch_reserved, cbch_selected;
 	uint16_t cbch_shift, grant_wait;
 	uint32_t cbch_skip_fn;
@@ -580,9 +580,9 @@ static inline bool l1_cbch_frame(uint32_t next, unsigned int first) {
 	return next % 408u < 204u && next % 51u - first < 4u;
 }
 
-/* An early page end never cancels the next first block (EL71 A098366C). */
-static inline bool l1_cbch_skipped(uint32_t next, uint32_t ended) {
-	return ended && next / 408u == ended / 408u && next / 51u > ended / 51u;
+/* EL71 A098366C. Count from the rejected header, including missed periods. */
+static inline bool l1_cbch_skipped(uint32_t next, uint32_t ended, unsigned pages) {
+	return ended && next / 51u > ended / 51u && next / 408u - ended / 408u <= pages;
 }
 
 static inline bool l1_cbch_can_preempt(const struct l1_sched_state *s) {

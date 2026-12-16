@@ -320,11 +320,15 @@ int main(void) {
 	l1.dm = true;
 	errors += l1_cbch_can_preempt(&l1);
 	errors += check_dedicated_monitor();
+	errors += !l1_cbch_skipped(408 + 8, 8, 2);
+	errors += !l1_cbch_skipped(816 + 161, 8, 2);
+	errors += l1_cbch_skipped(1224 + 8, 8, 2);
+	errors += l1_cbch_skipped(32, 440, 14);
 	for (unsigned fn = 0; fn < 816; fn++) {
 		unsigned t = fn % 408;
-		errors += l1_cbch_skipped(fn, 32) != (fn >= 51 && fn < 408);
-		errors += l1_cbch_skipped(fn, 59) != (fn >= 102 && fn < 408);
-		errors += l1_cbch_skipped(fn, 0);
+		errors += l1_cbch_skipped(fn, 32, 0) != (fn >= 51 && fn < 408);
+		errors += l1_cbch_skipped(fn, 59, 0) != (fn >= 102 && fn < 408);
+		errors += l1_cbch_skipped(fn, 0, 0);
 		bool expected = (t >= 32 && t <= 35) || (t >= 83 && t <= 86) ||
 		                (t >= 134 && t <= 137) || (t >= 185 && t <= 188);
 		errors += l1_cbch_frame(fn, 32) != expected;
