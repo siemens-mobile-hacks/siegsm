@@ -5,8 +5,9 @@
 #include "l1_internal.h"
 struct l1_sched_state l1;
 static int writes, commands;
-static uint8_t sent[2];
+static uint8_t sent[2], control_header[2];
 void l1_dsp_ul_block(const uint8_t block[GSM_L1_BLOCK_BYTES]) {
+	memcpy(control_header, block, sizeof(control_header));
 	if (writes < 2)
 		sent[writes] = block[0];
 	writes++;
@@ -52,6 +53,9 @@ int l1_dsp_tch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], bool facch, uint16_t *error
 	if (facch)
 		return 0;
 	memset(block, 0, GSM_L1_BLOCK_BYTES);
+	block[0] = sacch_reads ? 1 : 0xe9;
+	block[1] = sacch_reads ? 2 : 0x91;
+	block[2] = 0x0d; /* SAPI 3 */
 	*errors = 7;
 	return ++sacch_reads == 1 ? 1 : sacch_reads == 2 ? -1 : 0;
 }
@@ -82,9 +86,14 @@ bool l1_ring_put(struct l1_ring *r, const struct gsm_l1_msg *m) {
 static int check_slot(bool eight, unsigned int sub, unsigned int dcch, unsigned int acch) {
 	l1 = (struct l1_sched_state){.dm = true, .dsp_ready = true, .dm_sdcch8 = eight, .dm_sub = sub};
 	l1.tx_dcch.pending = l1.tx_acch.pending = true;
+	l1.tx_report = 9;
+	l1.tx_level = 10;
+	l1.dm_ta = 4;
 	writes = commands = 0;
 	for (l1.fn = 101; l1.fn < 203; l1.fn++) {
 		l1_camp_frame_tx();
+		if (l1.fn + 2 == 102 + acch && (control_header[0] != 9 || control_header[1] != 4))
+			return 1;
 		if (l1.tx_dcch.active != (l1.fn + 1 >= 102 + dcch) ||
 		    l1.tx_acch.active != (l1.fn + 1 >= 102 + acch))
 			return 1;
@@ -134,7 +143,8 @@ void l1_dsp_tch_facch_go(void) {
 
 static void send_sacch(uint32_t fn, uint8_t level, uint8_t ta) {
 	l1.fn = fn;
-	l1.tx_level = level;
+	l1.tx_report = level;
+	l1.tx_level = level + 1;
 	l1.dm_ta = ta;
 	l1.tx_acch.active = false;
 	uplink_tch();
@@ -184,6 +194,7 @@ static int check_sacch_result(void) {
 				unsigned complete = (l1.fn >= fourth + 104) + (l1.fn >= fourth + 208) + (l1.fn >= fourth + 312);
 				if (sacch_skips != (unsigned)(l1.fn >= fourth) + (complete == 3) || sacch_reads != complete ||
 				    sacch_data != complete || (complete && sacch_fn != fourth + 104 * complete) ||
+				    (complete && (l1.dm_power != 9 || l1.ta_order != 17)) ||
 				    (complete && sacch_crc != (complete == 1 ? GSM_L1_CRC_OK : GSM_L1_CRC_BAD))) {
 					fprintf(stderr, "SACCH TN%u mode %u frame %u\n", tn, mode, l1.fn);
 					return 1;
@@ -215,6 +226,33 @@ static int check_facch_order(void) {
 			return 1;
 	}
 	return fills != 3 || l1.tx_dcch.pending || l1.tx_dcch.active || l1.tx_dcch.queued;
+}
+
+/* half1-a/half4-a: the first report after the 7 to 8 order still carries 7. */
+static int check_report_snapshot(void) {
+	for (unsigned sub = 0; sub < 2; sub++) {
+		l1 = (struct l1_sched_state){.dm = true, .dm_tch = true, .dm_tn = 2,
+		        .dm_chan_nr = GSM_L1_CHAN_TCHH(sub) | 2, .dm_power = 7};
+		l1.dm_carrier.band = GSM_L1_BAND_DCS1800;
+		l1_tx_dm_start();
+		l1_tx_param(8, 0);
+		sacch_writes = 0;
+		unsigned first = 36 + 13 * sub;
+		for (l1.fn = first - 23; l1.fn <= first + 104; l1.fn++) {
+			l1_tx_frame(l1.fn);
+			if (l1.fn == first || l1.fn == first + 104) {
+				l1.tx_acch.active = false;
+				l1.tx_acch.pending = true;
+				uplink_tch();
+				if (sacch_writes != 1u + (l1.fn != first) ||
+				    sacch_header[0] != 7u + (l1.fn != first)) {
+					fprintf(stderr, "HR%u report FN %u PCL %u\n", sub, l1.fn, sacch_header[0]);
+					return 1;
+				}
+			}
+		}
+	}
+	return 0;
 }
 
 static int check_facch(void) {
@@ -295,22 +333,51 @@ static int check_neighbours(void) {
 	return l1.nb_n != 0;
 }
 
-static int check_power_period(bool traffic, bool eight, unsigned sub) {
-	unsigned int period = traffic ? 104 : 102;
-	unsigned int start = period + (traffic ? 13 * sub : eight ? 12 : 37);
-	l1 = (struct l1_sched_state){.dm = true, .dm_tch = traffic, .dm_sdcch8 = eight,
-	        .dm_sub = sub, .dm_tn = sub, .tx_level = 7};
+static int check_power_period(unsigned mode, unsigned tn) {
+	static const uint8_t steps[][9] = {
+		{13, 26, 36, 50, 64, 77, 91, 101},
+		{11, 26, 38, 50, 65, 77, 89, 101},
+		{0, 13, 26, 39, 52, 65, 78, 91},
+		{0, 13, 25, 39, 51, 65, 77, 91, 103},
+		{13, 25, 39, 51, 65, 77, 91, 103},
+	};
+	static const unsigned prepare[] = {35, 10, 103, 103, 12};
+	bool traffic = mode >= 2;
+	unsigned period = traffic ? 104 : 102;
+	unsigned phase = traffic ? 13 * (mode == 2 ? tn : tn & 6u) : 0;
+	unsigned reporting = traffic ? 13 * (mode == 2 ? tn : (tn & 6u) + mode - 3) :
+	                               mode == 1 ? 12 : 37;
+	uint8_t nr = mode >= 3 ? GSM_L1_CHAN_TCHH(mode - 3) : traffic ? GSM_L1_CHAN_TCHF : 0x20;
+	l1 = (struct l1_sched_state){.dm_tch = traffic, .dm_sdcch8 = mode == 1,
+	        .dm_sub = tn, .dm_tn = tn, .dm_chan_nr = nr | tn};
 	l1.dm_carrier.band = GSM_L1_BAND_DCS1800;
-	l1_tx_param(10);
-	for (unsigned int fn = start - period + 1; fn < start + 40; fn++) {
-		l1_tx_frame(fn);
-		unsigned int expected = fn < start ? 7 : fn < start + 13 ? 8 : fn < start + 26 ? 9 : 10;
-		if (l1.tx_level != expected || l1_report_period_start(fn) != (fn == start))
-			return 1;
-	}
-	l1_tx_param(6);
+	l1_tx_param(2, 3);
+	l1.dm = true;
 	l1_tx_dm_start();
-	return l1.tx_level != 6 || l1.tx_stepping;
+	l1_tx_param(0xee, 0xc0);
+	unsigned expected = 2;
+	uint32_t start = GSM_L1_HYPERFRAME + phase + prepare[mode];
+	for (uint32_t fn = start - period + 1; fn < start + period; fn++) {
+		if (fn == start + 2)
+			l1_tx_param(1, 0xff); /* no new TA, next target only */
+		l1_tx_frame(fn);
+		unsigned f = (fn - phase) % period;
+		for (unsigned i = 0; i < (mode == 3 ? 9u : 8u); i++)
+			if (fn >= start && f == steps[mode][i])
+				expected++;
+		if (l1.tx_level != expected || l1.tx_report != 2 ||
+		    l1.dm_ta != (fn < start ? 3 : 63) ||
+		    l1_report_period_start(fn) != (fn % period == reporting)) {
+			fprintf(stderr, "power mode %u TN%u frame %u level %u expected %u\n",
+			        mode, tn, fn, l1.tx_level, expected);
+			return 1;
+		}
+	}
+	l1_tx_frame(start + period);
+	if (l1.tx_report != expected || l1.tx_target != 1 || l1.dm_ta != 63)
+		return 1;
+	l1_tx_dm_start();
+	return l1.tx_level != 1 || l1.tx_report != 1;
 }
 
 static int check_half_monitor(void) {
@@ -453,6 +520,7 @@ int main(void) {
 	int errors = check_burst(false) + check_burst(true) + check_facch() + check_sync_rules();
 	errors += check_sacch_signalling();
 	errors += check_sacch_result();
+	errors += check_report_snapshot();
 	errors += check_facch_order();
 	errors += check_neighbours();
 	errors += check_facch_schedule();
@@ -501,12 +569,9 @@ int main(void) {
 		errors += l1_cbch_frame(fn, 32) != expected;
 		errors += l1_cbch_frame(fn, 8) != (t < 204 && t % 51 >= 8 && t % 51 <= 11);
 	}
-	for (unsigned i = 0; i < 8; i++) {
-		errors += check_power_period(true, false, i);
-		errors += check_power_period(false, true, i);
-		if (i < 4)
-			errors += check_power_period(false, false, i);
-	}
+	for (unsigned mode = 0; mode < 5; mode++)
+		for (unsigned tn = 0; tn < (mode == 0 ? 4u : 8u); tn++)
+			errors += check_power_period(mode, tn);
 	errors += check_rach_slots();
 	for (int traffic = 0; traffic < 2; traffic++) {
 		l1 = (struct l1_sched_state){

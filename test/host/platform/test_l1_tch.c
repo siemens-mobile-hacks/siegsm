@@ -10,8 +10,6 @@
 /* Link the production request dispatch without emulating unrelated hardware. */
 void l1_cancel_rach(void) {}
 void l1_clear_neighbours(void) {}
-void l1_tx_dm_start(void) {}
-void l1_tx_param(uint8_t pcl) { (void)pcl; }
 void l1_pdch_reset(void) { assert(0); }
 void l1_flush_scan(void) { assert(0); }
 void l1_dsp_mon_index(unsigned int index) { (void)index; assert(0); }
@@ -171,6 +169,8 @@ static void check_reassignment(void) {
 	assert(l1.dm_ta == 17);
 	param.param.timing_advance = 64;
 	l1_sched_apply(&param);
+	assert(l1.dm_ta == 17 && l1.ta_order == 64);
+	l1_tx_frame(13 * 5 - 1);
 	assert(l1.dm_ta == 63);
 	l1.tx_dcch.active = l1.tx_acch.active = true;
 	l1.tx_dcch.pending = l1.tx_dcch.queued = true;
