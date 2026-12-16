@@ -187,7 +187,8 @@ static void dl_ind(uint8_t link_id, uint32_t fn, uint16_t errors,
 	(void)l1_ring_put(&l1.ind, &ind);
 }
 
-static void downlink(uint32_t next) {
+void l1_tch_downlink(void) {
+	uint32_t next = l1.fn + 1u;
 	uint8_t block[GSM_L1_BLOCK_BYTES];
 
 	uint16_t errors;
@@ -211,14 +212,19 @@ static void downlink(uint32_t next) {
 		l1.tch_stat.facch_rx++;
 		l1.block_read = true; /* the DSP is between blocks here (gsm-l1-dsp.md fact 30) */
 	}
-	/* The block is read in the frames after its fourth burst; the stock reads it once a period. */
-	unsigned int age = l1_sacch_age(next, traffic_phase());
-	if (age >= BLOCK && age < 4u * BLOCK && next >= age) {
-		/* Count a failed decode for link supervision and RXQUAL, but
-		 * never pass its header or payload (gsm-l1-dsp.md fact 60). */
-		result = l1_dsp_tch_dl(block, false, &errors);
-		if (result) {
-			dl_ind(GSM_L1_LINK_SACCH, next - age, errors, result > 0 ? block : NULL);
+	/* EL71 A0BAE4AC consumes one result just after the fourth burst.
+	 * A partial period at activation is acknowledged without reading. */
+	if (l1_sacch_age(next, traffic_phase()) == 1u) {
+		if (!l1.tch_sacch_started) {
+			hal_dsp_shared_set(L1_W_TCH_DL_SACCH, 3);
+		} else {
+			result = l1_dsp_tch_dl(block, false, &errors);
+			if (!result) {
+				/* A missing scheduled block also counts for supervision. */
+				errors = hal_dsp_shared_get(L1_W_TCH_DL_SACCH - 1u);
+				hal_dsp_shared_set(L1_W_TCH_DL_SACCH, 3);
+			}
+			dl_ind(GSM_L1_LINK_SACCH, l1.fn, errors, result > 0 ? block : NULL);
 			if (result > 0)
 				l1.tch_stat.sacch_rx++;
 			sacch = errors;
@@ -253,7 +259,6 @@ static bool facch_due(uint32_t fn) {
 void uplink_tch(void) {
 	uint32_t next = l1.fn + 1u;
 
-	/* The blocks sent are confirmed in l1_camp_frame_start, as the SDCCH's. */
 	if (l1.tx_dcch.pending && !l1.tx_dcch.active && facch_due(l1.fn)) {
 		l1_dsp_tch_ul(l1.tx_dcch.block, L1_W_TCH_UL_FACCH);
 		l1_dsp_tch_facch_go();
@@ -262,7 +267,12 @@ void uplink_tch(void) {
 	}
 	/* The SACCH block goes to its buffer in the frame before its first burst; one asked for later
 	 * waits for the next period. */
-	if (l1.tx_acch.pending && !l1.tx_acch.active && l1_sacch_age(next, traffic_phase()) == MF - 1u) {
+	if (l1_sacch_age(next, traffic_phase()) != MF - 1u)
+		return;
+	/* A0BAE506 starts a complete reception period. FW89 can have
+	 * no new report queued at this preparation opportunity. */
+	l1.tch_sacch_started = true;
+	if (l1.tx_acch.pending && !l1.tx_acch.active) {
 		/* EL71 A0BAE506 inserts the applied level and TA just before
 		 * handing the block to the DSP. A queued report can be stale. */
 		l1.tx_acch.block[0] = l1_txpwr_pcl(l1.dm_carrier.band, l1.tx_level);
@@ -323,12 +333,8 @@ bool l1_tch_frame_step(unsigned int bank) {
 	bool on = l1.tch_phase == 2u;
 	struct l1_win *w = l1_win_begin();
 
-	/* A pending SABM belongs to the new channel. Submitting it before
-	 * TCH_26 starts loses its confirmation when the DSP state resets. */
-	if (on) {
-		uplink_tch();
-		downlink(next);
-	}
+	if (on)
+		l1_tch_downlink();
 	(void)l1_cipher_poll();
 	l1_read_monitors(hist);
 	memset(hist, 0, sizeof(*hist));

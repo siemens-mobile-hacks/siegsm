@@ -29,8 +29,42 @@ uint8_t l1_rxlev_of(int16_t level) {
 	return (uint8_t)level;
 }
 
+static unsigned confirmations;
+static unsigned sacch_reads, sacch_skips, sacch_data;
+static uint32_t sacch_fn;
+static unsigned sacch_crc;
+
+bool l1_agc_on(void) {
+	return false;
+}
+
+uint16_t hal_dsp_shared_get(unsigned int word) {
+	(void)word;
+	return 0;
+}
+
+void hal_dsp_shared_set(unsigned int word, uint16_t value) {
+	if (word == L1_W_TCH_DL_SACCH && value == 3)
+		sacch_skips++;
+}
+
+int l1_dsp_tch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], bool facch, uint16_t *errors) {
+	if (facch)
+		return 0;
+	memset(block, 0, GSM_L1_BLOCK_BYTES);
+	*errors = 7;
+	return ++sacch_reads == 1 ? 1 : sacch_reads == 2 ? -1 : 0;
+}
+
 static int drops;
 bool l1_ring_put(struct l1_ring *r, const struct gsm_l1_msg *m) {
+	if (r == &l1.ind && m->type == GSM_L1_DATA_CONF && m->data_conf.chan_nr == l1.dm_chan_nr)
+		confirmations++;
+	if (r == &l1.ind && m->type == GSM_L1_DATA_IND && m->data_ind.link_id == GSM_L1_LINK_SACCH) {
+		sacch_data++;
+		sacch_fn = m->data_ind.fn;
+		sacch_crc = m->data_ind.fire_crc;
+	}
 	if (r == &l1.ind && m->type == GSM_L1_NEIGH_PM_IND) {
 		indications++;
 		for (unsigned int i = 0; i < m->neigh_pm_ind.n; i++) {
@@ -125,6 +159,55 @@ static int check_sacch_signalling(void) {
 	send_sacch(114, 9, 12);
 	return sacch_writes != 2 || l1.tx_acch.pending ||
 	       memcmp(sacch_header, (uint8_t[]){9, 12, 0x0d, 0x3f}, sizeof(sacch_header));
+}
+
+/* A0BAE4AC acknowledges a partial period without consuming stale headers. */
+static int check_sacch_result(void) {
+	for (unsigned tn = 0; tn < 8; tn++) {
+		for (unsigned mode = 0; mode < 3; mode++) {
+			uint8_t nr = (mode ? GSM_L1_CHAN_TCHH(mode - 1) : GSM_L1_CHAN_TCHF) | tn;
+			unsigned phase = mode ? (tn & 6u) + mode - 1 : tn;
+			uint32_t fourth = GSM_L1_HYPERFRAME - 104 + 13 * phase + 90;
+			l1 = (struct l1_sched_state){.dm = true, .dm_tch = true, .dm_tn = tn, .dm_chan_nr = nr};
+			l1.tx_acch.pending = true;
+			sacch_reads = sacch_skips = sacch_data = 0;
+			for (l1.fn = fourth - 1; l1.fn <= fourth + 316; l1.fn++) {
+				uplink_tch();
+				l1_tch_downlink();
+				unsigned complete = (l1.fn >= fourth + 104) + (l1.fn >= fourth + 208) + (l1.fn >= fourth + 312);
+				if (sacch_skips != (unsigned)(l1.fn >= fourth) + (complete == 3) || sacch_reads != complete ||
+				    sacch_data != complete || (complete && sacch_fn != fourth + 104 * complete) ||
+				    (complete && sacch_crc != (complete == 1 ? GSM_L1_CRC_OK : GSM_L1_CRC_BAD))) {
+					fprintf(stderr, "SACCH TN%u mode %u frame %u\n", tn, mode, l1.fn);
+					return 1;
+				}
+			}
+		}
+	}
+	return 0;
+}
+
+static int check_facch_order(void) {
+	l1 = (struct l1_sched_state){.dm = true, .dm_tch = true, .dm_chan_nr = GSM_L1_CHAN_TCHF,
+	                            .tch_phase = 1, .fn = 1};
+	struct gsm_l1_msg m = {.type = GSM_L1_DATA_REQ, .data_req.chan_nr = l1.dm_chan_nr};
+	l1_queue_data(&m);
+	l1_queue_data(&m);
+	confirmations = requests = 0;
+	l1_camp_frame_tx();
+	l1.tch_phase = 2;
+	l1.tch_restart = true;
+	l1_camp_frame_tx();
+	if (requests || confirmations || !l1.tx_dcch.queued)
+		return 1;
+	l1.tch_restart = false;
+	for (; l1.fn <= 20; l1.fn++) {
+		l1_camp_frame_tx();
+		if (requests != 1u + (l1.fn >= 10) ||
+		    confirmations != (unsigned)(l1.fn >= 10) + (l1.fn >= 19))
+			return 1;
+	}
+	return l1.tx_dcch.pending || l1.tx_dcch.active || l1.tx_dcch.queued;
 }
 
 static int check_facch(void) {
@@ -355,6 +438,8 @@ static int check_facch_schedule(void) {
 int main(void) {
 	int errors = check_burst(false) + check_burst(true) + check_facch() + check_sync_rules();
 	errors += check_sacch_signalling();
+	errors += check_sacch_result();
+	errors += check_facch_order();
 	errors += check_neighbours();
 	errors += check_facch_schedule();
 	l1 = (struct l1_sched_state){.cbch_enabled = true, .cbch_tn = 1,

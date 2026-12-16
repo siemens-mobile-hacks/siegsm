@@ -443,6 +443,7 @@ struct l1_sched_state {
 	uint8_t tch_type;
 	uint8_t dm_tn;
 	uint8_t tch_phase;
+	bool tch_sacch_started; /* first full SACCH period since assignment */
 	bool tch_restart; /* the command is to go again, the frame staying on the timeslot */
 	bool tch_again;   /* a channel asked for while its predecessor is released: it starts after */
 	struct {
@@ -564,6 +565,7 @@ void l1_pdch_staging_release(void); /* layer 1 stops */
 void l1_camp(void);
 void l1_queue_data(const struct gsm_l1_msg *m);
 void uplink_tch(void);
+void l1_tch_downlink(void);
 void l1_block_started(struct l1_tx_slot *slot, uint32_t last_fn);
 void l1_camp_frame_tx(void);    /* the frame start before an uplink block: it goes to the DSP */
 void l1_camp_frame_start(void); /* the mid-frame interrupt's first part: the uplink the next frame carries */

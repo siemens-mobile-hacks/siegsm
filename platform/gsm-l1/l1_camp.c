@@ -330,6 +330,17 @@ static struct l1_tx_slot *block_start_slot(uint32_t fn) {
 	return NULL;
 }
 
+static void confirm_blocks(void) {
+	if (l1.tx_dcch.active && l1.fn >= l1.tx_dcch.last_fn) {
+		l1.tx_dcch.active = false;
+		l1_tx_conf(0);
+	}
+	if (l1.tx_acch.active && l1.fn >= l1.tx_acch.last_fn) {
+		l1.tx_acch.active = false;
+		l1_tx_conf(GSM_L1_LINK_SACCH);
+	}
+}
+
 /*
  * The frame start (tick 0), as the stock's: a block's words go into the shared RAM one frame
  * before its CCH_TX (T-EL71-IDLE 8.3998 s), CCH_TX at the next frame's start (8.4044 s), after
@@ -338,7 +349,19 @@ static struct l1_tx_slot *block_start_slot(uint32_t fn) {
  * out with the command.
  */
 void l1_camp_frame_tx(void) {
-	if (!l1.dm || l1.dm_tch || !l1.dsp_ready)
+	if (!l1.dm)
+		return;
+	if (l1.dm_tch) {
+		/* Only this IRQ drains requests, confirms and submits TCH
+		 * blocks. Leave a pending SABM queued until TCH_26 succeeds. */
+		if (l1.tch_phase == 2u) {
+			confirm_blocks();
+			if (!l1.tch_restart)
+				uplink_tch();
+		}
+		return;
+	}
+	if (!l1.dsp_ready)
 		return;
 	struct l1_tx_slot *ahead = block_start_slot(l1.fn + 2u);
 	struct l1_tx_slot *slot = block_start_slot(l1.fn + 1u);
@@ -367,15 +390,8 @@ void l1_camp_frame_start(void) {
 	t3 = next % MF;
 	c102 = next % SACCH_MF;
 
-	/* the uplink blocks sent: confirmed once their fourth burst is over */
-	if (l1.tx_dcch.active && l1.fn >= l1.tx_dcch.last_fn) {
-		l1.tx_dcch.active = false;
-		l1_tx_conf(0);
-	}
-	if (l1.tx_acch.active && l1.fn >= l1.tx_acch.last_fn) {
-		l1.tx_acch.active = false;
-		l1_tx_conf(GSM_L1_LINK_SACCH);
-	}
+	if (!l1.dm_tch)
+		confirm_blocks();
 
 	if (l1.rach_pending) {
 		/* A frame may pass between the request and this pass (one skipped under load): the
@@ -395,11 +411,8 @@ void l1_camp_frame_start(void) {
 		}
 		return;
 	}
-	if (l1.dm_tch) {
-		if (l1.tch_phase == 2u)
-			uplink_tch();
+	if (l1.dm_tch)
 		return;
-	}
 	if (!l1.dm || !l1.dsp_ready)
 		return;
 	unsigned int ul = ul_sdcch(l1.dm_sdcch8, l1.dm_sub);

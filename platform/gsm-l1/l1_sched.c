@@ -82,7 +82,8 @@ static void afc_start(void) {
 
 /* A confirmation carries the current channel number. A block of the
  * previous channel must never complete under a replacement identity. */
-static void clear_dedicated_tx(void) {
+static void clear_dedicated_blocks(void) {
+	l1.tch_sacch_started = false;
 	l1.tx_dcch = (struct l1_tx_slot){0};
 	l1.tx_acch = (struct l1_tx_slot){0};
 }
@@ -98,7 +99,7 @@ static void to_idle(void) {
 	l1.freq_pending = false;
 	l1_tch_off();
 	l1.dm_ta = 0;
-	clear_dedicated_tx();
+	clear_dedicated_blocks();
 	l1_cancel_rach();
 	l1_pdch_reset();
 	l1.cbch_enabled = l1.cbch_reserved = l1.cbch_selected = false;
@@ -261,7 +262,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			memcpy(l1.dm_key, m->dm_est.key, GSM_L1_KEY_BYTES);
 			if (l1.dm_cipher)
 				l1_cipher_key(l1.dm_cipher, l1.dm_key, m->dm_est.key_len);
-			clear_dedicated_tx();
+			clear_dedicated_blocks();
 			l1_clear_neighbours();
 			l1.dm = true;
 			l1_tx_dm_start();
@@ -300,7 +301,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 				l1_clear_neighbours();
 			l1.dm = false;
 			l1_tch_release();
-			clear_dedicated_tx();
+			clear_dedicated_blocks();
 			l1.dm_ta = 0;
 			l1.dm_cipher = 0;
 			break;
@@ -462,8 +463,8 @@ void l1_sched_frame(void) {
 				l1_select_dedicated(&l1, l1.fn + 1u);
 			if (l1.have_fn)
 				l1_tx_frame(l1.fn);
-			l1_camp_frame_tx(); /* the uplink block and CCH_TX, at the frame start as the stock's */
-			l1_tch_frame_start();
+			l1_tch_frame_start(); /* TCH_26 must precede a pending SABM. */
+			l1_camp_frame_tx();
 			l1_pdch_frame_start();
 			break;
 	}
