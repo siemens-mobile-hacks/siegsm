@@ -257,6 +257,9 @@ add_custom_command(OUTPUT ${rlcmac_patched_files} ${gmm_patched_files}
 		"${gprs}/include/osmocom/gprs/rlcmac/tbf_dl_ass_fsm.h" "${gprs}/src/gmm/gmm_pdu.c"
 		${rlcmac_patches}
 	VERBATIM)
+# Both libraries use the same generated tree. Give Make one owner for its rebuild.
+add_custom_target(osmo_patch_gprs DEPENDS ${rlcmac_patched_files} ${gmm_patched_files})
+add_dependencies(osmo_gprs_rlcmac osmo_patch_gprs)
 target_sources(osmo_gprs_rlcmac PRIVATE ${rlcmac_patched_files}
 	"${CMAKE_CURRENT_LIST_DIR}/port/rlcmac_size.c")
 target_include_directories(osmo_gprs_rlcmac BEFORE PRIVATE "${rlcmac_patched}/include")
@@ -270,7 +273,9 @@ if(NOT OSMO_PORT STREQUAL "nuttx")
 	target_link_libraries(osmo_gprs_sndcp PUBLIC m)
 endif()
 osmo_lib(osmo_gprs_gmm "${gprs}/src/gmm" gmm.c gmm_ms_fsm.c gmm_prim.c misc.c)
+add_dependencies(osmo_gprs_gmm osmo_patch_gprs)
 target_sources(osmo_gprs_gmm PRIVATE ${gmm_patched_files})
+set_property(TARGET osmo_gprs_gmm PROPERTY GMM_PDU_SRC "${rlcmac_patched}/src/gmm")
 target_link_libraries(osmo_gprs_gmm PUBLIC osmo_gprs_common osmo_gsm)
 osmo_lib(osmo_gprs_sm "${gprs}/src/sm" misc.c sm.c sm_ms_fsm.c sm_pdu.c sm_prim.c sm_qos.c)
 target_link_libraries(osmo_gprs_sm PUBLIC osmo_gprs_common osmo_gsm)
