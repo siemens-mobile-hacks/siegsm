@@ -109,8 +109,12 @@ int main(void) {
 			ram[word] = value;
 			ram[word + 1] = 0x3210;
 			ram[0x141] = 0;
-			if (facch)
+			if (facch) {
+				rx[0] = 0xaa;
 				assert(!l1_dsp_tch_dl(rx, true, &count));
+				assert(ram[word] == 3 && !ram[0x141] && rx[0] == 0xaa);
+				ram[word] = value; /* next DSP opportunity */
+			}
 			assert(count == 99);
 			ram[0x141] = 1;
 			rx[0] = 0xaa;

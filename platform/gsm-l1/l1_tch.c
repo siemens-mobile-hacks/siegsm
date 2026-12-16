@@ -192,7 +192,10 @@ static void downlink(uint32_t next) {
 
 	uint16_t errors;
 	unsigned int f = l1.fn % MF;
-	bool check = !gsm_l1_half_rate(l1.dm_chan_nr) || f == 7 || f == 16 || f == 24;
+	/* The schedule consumes a control result once per speech block
+	 * on full rate and once per pair on half rate. */
+	bool check = f == 7 || f == 16 || f == 24 ||
+	             (!gsm_l1_half_rate(l1.dm_chan_nr) && (f == 3 || f == 11 || f == 20));
 	int result = check ? l1_dsp_tch_dl(block, true, &errors) : 0;
 	int facch = result ? errors : -1;
 	int sacch = -1;

@@ -462,8 +462,11 @@ int l1_dsp_tch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], bool facch, uint16_t *error
 	unsigned int status = facch ? L1_W_TCH_DL_FACCH : L1_W_TCH_DL_SACCH;
 	uint16_t words[12];
 
-	if (facch && !hal_dsp_shared_get(L1_W_TCH_FACCH_PRESENT))
+	if (facch && !hal_dsp_shared_get(L1_W_TCH_FACCH_PRESENT)) {
+		/* A0BAE070 completes a speech-only opportunity too. */
+		hal_dsp_shared_set(status, 3);
 		return 0;
+	}
 	uint16_t result = hal_dsp_shared_get(status);
 	if (result == 2) {
 		*errors = hal_dsp_shared_get(status - 1u);
