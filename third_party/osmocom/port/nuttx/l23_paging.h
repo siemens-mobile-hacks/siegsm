@@ -44,3 +44,24 @@ static inline struct osmo_l1ctl_paging l23_paging(const struct osmocom_ms *ms, b
 		p.protected_mf |= 1u << (extended / blocks);
 	return p;
 }
+
+struct l23_paging_cache {
+	struct osmo_l1ctl_paging last;
+	bool refresh;
+};
+
+static inline void l23_publish_paging(struct l23_paging_cache *cache,
+                                      struct osmo_l1ctl_paging p, osmo_l1ctl_paging_sink_t sink) {
+	if (!cache->refresh && !memcmp(&p, &cache->last, sizeof(p)))
+		return;
+	if (!p.period && !cache->last.period) {
+		cache->refresh = false;
+		return;
+	}
+	if (!p.period)
+		p.arfcn = cache->last.arfcn;
+	if (!sink(&p)) {
+		cache->last = p.period ? p : (struct osmo_l1ctl_paging){0};
+		cache->refresh = false;
+	}
+}

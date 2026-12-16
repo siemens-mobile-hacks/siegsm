@@ -20,7 +20,29 @@ static int registration(void) {
 	return s.registration;
 }
 
+static int sent;
+static struct osmo_l1ctl_paging received;
+
+static int publish(const struct osmo_l1ctl_paging *p) {
+	received = *p;
+	return ++sent == 2 ? -1 : 0;
+}
+
 static void check_paging(void) {
+	struct l23_paging_cache cache = {0};
+	struct osmo_l1ctl_paging plan = {.arfcn = 517, .period = 9, .protected_mf = 2};
+	l23_publish_paging(&cache, plan, publish);
+	l23_publish_paging(&cache, plan, publish);
+	assert(sent == 1);
+	cache.refresh = true;
+	l23_publish_paging(&cache, plan, publish);
+	assert(sent == 2 && cache.refresh);
+	l23_publish_paging(&cache, plan, publish);
+	assert(sent == 3 && !cache.refresh && received.protected_mf == 2);
+	cache.refresh = true;
+	l23_publish_paging(&cache, (struct osmo_l1ctl_paging){0}, publish);
+	assert(sent == 4 && received.arfcn == 517 && !received.period);
+
 	struct gsm322_cellsel *cs = &phone.cellsel;
 	struct gsm48_sysinfo *si = &cs->sel_si;
 	cs->selected = 1;

@@ -56,7 +56,7 @@ __attribute__((weak)) void osmo_l23_gprs_start(struct osmocom_ms *ms);
 __attribute__((weak)) bool osmo_l23_gprs_full_ccch(const struct osmocom_ms *ms);
 
 static osmo_l1ctl_paging_sink_t paging_sink;
-static struct osmo_l1ctl_paging last_paging;
+static struct l23_paging_cache paging;
 
 void osmo_l1ctl_inproc_set_paging_sink(osmo_l1ctl_paging_sink_t callback) {
 	paging_sink = callback;
@@ -66,13 +66,7 @@ static void update_paging(void) {
 	if (!paging_sink)
 		return;
 	bool continuous = osmo_l23_gprs_full_ccch && osmo_l23_gprs_full_ccch(rx_ms);
-	struct osmo_l1ctl_paging p = l23_paging(rx_ms, continuous);
-	if (!memcmp(&p, &last_paging, sizeof(p)))
-		return;
-	if (!p.period)
-		p.arfcn = last_paging.arfcn;
-	if (!paging_sink(&p))
-		last_paging = p.period ? p : (struct osmo_l1ctl_paging){0};
+	l23_publish_paging(&paging, l23_paging(rx_ms, continuous), paging_sink);
 }
 
 static void ring_put(const uint8_t *p, size_t n) {
@@ -168,6 +162,10 @@ static int efd_cb(struct osmo_fd *ofd, unsigned int what) {
 			msg->cb[INPROC_RACH_CB] = h->flags & INPROC_PACKET_RACH;
 			h->flags &= ~INPROC_PACKET_RACH;
 		}
+		/* L1 ignores schedules queued while searching. Republish after
+		 * camp resumes even if Layer 23 still selects the same cell. */
+		if (n >= sizeof(struct l1ctl_hdr) && msg->l1h[0] == L1CTL_FBSB_CONF)
+			paging.refresh = true;
 		l1ctl_recv(rx_ms, msg);
 	}
 	/* The SIM reader's jobs go out from layer23's own thread (common/sim.c): the mobile app
@@ -202,7 +200,7 @@ int layer2_open(struct osmocom_ms *ms, const char *socket_path) {
 		return -EIO;
 	}
 	rx_ms = ms;
-	last_paging = (struct osmo_l1ctl_paging){0};
+	paging = (struct l23_paging_cache){0};
 	osmo_l23_sim_init();
 	osmo_l23_call_init();
 	osmo_l23_sms_init();
@@ -229,7 +227,7 @@ int osmo_send_l1(struct osmocom_ms *ms, struct msgb *msg) {
 	(void)ms;
 	if (msg->len >= sizeof(struct l1ctl_hdr) &&
 	    (msg->data[0] == L1CTL_FBSB_REQ || msg->data[0] == L1CTL_RESET_REQ))
-		last_paging = (struct osmo_l1ctl_paging){0};
+		paging.refresh = true;
 	DEBUGP(DL1C, "Sending: '%s'\n", osmo_hexdump(msg->data, msg->len));
 	if (sink) {
 		stats.tx++;
