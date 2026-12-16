@@ -393,28 +393,10 @@ add_custom_command(OUTPUT "${mm_patched_file}"
 		apply -p2 "${mm_patch}"
 	DEPENDS "${l23}/src/mobile/gsm48_mm.c" "${mm_patch}" VERBATIM)
 target_sources(l23_mobile PRIVATE "${mm_patched_file}")
-# gsm322.c from a patched copy (patches/mobile-plmn-sim-insert.patch: a SIM inserted again
-# starts the PLMN selection; patches/mobile-leave-idle-neighbour.patch: leaving idle during a
-# neighbour cell's search returns to the serving cell); the fetched tree is kept.
-set(gsm322_patch "${CMAKE_CURRENT_LIST_DIR}/patches/mobile-plmn-sim-insert.patch")
-set(gsm322_leave_patch "${CMAKE_CURRENT_LIST_DIR}/patches/mobile-leave-idle-neighbour.patch")
-set(gsm322_patched "${gen}/patched-gsm322")
-set(gsm322_patched_file "${gsm322_patched}/src/host/layer23/src/mobile/gsm322.c")
-add_custom_command(OUTPUT "${gsm322_patched_file}"
-	COMMAND ${CMAKE_COMMAND} -E remove_directory "${gsm322_patched}"
-	COMMAND ${CMAKE_COMMAND} -E make_directory "${gsm322_patched}/src/host/layer23/src/mobile"
-	COMMAND ${CMAKE_COMMAND} -E copy "${l23}/src/mobile/gsm322.c"
-		"${gsm322_patched}/src/host/layer23/src/mobile"
-	COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${gen}" git -C "${gsm322_patched}"
-		apply -p2 --check "${gsm322_patch}"
-	COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${gen}" git -C "${gsm322_patched}"
-		apply -p2 "${gsm322_patch}"
-	COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${gen}" git -C "${gsm322_patched}"
-		apply -p2 --check "${gsm322_leave_patch}"
-	COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${gen}" git -C "${gsm322_patched}"
-		apply -p2 "${gsm322_leave_patch}"
-	DEPENDS "${l23}/src/mobile/gsm322.c" "${gsm322_patch}" "${gsm322_leave_patch}" VERBATIM)
-target_sources(l23_mobile PRIVATE "${gsm322_patched_file}")
+# Apply the same cell-selection patches as the host neighbour test.
+osmo_mobile_patch(l23_mobile plmn-sim-insert gsm322.c
+	"${CMAKE_CURRENT_LIST_DIR}/patches/mobile-leave-idle-neighbour.patch"
+	"${CMAKE_CURRENT_LIST_DIR}/patches/mobile-reselection.patch")
 target_link_libraries(l23_mobile PUBLIC l23_common osmo_codec osmo_isdn)
 
 if(NOT OSMO_PORT STREQUAL "nuttx")

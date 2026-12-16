@@ -37,6 +37,9 @@ int gsm_l1_tch_quality(void) { assert(0); }
 #define SERV 517 /* DCS 1800: no band flag */
 #define NEIGH 512
 
+struct gsm322_neighbour *test_neighbour(struct gsm322_cellsel *cs, uint16_t arfcn);
+void test_reselection(struct osmocom_ms *ms, struct gsm322_neighbour *nb);
+
 static struct osmocom_ms *ms;
 static struct gsm322_cellsel *cs;
 static struct gsm322_neighbour *nb;
@@ -60,11 +63,8 @@ static void camped(void) {
 	serving->ccch_conf = 1; /* combined CCCH */
 	cs->list[arfcn2index(SERV)].sysinfo = serving;
 	memcpy(&cs->sel_si, serving, sizeof(cs->sel_si));
-	nb = talloc_zero(ms, struct gsm322_neighbour);
-	nb->cs = cs;
-	nb->arfcn = NEIGH;
+	nb = test_neighbour(cs, NEIGH);
 	nb->state = GSM322_NB_RLA_C;
-	llist_add(&nb->entry, &cs->nb_list);
 	cs->list[arfcn2index(NEIGH)].sysinfo = talloc_zero(ms, struct gsm48_sysinfo);
 }
 
@@ -210,6 +210,9 @@ int main(void) {
 
 	osmo_init_logging2(NULL, &log);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
+	camped();
+	test_reselection(ms, nb);
+	talloc_free(ms);
 	incoming_page(false, false);
 	incoming_page(true, false);
 	incoming_page(false, true);

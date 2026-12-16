@@ -1,0 +1,184 @@
+layer23: count fresh neighbour wins and age only the monitored set
+
+The EL71 uses a positive C1 gate and caps age at 620 seconds. A new
+monitored neighbour must qualify on consecutive measurement sets. Do
+not replace a selected normal-priority neighbour with the low fallback.
+
+Against osmocom-bb 168b8c5 after mobile-plmn-sim-insert.patch and
+mobile-leave-idle-neighbour.patch.
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
+@@ -441,5 +441,5 @@
+ 		c2 -= temp_offset * 10;
+ 	else
+-		c2 = -1000; /* infinite  */
++		c2 -= 255; /* maximum encoded temporary offset */
+ 	LOGP(DNB, LOGL_INFO, "C2 = C1 + CELL_RESELECT_OFFSET (%d) = %d "
+ 		"(PENALTY_TIME not reached, %d seconds left)\n", cell_resel_off,
+@@ -4087,20 +4087,49 @@
+  */
+ 
++/* Keep monitoring state private to cell selection, alongside its
++ * existing public neighbour. GSM322 allocates all neighbours here. */
++struct tracked_neighbour {
++	struct gsm322_neighbour nb;
++	bool monitored, fresh;
++	uint8_t wins;
++};
++
++static unsigned int reselection_wins(unsigned int periods)
++{
++	if (periods < 2 || periods > 9)
++		periods = 3;
++	unsigned int wins = 25 / periods;
++	return wins < 4 ? 4 : wins;
++}
++
++static void monitor_neighbour(struct gsm322_neighbour *nb, bool selected, time_t now)
++{
++	struct tracked_neighbour *track = (struct tracked_neighbour *)nb;
++	if (!selected || !track->monitored) {
++		track->wins = 0;
++		nb->created = now;
++	}
++	track->monitored = selected;
++	track->fresh = selected;
++}
++
++static int monitored_age(const struct gsm322_neighbour *nb, time_t now)
++{
++	if (now <= nb->created)
++		return 0;
++	return now - nb->created > 620 ? 620 : now - nb->created;
++}
++
+ static struct gsm322_neighbour *gsm322_nb_alloc(struct gsm322_cellsel *cs,
+ 	uint16_t arfcn)
+ {
+-	struct gsm322_neighbour *nb;
+-	time_t now;
+-
+-	time(&now);
+-
+-	nb = talloc_zero(cs->ms, struct gsm322_neighbour);
+-	if (!nb)
+-		return 0;
+-
++	struct tracked_neighbour *track = talloc_zero(cs->ms, struct tracked_neighbour);
++	if (!track)
++		return NULL;
++
++	struct gsm322_neighbour *nb = &track->nb;
+ 	nb->cs = cs;
+ 	nb->arfcn = arfcn;
+ 	nb->rla_c_dbm = -128;
+-	nb->created = now;
+ 	llist_add_tail(&nb->entry, &cs->nb_list);
+ 
+@@ -4123,4 +4152,5 @@
+ 	struct gsm48_sysinfo *s;
+ 	int i = 0, reselect = 0;
++	unsigned int needed = reselection_wins(cs->sel_si.pag_mf_periods);
+ 	uint16_t acc_class;
+ 	int class;
+@@ -4158,7 +4188,9 @@
+ 			"re-selection.\n", gsm_print_arfcn(nb->arfcn));
+ 		s = cs->list[arfcn2index(nb->arfcn)].sysinfo;
++		struct tracked_neighbour *track = (struct tracked_neighbour *)nb;
++		bool better = false;
+ 		nb->checked_for_resel = 0;
+ 		nb->suitable_allowable = 0;
+-		nb->c12_valid = 1;
++		nb->c12_valid = 0;
+ 		nb->prio_low = 0;
+ 
+@@ -4207,5 +4239,5 @@
+ 			(cs->last_serving_valid
+ 				&& cs->last_serving_arfcn == nb->arfcn),
+-				s->sp, s->sp_cro, now - nb->created, s->sp_pt,
++				s->sp, s->sp_cro, monitored_age(nb, now), s->sp_pt,
+ 				s->sp_to);
+ 		nb->c12_valid = 1;
+@@ -4221,5 +4253,5 @@
+ 			nb->crh = 0;
+ 		} else {
+-			nb->crh = s->cell_resel_hyst_db;
++			nb->crh = cs->sel_si.cell_resel_hyst_db;
+ 			LOGP(DNB, LOGL_INFO, "-> Cell of is in a different LA, "
+ 				"and service is normal, so CRH = %d\n",
+@@ -4268,5 +4300,5 @@
+ 
+ 		/* check criterion C1 */
+-		if (nb->c1 < 0) {
++		if (nb->c1 <= 0) {
+ 			LOGP(DNB, LOGL_INFO, "Skip cell: C1 criterion "
+ 				" (>0) not met. (C1 = %d)\n", nb->c1);
+@@ -4287,5 +4319,5 @@
+ 			LOGP(DNB, LOGL_INFO, "Found cell: cell has normal "
+ 				"priority, but serving cell has low prio.\n");
+-			reselect = 1;
++			better = true;
+ 			goto cont;
+ 		}
+@@ -4295,9 +4327,16 @@
+ 			LOGP(DNB, LOGL_INFO, "Found cell: cell is better "
+ 				"than serving cell.\n");
++			better = true;
++			goto cont;
++		}
++
++cont:
++		if (!better)
++			track->wins = 0;
++		else if (track->fresh && track->wins < needed)
++			track->wins++;
++		track->fresh = false;
++		if (track->wins >= needed)
+ 			reselect = 1;
+-			goto cont;
+-		}
+-
+-cont:
+ 		if (++i == GSM58_NB_NUMBER)
+ 			break;
+@@ -4321,4 +4360,12 @@
+ 	}
+ 
++	if (reselect) {
++		/* An unqualified, stronger cell must not steal a mature win. */
++		llist_for_each_entry(nb, &cs->nb_list, entry) {
++			const struct tracked_neighbour *track = (const struct tracked_neighbour *)nb;
++			if (track->wins < needed)
++				nb->suitable_allowable = 0;
++		}
++	}
+ 	return reselect;
+ }
+@@ -4389,5 +4436,5 @@
+ 			gsm_print_arfcn(nb->arfcn));
+ 	}
+-	if (best_nb_low) {
++	if (!best_nb_normal && best_nb_low) {
+ 		nb = best_nb_low;
+ 		LOGP(DCS, LOGL_INFO, "Best neighbour cell with ARFCN %s "
+@@ -4754,4 +4801,5 @@
+ 	}
+ 
++	time_t now = time(NULL);
+ 	/* sort the 6 strongest */
+ 	INIT_LLIST_HEAD(&sorted);
+@@ -4774,4 +4822,5 @@
+ 		LOGP(DNB, LOGL_INFO, "#%d ARFCN=%d RLA_C=%d\n",
+ 			i+1, strongest_nb->arfcn, strongest_nb->rla_c_dbm);
++		monitor_neighbour(strongest_nb, true, now);
+ 		llist_del(&strongest_nb->entry);
+ 		llist_add(&strongest_nb->entry, &sorted);
+@@ -4779,4 +4828,8 @@
+ 			break;
+ 	}
++
++	/* Age starts again on re-entry to the six monitored neighbours. */
++	llist_for_each_entry(nb, &cs->nb_list, entry)
++		monitor_neighbour(nb, false, now);
+ 
+ 	/* take the sorted list and attat it to the head of the neighbour cell
