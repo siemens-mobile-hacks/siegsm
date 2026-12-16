@@ -227,8 +227,11 @@ static int rsl_tap(struct msgb *msg, struct lapdm_entity *le, void *ctx) {
 		circuit_page.pending = false;
 	if (cell_block && circuit_page.pending && !grr_access(ms) && !grr_transfer(ms) &&
 	    page_take(&circuit_page, ms, page_time_ms())) {
-		LOGP(DRR, LOGL_NOTICE, "Answering PACCH circuit page after PDCH release\n");
-		osmo_l23_rr_packet_page(ms, circuit_page.need, circuit_page.mi.type);
+		int page_rc = osmo_l23_rr_packet_page(ms, circuit_page.need, circuit_page.mi.type);
+		if (page_rc < 0)
+			LOGP(DRR, LOGL_NOTICE, "RR rejected PACCH circuit page after PDCH release: %d\n", page_rc);
+		else
+			LOGP(DRR, LOGL_NOTICE, "Answering PACCH circuit page after PDCH release\n");
 	}
 	return rc;
 }
