@@ -60,6 +60,7 @@
  * low nibble 0 says a new block is in L1_W_UL_BLOCK.., 3 that the ARM took it and 6 that the
  * fourth burst is still being decoded (stock traces, 2026-12-07). */
 #define L1_DL_NEW      0x0u
+#define L1_DL_FAILED   0x2u
 #define L1_DL_TAKEN    0x3u
 #define L1_DL_BUSY     0x6u
 #define L1_DL_SUSPECT  0x8u /* the low nibble's other value: a block the DSP flagged (bit 1 is the CRC) */

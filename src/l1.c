@@ -196,7 +196,8 @@ static void send_dl(uint8_t type, const struct gsm_l1_msg *ind) {
 	m.dl.rx_level = ind->data_ind.rx_level;
 	m.dl.snr = ind->data_ind.snr;
 	m.dl.num_biterr = ind->data_ind.num_biterr;
-	m.dl.fire_crc = ind->data_ind.fire_crc;
+	/* Layer 23 counts loss and discards uncorrectable blocks at fire_crc >= 2. */
+	m.dl.fire_crc = ind->data_ind.fire_crc == GSM_L1_CRC_OK ? 0 : 2;
 	if (type == L1CTL_DATA_IND)
 		memcpy(m.dl.payload, ind->data_ind.block, GSM_L1_BLOCK_BYTES);
 	send_l23(type, 0, &m, type == L1CTL_DATA_IND ? sizeof(m) : sizeof(m.dl));
@@ -525,7 +526,8 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 		if (cell_block(ind))
 			cell_block_seen(ind);
 #endif
-		if (ind->data_ind.chan_nr == 0x80u) { /* the BCCH: its system information kept (replay_bcch) */
+		/* Only successfully decoded BCCH blocks may replace cached system information. */
+		if (ind->data_ind.chan_nr == 0x80u && ind->data_ind.fire_crc == GSM_L1_CRC_OK) {
 			unsigned int i = si_index(ind->data_ind.block[2]);
 
 			if (i < 4) {

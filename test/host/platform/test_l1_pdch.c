@@ -75,6 +75,18 @@ int main(void) {
 			assert(!l1_dsp_pdch_dl(rx, &len, &good, &data));
 		}
 	}
+	unsigned int status;
+	ram[L1_W_DL_STATUS] = 0x46;
+	assert(!l1_dsp_dl_block(rx, &status) && ram[L1_W_DL_STATUS] == 0x46);
+	ram[L1_W_DL_STATUS] = 0x42;
+	memset(rx, 0xaa, sizeof(rx));
+	assert(l1_dsp_dl_block(rx, &status) && status == 0x42);
+	assert(ram[L1_W_DL_STATUS] == 0x43 && !l1_dsp_dl_block(rx, &status));
+	for (unsigned int i = 0; i < GSM_L1_BLOCK_BYTES; i++)
+		assert(rx[i] == 0);
+	ram[L1_W_DL_STATUS] = 0x40;
+	ram[L1_W_DL_BLOCK] = 0x1234;
+	assert(l1_dsp_dl_block(rx, &status) && status == 0x40 && rx[0] == 0x34 && rx[1] == 0x12);
 	l1_dsp_pdch_ul(tx, 23, true);
 	assert(ram[UL] == 6);
 	l1_dsp_pdch_ul(NULL, 0, false);

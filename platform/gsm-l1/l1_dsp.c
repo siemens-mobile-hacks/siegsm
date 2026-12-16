@@ -337,6 +337,13 @@ bool l1_dsp_dl_block(uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int *status) {
 	unsigned int st = hal_dsp_shared_get(L1_W_DL_STATUS);
 
 	*status = st;
+	/* A completed CRC failure is a loss indication. The busy state (6) also
+	 * has bit 1 set, so check the whole low nibble before consuming it. */
+	if ((st & 0x0Fu) == L1_DL_FAILED) {
+		memset(block, 0, GSM_L1_BLOCK_BYTES);
+		hal_dsp_shared_set(L1_W_DL_STATUS, (uint16_t)((st & ~0x0Fu) | L1_DL_TAKEN));
+		return true;
+	}
 	if ((st & 0x0Fu) != L1_DL_NEW && (st & 0x0Fu) != L1_DL_SUSPECT)
 		return false;
 	hal_dsp_shared_read(L1_W_DL_BLOCK, words, 12);
