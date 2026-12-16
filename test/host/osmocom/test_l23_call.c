@@ -22,6 +22,7 @@ LLIST_HEAD(ms_list);
 static struct osmocom_ms phone;
 static struct osmo_fd *wake;
 static int errors, answers, hangups, rejects, notifications;
+static const char *expected_dial = "1002";
 static int dials, holds, retrieves, disconnects;
 static unsigned last_ref;
 static char digits[32];
@@ -49,7 +50,7 @@ static void dispatch(void) {
 
 int mncc_call(struct osmocom_ms *ms, const char *number, enum gsm_call_type type) {
 	dials++;
-	CHECK(ms == &phone && strcmp(number, "1002") == 0 && type == GSM_CALL_T_VOICE);
+	CHECK(ms == &phone && strcmp(number, expected_dial) == 0 && type == GSM_CALL_T_VOICE);
 	return 0;
 }
 
@@ -175,6 +176,7 @@ static void waiting_calls(void) {
 }
 
 int main(void) {
+	struct l23_call status;
 	CHECK(osmo_l23_call_answer() == -ENOTCONN);
 	phone.mncc_entity.mncc_recv = receive;
 	llist_add(&phone.entity, &ms_list);
@@ -258,6 +260,20 @@ int main(void) {
 	notify(MNCC_REL_IND, 12);
 	dispatch();
 	CHECK(dials == 1 && state() == L23_CALL_ENDED);
+	CHECK(!osmo_l23_call_emergency("+112") && !osmo_l23_call_emergency("1120"));
+	CHECK(!osmo_l23_call_emergency("*112#") && !osmo_l23_call_emergency("911 "));
+	CHECK(osmo_l23_call_dial("emerg") == -EINVAL);
+	expected_dial = "emerg";
+	CHECK(osmo_l23_call_dial("112") == 0);
+	dispatch();
+	CHECK(dials == 2 && state() == L23_CALL_DIALING);
+	CHECK(osmo_l23_call_status(&status) == 0 && !strcmp(status.number, "112"));
+	notify(MNCC_CALL_PROC_IND, 13);
+	notify(MNCC_REL_CNF, 13);
+	CHECK(osmo_l23_call_dial("911") == 0);
+	dispatch();
+	CHECK(dials == 3 && state() == L23_CALL_DIALING);
+	CHECK(osmo_l23_call_status(&status) == 0 && !strcmp(status.number, "911"));
 	close(wake->fd);
 	return errors ? 1 : 0;
 }

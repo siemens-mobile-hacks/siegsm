@@ -261,7 +261,8 @@ static void run_request(const struct req *r) {
 		return;
 	switch (r->op) {
 	case REQ_DIAL:
-		if (mncc_call(ms, r->text, GSM_CALL_T_VOICE) == 0) {
+		if (mncc_call(ms, osmo_l23_call_emergency(r->text) ? "emerg" : r->text,
+		              GSM_CALL_T_VOICE) == 0) {
 			pthread_mutex_lock(&mutex);
 			generation++;
 			have_ref = rejecting = false;

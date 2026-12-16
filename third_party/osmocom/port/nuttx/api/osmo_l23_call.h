@@ -6,7 +6,13 @@
  */
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
+
+static inline bool osmo_l23_call_emergency(const char *number) {
+	return !strcmp(number, "112") || !strcmp(number, "911");
+}
 
 #define L23_NUMBER_MAX 32
 
