@@ -22,6 +22,7 @@
 #include <osmocom/core/msgb.h>
 #include <osmocom/core/talloc.h>
 #include <osmocom/core/utils.h>
+#include <osmocom/core/timer.h>
 #include <osmocom/gprs/rlcmac/rlcmac.h>
 #include <osmocom/gprs/rlcmac/rlcmac_prim.h>
 #include <osmocom/gprs/rlcmac/types.h>
@@ -38,7 +39,7 @@ static const uint8_t ia_dl_tbf[23] = {0x2d, 0x06, 0x3f, 0x30, 0x0f, 0x02, 0x00, 
 /* An LLC UI frame's start: what goes up is not looked at. */
 static const uint8_t llc_frame[] = {0x01, 0xc0, 0x00, 0x08, 0x01, 0x01, 0xd5, 0x71, 0x00, 0x00};
 
-static unsigned int rach_reqs, pdch_ests;
+static unsigned int rach_reqs, pdch_ests, releases;
 static int dl_tfi = -1;
 static uint8_t ul_block[23];
 static bool ul_block_seen;
@@ -57,6 +58,9 @@ static int down_cb(struct osmo_gprs_rlcmac_prim *prim, void *user_data) {
 		case OSMO_PRIM(OSMO_GPRS_RLCMAC_L1CTL_RACH, PRIM_OP_REQUEST):
 			rach_reqs++;
 			break;
+		case OSMO_PRIM(OSMO_GPRS_RLCMAC_L1CTL_PDCH_RELEASE, PRIM_OP_REQUEST):
+			releases++;
+			break;
 		case OSMO_PRIM(OSMO_GPRS_RLCMAC_L1CTL_PDCH_ESTABLISH, PRIM_OP_REQUEST):
 			pdch_ests++;
 			break;
@@ -65,7 +69,7 @@ static int down_cb(struct osmo_gprs_rlcmac_prim *prim, void *user_data) {
 				dl_tfi = prim->l1ctl.cfg_dl_tbf_req.dl_tfi;
 			break;
 		case OSMO_PRIM(OSMO_GPRS_RLCMAC_L1CTL_PDCH_DATA, PRIM_OP_REQUEST):
-			if (prim->l1ctl.pdch_data_req.fn == POLL_FN &&
+			if ((prim->l1ctl.pdch_data_req.fn == POLL_FN || prim->l1ctl.pdch_data_req.fn == 6391) &&
 			        prim->l1ctl.pdch_data_req.data_len >= sizeof(ul_block)) {
 				memcpy(ul_block, prim->l1ctl.pdch_data_req.data, sizeof(ul_block));
 				ul_block_seen = true;
@@ -94,7 +98,37 @@ static const struct log_info_cat cats[] = {
 };
 static const struct log_info log_info = {.cat = cats, .num_cat = ARRAY_SIZE(cats)};
 
-int main(void) {
+/* Two-phase CCCH assignment from the S75 emulator, TN7, start FN 6391. */
+static void single_block(bool late) {
+	uint8_t ia[23] = {0x2d, 0x06, 0x3f, 0x10, 0x0f, 0x02, 0x00, 0x78, 0x25, 0xa0,
+	        0x00, 0x00, 0xc0, 0x09, 0x10, 0xab, 0x2b, 0x2b, 0x2b, 0x2b, 0x2b, 0x2b, 0x2b};
+	struct osmo_gprs_rlcmac_prim *prim;
+	osmo_gettimeofday_override = true;
+	prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_ccch_data_ind(6381, ia);
+	OSMO_ASSERT(osmo_gprs_rlcmac_prim_lower_up(prim) == 0);
+	OSMO_ASSERT(pdch_ests == 1);
+	prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_rts_ind(TS, 6387, 7);
+	OSMO_ASSERT(osmo_gprs_rlcmac_prim_lower_up(prim) == 0);
+	OSMO_ASSERT(!ul_block_seen);
+	if (!late) {
+		prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_rts_ind(TS, 6391, 7);
+		OSMO_ASSERT(osmo_gprs_rlcmac_prim_lower_up(prim) == 0);
+		OSMO_ASSERT(ul_block_seen);
+	}
+	prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_rts_ind(TS, 6400, 7);
+	OSMO_ASSERT(osmo_gprs_rlcmac_prim_lower_up(prim) == 0);
+	osmo_gettimeofday_override_add(0, 100000);
+	osmo_timers_update();
+	OSMO_ASSERT(releases == (late ? 1 : 0));
+	OSMO_ASSERT(rach_reqs == 1);
+	if (releases) {
+		prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_ccch_ready_ind();
+		OSMO_ASSERT(osmo_gprs_rlcmac_prim_lower_up(prim) == 0);
+	}
+	OSMO_ASSERT(rach_reqs == (late ? 2 : 1));
+}
+
+int main(int argc, char **argv) {
 	void *ctx = talloc_named_const(NULL, 1, "rlcmac_dl_ass_access");
 	struct osmo_gprs_rlcmac_prim *prim;
 	uint8_t dl[23];
@@ -121,6 +155,10 @@ int main(void) {
 		return 1;
 	}
 
+	if (argc == 2) {
+		single_block(strcmp(argv[1], "late") == 0);
+		return 0;
+	}
 	prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_ccch_data_ind(0, (uint8_t *)ia_dl_tbf);
 	OSMO_ASSERT(osmo_gprs_rlcmac_prim_lower_up(prim) == 0);
 	if (pdch_ests != 1 || dl_tfi < 0) {

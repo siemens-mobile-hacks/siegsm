@@ -38,7 +38,12 @@ def allocation(log, pcu):
 		if applied and int(applied[2], 16):
 			if int(applied[2], 16) != mask or 1 << int(applied[1]) != mask:
 				raise Failure(f"{applied[0]} disagrees with PCU mask {mask:02x}")
-			return f"request FN {fn} TN{tn}, class 1, grant TN{applied[1]} mask {mask:02x}"
+			polls = rf"Scheduled UL Assignment polling on PACCH \(FN=(\d+), TS={tn}\)"
+			for poll in re.compile(polls).finditer(window, decision.end() + grant.end()):
+				ack = rf"FN={poll[1]} Rx Packet Control Ack \(reason=UL_ASS\)"
+				if re.search(ack, window[poll.end():]):
+					return (f"request FN {fn} TN{tn}, class 1, grant TN{applied[1]} "
+					        f"mask {mask:02x}, ACK FN {poll[1]}")
 
 
 def access_trace(log, pcu):

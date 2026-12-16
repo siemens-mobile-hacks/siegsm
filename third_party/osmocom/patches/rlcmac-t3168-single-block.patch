@@ -17,6 +17,9 @@ assignment requested on a PACKET DOWNLINK ACK/NACK: the data still
 queued starts a new packet access on the CCCH (or on the DL TBF's next
 PACKET DOWNLINK ACK/NACK).
 
+If the first RTS comes too late even to send the request, T3168 never
+starts. Release that TBF before selecting candidates on the next RTS.
+
 Against libosmo-gprs 47b03fe.
 
 --- a/src/rlcmac/tbf_ul_ass_fsm.c
@@ -40,3 +43,45 @@ Against libosmo-gprs 47b03fe.
  		/* TS 44.060 7.1.3.3: "the mobile station shall then reinitiate the packet access
  		 * procedure unless the packet access procedure has already been attempted four
  		 * times. In that case, TBF failure has occurred and an RLC/MAC error should be
+--- a/src/rlcmac/sched.c
++++ b/src/rlcmac/sched.c
+@@ -274,11 +274,29 @@
+-static void rts_tick(const struct gprs_rlcmac_rts_block_ind *bi)
+-{
+-	struct gprs_rlcmac_entity *gre;
+-
+-	llist_for_each_entry(gre, &g_rlcmac_ctx->gre_list, entry) {
+-		if (gre->ul_tbf && gprs_rlcmac_tbf_ul_ass_waiting_tbf_starting_time(gre->ul_tbf))
+-			gprs_rlcmac_tbf_ul_ass_fn_tick(gre->ul_tbf, bi->fn, bi->ts);
+-		if (gprs_rlcmac_tbf_start_pending(&gre->dl_tbf_dl_ass_fsm))
+-			gprs_rlcmac_tbf_start_fn_tick(&gre->dl_tbf_dl_ass_fsm, bi->fn, bi->ts);
+-	}
++/* An unsent single block request has no T3168 running. An RTS on the
++ * assigned TS after its only block must put queued LLC data back on CCCH. */
++static bool missed_single_block(const struct gprs_rlcmac_ul_tbf *ul_tbf,
++				const struct gprs_rlcmac_rts_block_ind *bi)
++{
++	const struct gprs_rlcmac_tbf_ul_ass_fsm_ctx *ctx = &ul_tbf->ul_ass_fsm;
++
++	return ctx->sba && ctx->tbf_starting_time_exists &&
++	       (ctx->fi->state == GPRS_RLCMAC_TBF_UL_ASS_ST_WAIT_TBF_STARTING_TIME1 ||
++		ctx->fi->state == GPRS_RLCMAC_TBF_UL_ASS_ST_SCHED_PKT_RES_REQ) &&
++	       ctx->phase1_alloc.ts[bi->ts].allocated &&
++	       gsm0502_fncmp(bi->fn, ctx->tbf_starting_time) > 0;
++}
++
++static void rts_tick(const struct gprs_rlcmac_rts_block_ind *bi)
++{
++	struct gprs_rlcmac_entity *gre;
++
++	llist_for_each_entry(gre, &g_rlcmac_ctx->gre_list, entry) {
++		if (gre->ul_tbf && missed_single_block(gre->ul_tbf, bi)) {
++			LOGPTBFUL(gre->ul_tbf, LOGL_NOTICE, "Missed single block FN=%u at FN=%u TS=%u\n",
++				  gre->ul_tbf->ul_ass_fsm.tbf_starting_time, bi->fn, bi->ts);
++			gprs_rlcmac_ul_tbf_free(gre->ul_tbf);
++		} else if (gre->ul_tbf && gprs_rlcmac_tbf_ul_ass_waiting_tbf_starting_time(gre->ul_tbf))
++			gprs_rlcmac_tbf_ul_ass_fn_tick(gre->ul_tbf, bi->fn, bi->ts);
++		if (gprs_rlcmac_tbf_start_pending(&gre->dl_tbf_dl_ass_fsm))
++			gprs_rlcmac_tbf_start_fn_tick(&gre->dl_tbf_dl_ass_fsm, bi->fn, bi->ts);
++	}
+ }

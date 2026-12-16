@@ -39,7 +39,7 @@ and seven, in this order, to its copies of libosmo-gprs's src/rlcmac/tbf_ul.c,
 tbf_ul_ass_fsm.c, tbf_dl_ass_fsm.c, include/osmocom/gprs/rlcmac/rlc.h, tbf_dl_ass_fsm.h and
 src/gmm/gmm_pdu.c:
   rlcmac-n3104-freed-tbf.patch     no T3180 on a TBF that N3104_MAX freed
-  rlcmac-t3168-single-block.patch  T3168 after a single block allocation: a new packet access
+  rlcmac-t3168-single-block.patch  Retry after a missed single block or T3168 expiry
                                    (it waited for a block that had passed, for ever)
   rlcmac-final-ack-no-poll.patch   a final PACKET UPLINK ACK/NACK without a valid RRBP ends the
                                    TBF (it waited for T3180)

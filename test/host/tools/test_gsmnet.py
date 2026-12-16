@@ -81,9 +81,14 @@ class PacketAccess(unittest.TestCase):
     def test_grant(self):
         pcu = ('Allocated a single block at SBFn=4576 TRX=0 TS=7\n'
                '(ts=7) FN=4576 PKT RESOURCE REQ: on SBA\n'
-               'Slot Allocation decision for class 1\nAllocated: TBF ul_slots = 04\n')
+               'Slot Allocation decision for class 1\nAllocated: TBF ul_slots = 04\n'
+               'Scheduled UL Assignment polling on PACCH (FN=4619, TS=7)\n'
+               'FN=4619 Rx Packet Control Ack (reason=UL_ASS)\n')
         log = 'gprs ul block cnf fn 4576 tn 7\ngprs uplink tbf tn 2 ul=04 dl=00\n'
-        self.assertIn('TN2 mask 04', gsmnet_access.allocation(log, pcu))
+        self.assertIn('TN2 mask 04, ACK FN 4619', gsmnet_access.allocation(log, pcu))
+        for lost in ('4618 Rx', '4619 Timeout', '4619 PKT RESOURCE REQ: FN=4619 Rx'):
+            self.assertIsNone(gsmnet_access.allocation(log, pcu.replace('4619 Rx', lost)))
+        self.assertIsNone(gsmnet_access.allocation(log, pcu.replace('TS=7)', 'TS=2)')))
         self.assertIsNone(gsmnet_access.allocation(log.replace('4576', '4580'), pcu))
         self.assertIn('4576/TN7', gsmnet_access.access_trace('', pcu))
         with self.assertRaises(gsmnet_access.Failure):
