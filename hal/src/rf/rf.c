@@ -256,5 +256,11 @@ int hal_rf_board_init(void) {
 	if (ret == 0)
 		ret = hal_pmic_rf_supplies_on();
 	hal_udelay(1000);
+	if (ret < 0)
+		hal_rf_board_stop();
 	return ret;
+}
+
+void hal_rf_board_stop(void) {
+	hal_gpio_write(FW89_GPIO_PM_RF2_EN, false);
 }

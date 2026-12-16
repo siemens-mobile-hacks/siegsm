@@ -451,8 +451,10 @@ int l1_sched_start(void) {
 	ret = hal_tpu_irq_attach(on_frame, NULL, 8);
 	if (ret == 0)
 		ret = hal_tpu_mid_irq_attach(on_mid, NULL, 8);
-	if (ret < 0)
+	if (ret < 0) {
+		hal_rf_board_stop();
 		return ret;
+	}
 	l1.bank = 0;
 	hal_tpu_mid_irq_tick(L1_MID_FRAME_TICKS);
 	hal_tpu_irq_enable(true);
@@ -465,6 +467,7 @@ void l1_sched_stop(void) {
 	hal_tpu_stop();
 	hal_tpu_irq_enable(false);
 	hal_tpu_mid_irq_enable(false);
+	hal_rf_board_stop();
 	l1.mode = L1_MODE_OFF;
 	cpu_held = CPU_LEVEL_6M5;
 	cpu_request(CPU_CLIENT_L1, CPU_LEVEL_6M5);

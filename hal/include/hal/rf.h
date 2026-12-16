@@ -98,3 +98,4 @@ unsigned int hal_rf_init_telegrams(struct hal_rf_init_telegram slots[HAL_RF_INIT
  * negative errno.
  */
 int hal_rf_board_init(void);
+void hal_rf_board_stop(void);

@@ -70,6 +70,7 @@ int gsm_l1_start(gsm_l1_indication_t cb, void *ctx) {
 fail_dsp:
 	l1_dsp_release();
 fail:
+	hal_sem_destroy(&api.wake);
 	l1.wake = NULL;
 	return ret;
 }
