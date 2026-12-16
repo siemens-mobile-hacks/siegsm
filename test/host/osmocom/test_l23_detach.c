@@ -167,10 +167,10 @@ static void card_reply(unsigned slot, uint8_t status, unsigned count) {
 	complete(&phone, &request);
 }
 
-static void updated(void) {
-	assert(reply.hdr.job_type == SIM_JOB_UPDATE_RECORD && reply.hdr.rec_no == 2);
+static void updated(unsigned slot) {
+	assert(reply.hdr.job_type == SIM_JOB_UPDATE_RECORD && reply.hdr.rec_no == slot);
 	assert(request.len == sizeof(reply.hdr) + L23_SIM_SMS_SIZE);
-	assert(osmo_l23_sim_sms_updating(15, 2) && !osmo_l23_sim_sms_updating(15, 1));
+	assert(osmo_l23_sim_sms_updating(15, slot) && !osmo_l23_sim_sms_updating(15, 1));
 	reply.hdr.job_type = SIM_JOB_OK;
 	request.len = sizeof(reply.hdr);
 	complete(&phone, &request);
@@ -180,10 +180,13 @@ static void copy_sms(void) {
 	uint8_t text[L23_SIM_SMS_SIZE];
 	memset(text, 0xff, sizeof(text));
 	uint32_t ticket;
-	assert(osmo_l23_sim_sms_append(text, &ticket) == -EINVAL);
+	assert(osmo_l23_sim_sms_append(text, 1, &ticket) == -EINVAL);
 	text[0] = 3;
 	for (int i = 0; i < 4; i++) {
-		assert(!osmo_l23_sim_sms_append(text, &ticket));
+		uint8_t *copy = malloc(sizeof(text));
+		assert(copy);
+		memcpy(copy, text, sizeof(text));
+		assert(!osmo_l23_sim_sms_append(copy, 1, &ticket));
 		dispatch();
 		card_reply(1, 1, 2);
 		assert(osmo_l23_sim_sms_result(ticket) == -EAGAIN);
@@ -203,10 +206,50 @@ static void copy_sms(void) {
 			dispatch();
 			continue;
 		}
-		updated();
+		updated(2);
 		assert(osmo_l23_sim_sms_result(ticket) == -EAGAIN);
 		card_reply(2, i == 1 ? 1 : 3, 2);
 		assert(osmo_l23_sim_sms_result(ticket) == (i == 1 ? -EIO : 2));
+	}
+}
+
+static void multipart_sms(void) {
+	uint32_t ticket;
+	for (int i = 0; i < 5; i++) {
+		uint8_t *data = malloc(2 * L23_SIM_SMS_SIZE);
+		assert(data);
+		memset(data, 0xff, 2 * L23_SIM_SMS_SIZE);
+		data[0] = 3;
+		assert(osmo_l23_sim_sms_append(data, 2, &ticket) == -EINVAL);
+		data[L23_SIM_SMS_SIZE] = 1;
+		assert(!osmo_l23_sim_sms_append(data, 2, &ticket));
+		dispatch();
+		card_reply(1, 5, 4);
+		card_reply(2, 0, 4);
+		card_reply(3, 7, 4);
+		card_reply(4, i == 0 ? 1 : 0, 4);
+		if (!i) {
+			assert(osmo_l23_sim_sms_result(ticket) == -ENOSPC);
+			continue;
+		}
+		card_reply(2, i == 1 ? 1 : 0, 4);
+		if (i == 1) {
+			assert(osmo_l23_sim_sms_result(ticket) == -ESTALE);
+			continue;
+		}
+		assert(reply.bytes[0] == 3);
+		updated(2);
+		card_reply(2, 3, 4);
+		assert(osmo_l23_sim_sms_result(ticket) == -EAGAIN);
+		card_reply(4, i == 2 ? 1 : 0, 4);
+		if (i == 2) {
+			assert(osmo_l23_sim_sms_result(ticket) == -ESTALE);
+			continue;
+		}
+		assert(reply.bytes[0] == 1);
+		updated(4);
+		card_reply(4, i == 3 ? 3 : 1, 4);
+		assert(osmo_l23_sim_sms_result(ticket) == (i == 3 ? -EIO : 2));
 	}
 }
 
@@ -226,6 +269,7 @@ int main(void) {
 	phone.started = phone.subscr.sim_valid = true;
 	sim_sms();
 	copy_sms();
+	multipart_sms();
 	osmo_l23_sim_suspend();
 	dispatch();
 	assert(!osmo_l23_sim_detaching() && !removes);

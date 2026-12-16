@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <stdbool.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/eventfd.h>
 #include <time.h>
@@ -37,15 +38,19 @@ static bool removed; /* layer23 thread only */
 static struct {
 	uint32_t ticket, handle;
 	unsigned pending, count, index, capacity;
-	enum { SMS_READ, SMS_FIND, SMS_WRITE, SMS_VERIFY } phase;
+	enum { SMS_READ, SMS_FIND, SMS_RECHECK, SMS_WRITE, SMS_VERIFY } phase;
 	struct timespec deadline;
 	int result;
 	uint8_t data[L23_SIM_SMS_SIZE];
+	uint8_t *copy, slots[254];
+	unsigned parts, found, part;
 } sms;
 
 /* Release only the mailbox. The select loop owns the old job until
  * reply or teardown, so a delayed callback still closes its own handle. */
 static void sms_cancel(int error) {
+	free(sms.copy);
+	sms.copy = NULL;
 	sms.pending = 0;
 	sms.handle = 0;
 	sms.result = error;
@@ -59,7 +64,7 @@ static void sms_expire(struct timespec now) {
 		sms_cancel(-ETIMEDOUT);
 }
 
-static int sms_start(unsigned record, const uint8_t *copy, uint32_t *ticket) {
+static int sms_start(unsigned record, uint8_t *copy, unsigned parts, uint32_t *ticket) {
 	if (!ticket || !record || record > 254)
 		return -EINVAL;
 	pthread_mutex_lock(&pin_mutex);
@@ -83,23 +88,28 @@ static int sms_start(unsigned record, const uint8_t *copy, uint32_t *ticket) {
 		sms.deadline = now;
 		sms.deadline.tv_sec += 5;
 		sms.result = -EAGAIN;
-		if (copy)
-			memcpy(sms.data, copy, sizeof(sms.data));
-		else
-			memset(sms.data, 0, sizeof(sms.data));
+		sms.copy = copy;
+		sms.parts = parts;
+		sms.found = sms.part = 0;
+		memset(sms.data, 0, sizeof(sms.data));
 	}
 	pthread_mutex_unlock(&pin_mutex);
 	return rc;
 }
 
 int osmo_l23_sim_sms_start(unsigned record, uint32_t *ticket) {
-	return sms_start(record, NULL, ticket);
+	return sms_start(record, NULL, 0, ticket);
 }
 
-int osmo_l23_sim_sms_append(const uint8_t data[L23_SIM_SMS_SIZE], uint32_t *ticket) {
-	if (!data || (data[0] != 1 && data[0] != 3 && data[0] != 5 && data[0] != 7))
+int osmo_l23_sim_sms_append(uint8_t *data, unsigned count, uint32_t *ticket) {
+	if (!data || !count || count > sizeof(sms.slots))
 		return -EINVAL;
-	return sms_start(1, data, ticket);
+	for (unsigned i = 0; i < count; i++) {
+		uint8_t status = data[i * L23_SIM_SMS_SIZE];
+		if (status != 1 && status != 3 && status != 5 && status != 7)
+			return -EINVAL;
+	}
+	return sms_start(1, data, count, ticket);
 }
 
 int osmo_l23_sim_sms_result(uint32_t ticket) {
@@ -109,7 +119,7 @@ int osmo_l23_sim_sms_result(uint32_t ticket) {
 	sms_expire(now);
 	int rc = ticket && ticket == sms.ticket && sms.phase != SMS_READ ? sms.result : -ECANCELED;
 	if (!rc) {
-		rc = sms.index;
+		rc = sms.slots[0];
 		sms_cancel(-ECANCELED);
 	}
 	pthread_mutex_unlock(&pin_mutex);
@@ -173,15 +183,30 @@ static int sms_advance(struct osmocom_ms *ms, const struct msgb *msg) {
 		}
 		if (sms.count < sms.index || (sms.capacity && sms.capacity != sms.count))
 			return -EIO;
-		if (sms.phase == SMS_VERIFY)
-			return memcmp(sms.data, raw, sizeof(sms.data)) ? -EIO : 0;
-		sms.capacity = sms.count;
-		if (!raw[0])
+		if (sms.phase == SMS_VERIFY) {
+			if (memcmp(sms.copy + sms.part * sizeof(sms.data), raw, sizeof(sms.data)))
+				return -EIO;
+			if (++sms.part == sms.parts)
+				return 0;
+			sms.index = sms.slots[sms.part];
+			sms.phase = SMS_RECHECK;
+		} else if (sms.phase == SMS_RECHECK) {
+			if (raw[0])
+				return -ESTALE;
 			sms.phase = SMS_WRITE;
-		else if (sms.index == sms.count)
-			return -ENOSPC;
-		else
-			sms.index++;
+		} else {
+			sms.capacity = sms.count;
+			if (!raw[0])
+				sms.slots[sms.found++] = sms.index;
+			if (sms.found == sms.parts) {
+				sms.index = sms.slots[0];
+				sms.phase = sms.parts == 1 ? SMS_WRITE : SMS_RECHECK;
+			} else if (sms.index == sms.count) {
+				return -ENOSPC;
+			} else {
+				sms.index++;
+			}
+		}
 	}
 	sms.pending = sms.index;
 	sms_dispatch(ms);
@@ -197,8 +222,14 @@ static void sms_reply(struct osmocom_ms *ms, struct msgb *msg) {
 	sms_expire(now);
 	if (sms.handle == (uint32_t)sh->handle) {
 		sms.handle = 0;
-		if (sms.result == -EAGAIN)
+		if (sms.result == -EAGAIN) {
+			/* Bound each SIM operation, including long free-slot scans. */
+			sms.deadline = now;
+			sms.deadline.tv_sec += 5;
 			sms.result = sms_advance(ms, msg);
+			if (sms.copy && sms.result != -EAGAIN)
+				sms_cancel(sms.result);
+		}
 	}
 	pthread_mutex_unlock(&pin_mutex);
 	msgb_free(msg);
@@ -211,7 +242,7 @@ static void sms_dispatch(struct osmocom_ms *ms) {
 	unsigned record = sms.pending;
 	sms.pending = 0;
 	if (!ms || !ms->started || !ms->subscr.sim_valid || suspended) {
-		sms.result = -ENODEV;
+		sms_cancel(-ENODEV);
 		return;
 	}
 	uint32_t handle = sim_open(ms, sms_reply);
@@ -220,7 +251,7 @@ static void sms_dispatch(struct osmocom_ms *ms) {
 	if (!msg) {
 		if (handle)
 			sim_close(ms, handle);
-		sms.result = -ENOMEM;
+		sms_cancel(-ENOMEM);
 		return;
 	}
 	struct sim_hdr *sh = (struct sim_hdr *)msg->data;
@@ -230,7 +261,8 @@ static void sms_dispatch(struct osmocom_ms *ms) {
 	sh->rec_no = record;
 	sh->rec_mode = 4; /* absolute */
 	if (sms.phase == SMS_WRITE)
-		memcpy(msgb_put(msg, sizeof(sms.data)), sms.data, sizeof(sms.data));
+		memcpy(msgb_put(msg, sizeof(sms.data)), sms.copy + sms.part * sizeof(sms.data),
+		        sizeof(sms.data));
 	sms.handle = handle;
 	sms.index = record;
 	sms.count = 0;
