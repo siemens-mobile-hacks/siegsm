@@ -10,6 +10,8 @@
 #include <osmocom/bb/common/ms.h>
 #include <osmocom/bb/common/osmocom_data.h>
 #include <osmocom/bb/common/vty.h>
+#include <osmocom/bb/mobile/gsm322.h>
+#include <osmocom/bb/mobile/gsm48_mm.h>
 #include <osmocom/bb/mobile/mncc.h>
 #include <osmocom/bb/mobile/mncc_ms.h>
 #include <osmocom/core/linuxlist.h>
@@ -252,6 +254,8 @@ static void waiting_calls(void) {
 int main(void) {
 	struct l23_call status;
 	CHECK(osmo_l23_call_answer() == -ENOTCONN);
+	phone.started = true;
+	phone.subscr.sim_valid = true;
 	phone.mncc_entity.mncc_recv = receive;
 	llist_add(&phone.entity, &ms_list);
 	osmo_l23_call_init();
@@ -375,6 +379,58 @@ int main(void) {
 	dispatch();
 	CHECK(dials == 4 && state() == L23_CALL_DIALING);
 	CHECK(osmo_l23_call_status(&status) == 0 && !strcmp(status.number, "456"));
+	notify(MNCC_CALL_PROC_IND, 15);
+	notify(MNCC_REL_CNF, 15);
+	CHECK(osmo_l23_call_dial_no_sim("999") == -ENETUNREACH);
+	CHECK(osmo_l23_call_dial_limited("456") == -ENETUNREACH);
+	phone.cellsel.state = GSM322_C7_CAMPED_ANY_CELL;
+	phone.cellsel.sel_si.si3 = 1;
+	phone.mmlayer.state = GSM48_MM_ST_MM_IDLE;
+	phone.mmlayer.substate = GSM48_MM_SST_LIMITED_SERVICE;
+	phone.cellsel.selected = 1;
+	CHECK(osmo_l23_call_dial_limited("1002") == -ENETUNREACH);
+	CHECK(osmo_l23_call_dial_limited("999") == -ENETUNREACH);
+	CHECK(osmo_l23_call_dial_limited("456") == 0);
+	phone.subscr.sim_valid = false;
+	dispatch();
+	CHECK(dials == 4);
+	CHECK(osmo_l23_call_dial("456") == -ENETUNREACH);
+	CHECK(osmo_l23_call_dial_no_sim("999") == -ENETUNREACH);
+	phone.cellsel.selected = 0;
+	phone.mmlayer.substate = GSM48_MM_SST_NO_IMSI;
+	CHECK(osmo_l23_call_dial_no_sim("999") == -ENETUNREACH);
+	phone.cellsel.selected = 1;
+	phone.cellsel.sel_si.si3 = 0;
+	CHECK(osmo_l23_call_dial_no_sim("999") == -ENETUNREACH);
+	phone.cellsel.sel_si.si3 = 1;
+	phone.subscr.imsi[0] = '1';
+	CHECK(osmo_l23_call_dial_no_sim("999") == -ENETUNREACH);
+	phone.subscr.imsi[0] = 0;
+	CHECK(osmo_l23_call_dial_no_sim("456") == -ENETUNREACH);
+	CHECK(osmo_l23_call_dial_no_sim("9990") == -ENETUNREACH);
+	CHECK(osmo_l23_call_dial_no_sim("+999") == -ENETUNREACH);
+	phone.subscr.sim_pin_required = true;
+	CHECK(osmo_l23_call_dial_no_sim("999") == -ENETUNREACH);
+	phone.subscr.sim_pin_required = false;
+	CHECK(osmo_l23_call_dial_no_sim("999") == 0);
+	phone.subscr.sim_valid = true;
+	dispatch();
+	CHECK(dials == 4);
+	phone.subscr.sim_valid = false;
+	CHECK(osmo_l23_call_dial_no_sim("999") == 0);
+	phone.cellsel.selected = 0;
+	dispatch();
+	CHECK(dials == 4);
+	phone.cellsel.selected = 1;
+	const char *const defaults[] = {"000", "08", "110", "112", "118", "119", "911", "999"};
+	for (unsigned i = 0; i < sizeof(defaults) / sizeof(defaults[0]); i++) {
+		CHECK(osmo_l23_call_dial_no_sim(defaults[i]) == 0);
+		dispatch();
+		CHECK(dials == 5 + (int)i && state() == L23_CALL_DIALING);
+		CHECK(osmo_l23_call_status(&status) == 0 && !strcmp(status.number, defaults[i]));
+		notify(MNCC_CALL_PROC_IND, 16 + i);
+		notify(MNCC_REL_CNF, 16 + i);
+	}
 	close(wake->fd);
 	return errors ? 1 : 0;
 }

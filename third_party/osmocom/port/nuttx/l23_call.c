@@ -21,6 +21,8 @@
 #include <osmocom/bb/common/ms.h>
 #include <osmocom/bb/common/osmocom_data.h>
 #include <osmocom/bb/common/vty.h>
+#include <osmocom/bb/mobile/gsm322.h>
+#include <osmocom/bb/mobile/gsm48_mm.h>
 #include <osmocom/bb/mobile/mncc.h>
 #include <osmocom/bb/mobile/mncc_ms.h>
 #include <osmocom/core/linuxlist.h>
@@ -31,7 +33,14 @@
 
 #include "osmo_l23_call.h"
 
-enum req_op { REQ_DIAL = 0, REQ_ANSWER, REQ_REJECT, REQ_HANGUP, REQ_CLEAR, REQ_DTMF, REQ_HOLD, REQ_RETRIEVE, REQ_JOIN };
+enum req_op {
+	REQ_DIAL, REQ_DIAL_LIMITED, REQ_DIAL_NO_SIM, REQ_ANSWER, REQ_REJECT, REQ_HANGUP,
+	REQ_CLEAR, REQ_DTMF, REQ_HOLD, REQ_RETRIEVE, REQ_JOIN
+};
+
+static bool is_dial(uint8_t op) {
+	return op == REQ_DIAL || op == REQ_DIAL_LIMITED || op == REQ_DIAL_NO_SIM;
+}
 
 struct req {
 	uint8_t op;
@@ -127,9 +136,34 @@ static bool busy(void) {
 static bool rejecting; /* we released an incoming call: its REL_CNF is not an ended call */
 
 static struct osmocom_ms *first_ms(void) {
-	if (llist_empty(&ms_list))
+	if (!ms_list.next || llist_empty(&ms_list))
 		return NULL;
 	return llist_first_entry(&ms_list, struct osmocom_ms, entity);
+}
+
+/* Check both when queueing and on the Layer23 thread. During limited
+ * service the cell and card state must still allow this exact number. */
+static bool dial_allowed_locked(const struct osmocom_ms *ms, uint8_t op, const char *number) {
+	if (!ms || !ms->started || ms->subscr.sim_pin_required)
+		return false;
+	if (op == REQ_DIAL)
+		return ms->subscr.sim_valid;
+	if (!ms->cellsel.selected || !ms->cellsel.sel_si.si3 || ms->mmlayer.state != GSM48_MM_ST_MM_IDLE)
+		return false;
+	if (op == REQ_DIAL_LIMITED)
+		return ms->subscr.sim_valid && emergency_locked(number) &&
+		       (ms->cellsel.state == GSM322_C3_CAMPED_NORMALLY ||
+		        ms->cellsel.state == GSM322_C7_CAMPED_ANY_CELL);
+
+	/* EL71 A09C19E2. Never consult EF-ECC without a usable card. */
+	static const char *const defaults[] = {"000", "08", "110", "112", "118", "119", "911", "999"};
+	if (ms->subscr.sim_valid || ms->subscr.imsi[0] || ms->cellsel.state != GSM322_C7_CAMPED_ANY_CELL ||
+	    ms->mmlayer.substate != GSM48_MM_SST_NO_IMSI)
+		return false;
+	for (size_t i = 0; i < sizeof(defaults) / sizeof(defaults[0]); i++)
+		if (!strcmp(number, defaults[i]))
+			return true;
+	return match_ecc(number, device_ecc, sizeof(device_ecc), 2);
 }
 
 /* The other party as the user reads it: "+" or "0-" and the digits, as the app's VTY prints it;
@@ -373,8 +407,14 @@ static void run_request(const struct req *r) {
 		return;
 	switch (r->op) {
 	case REQ_DIAL:
+	case REQ_DIAL_LIMITED:
+	case REQ_DIAL_NO_SIM:
 		/* A card change while queued must never reclassify a dial request. */
-		if (r->emergency != osmo_l23_call_emergency(r->text))
+		pthread_mutex_lock(&mutex);
+		bool allowed = dial_allowed_locked(ms, r->op, r->text) &&
+		               (r->op != REQ_DIAL || r->emergency == emergency_locked(r->text));
+		pthread_mutex_unlock(&mutex);
+		if (!allowed)
 			return;
 		if (mncc_call(ms, r->emergency ? "emerg" : r->text, GSM_CALL_T_VOICE) == 0) {
 			pthread_mutex_lock(&mutex);
@@ -535,7 +575,7 @@ static int wake_read(struct osmo_fd *ofd, unsigned int what) {
 	hook_install();
 	if (have) {
 		run_request(&r);
-		if (r.op == REQ_DIAL) {
+		if (is_dial(r.op)) {
 			pthread_mutex_lock(&mutex);
 			dial_pending = false;
 			pthread_mutex_unlock(&mutex);
@@ -590,18 +630,20 @@ static int submit(uint8_t op, const char *text) {
 	if (wake_fd < 0)
 		return -ENOTCONN;
 	pthread_mutex_lock(&mutex);
-	if ((op == REQ_JOIN && (current.state != L23_CALL_ACTIVE || other.state != L23_CALL_HELD)) ||
+	if (is_dial(op) && !dial_allowed_locked(first_ms(), op, text)) {
+		ret = -ENETUNREACH;
+	} else if ((op == REQ_JOIN && (current.state != L23_CALL_ACTIVE || other.state != L23_CALL_HELD)) ||
 	    (op == REQ_HOLD && other.state == L23_CALL_ACTIVE) ||
 	    ((op == REQ_HOLD || op == REQ_DTMF) &&
 	     (current.state != L23_CALL_ACTIVE || other.state == L23_CALL_INCOMING)) ||
 	    (op == REQ_RETRIEVE && current.state != L23_CALL_HELD)) {
 		ret = -EINVAL;
 	} else if ((joining && (op == REQ_JOIN || op == REQ_HOLD)) || queue_n >= QUEUE_LEN ||
-	           (op == REQ_DIAL && (busy() || dial_pending))) {
+	           (is_dial(op) && (busy() || dial_pending))) {
 		ret = -EBUSY;
 	} else {
 		queue[queue_n].op = op;
-		queue[queue_n].emergency = op == REQ_DIAL && emergency_locked(text);
+		queue[queue_n].emergency = is_dial(op) && (op != REQ_DIAL || emergency_locked(text));
 		queue[queue_n].generation = generation;
 		if (text)
 			memcpy(queue[queue_n].text, text, strnlen(text, L23_NUMBER_MAX) + 1);
@@ -611,19 +653,31 @@ static int submit(uint8_t op, const char *text) {
 		ret = eventfd_write(wake_fd, 1) == 0 ? 0 : -EIO;
 		if (ret != 0)
 			queue_n--;
-		else if (op == REQ_DIAL)
+		else if (is_dial(op))
 			dial_pending = true;
 	}
 	pthread_mutex_unlock(&mutex);
 	return ret;
 }
 
-int osmo_l23_call_dial(const char *number) {
+static int dial(uint8_t op, const char *number) {
 	size_t n = strlen(number);
 
 	if (n == 0 || n > L23_NUMBER_MAX || strspn(number, "0123456789+*# ") != n)
 		return -EINVAL;
-	return submit(REQ_DIAL, number);
+	return submit(op, number);
+}
+
+int osmo_l23_call_dial(const char *number) {
+	return dial(REQ_DIAL, number);
+}
+
+int osmo_l23_call_dial_limited(const char *number) {
+	return dial(REQ_DIAL_LIMITED, number);
+}
+
+int osmo_l23_call_dial_no_sim(const char *number) {
+	return dial(REQ_DIAL_NO_SIM, number);
 }
 
 int osmo_l23_call_answer(void) {
