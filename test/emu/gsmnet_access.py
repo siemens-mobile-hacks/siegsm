@@ -12,6 +12,12 @@ from gsmnet_pair import Failure, pair_parser, run_pair, serving_cell
 sys.path.insert(0, str(SIEGSM / "tools/gsmnet"))
 
 
+def request_reference(fn, ra):
+	"""TS 44.018 Request Reference, including the reduced RACH frame number."""
+	return bytes((ra, ((fn // 1326) % 32) << 3 | (fn % 51) >> 3,
+	              ((fn % 51) & 7) << 5 | fn % 26)).hex()
+
+
 def allocation(log, pcu):
 	# The first mask describes the temporary single block, not the final TBF.
 	for block in re.finditer(r"Allocated a single block at SBFn=(\d+) TRX=\d+ TS=([0-7])", pcu):

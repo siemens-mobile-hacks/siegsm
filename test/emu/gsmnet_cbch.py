@@ -6,6 +6,7 @@ import re
 import sys
 import time
 
+from gsmnet_access import paging_count, request_reference
 from gsmnet_call import SIEGSM, emu, read
 from gsmnet_pair import Failure, check, pair_parser, run_pair, serving_cell
 
@@ -31,11 +32,15 @@ def complete_block_set(log, first=32):
 	           for i, h in enumerate(("20", "21", "22", "33"))) for fn, _ in blocks)
 
 
-def check_paging(log, imsi):
+def protected(imsi):
 	# One combined CCCH, no reserved blocks. Both positions in the
 	# nine-multiframe period must be free of even failed CBCH attempts.
 	group = int(imsi[-3:]) % 27
-	blocked = {g // 3 for g in (group, (group + 2) % 27) if g % 3 == 0}
+	return {g // 3 for g in (group, (group + 2) % 27) if g % 3 == 0}
+
+
+def check_paging(log, imsi):
+	blocked = protected(imsi)
 	for fn in map(int, re.findall(r"telephony: cbch fn (\d+) crc ", log)):
 		if (fn % 2715648) // 51 % 9 in blocked:
 			raise Failure(f"CBCH overlaps protected paging multiframe at {fn}")
@@ -85,7 +90,76 @@ def multipage(phone, cell, first, serial):
 	print(f"{phone.board} rejected FN {fn}, skipped {fn + 408}, received both pages from {fn + 816}", flush=True)
 
 
-def scenario(phones, folder, first=32, unreserved=False, check_multi=False):
+def protected_read(log, imsi, tn):
+	# During the first four multiframes a real block-zero CCCH and the
+	# TN1-3 CBCH overlap in two frames. Require a successful CCCH read.
+	for fn, slot in re.findall(r"telephony: cbch pch fn (\d+) tn (\d+)", log):
+		fn = int(fn) % 2715648
+		if (int(slot) == tn and fn % 51 == 6 and fn % 408 < 204 and
+		        fn // 51 % 9 in protected(imsi)):
+			return fn
+	return None
+
+
+def accepted_access(log, imsi, before, after):
+	if after != before + 1 or "PACCH match=1" in log:
+		return None
+	# No reserved AGCH blocks. Use the normal or extended paging group.
+	group = int(imsi[-3:]) % 27
+	positions = {g // 3 * 51 + (6, 12, 16)[g % 3] for g in (group, (group + 2) % 27)}
+	for page in re.finditer(r"telephony: ccch page fn (\d+)", log):
+		if int(page[1]) % 2715648 % 459 not in positions:
+			continue
+		for rach in re.compile(r"telephony: rach fn (\d+) ra ([89][0-9a-f])").finditer(log, page.end()):
+			ref = request_reference(int(rach[1]), int(rach[2], 16))
+			grant = re.search(rf"circuit assignment fn (\d+) ref {ref}\b", log[rach.end():])
+			if not grant:
+				continue
+			rest = log[rach.end() + grant.end():]
+			if re.search(r"'RR_EST_IND'[^\n]*sapi 0.*?'RR_REL_IND'[^\n]*sapi 0", rest, re.S):
+				return f"page FN {page[1]}, RACH {rach[1]}, grant {grant[1]} ref {ref}"
+	return None
+
+
+def loaded(phone, cell, tn, serial):
+	before = paging_count(vty("msc", "show rate-counters"))
+	offset = phone.log.stat().st_size
+	reply = vty("msc", f"subscriber imsi {phone.imsi} paging")
+	if "paging subscriber" not in reply or "failed" in reply:
+		raise Failure(f"MSC paging request: {reply}")
+	deadline = time.monotonic() + 90
+	while time.monotonic() < deadline:
+		events = read(phone.log, offset)
+		after = paging_count(vty("msc", "show rate-counters"))
+		access = accepted_access(events, phone.imsi, before, after)
+		if access:
+			print(f"{phone.board} {access}, MSC accepted {after}, released", flush=True)
+			break
+		time.sleep(0.5)
+	else:
+		raise Failure(f"{phone.board} unverified access, MSC {before} -> {after}, see {phone.log}")
+
+	# Change the serial and body only after RR release. A cached page from
+	# before access or blocks decoded in the previous camp cannot pass.
+	offset = phone.log.stat().st_size
+	text = phone.board.upper() + " RESUMED " + "9876543210" * 6
+	broadcast(cell, "default", page(serial, text))
+	deadline = time.monotonic() + 180
+	while time.monotonic() < deadline:
+		log = read(phone.log)
+		check_paging(log, phone.imsi)
+		fn = protected_read(log, phone.imsi, tn)
+		if fn is not None and complete_block_set(read(phone.log, offset), 8):
+			pos = phone.log.stat().st_size
+			command(phone, "read 1", r"(?:read -2|id=.*\r?\n)")
+			if re.search(rf"cbch: id=50 serial={serial} page=1/1 text={text}\r?\n", read(phone.log, pos)):
+				print(f"{phone.board} protected FN {fn} TN{tn}, resumed serial {serial}", flush=True)
+				return
+		time.sleep(1)
+	raise Failure(f"{phone.board} missing protected read or fresh CBCH after access in {phone.log}")
+
+
+def scenario(phones, folder, first=32, unreserved=False, check_multi=False, loaded_tn=None):
 	if unreserved:
 		config = vty("bsc", "show running-config")
 		for setting in ("bs-ag-blks-res 0", "bs-pa-mfrms 9"):
@@ -122,6 +196,8 @@ def scenario(phones, folder, first=32, unreserved=False, check_multi=False):
 			raise Failure(f"{phone.board} missing broadcast in {phone.log}")
 		if check_multi:
 			multipage(phone, cell, first, serial + 16)
+		if loaded_tn:
+			loaded(phone, cell, loaded_tn, serial + 16)
 		command(phone, "off", "off 0")
 
 
@@ -134,13 +210,18 @@ if __name__ == "__main__":
 	                  help="verify whole-page skip and two-page reception at consecutive opportunities")
 	mode.add_argument("--unreserved", action="store_true",
 	                    help="exercise block zero paging conflicts (requires --sdcch8)")
+	mode.add_argument("--loaded", action="store_true",
+	                  help="page both subscribers and verify access and resumption (requires --sdcch8)")
 	args = parser.parse_args()
+	if args.loaded:
+		args.unreserved = True
 	if args.unreserved and not args.sdcch8:
-		parser.error("--unreserved requires --sdcch8")
+		parser.error("--unreserved and --loaded require --sdcch8")
 	args.cbch_combined = not args.sdcch8
 	try:
 		result = run_pair(parser, args, lambda phones, folder: scenario(
-			phones, folder, 8 if args.sdcch8 else 32, args.unreserved, args.multipage))
+			phones, folder, 8 if args.sdcch8 else 32, args.unreserved, args.multipage,
+		args.sdcch8 if args.loaded else None))
 	except Failure as error:
 		print(f"FAIL {error}")
 		sys.exit(1)

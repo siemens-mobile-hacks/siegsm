@@ -144,7 +144,7 @@ static void release_mark(void) {
 	rel_watch = true;
 }
 
-static void cell_block_seen(const struct gsm_l1_msg *ind) {
+static void cell_block_seen(const struct gsm_l1_msg *ind, uint8_t broadcast_tn) {
 	uint32_t fn = ind->data_ind.fn;
 	bool ccch = ind->data_ind.chan_nr == GSM_L1_CHAN_CCCH;
 	bool bad = ind->data_ind.fire_crc == GSM_L1_CRC_BAD;
@@ -161,6 +161,15 @@ static void cell_block_seen(const struct gsm_l1_msg *ind) {
 	}
 	last_cell_fn = fn;
 	last_cell_kind = kind;
+	if (ccch && !bad && b[1] == 6) {
+		/* A successful block-zero read where SDCCH/8 CBCH could have
+		 * preempted it. Trace nonempty pages without subscriber IDs. */
+		if (broadcast_tn && fn % 51u == 6 && fn % 408u < 204)
+			printf("telephony: cbch pch fn %u tn %u\n", (unsigned)fn, broadcast_tn);
+		if ((b[2] == 0x21 && ((b[5] & 7u) || b[6] == 0x17)) ||
+		    b[2] == 0x22 || b[2] == 0x24)
+			printf("telephony: ccch page fn %u\n", (unsigned)fn);
+	}
 	if (ccch && b[2] == 0x3f) { /* IMMEDIATE ASSIGNMENT */
 		ia_count++;
 		if (!bad) {
@@ -168,6 +177,9 @@ static void cell_block_seen(const struct gsm_l1_msg *ind) {
 			if ((b[7] & 0xf0) == 0x70)
 				printf("telephony: packet assignment fn %u tn %u ref %02x%02x%02x\n",
 				       (unsigned)fn, b[4] & 7u, b[7], b[8], b[9]);
+			else if (!(b[3] & 0x10u))
+				printf("telephony: circuit assignment fn %u ref %02x%02x%02x\n",
+				       (unsigned)fn, b[7], b[8], b[9]);
 		}
 	}
 	if (rel_watch) {
@@ -604,7 +616,7 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 		}
 #ifdef FW89_DEBUG
 		if (cell_block(ind))
-			cell_block_seen(ind);
+			cell_block_seen(ind, cbch_active ? cbch_tn : 0);
 		else if (!gsm_l1_traffic(ind->data_ind.chan_nr) && !(ind->data_ind.link_id & GSM_L1_LINK_SACCH) &&
 		         ind->data_ind.fire_crc == GSM_L1_CRC_OK)
 			sdcch_trace("dl", ind->data_ind.fn, ind->data_ind.block);

@@ -497,6 +497,30 @@ class Render(unittest.TestCase):
                 gsmnet_cbch.check_paging(log, suffix)
             gsmnet_cbch.check_paging("telephony: cbch fn 110 crc 0 header 20", suffix)
 
+    def test_loaded_cbch(self):
+        self.assertEqual(gsmnet_access.request_reference(2481, 0x79), '790c2b')
+        self.assertEqual(gsmnet_access.request_reference(2481 + 42432, 0x79), '790c2b')
+        for tn in (1, 2, 3):
+            for suffix, fn in (('000', 6), ('001', 57)):
+                signal = f'telephony: cbch pch fn {fn} tn {tn}'
+                self.assertEqual(gsmnet_cbch.protected_read(signal, suffix, tn), fn)
+                self.assertIsNone(gsmnet_cbch.protected_read(signal, suffix, tn + 1))
+                for wrong in (fn + 1, fn + 51, fn + 459 * 4):
+                    self.assertIsNone(gsmnet_cbch.protected_read(
+                        f'telephony: cbch pch fn {wrong} tn {tn}', suffix, tn))
+        log = ("telephony: ccch page fn 2301\ntelephony: rach fn 2481 ra 81\n"
+               "telephony: circuit assignment fn 2511 ref 810c2b\n"
+               "Received 'RR_EST_IND' from RR (sapi 0)\nReceived 'RR_REL_IND' from RR (sapi 0)")
+        check = gsmnet_cbch.accepted_access
+        self.assertTrue(check(log, '000', 1, 2))
+        self.assertTrue(check(log.replace('2301', '2307'), '001', 1, 2))
+        self.assertIsNone(check(log, '001', 1, 2))
+        self.assertIsNone(check(log, '000', 1, 1))
+        self.assertIsNone(check(log, '000', 1, 3))
+        self.assertIsNone(check('PACCH match=1\n' + log, '000', 1, 2))
+        for field in ('ccch page', 'rach fn', '810c2b', 'RR_EST_IND', 'RR_REL_IND'):
+            self.assertIsNone(check(log.replace(field, 'missing'), '000', 1, 2))
+
     def test_multipage_cbch(self):
         msg = gsmnet_cbch.page(0x1234, "UNSUBSCRIBED", 51, 2, 2)
         self.assertEqual(len(msg), 88)
