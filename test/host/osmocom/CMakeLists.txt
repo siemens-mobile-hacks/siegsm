@@ -24,6 +24,8 @@ endif()
 if(TARGET osmo_gprs_rlcmac)
 	add_executable(test_rlcmac_dl_ass_access rlcmac_dl_ass_access.c)
 	target_link_libraries(test_rlcmac_dl_ass_access PRIVATE osmo_gprs_rlcmac osmo_flags)
+	add_test(NAME osmocom.rlcmac_sba_late COMMAND test_rlcmac_dl_ass_access late)
+	add_test(NAME osmocom.rlcmac_sba_exact COMMAND test_rlcmac_dl_ass_access exact)
 	add_test(NAME osmocom.rlcmac_dl_ass_access COMMAND test_rlcmac_dl_ass_access)
 endif()
 
