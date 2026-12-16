@@ -127,12 +127,11 @@ enum l1_blk_class {
 	L1_BLK_SACCH = 3, /* 7, 0, 3, 0 */
 };
 
-/* cipher: 0 off, else the A5 algorithm number (the DSP takes it as mode + 1). */
-int l1_dsp_cch_rx(unsigned int tsc, uint8_t cipher, enum l1_blk_class cls, uint32_t fn);
-int l1_dsp_cch_tx(unsigned int tsc, uint8_t cipher, uint32_t fn);
+int l1_dsp_cch_rx(unsigned int tsc, enum l1_blk_class cls, uint32_t fn);
+int l1_dsp_cch_tx(unsigned int tsc, uint32_t fn);
 /* Both are non-blocking: 0, or -EBUSY (the DSP still busy with the previous command). */
 /* TCH_26 (gsm-l1-dsp.md fact 34): the stock's full-rate speech channel. Non-blocking. */
-int l1_dsp_tch26(unsigned int tsc, uint8_t cipher, uint32_t fn);
+int l1_dsp_tch26(unsigned int tsc, uint32_t fn);
 /* The uplink block of the traffic channel, written from its last word as the stock does. */
 void l1_dsp_tch_ul(const uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int base);
 void l1_dsp_tch_facch_go(void);

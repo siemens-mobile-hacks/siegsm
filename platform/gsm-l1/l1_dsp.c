@@ -53,8 +53,8 @@ void l1_cipher_key(uint8_t algo, const uint8_t key[GSM_L1_KEY_BYTES], uint8_t le
 
 /*
  * Sends the pending key once the DSP is idle on pipe 2 (shared with the PCM configuration):
- * true when nothing is pending any more. CKEY3 is Kc[0..1] down to CKEY0 = Kc[6..7]; CKEY7-4
- * carry bytes 8-15 for A5/3 (inference from "A5/3 uses all eight") or repeat CKEY3-0.
+ * true when nothing is pending any more. The words go out as CKEY3 = Kc[6..7] down to CKEY0 =
+ * Kc[0..1], then CKEY4-7 repeating CKEY3-0, the stock's order (gsm-l1-dsp.md facts 9 and 44).
  */
 bool l1_cipher_poll(void) {
 	uint16_t params[11];
@@ -64,7 +64,7 @@ bool l1_cipher_poll(void) {
 	if (dsp_irq_pending(DSP_PIPE_PCM))
 		return false;
 	params[0] = 3; /* SWITCH: mode and key */
-	params[1] = (uint16_t)(cipher.mode + 1u);
+	params[1] = cipher.mode; /* CIPH: the A5 algorithm's number; the stock sends 1 for A5/1 */
 	params[2] = 0;
 	for (unsigned int i = 0; i < 8; i++) {
 		unsigned int byte = i < 4 ? 2 * (3 - i) : 2 * (7 - i);
@@ -349,7 +349,7 @@ static void l1_dsp_frame(uint32_t fn) {
 	hal_dsp_shared_set(4, 1);
 }
 
-int l1_dsp_cch_rx(unsigned int tsc, uint8_t cipher, enum l1_blk_class cls, uint32_t fn) {
+int l1_dsp_cch_rx(unsigned int tsc, enum l1_blk_class cls, uint32_t fn) {
 	static const uint16_t UNK[4][4] = {
 		{0, 0, 0, 0},
 		{7, 0, 1, 1},
@@ -359,8 +359,10 @@ int l1_dsp_cch_rx(unsigned int tsc, uint8_t cipher, enum l1_blk_class cls, uint3
 	const uint16_t *u = UNK[cls];
 	uint16_t params[7];
 
-	/* CIPH, TSC, EARLY (2: sync on the first burst of the block), UNK3, UNK4, UNK5, UNK6. */
-	params[0] = cipher ? (uint16_t)(cipher + 1u) : 0xFFFFu;
+	/* CIPH, TSC, EARLY (2: sync on the first burst of the block), UNK3, UNK4, UNK5, UNK6. The
+	 * stock's CIPH is always 0xFFFF (dsp_start_cch_rx A0A74EAC): a channel is ciphered by its
+	 * CIPH_KEY alone, and the paging and broadcast blocks read plain while that is in force. */
+	params[0] = 0xFFFFu;
 	params[1] = (uint16_t)tsc;
 	params[2] = 2;
 	memcpy(params + 3, u, 4 * sizeof(uint16_t));
@@ -368,11 +370,11 @@ int l1_dsp_cch_rx(unsigned int tsc, uint8_t cipher, enum l1_blk_class cls, uint3
 	return l1_dsp_send(L1_CMD_CCH_RX, params, 7);
 }
 
-/* CIPH, TSC: the stock's two parameters before every uplink block. */
-int l1_dsp_cch_tx(unsigned int tsc, uint8_t cipher, uint32_t fn) {
+/* CIPH, TSC: the stock's two parameters before every uplink block; CIPH as for the receive. */
+int l1_dsp_cch_tx(unsigned int tsc, uint32_t fn) {
 	uint16_t params[2];
 
-	params[0] = cipher ? (uint16_t)(cipher + 1u) : 0xFFFFu;
+	params[0] = 0xFFFFu;
 	params[1] = (uint16_t)tsc;
 	l1_dsp_frame(fn);
 	return l1_dsp_send(L1_CMD_CCH_TX, params, 2);
@@ -385,11 +387,10 @@ int l1_dsp_cch_tx(unsigned int tsc, uint8_t cipher, uint32_t fn) {
  * TSC, the constant 3, the constant 2, the constant 4, then six zero words, after words 2-4 and
  * with words 0x18A and 0x18B cleared. The stock sends it right after BB_OFF.
  */
-int l1_dsp_tch26(unsigned int tsc, uint8_t cipher, uint32_t fn) {
+int l1_dsp_tch26(unsigned int tsc, uint32_t fn) {
 	uint16_t params[12] = {1, 0xFFFFu, (uint16_t)tsc, 3, 2, 4, 0, 0, 0, 0, 0, 0};
 
-	if (cipher)
-		params[1] = (uint16_t)(cipher + 1u);
+
 	l1_dsp_frame(fn);
 	hal_dsp_shared_set(0x18Au, 0);
 	hal_dsp_shared_set(0x18Bu, 0);

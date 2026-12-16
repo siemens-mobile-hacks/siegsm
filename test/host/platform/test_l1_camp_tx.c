@@ -10,9 +10,8 @@ void l1_dsp_ul_block(const uint8_t block[GSM_L1_BLOCK_BYTES]) {
 		sent[writes] = block[0];
 	writes++;
 }
-int l1_dsp_cch_tx(unsigned int tsc, uint8_t cipher, uint32_t fn) {
+int l1_dsp_cch_tx(unsigned int tsc, uint32_t fn) {
 	(void)tsc;
-	(void)cipher;
 	(void)fn;
 	commands++;
 	return 0;

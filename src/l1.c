@@ -983,9 +983,15 @@ static int request(const uint8_t *msg, size_t len) {
 		m.param.tx_power = ((const struct l1ctl_par_req *)p)->tx_power;
 		break;
 	case L1CTL_CRYPTO_REQ: {
+		/* After the uplink info header, as layer23's l1ctl_tx_crypto_req() puts it. Read
+		 * from the header instead, the algorithm was the channel number (0x21 on the
+		 * SDCCH/4) and the key empty, and no ciphered channel ever decoded. */
+		if (n < sizeof(struct l1ctl_info_ul) + sizeof(struct l1ctl_crypto_req))
+			return -EINVAL;
+		p += sizeof(struct l1ctl_info_ul);
 		const struct l1ctl_crypto_req *req = (const struct l1ctl_crypto_req *)p;
 
-		if (n < sizeof(*req) || req->key_len > GSM_L1_KEY_BYTES)
+		if (n < sizeof(struct l1ctl_info_ul) + sizeof(*req) + req->key_len || req->key_len > GSM_L1_KEY_BYTES)
 			return -EINVAL;
 		m.type = GSM_L1_CRYPTO_REQ;
 		m.crypto.chan_nr = dm_chan_nr;

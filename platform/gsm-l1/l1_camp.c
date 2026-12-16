@@ -262,7 +262,7 @@ void l1_camp_frame_tx(void) {
 		return;
 	if (!slot->written)
 		l1_dsp_ul_block(slot->block);
-	(void)l1_dsp_cch_tx(l1.dm_tsc, l1.dm_cipher, l1.fn + 1u);
+	(void)l1_dsp_cch_tx(l1.dm_tsc, l1.fn + 1u);
 	l1_block_started(slot, l1.fn + 1u + BLOCK);
 }
 
@@ -332,7 +332,7 @@ void l1_camp_frame_start(void) {
 		l1.tx_kind = L1_TX_BLOCK; /* a later burst of the block */
 	} else if (slot->pending) {
 		l1_dsp_ul_block(slot->block);
-		(void)l1_dsp_cch_tx(l1.dm_tsc, l1.dm_cipher, next);
+		(void)l1_dsp_cch_tx(l1.dm_tsc, next);
 		l1_block_started(slot, next + BLOCK);
 		l1.tx_kind = L1_TX_BLOCK;
 	}
@@ -465,11 +465,9 @@ void l1_sched_camp_frame(unsigned int bank) {
 
 	/* ---- the DSP's receive, before the block's first burst ---- */
 	if (rx && pos == 0 && l1.rx_bursts == 0 && l1.dsp_ready) {
-		bool cipher = l1.dm && chan_nr == l1.dm_chan_nr;
-
 		/* The DSP takes a new receive only once the block before is read: a block that
 		 * follows another back to back is left to the air when the DSP is late. */
-		if (l1_dsp_cch_rx(tsc, cipher ? l1.dm_cipher : 0, cls, next) != 0)
+		if (l1_dsp_cch_rx(tsc, cls, next) != 0)
 			l1.pdch_stat.cell_refused++;
 		else
 			l1.pdch_stat.cell_armed++;
