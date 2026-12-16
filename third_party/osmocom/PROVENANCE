@@ -67,7 +67,9 @@ and one to its copy of osmocom-bb's src/host/layer23/src/common/l1ctl.c:
   l1ctl-fbsb-fail-info.patch       a cell search that finds nothing is logged at info, not as an
                                    error (most channels of a sweep end so)
 and one to its copy of osmocom-bb's src/host/layer23/src/mobile/gsm48_mm.c:
-  mobile-mm-no-cell-quiet.patch    MM's "no cell found" while idle is logged at debug (two lines
+  mobile-mm-no-cell-quiet.patch    Disabled location updating stops in limited service without
+                                  adding a forbidden PLMN or recursively retrying.
+                                  MM's "no cell found" while idle is logged at debug (two lines
                                    per power scan while no network is in reach)
 and one to its copy of osmocom-bb's src/host/layer23/src/mobile/gsm322.c:
   mobile-plmn-sim-insert.patch     a SIM inserted again after it was removed (or not read at

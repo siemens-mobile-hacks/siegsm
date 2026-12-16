@@ -12,6 +12,9 @@ event; every other event is logged as before.
 On NuttX notify the SIM bridge after an IMSI detach invalidates the
 subscriber. The bridge can release the radio or queue SIM reinsertion.
 
+With location updating disabled, enter limited service directly. The
+home PLMN cannot be forbidden, so selecting idle again recurses.
+
 Against osmocom-bb 168b8c5.
 
 --- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
@@ -28,7 +31,32 @@ Against osmocom-bb 168b8c5.
 +#endif
 
  	/* wait for RR idle and then power off when IMSI is detached */
-@@ -5055,7 +5061,8 @@
+@@ -2384,12 +2390,14 @@
+
+-	/* deny network, if disabled */
+-	if (set->no_lupd) {
+-		LOGP(DMM, LOGL_INFO, "Loc. upd. disabled, adding "
+-			"forbidden PLMN.\n");
+-		LOGP(DSUM, LOGL_INFO, "Location updating is disabled by "
+-			"configuration\n");
+-		gsm_subscr_add_forbidden_plmn(subscr, &cs->sel_cgi.lai.plmn, GSM48_REJECT_PLMN_NOT_ALLOWED);
+-		msg_type = GSM322_EVENT_REG_FAILED;
+-		goto _stop;
+-	}
++	/* A local transmit restriction does not forbid a PLMN. Returning
++	 * through idle selection here would retry immediately on the HPLMN. */
++	if (set->no_lupd) {
++		LOGP(DSUM, LOGL_INFO, "Location updating is disabled by "
++			"configuration\n");
++		mm->lupd_pending = 0;
++		mm->lupd_retry = 0;
++		mm->lupd_periodic = 0;
++		stop_mm_t3212(mm);
++		new_mm_state(mm, GSM48_MM_ST_MM_IDLE, GSM48_MM_SST_LIMITED_SERVICE);
++		return 0;
++	}
+
+@@ -5055,7 +5063,8 @@
 
  	if (mm->state == GSM48_MM_ST_MM_IDLE) {
  		if (msg_type != GSM48_MM_EVENT_SYSINFO)
