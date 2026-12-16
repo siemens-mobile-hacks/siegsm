@@ -19,6 +19,9 @@ enum l23_call_state {
 	L23_CALL_ACTIVE,     /* connected */
 	L23_CALL_HELD,       /* connected, on hold */
 	L23_CALL_ENDED,      /* the call is over; cause says why (0: it ended normally) */
+	L23_CALL_WAITING,      /* a second caller while the first call is active */
+	L23_CALL_WAITING_HELD, /* a second caller while the first call is held */
+	L23_CALL_TWO,          /* active call with another party held */
 };
 
 struct l23_call {
