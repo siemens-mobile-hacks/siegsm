@@ -256,14 +256,30 @@ static bool facch_due(uint32_t fn) {
 	return pos == 1 || pos == 5 || pos == 10;
 }
 
+/* EL71 A0BAE10A primes the DSP at channel setup. At each unused
+ * A0BAE0C2 opportunity the LAPDm fill replaces the preceding payload
+ * without a transmit request. */
+static void fill_facch(void) {
+	uint8_t fill[GSM_L1_BLOCK_BYTES];
+	memset(fill, 0x2b, sizeof(fill));
+	fill[0] = 1;
+	fill[1] = 3;
+	fill[2] = 1;
+	l1_dsp_tch_ul(fill, L1_W_TCH_UL_FACCH);
+}
+
 void uplink_tch(void) {
 	uint32_t next = l1.fn + 1u;
 
-	if (l1.tx_dcch.pending && !l1.tx_dcch.active && facch_due(l1.fn)) {
-		l1_dsp_tch_ul(l1.tx_dcch.block, L1_W_TCH_UL_FACCH);
-		l1_dsp_tch_facch_go();
-		l1_block_started(&l1.tx_dcch, facch_end(next));
-		l1.tch_stat.facch_tx++;
+	if (facch_due(l1.fn)) {
+		if (l1.tx_dcch.pending && !l1.tx_dcch.active) {
+			l1_dsp_tch_ul(l1.tx_dcch.block, L1_W_TCH_UL_FACCH);
+			l1_dsp_tch_facch_go();
+			l1_block_started(&l1.tx_dcch, facch_end(next));
+			l1.tch_stat.facch_tx++;
+		} else {
+			fill_facch();
+		}
 	}
 	/* The SACCH block goes to its buffer in the frame before its first burst; one asked for later
 	 * waits for the next period. */
@@ -300,8 +316,10 @@ void l1_tch_frame_start(void) {
 		reset_quality();
 		l1.tch_restart = false;
 	} else if (l1.tch_phase == 1u) {
-		if (!l1.dsp_ready || l1_dsp_pending() ||
-		    l1_dsp_tch26(l1.dm_tn, l1.dm_tsc, l1.fn + 1u, l1.tch_type, sub) != 0)
+		if (!l1.dsp_ready || l1_dsp_pending())
+			return;
+		fill_facch();
+		if (l1_dsp_tch26(l1.dm_tn, l1.dm_tsc, l1.fn + 1u, l1.tch_type, sub) != 0)
 			return;
 		reset_quality();
 		l1.tch_phase = 2;

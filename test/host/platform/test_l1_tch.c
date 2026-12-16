@@ -47,7 +47,15 @@ uint16_t hal_dsp_shared_get(unsigned int word) {
 	return facch_present;
 }
 
-static unsigned int ticks, starts, idles, claims, mode;
+static unsigned int ticks, starts, idles, claims, mode, primes;
+
+void l1_dsp_tch_ul(const uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int base) {
+	assert(base == L1_W_TCH_UL_FACCH);
+	assert(block[0] == 1 && block[1] == 3 && block[2] == 1);
+	for (unsigned i = 3; i < GSM_L1_BLOCK_BYTES; i++)
+		assert(block[i] == 0x2b);
+	primes++;
+}
 
 void dsp_xram_claim(void) {
 	assert(claims == 0);
@@ -202,12 +210,12 @@ int main(void) {
 	l1.tch_phase = 1;
 	l1.tch_type = 1;
 	l1_tch_frame_start();
-	assert(starts == 1 && mode == 1 && ticks == HAL_TPU_FRAME_TICKS + 2 * 1250);
+	assert(primes == 1 && starts == 1 && mode == 1 && ticks == HAL_TPU_FRAME_TICKS + 2 * 1250);
 	ticks = 0;
 	l1.tch_type = 2;
 	l1.tch_restart = true;
 	l1_tch_frame_start();
-	assert(starts == 2 && mode == 2 && !ticks && !l1.tch_restart);
+	assert(primes == 1 && starts == 2 && mode == 2 && !ticks && !l1.tch_restart);
 
 	/* The request for TN5 has already replaced dm_tn when phase 3 runs. */
 	l1_tch_release();
@@ -216,7 +224,7 @@ int main(void) {
 	l1_tch_frame_start();
 	assert(ticks == HAL_TPU_FRAME_TICKS + 6 * 1250 && l1.fn == 1);
 	l1_tch_frame_start();
-	assert(starts == 3 && ticks == HAL_TPU_FRAME_TICKS + 5 * 1250);
+	assert(primes == 2 && starts == 3 && ticks == HAL_TPU_FRAME_TICKS + 5 * 1250);
 	l1_tch_release();
 	l1.tch_again = true;
 	l1.dm_tn = 1;

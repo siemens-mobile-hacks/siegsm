@@ -110,11 +110,18 @@ static int check_burst(bool late) {
 }
 
 static uint8_t sacch_header[4];
-static unsigned sacch_writes, facch_writes, requests;
+static unsigned sacch_writes, facch_writes, requests, fills;
 
 void l1_dsp_tch_ul(const uint8_t block[GSM_L1_BLOCK_BYTES], unsigned base) {
-	if (base == L1_W_TCH_UL_FACCH)
+	if (base == L1_W_TCH_UL_FACCH) {
 		facch_writes++;
+		if (block[0] == 1 && block[1] == 3 && block[2] == 1) {
+			for (unsigned i = 3; i < GSM_L1_BLOCK_BYTES; i++)
+				if (block[i] != 0x2b)
+					return;
+			fills++;
+		}
+	}
 	if (base == L1_W_TCH_UL_SACCH) {
 		memcpy(sacch_header, block, sizeof(sacch_header));
 		sacch_writes++;
@@ -193,7 +200,7 @@ static int check_facch_order(void) {
 	struct gsm_l1_msg m = {.type = GSM_L1_DATA_REQ, .data_req.chan_nr = l1.dm_chan_nr};
 	l1_queue_data(&m);
 	l1_queue_data(&m);
-	confirmations = requests = 0;
+	fills = confirmations = requests = 0;
 	l1_camp_frame_tx();
 	l1.tch_phase = 2;
 	l1.tch_restart = true;
@@ -207,7 +214,7 @@ static int check_facch_order(void) {
 		    confirmations != (unsigned)(l1.fn >= 10) + (l1.fn >= 19))
 			return 1;
 	}
-	return l1.tx_dcch.pending || l1.tx_dcch.active || l1.tx_dcch.queued;
+	return fills != 3 || l1.tx_dcch.pending || l1.tx_dcch.active || l1.tx_dcch.queued;
 }
 
 static int check_facch(void) {
@@ -411,12 +418,19 @@ static int check_facch_schedule(void) {
 				bool due = pos == 5 || pos == 14 || pos == 23 ||
 				           (!mode && (pos == 1 || pos == 10 || pos == 18));
 				uplink_tch();
-				uplink_tch(); /* two IRQs must not duplicate the request */
+				/* A scheduled block has exactly one frame-start submission. */
 				if (facch_writes != due || requests != due || l1.tx_dcch.active != due ||
 				    l1.tx_dcch.pending == due) {
 					fprintf(stderr, "FACCH TN%u mode %u frame %u\n", tn, mode, fn);
 					return 1;
 				}
+				/* A silent opportunity still refreshes the DSP buffer.
+				 * An outstanding block keeps its own confirmation. */
+				fills = 0;
+				l1.tx_dcch.pending = false;
+				uplink_tch();
+				if (fills != due || requests != due || l1.tx_dcch.active != due)
+					return 1;
 				if (!due)
 					continue;
 				if (!mode) {
