@@ -8,11 +8,13 @@
 
 #include <stdbool.h>
 #include <stdint.h>
-#include <string.h>
+#include <stddef.h>
 
-static inline bool osmo_l23_call_emergency(const char *number) {
-	return !strcmp(number, "112") || !strcmp(number, "911");
-}
+/* Layer23 replaces these optional records on every card change. NULL clears them. */
+void osmo_l23_call_set_sim_ecc(const uint8_t *records, size_t bytes);
+/* Optional read-only device defaults, independent of the current SIM. */
+void osmo_l23_call_set_device_ecc(const uint8_t records[4]);
+bool osmo_l23_call_emergency(const char *number);
 
 #define L23_NUMBER_MAX 32
 

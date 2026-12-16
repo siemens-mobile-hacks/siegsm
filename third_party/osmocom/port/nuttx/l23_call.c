@@ -35,6 +35,7 @@ enum req_op { REQ_DIAL = 0, REQ_ANSWER, REQ_REJECT, REQ_HANGUP, REQ_CLEAR, REQ_D
 
 struct req {
 	uint8_t op;
+	bool emergency;
 	uint32_t generation;
 	char text[L23_NUMBER_MAX + 1];
 };
@@ -63,6 +64,62 @@ static uint32_t callref;
 static bool have_ref;
 static bool dial_pending;
 static uint32_t generation; /* Changes on each new call, even before CC supplies a reference. */
+
+/* EL71 A09C1914 and A09C19E2. Keep the optional SIM data private to
+ * the dialler. Empty, malformed and incomplete records never match. */
+static uint8_t sim_ecc[15], device_ecc[4] = {0xff, 0xff, 0xff, 0xff};
+static size_t sim_bytes;
+
+void osmo_l23_call_set_sim_ecc(const uint8_t *records, size_t bytes) {
+	pthread_mutex_lock(&mutex);
+	memset(sim_ecc, 0xff, sizeof(sim_ecc));
+	sim_bytes = !records ? 0 : bytes > sizeof(sim_ecc) ? sizeof(sim_ecc) : bytes;
+	if (sim_bytes)
+		memcpy(sim_ecc, records, sim_bytes);
+	pthread_mutex_unlock(&mutex);
+}
+
+void osmo_l23_call_set_device_ecc(const uint8_t records[4]) {
+	pthread_mutex_lock(&mutex);
+	if (records)
+		memcpy(device_ecc, records, sizeof(device_ecc));
+	else
+		memset(device_ecc, 0xff, sizeof(device_ecc));
+	pthread_mutex_unlock(&mutex);
+}
+
+static bool match_ecc(const char *number, const uint8_t *data, size_t bytes, size_t width) {
+	for (; bytes >= width; data += width, bytes -= width) {
+		size_t n = 0;
+		bool padding = false, valid = true;
+		for (size_t i = 0; i < width * 2; i++) {
+			int digit = (data[i / 2] >> (4 * (i % 2))) & 15;
+			if (digit == 15)
+				padding = true;
+			else if (padding || digit > 9 || number[n] != '0' + digit) {
+				valid = false;
+				break;
+			} else
+				n++;
+		}
+		if (valid && n && !number[n])
+			return true;
+	}
+	return false;
+}
+
+static bool emergency_locked(const char *number) {
+	return number && (!strcmp(number, "112") || !strcmp(number, "911") ||
+	                  match_ecc(number, sim_ecc, sim_bytes, 3) ||
+	                  match_ecc(number, device_ecc, sizeof(device_ecc), 2));
+}
+
+bool osmo_l23_call_emergency(const char *number) {
+	pthread_mutex_lock(&mutex);
+	bool match = emergency_locked(number);
+	pthread_mutex_unlock(&mutex);
+	return match;
+}
 
 static bool busy(void) {
 	return current.state != L23_CALL_NONE && current.state != L23_CALL_ENDED;
@@ -316,8 +373,10 @@ static void run_request(const struct req *r) {
 		return;
 	switch (r->op) {
 	case REQ_DIAL:
-		if (mncc_call(ms, osmo_l23_call_emergency(r->text) ? "emerg" : r->text,
-		              GSM_CALL_T_VOICE) == 0) {
+		/* A card change while queued must never reclassify a dial request. */
+		if (r->emergency != osmo_l23_call_emergency(r->text))
+			return;
+		if (mncc_call(ms, r->emergency ? "emerg" : r->text, GSM_CALL_T_VOICE) == 0) {
 			pthread_mutex_lock(&mutex);
 			generation++;
 			have_ref = rejecting = false;
@@ -542,6 +601,7 @@ static int submit(uint8_t op, const char *text) {
 		ret = -EBUSY;
 	} else {
 		queue[queue_n].op = op;
+		queue[queue_n].emergency = op == REQ_DIAL && emergency_locked(text);
 		queue[queue_n].generation = generation;
 		if (text)
 			memcpy(queue[queue_n].text, text, strnlen(text, L23_NUMBER_MAX) + 1);

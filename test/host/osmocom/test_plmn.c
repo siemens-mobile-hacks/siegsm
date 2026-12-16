@@ -6,6 +6,16 @@
 #include "subscriber.c"
 #include "networks.c"
 
+static size_t ecc_bytes;
+void osmo_l23_call_set_sim_ecc(const uint8_t *records, size_t bytes) {
+	assert(records || !bytes);
+	ecc_bytes = bytes;
+}
+
+void sim_close(struct osmocom_ms *ms, uint32_t handle) {
+	assert(0);
+}
+
 /* Capture the actual SIM update queued by the subscriber. */
 static uint8_t written[12];
 static unsigned writes;
@@ -108,6 +118,13 @@ int main(void) {
 	check_record(3, 234, 12, false);
 	assert(!subscr_sim_fplmn(ms, written, sizeof(written)));
 	assert(llist_count(&sub->plmn_na) == 4 && writes == 14);
+	assert(!subscr_sim_ecc(ms, data, sizeof(data)));
+	assert(ecc_bytes == sizeof(data));
+	assert(!gsm_subscr_exit(ms));
+	assert(!ecc_bytes);
+	sub->sim_valid = false;
+	assert(!subscr_sim_ecc(ms, data, sizeof(data)));
+	assert(!ecc_bytes);
 	talloc_free(ms);
 	return 0;
 }
