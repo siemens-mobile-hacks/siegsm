@@ -166,7 +166,7 @@ def dial(caller, receiver, folder):
 	receiver.shot(folder, "ringing")
 
 
-def call(caller, receiver, folder, seconds, *, centre=False, dtmf=False):
+def call(caller, receiver, folder, seconds, *, centre=False, dtmf=False, connected=None):
 	dial(caller, receiver, folder)
 	phones = (caller, receiver)
 	for phone in phones:
@@ -179,6 +179,8 @@ def call(caller, receiver, folder, seconds, *, centre=False, dtmf=False):
 		phone.await_line(r"audiod: handset call on 0", timeout=15)
 		phone.await_line(rf"telephony: tch tn [0-7] tsc [0-7] tch_mode {phone.speech_mode}\b", timeout=15)
 		phone.shot(folder, f"active-{caller.number}")
+	if connected:
+		connected(caller, receiver)
 	if dtmf:
 		caller.pos = caller.log.stat().st_size
 		caller.press("1", "2")
