@@ -103,7 +103,7 @@ void l1_tx_dm_start(void) {
 }
 
 void l1_tx_frame(uint32_t fn) {
-	uint8_t band = l1.cell.band;
+	uint8_t band = l1.dm ? l1.dm_carrier.band : l1.cell.band;
 
 	if (!l1.dm || l1_txpwr_pcl(band, l1.tx_level) == l1_txpwr_pcl(band, l1.dm_power)) {
 		l1.tx_stepping = false;

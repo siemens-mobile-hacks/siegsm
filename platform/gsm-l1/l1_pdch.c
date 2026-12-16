@@ -60,6 +60,7 @@ static bool staging_release_due; /* the reset sent a BB_OFF: released once the D
 static bool moved; /* the TPU frame runs on the timeslot */
 static struct {
 	bool on; /* a channel asked for while the frame goes back: it starts after */
+	struct gsm_l1_channel carrier;
 	uint8_t tn, tsc, ul;
 } again;
 
@@ -379,6 +380,7 @@ void l1_pdch_frame_start(void) {
 		l1_pdch_reset();
 		if (again.on) {
 			again.on = false;
+			l1.pdch_carrier = again.carrier;
 			l1.pdch_tn = again.tn;
 			l1.pdch_tsc = again.tsc;
 			l1.pdch_ul = again.ul != 0;
@@ -443,13 +445,13 @@ void l1_pdch_window(unsigned int bank) {
 	}
 	l1_win_frame(w);
 	if (on) {
-		l1_slots_receive(bank, l1.cell, l1_agc_gain(l1.cell));
+		l1_slots_receive(bank, l1.pdch_carrier, l1_agc_gain(l1.pdch_carrier));
 		l1_win_rx(w);
-		if (tx && l1_tx_window(l1.cell)) {
-			l1_slots_transmit(bank, l1.cell);
-			l1_win_tx(w, l1.cell_dcs1800, l1.dm_ta, true);
+		if (tx && l1_tx_window(l1.pdch_carrier)) {
+			l1_slots_transmit(bank, l1.pdch_carrier);
+			l1_win_tx(w, l1.pdch_carrier.band == GSM_L1_BAND_DCS1800, l1.dm_ta, true);
 		}
-		l1_slots_monitor(bank, l1.cell);
+		l1_slots_monitor(bank, l1.pdch_carrier);
 		l1_win_monitor(w);
 		hist->serving = true;
 	}
@@ -496,6 +498,7 @@ void l1_pdch_apply(const struct gsm_l1_msg *m) {
 			break;
 		}
 		drop_packet_access();
+		struct gsm_l1_channel carrier = l1_assigned_carrier(m->pdch_req.assignment, l1.cell);
 		/* Return the TPU frame from the old slot before adopting the new one.
 		 * Otherwise both the receive window and the eventual correction use
 		 * a slot number that does not match the hardware frame. */
@@ -506,6 +509,7 @@ void l1_pdch_apply(const struct gsm_l1_msg *m) {
 				l1.pdch_ul = false;
 			}
 			again.on = true;
+			again.carrier = carrier;
 			again.tn = m->pdch_req.tn & 7u;
 			again.tsc = m->pdch_req.tsc;
 			again.ul = m->pdch_req.uplink;
@@ -520,6 +524,7 @@ void l1_pdch_apply(const struct gsm_l1_msg *m) {
 		} else if (m->pdch_req.tsc != l1.pdch_tsc && moved) {
 			l1.pdch_phase = PHASE_START; /* the command again, on the frame as it runs */
 		}
+		l1.pdch_carrier = carrier;
 		l1.pdch_tn = m->pdch_req.tn & 7u;
 		l1.pdch_tsc = m->pdch_req.tsc;
 		l1.pdch_ul = m->pdch_req.uplink != 0;

@@ -113,6 +113,7 @@ static void poll_dl_block(void) {
 	memset(&ind, 0, sizeof(ind));
 	if (l1_dsp_dl_block(ind.data_ind.block, &status)) {
 		ind.type = GSM_L1_DATA_IND;
+		ind.data_ind.cell = l1.rx_carrier;
 		ind.data_ind.chan_nr = l1.rx_chan_nr;
 		ind.data_ind.link_id = l1.rx_link_id;
 		ind.data_ind.fn = l1.rx_fn;
@@ -412,9 +413,10 @@ void l1_sched_camp_frame(unsigned int bank) {
 	memset(hist, 0, sizeof(*hist));
 
 	/* ---- the next frame's transmit: decided at the frame start (l1_camp_frame_start) ---- */
+	struct gsm_l1_channel carrier = l1.dm && !rach ? l1.dm_carrier : l1.cell;
 	tx = l1.tx_kind == L1_TX_BLOCK;
 	if (tx || rach)
-		l1_slots_transmit(bank, l1.cell); /* every transmit frame: each bank carries its own slots */
+		l1_slots_transmit(bank, carrier); /* every transmit frame: each bank carries its own slots */
 
 	/*
 	 * ---- the window ----
@@ -427,14 +429,14 @@ void l1_sched_camp_frame(unsigned int bank) {
 	l1_win_frame(w);
 	if (rx) {
 		if (pos == 0)
-			l1.rx_gain = l1_agc_gain(l1.cell);
-		l1_slots_receive(bank, l1.cell, l1.rx_gain);
+			l1.rx_gain = l1_agc_gain(carrier);
+		l1_slots_receive(bank, carrier, l1.rx_gain);
 		l1_win_rx(w);
 	}
-	if ((tx || rach) && l1_tx_window(l1.cell))
-		l1_win_tx(w, l1.cell_dcs1800, rach ? 0u : l1.dm_ta, !rach);
+	if ((tx || rach) && l1_tx_window(carrier))
+		l1_win_tx(w, carrier.band == GSM_L1_BAND_DCS1800, rach ? 0u : l1.dm_ta, !rach);
 	if (l1.dm || pdch || (!rx && !tx && !rach && l1.nb_n == 0)) {
-		l1_slots_monitor(bank, l1.cell);
+		l1_slots_monitor(bank, carrier);
 		l1_win_monitor(w);
 		hist->serving = true;
 	} else if (!rx && !tx && !rach) {
@@ -467,6 +469,7 @@ void l1_sched_camp_frame(unsigned int bank) {
 		else
 			l1.pdch_stat.cell_armed++;
 		hal_dsp_flags_clear(0x0002u);
+		l1.rx_carrier = carrier;
 		l1.rx_chan_nr = chan_nr;
 		l1.rx_link_id = link_id;
 		l1.rx_fn = next;

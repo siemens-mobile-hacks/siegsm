@@ -26,6 +26,17 @@ int main(void) {
 	static const unsigned int bytes[] = {23, 34, 40, 54};
 	uint8_t tx[54], rx[54], len;
 	bool good, data;
+	struct gsm_l1_channel serving = {.band = GSM_L1_BAND_DCS1800, .arfcn = 517};
+	struct gsm_l1_assignment assignment = {0};
+	assert(l1_assigned_carrier(assignment, serving).arfcn == 517);
+	assignment.fixed = true;
+	assignment.carrier.band = GSM_L1_BAND_GSM900;
+	assert(l1_assigned_carrier(assignment, serving).band == GSM_L1_BAND_GSM900);
+	assert(l1_assigned_carrier(assignment, serving).arfcn == 0);
+	assignment.carrier.arfcn = 30;
+	assert(l1_assigned_carrier(assignment, serving).arfcn == 30);
+	assignment.fixed = false;
+	assert(l1_assigned_carrier(assignment, serving).arfcn == 517);
 	assert(!hal_tpu_frame_late(2166) && hal_tpu_frame_late(2167));
 	assert(hal_tpu_mid_late(20, 9000) && !hal_tpu_mid_late(9000, 9000));
 	assert(!hal_tpu_mid_late(9900, 9000) && hal_tpu_mid_late(9901, 9000));

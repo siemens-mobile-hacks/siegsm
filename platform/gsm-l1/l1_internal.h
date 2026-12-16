@@ -298,6 +298,11 @@ struct l1_tx_slot {
 	uint8_t block[GSM_L1_BLOCK_BYTES];
 };
 
+static inline struct gsm_l1_channel l1_assigned_carrier(struct gsm_l1_assignment a,
+                                                        struct gsm_l1_channel serving) {
+	return a.fixed ? a.carrier : serving;
+}
+
 struct l1_sched_state {
 	volatile enum l1_mode mode;
 	volatile uint32_t frames; /* interrupts so far */
@@ -309,7 +314,7 @@ struct l1_sched_state {
 	volatile bool block_read; /* a downlink block was read at the mid-frame step (the reset stops the DSP after it) */
 	unsigned int bank;
 	struct gsm_l1_channel cell;
-	bool cell_dcs1800;
+	struct gsm_l1_channel dm_carrier, pdch_carrier, rx_carrier;
 	hal_sem_t *wake; /* posted when an indication arrives (the thread side's) */
 
 	/* the power scan */

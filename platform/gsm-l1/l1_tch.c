@@ -47,6 +47,7 @@ static void dl_ind(uint8_t link_id, uint32_t fn, const uint8_t block[GSM_L1_BLOC
 
 	memset(&ind, 0, sizeof(ind));
 	ind.type = GSM_L1_DATA_IND;
+	ind.data_ind.cell = l1.dm_carrier;
 	ind.data_ind.chan_nr = l1.dm_chan_nr;
 	ind.data_ind.link_id = link_id;
 	ind.data_ind.fn = fn;
@@ -161,12 +162,12 @@ bool l1_tch_frame_step(unsigned int bank) {
 	memset(hist, 0, sizeof(*hist));
 	l1_win_frame(w);
 	if (on) {
-		l1_slots_receive(bank, l1.cell, l1_agc_gain(l1.cell));
+		l1_slots_receive(bank, l1.dm_carrier, l1_agc_gain(l1.dm_carrier));
 		l1_win_rx(w);
-		l1_slots_transmit(bank, l1.cell);
-		if (l1_tx_window(l1.cell))
-			l1_win_tx(w, l1.cell_dcs1800, l1.dm_ta, true);
-		l1_slots_monitor(bank, l1.cell);
+		l1_slots_transmit(bank, l1.dm_carrier);
+		if (l1_tx_window(l1.dm_carrier))
+			l1_win_tx(w, l1.dm_carrier.band == GSM_L1_BAND_DCS1800, l1.dm_ta, true);
+		l1_slots_monitor(bank, l1.dm_carrier);
 		l1_win_monitor(w);
 		hist->serving = true;
 		l1.tch_stat.ta = l1.dm_ta;

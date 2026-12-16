@@ -134,6 +134,12 @@ struct gsm_l1_neigh {
  * downlink assignment aborts it), and is dropped. */
 #define GSM_L1_F_DROPPED 0x02u
 
+/* A zero-initialized assignment uses the BCCH. ARFCN 0 is a valid explicit carrier. */
+struct gsm_l1_assignment {
+	struct gsm_l1_channel carrier;
+	bool fixed;
+};
+
 struct gsm_l1_msg {
 	uint8_t type; /* enum gsm_l1_msg_type */
 	uint8_t flags;
@@ -181,6 +187,7 @@ struct gsm_l1_msg {
 		/* DM_EST_REQ: a dedicated channel on the serving cell from the next block boundary.
 		 * chan_nr names it (SDCCH/4 or SDCCH/8 sub-channel), tsc its training sequence. */
 		struct {
+			struct gsm_l1_assignment assignment;
 			uint8_t chan_nr;
 			uint8_t tsc;
 			uint8_t tch_mode; /* L1CTL_TCH_MODE_*; only L1CTL_TCH_MODE_SIGN is run */
@@ -205,7 +212,7 @@ struct gsm_l1_msg {
 		struct {
 			uint8_t chan_nr;
 			uint8_t link_id;
-			struct gsm_l1_channel cell; /* arfcn 0: the serving cell */
+			struct gsm_l1_channel cell; /* carrier of the received block */
 			uint32_t fn; /* the block's first burst */
 			uint8_t rx_level;
 			uint8_t snr;       /* the equaliser's metric, as the DSP reports it */
@@ -238,6 +245,7 @@ struct gsm_l1_msg {
 		 * While it runs, the BCCH and CCCH are not received: the DSP's packet mode carries the
 		 * channel, every block of it (doc/hw/gsm-l1-dsp.md facts 38-43). */
 		struct {
+			struct gsm_l1_assignment assignment;
 			uint8_t tn;
 			uint8_t tsc;
 			uint8_t uplink;

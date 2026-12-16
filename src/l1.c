@@ -72,6 +72,8 @@ static int started; /* 0 booting, 1 up, negative errno when the boot failed */
 static uint32_t unsupported[64 / 32];
 static uint32_t dropped;
 static uint8_t dm_chan_nr; /* the dedicated channel, for the requests that don't name it */
+static struct gsm_l1_assignment packet_assignment;
+static uint8_t packet_tsc;
 static uint8_t ul_slotmask, dl_slotmask, pdch_tn = GSM_L1_PDCH_NONE; /* the packet channel */
 static uint32_t pdch_blocks, ul_blocks, ul_confs;
 #define CHAN_PDCH 0xC0u /* RSL_CHAN_OSMO_PDCH: the packet channel's chan_nr (08.58's, Osmocom's) */
@@ -898,13 +900,21 @@ static int request(const uint8_t *msg, size_t len) {
 			return -EINVAL;
 		chan_nr = ((const struct l1ctl_info_ul *)p)->chan_nr;
 		req = (const struct l1ctl_dm_est_req *)(p + sizeof(struct l1ctl_info_ul));
+		struct gsm_l1_assignment assignment = {.fixed = true};
+		if (req->h != 0) {
+			note_unsupported(h->msg_type);
+			return -ENOTSUP;
+		}
+		if (!channel_of(ntohs(req->h0.band_arfcn), &assignment.carrier))
+			return -EINVAL;
 		if ((chan_nr & 0xF8u) == CHAN_PDCH) {
 			/* The modem app establishes the packet channel this way (its PDCH
 			 * Establish.Req), before it configures the TBFs on the timeslot. */
 			memset(&m, 0, sizeof(m));
 			m.type = GSM_L1_PDCH_REQ;
 			m.pdch_req.tn = chan_nr & 7u;
-			m.pdch_req.tsc = req->tsc & 7u;
+			m.pdch_req.assignment = packet_assignment = assignment;
+			m.pdch_req.tsc = packet_tsc = req->tsc & 7u;
 			m.pdch_req.uplink = (ul_slotmask | dl_slotmask) != 0;
 			pdch_tn = m.pdch_req.tn;
 			printf("telephony: gprs pdch tn %u tsc %u\n", m.pdch_req.tn, m.pdch_req.tsc);
@@ -913,11 +923,8 @@ static int request(const uint8_t *msg, size_t len) {
 		dm_chan_nr = chan_nr;
 		if ((chan_nr & 0xF8u) == GSM_L1_CHAN_TCHF)
 			printf("telephony: tch tn %u tsc %u tch_mode %u\n", chan_nr & 7u, req->tsc & 7u, req->tch_mode);
-		if (req->h != 0) {
-			note_unsupported(h->msg_type);
-			return -ENOTSUP;
-		}
 		m.type = GSM_L1_DM_EST_REQ;
+		m.dm_est.assignment = assignment;
 		m.dm_est.chan_nr = dm_chan_nr;
 		m.dm_est.tsc = req->tsc;
 		m.dm_est.tch_mode = req->tch_mode;
@@ -1071,7 +1078,14 @@ static int request(const uint8_t *msg, size_t len) {
 		mask = (uint8_t)(ul_slotmask | dl_slotmask);
 		memset(&m, 0, sizeof(m));
 		m.type = GSM_L1_PDCH_REQ;
-		m.pdch_req.tsc = 0xFF; /* the serving cell's */
+		m.pdch_req.tsc = 0xFF;
+		if (pdch_tn != GSM_L1_PDCH_NONE) {
+			m.pdch_req.assignment = packet_assignment;
+			m.pdch_req.tsc = packet_tsc;
+		} else {
+			packet_assignment.fixed = false;
+			packet_tsc = 0xFF;
+		}
 		/* The requests to transmit go while any TBF runs: a downlink one is acknowledged by
 		 * control blocks the upper layers send on them. */
 		m.pdch_req.uplink = mask != 0;

@@ -158,7 +158,6 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 		case GSM_L1_FBSB_REQ:
 			to_idle();
 			l1.cell = m->fbsb_req.cell;
-			l1.cell_dcs1800 = l1.cell.band == GSM_L1_BAND_DCS1800;
 			l1.fbsb_ccch_mode = m->fbsb_req.ccch_mode;
 			l1.fbsb_timeout_frames = m->fbsb_req.timeout_frames ? m->fbsb_req.timeout_frames : 20000u;
 			afc_start();
@@ -224,6 +223,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			l1.dm_sub = (nr >> 3) & (l1.dm_sdcch8 ? 7u : 3u);
 			/* A queued retry would claim the uplink during SABM. */
 			l1_cancel_rach();
+			l1.dm_carrier = l1_assigned_carrier(m->dm_est.assignment, l1.cell);
 			l1.dm_chan_nr = nr;
 			l1.dm_tsc = m->dm_est.tsc & 7u;
 			l1.dm_ta = 0;
