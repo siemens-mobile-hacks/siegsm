@@ -40,6 +40,13 @@ unsigned int hal_rf_index(uint8_t band, uint16_t arfcn) {
 	assert(0);
 }
 
+static uint16_t facch_present;
+
+uint16_t hal_dsp_shared_get(unsigned int word) {
+	assert(word == L1_W_TCH_FACCH_PRESENT);
+	return facch_present;
+}
+
 static unsigned int ticks, starts, idles, claims, mode;
 
 void dsp_xram_claim(void) {
@@ -113,7 +120,7 @@ static void check_half(void) {
 			unsigned int start = 104 + 13 * phase;
 			l1.dm_tn = tn;
 			l1.dm_chan_nr = nr;
-			for (unsigned int run = 0; run < 3; run++, start += 104) {
+			for (unsigned int run = 0; run < 6; run++, start += 104) {
 				unsigned int bursts = 0;
 				for (unsigned int fn = start; fn < start + 104; fn++) {
 					bursts += l1_tch_burst(fn, nr);
@@ -121,11 +128,17 @@ static void check_half(void) {
 						assert(l1_tch_burst(fn, nr));
 					unsigned int sid = fn % 52 == (sub ? 20u : 7u);
 					int facch = run == 2 && fn % 52 == (sub ? 24u : 7u) ? 0 : -1;
+					unsigned test_frame = sub ? (run == 4 ? 25u : 17u) : 7u;
+					facch_present = fn % 52 == test_frame &&
+					        (run == 2 || ((run == 3 || run == 4) && fn < start + 52));
+					if (run == 5)
+						facch_present = fn % 52 == (sub ? 7u : 25u);
 					l1_tch_measure(fn, facch, run && sid ? 12 : 0, fn == start + 95 ? 0 : -1);
 				}
 				l1_tch_measure(start + 104, -1, 0, -1);
 				assert(bursts == 52);
-				assert(gsm_l1_tch_quality() == (run == 1 ? 0x42 : 0));
+				static const int expected[] = {0, 0x42, 0, 2, 2, 0x42};
+				assert(gsm_l1_tch_quality() == expected[run]);
 			}
 		}
 	}

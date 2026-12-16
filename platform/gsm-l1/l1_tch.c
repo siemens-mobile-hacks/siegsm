@@ -46,8 +46,8 @@ static volatile int quality = -1;
 static struct {
 	unsigned int errors, subset, blocks;
 	bool sacch, sid;
-	unsigned int previous, subset_bits;
-	bool previous_sid;
+	unsigned int previous, sacch_errors;
+	bool subset_stolen;
 } period;
 
 static void reset_quality(void) {
@@ -88,17 +88,11 @@ static void half_measure(uint32_t fn, int facch, uint16_t speech) {
 	if (second && facch >= 0) {
 		period.errors -= period.previous;
 		period.errors += facch;
-		if (period.previous_sid) {
-			period.subset -= period.previous;
-			period.subset_bits -= 211;
-		}
 		period.blocks++;
 		return;
 	}
-	if (!second) {
+	if (!second)
 		period.previous = 0;
-		period.previous_sid = false;
-	}
 	if (speech > 211)
 		return;
 	period.errors += speech;
@@ -106,14 +100,10 @@ static void half_measure(uint32_t fn, int facch, uint16_t speech) {
 	/* Subchannel 0 ends at 6/58, subchannel 1 at 20/72. The paired
 	 * DSP result for the first subchannel arrives at 7/59. */
 	bool sid = fn % 52u == ((traffic_phase() & 1u) ? 20u : 7u);
-	if (sid) {
+	if (sid)
 		period.subset += speech;
-		period.subset_bits += 211;
-	}
-	if (!second) {
+	if (!second)
 		period.previous = speech;
-		period.previous_sid = sid;
-	}
 }
 
 void l1_tch_measure(uint32_t fn, int facch, uint16_t speech, int sacch) {
@@ -122,7 +112,8 @@ void l1_tch_measure(uint32_t fn, int facch, uint16_t speech, int sacch) {
 	if (fn % SACCH_MF == 13u * traffic_phase()) {
 		if (period.blocks == 24 && period.sacch && (half || period.sid)) {
 			unsigned int full = rxqual(period.errors, 24 * (half ? 211 : 378) + 456);
-			unsigned int sub = rxqual(period.subset, (half ? period.subset_bits : 378) + 456);
+			unsigned int sub = period.subset_stolen ? rxqual(period.sacch_errors, 456) :
+			                   rxqual(period.subset, (half ? 2 * 211 : 378) + 456);
 			quality = (int)(full | (sub << 4));
 			l1.tch_stat.periods++;
 			l1.tch_stat.last_quality = (uint8_t)quality;
@@ -135,6 +126,15 @@ void l1_tch_measure(uint32_t fn, int facch, uint16_t speech, int sacch) {
 		period.errors += sacch;
 		period.subset += sacch;
 		period.sacch = true;
+		period.sacch_errors = sacch;
+	}
+	if (half) {
+		/* A0BB1954 samples presence separately from the FACCH result.
+		 * A0BB1C10 drops both SID counts if either window was stolen. */
+		unsigned pos = fn % 52u;
+		bool check = (traffic_phase() & 1u) ? pos == 17 || pos == 25 : pos == 7;
+		if (check && hal_dsp_shared_get(L1_W_TCH_FACCH_PRESENT))
+			period.subset_stolen = true;
 	}
 	if (frame != 3 && frame != 7 && frame != 11 && frame != 16 && frame != 20 && frame != 24)
 		return;
