@@ -55,6 +55,17 @@ def rlc_ul_block(bsn, data, lis=(), countdown=15):
 
 
 class PacketAccess(unittest.TestCase):
+    def test_pacch_response(self):
+        answer = 'Answering PACCH circuit page after PDCH release\ntelephony: rach fn 123 ra 01'
+        self.assertEqual(gsmnet_access.paging_count('paging_resp:accepted:    17 (0/s)'), 17)
+        with self.assertRaises(gsmnet_access.Failure):
+            gsmnet_access.paging_count('paging_resp:rejected: 2')
+        self.assertTrue(gsmnet_access.answered_page(answer, 2, 3))
+        for log in ('telephony: rach fn 123', 'gprs pdch tn 3\n' + answer, answer.splitlines()[0]):
+            self.assertFalse(gsmnet_access.answered_page(log, 2, 3))
+        for count in (2, 4):
+            self.assertFalse(gsmnet_access.answered_page(answer, 2, count))
+
     def test_serving_cell(self):
         sync = 'telephony: fbsb {} fn=103 result={} try=0\n'
         log = sync.format(517, 0) + sync.format(512, 3)

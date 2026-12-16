@@ -82,6 +82,50 @@ def downlink(pcu, imsi, log):
 		return f"one-phase class 1/0, TN{slot[1]} mask {dl:02x}{warning}"
 
 
+def paging_count(output):
+	match = re.search(r"\bpaging_resp:accepted:\s+(\d+)\b", output)
+	if not match:
+		raise Failure("MSC has no accepted paging response counter")
+	return int(match[1])
+
+
+def answered_page(log, before, after):
+	if after != before + 1:
+		return False
+	# Match the handset's subscriber-checked PACCH path on the same transfer.
+	window = log.split("gprs pdch tn ", 1)[0]
+	return bool(re.search(r"Answering PACCH circuit page after PDCH release.*?telephony: rach fn \d+ ra [0-9a-f]{2}", window, re.S))
+
+
+def page_during_transfer(phones, board):
+	from gsmnet import vty
+	phone = next(p for p in phones if p.board == board)
+	before = paging_count(vty("msc", "show rate-counters"))
+	deadline = time.monotonic() + 130
+	while time.monotonic() < deadline:
+		log = read(phone.log)
+		active = log.rsplit("gprs pdch released", 1)[-1]
+		if "gprs pdch tn " in active and "gprs downlink tbf tn " in active:
+			break
+		time.sleep(0.1)
+	else:
+		raise Failure(f"{board}: no downlink transfer for paging")
+	offset = phone.log.stat().st_size
+	reply = vty("msc", f"subscriber imsi {phone.imsi} paging")
+	if "paging subscriber" not in reply or "failed" in reply:
+		raise Failure(f"MSC paging request: {reply}")
+	print(f"{board} paging on PDCH, MSC accepted {before} so far", flush=True)
+	deadline = time.monotonic() + 45
+	while time.monotonic() < deadline:
+		events = read(phone.log, offset)
+		after = paging_count(vty("msc", "show rate-counters"))
+		if answered_page(events, before, after):
+			print(f"{board} PACCH page led to RACH and MSC acceptance {after}")
+			return
+		time.sleep(0.5)
+	raise Failure(f"{board}: no verified PACCH response, MSC {before} -> {after}, see {phone.log}")
+
+
 def scenario(phones, folder, *, one_phase=False, packet=False):
 	pending = list(phones)
 	cells = set()
@@ -126,16 +170,26 @@ def scenario(phones, folder, *, one_phase=False, packet=False):
 if __name__ == "__main__":
 	parser = pair_parser(__doc__, "gsmnet-access")
 	parser.add_argument("--one-phase", action="store_true", help="check BSSGP class and downlink after attach")
+	parser.add_argument("--page", choices=("el71", "s75"), help="page one subscriber during a downlink TBF")
 	parser.add_argument("--packet", action="store_true", help="also require PDP, tunnel and timing checks")
 	args = parser.parse_args()
+	if args.page and (args.packet or args.one_phase):
+		parser.error("--page is a separate two-phase paging test")
 	args.trace_pcu = True
 	try:
-		result = run_pair(parser, args, lambda phones, folder: scenario(
-		        phones, folder, one_phase=args.one_phase, packet=args.packet), two_phase=not args.one_phase)
+		def verify(phones, folder):
+			if args.page:
+				page_during_transfer(phones, args.page)
+			else:
+				scenario(phones, folder, one_phase=args.one_phase, packet=args.packet)
+		result = run_pair(parser, args, verify, two_phase=not args.one_phase)
 	except Failure as error:
 		print(f"FAIL {error}")
 		sys.exit(1)
 	if not result:
 		mode = "one-phase" if args.one_phase else "two-phase"
+		if args.page:
+			print(f"PASS circuit paging on PACCH on {args.page}")
+			sys.exit(0)
 		print(f"PASS {mode} packet allocation on EL71 and S75")
 	sys.exit(result)
