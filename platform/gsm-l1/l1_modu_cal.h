@@ -6,23 +6,15 @@
  */
 #pragma once
 
-#include <stdbool.h>
-#include <stdint.h>
+#include "l1_agc.h" /* struct l1_agc_src: a block as l1_find_blocks() finds it */
 
 #define L1_MODU_BLOCK_ID 65u  /* EELITE, version 6 */
 #define L1_MODU_VERSION  6u
 #define L1_MODU_SIZE     0x18u /* 12 u16 */
 #define L1_MODU_WORDS    9u   /* MODU_INIT's parameters */
 
-struct l1_modu_src {
-	const uint8_t *data;
-	uint32_t size;
-	uint8_t version;
-	bool found;
-};
-
 /* 0 when the block is present with the stock's version and size, else -ENOENT or -EINVAL. */
-int l1_modu_check(const struct l1_modu_src *b);
+int l1_modu_check(const struct l1_agc_src *b);
 
 /*
  * MODU_INIT's words for a band (HAL_RF_GSM900..HAL_RF_GSM850; any other value takes the default

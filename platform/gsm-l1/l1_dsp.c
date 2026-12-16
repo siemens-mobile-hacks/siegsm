@@ -13,6 +13,7 @@
 #include <hal/os.h>
 #include <platform/dsp.h>
 
+#include "l1_agc.h"
 #include "l1_internal.h"
 #include "l1_modu_cal.h"
 
@@ -98,6 +99,7 @@ bool l1_cipher_poll(void) {
  * the pair of the cell found (l1_dsp_rearm_modulator()).
  */
 static uint8_t modu[L1_MODU_SIZE];
+static const uint16_t RF_ADAPT[] = {0, 0x0599, 1, 0x0010, 0, 0xFB8C};
 
 static const struct {
 	uint16_t params[27];
@@ -131,7 +133,9 @@ int l1_dsp_setup(void) {
 	ret = dsp_power_hold();
 	if (ret < 0)
 		return ret;
-	l1_find_blocks(&L1_MODU_BLOCK_ID, 1u, &src, NULL); /* never inline: 24 bytes */
+	static const uint16_t id = L1_MODU_BLOCK_ID; /* never inline: 24 bytes */
+
+	l1_find_blocks(&id, 1u, &src, NULL);
 	ret = l1_modu_check(&src);
 	if (ret < 0) {
 		hal_log(HAL_LOG_ERR, "gsm-l1: EELITE %u unusable (%d), no modulator\n", L1_MODU_BLOCK_ID, ret);
@@ -348,16 +352,19 @@ bool l1_dsp_dl_block(uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int *status) {
 /* ---- receive and transmit ---- */
 
 /*
- * The frame a CCH command is for, in words 2-4 before it: FN mod 104, T3, 1. The stock sends them
- * with every CCH_RX and CCH_TX of its dedicated mode (T-EL71-IDLE 8.0536-9.5 s: 0x27 0x16 before
- * the receive of the frame 1807's block, 0x36 0x25 before the transmit of frame 1822's), not
- * with the idle mode's receives nor its other commands. Without them the DSP takes CCH_TX but
- * builds the block's first burst from an empty copy (gsm-l1-dsp.md fact 17).
+ * The frame a CCH command is for, in words 2-4 before it: FN mod 104, T3 and T1 (FN div 1326, 11
+ * bits). The stock keeps the three (A8EA29DE, A8EA29E6, A8EA29E2) frame by frame
+ * (A0983DEC) and writes them with every CCH_RX and CCH_TX of its dedicated mode and its TCH_26
+ * (dsp_start_cch_tx A0A74F04, dsp_start_tch26 A0A74FDC; T-EL71-IDLE: 0x27 0x16 before the
+ * receive of the frame 1807's block), not with the idle mode's receives nor its other commands.
+ * Without them the DSP takes CCH_TX but builds the block's first burst from an empty copy
+ * (gsm-l1-dsp.md fact 17); the DSP's cipher unit takes its frame count from them too (A5/1-3:
+ * T1, T3 and T2 from FN mod 104), so a constant T1 keys every ciphered block for another frame.
  */
 static void l1_dsp_frame(uint32_t fn) {
 	hal_dsp_shared_set(2, (uint16_t)(fn % 104u));
 	hal_dsp_shared_set(3, (uint16_t)(fn % 51u));
-	hal_dsp_shared_set(4, 1);
+	hal_dsp_shared_set(4, (uint16_t)((fn / 1326u) % 2048u));
 }
 
 int l1_dsp_cch_rx(unsigned int tsc, enum l1_blk_class cls, uint32_t fn) {

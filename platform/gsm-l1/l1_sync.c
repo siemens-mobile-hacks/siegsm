@@ -268,6 +268,13 @@ void l1_sched_fbsb_frame(unsigned int bank) {
 			return;
 		case L1_FBSB_FC_WAIT:
 			l1.fc_frames++;
+			if (l1_dsp_fcch_done(l1.fcch) && l1.fcch[0] == 2 && !l1_fcch_freq_ok((int16_t)l1.fcch[4])) {
+				/* A result too far from the carrier is not the cell's (stock A0A6BC22:
+				 * |freq| > 0x167, the search again). */
+				l1.fbsb_trace[l1.fc_tries].fc_freq = (int16_t)l1.fcch[4];
+				fbsb_retry(bank, GSM_L1_FBSB_NOT_FOUND);
+				return;
+			}
 			if (l1_dsp_fcch_done(l1.fcch) && l1.fcch[0] == 2) {
 				/* This frame ends where the SCH frame starts: the SCH window goes out
 				 * now, for the frame that begins at the correction. */
@@ -329,9 +336,11 @@ void l1_sched_fbsb_frame(unsigned int bank) {
 		case L1_FBSB_SCH_READ:
 			if (l1.sch_reads++ == 0) {
 				/* This frame runs to the stock's long boundary: the rest of the SCH frame
-				 * and the whole frame after it, so the next frame starts L1_FRAME_ADVANCE
-				 * ticks before a burst. */
-				hal_tpu_frame_ticks(L1_AFTER_SCH_TICKS);
+				 * and the whole frame after it, moved by the equaliser's position (word 103,
+				 * there once the DSP's job is over, as the stock reads it: A0A6BC22). The
+				 * decoded burst comes later, so the position is read here and kept. */
+				l1.sch_position = (int16_t)hal_dsp_shared_get(L1_W_SCH_POSITION);
+				hal_tpu_frame_ticks(l1_after_sch_ticks(l1.sch_position));
 			}
 			l1_publish_idle(bank);
 			/* The DSP decodes the burst in its own time: the stock reads the result a few

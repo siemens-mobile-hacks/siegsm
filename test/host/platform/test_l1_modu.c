@@ -15,6 +15,7 @@
 
 #include "check.h"
 #include "eelite.h"
+#include "l1_agc.h"
 #include "l1_modu_cal.h"
 
 static void put16(uint8_t *p, int v) {
@@ -30,7 +31,7 @@ static void test_synthetic(void) {
 
 	for (unsigned int i = 0; i < 12u; i++)
 		put16(b + 2u * i, w[i]);
-	struct l1_modu_src src = {b, sizeof(b), 6, true};
+	struct l1_agc_src src = {b, sizeof(b), 6, true};
 
 	CHECK_INT(l1_modu_check(&src), 0);
 	src.found = false;
@@ -111,7 +112,7 @@ static void test_fullflash(void) {
 	CHECK_INT(e.version, L1_MODU_VERSION);
 	CHECK_INT(e.size, L1_MODU_SIZE);
 	CHECK(e.data != e.inline_data);
-	struct l1_modu_src src = {e.data, e.size, e.version, true};
+	struct l1_agc_src src = {e.data, e.size, e.version, true};
 
 	CHECK_INT(l1_modu_check(&src), 0);
 	uint16_t params[L1_MODU_WORDS];

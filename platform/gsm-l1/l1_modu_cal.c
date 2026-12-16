@@ -3,7 +3,7 @@
 
 #include "l1_modu_cal.h"
 
-int l1_modu_check(const struct l1_modu_src *b) {
+int l1_modu_check(const struct l1_agc_src *b) {
 	if (!b->found)
 		return -ENOENT;
 	if (b->version != L1_MODU_VERSION || b->size != L1_MODU_SIZE)
