@@ -79,8 +79,23 @@ static int check_sync_rules(void) {
 	return errors;
 }
 
+static int check_rach_slots(void) {
+	int errors = 0;
+	for (unsigned int fn = 0; fn < 102; fn++) {
+		unsigned int t3 = fn % 51;
+		bool reserved = t3 < 4 || (t3 >= 6 && t3 <= 13) ||
+		                (t3 >= 37 && t3 <= 44) || t3 >= 47;
+		l1.ccch_mode = GSM_L1_CCCH_COMBINED;
+		errors += l1_rach_frame_ok(fn) == reserved;
+		l1.ccch_mode = GSM_L1_CCCH_NON_COMBINED;
+		errors += !l1_rach_frame_ok(fn);
+	}
+	return errors;
+}
+
 int main(void) {
 	int errors = check_burst(false) + check_burst(true) + check_facch() + check_sync_rules();
+	errors += check_rach_slots();
 	for (int traffic = 0; traffic < 2; traffic++) {
 		l1 = (struct l1_sched_state){
 		        .dm = true, .dsp_ready = true, .dm_tch = traffic, .dm_sub = 2, .dm_tn = 2};

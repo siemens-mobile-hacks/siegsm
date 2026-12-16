@@ -71,15 +71,10 @@ bool l1_report_period_start(uint32_t fn) {
 bool l1_rach_frame_ok(uint32_t fn) {
 	unsigned int t3 = fn % MF;
 
-	/* With a combined CCCH, TS0's uplink carries the SDCCH/4 and their SACCHs elsewhere:
-	 * the blocks at T3 0-3, 6-9, 10-13 and 37-50. The built-in cell (pmb887x-emu) takes an
-	 * access burst in these for an SDCCH/4 burst and drops it, combined or not (traced: the
-	 * request at T3 2, 3, 12 or 43 never arrived, the one after it did), so the frames are
-	 * left out always; a live network loses nothing by it (the other frames come a frame
-	 * later). */
-	if (t3 >= 37u || t3 < 14u)
-		return false;
-	return true;
+	/* TS 45.002 section 7: exclude SDCCH/4 and SACCH/C4 only when they
+	 * share TS0. Until the cell layout is known, reserve their slots. */
+	return l1.ccch_mode == GSM_L1_CCCH_NON_COMBINED || t3 == 4u || t3 == 5u ||
+	       (t3 >= 14u && t3 <= 36u) || t3 == 45u || t3 == 46u;
 }
 
 void l1_camp(void) {
