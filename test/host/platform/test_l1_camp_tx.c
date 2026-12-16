@@ -132,9 +132,33 @@ static int check_neighbours(void) {
 	return l1.nb_n != 0;
 }
 
+static int check_power_period(bool traffic, bool eight, unsigned sub) {
+	unsigned int period = traffic ? 104 : 102;
+	unsigned int start = period + (traffic ? 13 * sub : eight ? 12 : 37);
+	l1 = (struct l1_sched_state){.dm = true, .dm_tch = traffic, .dm_sdcch8 = eight,
+	        .dm_sub = sub, .dm_tn = sub, .tx_level = 7};
+	l1.dm_carrier.band = GSM_L1_BAND_DCS1800;
+	l1_tx_param(10);
+	for (unsigned int fn = start - period + 1; fn < start + 40; fn++) {
+		l1_tx_frame(fn);
+		unsigned int expected = fn < start ? 7 : fn < start + 13 ? 8 : fn < start + 26 ? 9 : 10;
+		if (l1.tx_level != expected || l1_report_period_start(fn) != (fn == start))
+			return 1;
+	}
+	l1_tx_param(6);
+	l1_tx_dm_start();
+	return l1.tx_level != 6 || l1.tx_stepping;
+}
+
 int main(void) {
 	int errors = check_burst(false) + check_burst(true) + check_facch() + check_sync_rules();
 	errors += check_neighbours();
+	for (unsigned i = 0; i < 8; i++) {
+		errors += check_power_period(true, false, i);
+		errors += check_power_period(false, true, i);
+		if (i < 4)
+			errors += check_power_period(false, false, i);
+	}
 	errors += check_rach_slots();
 	for (int traffic = 0; traffic < 2; traffic++) {
 		l1 = (struct l1_sched_state){

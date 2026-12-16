@@ -57,15 +57,12 @@ static unsigned int ul_sacch(bool sdcch8, unsigned int s) {
 	return (dl_sacch(sdcch8, s) + 15u) % SACCH_MF;
 }
 
-/*
- * The reporting period's start (3GPP TS 45.008 8.4.1): on a full-rate traffic channel on timeslot
- * tn the 104 frames from fn % 104 == 13 tn; on an SDCCH, FW89 takes the 102 frames from its uplink
- * SACCH block (the standard's table for the SDCCH is not checked against the stock).
- */
+/* TS 45.008 8.4.1: SDCCH subchannels share a reporting boundary.
+ * Their own SACCH bursts start at different points in that period. */
 bool l1_report_period_start(uint32_t fn) {
 	if (l1.dm_tch)
-		return fn % 104u == 13u * (l1.dm_tn & 7u) % 104u;
-	return fn % SACCH_MF == ul_sacch(l1.dm_sdcch8, l1.dm_sub);
+		return fn % 104u == 13u * (l1.dm_tn & 7u);
+	return fn % SACCH_MF == (l1.dm_sdcch8 ? 12u : 37u);
 }
 
 bool l1_rach_frame_ok(uint32_t fn) {
