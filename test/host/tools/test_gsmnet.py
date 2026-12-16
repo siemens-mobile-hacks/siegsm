@@ -138,7 +138,9 @@ class Gsmtap(unittest.TestCase):
 TEMPLATES = {
     'osmo-bsc-bts.cfg': ' bts @CELL@\n  gprs mode gprs\n  trx 0\n   arfcn @ARFCN@\n'
                         '   timeslot 0\n    phys_chan_config CCCH+SDCCH4\n'
-                        '   timeslot 1\n    phys_chan_config SDCCH8+CBCH\n',
+                        '   timeslot 1\n    phys_chan_config SDCCH8+CBCH\n'
+                        '   timeslot 2\n    phys_chan_config DYNAMIC/OSMOCOM\n'
+                        '   timeslot 3\n    phys_chan_config DYNAMIC/OSMOCOM\n',
     'osmo-bsc.cfg': 'network\n network country code @OPERATOR_MCC@\n@BTS@\nmsc 0\n codec-list fr1\n',
     'osmo-msc.cfg': 'network\n authentication optional\n encryption a5 0\nsmsc\n',
     'osmo-sgsn.cfg': 'sgsn\n@AUTH@\n',
@@ -183,6 +185,13 @@ class Render(unittest.TestCase):
         self.assertIn('base-port local 6709', cfg['bts1'])
         self.assertEqual(gsmnet.element_order(argv)[:3], ['stp', 'hlr', 'mgw'])
         self.assertIn('--cells', argv['trxmux'])
+
+    def test_fixed_half_rate(self):
+        for fixed in (False, True):
+            _, cfg = self.render(fixed_hr=fixed, codecs=['hr'])
+            self.assertEqual(cfg['bsc'].count('phys_chan_config TCH/H'), 2 if fixed else 0)
+            self.assertEqual(cfg['bsc'].count('phys_chan_config DYNAMIC/OSMOCOM'), 2 if fixed else 4)
+            self.assertIn('codec-list hr1', cfg['bsc'])
 
     def test_combined_cbch(self):
         for combined in (True, False):

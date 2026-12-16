@@ -124,6 +124,11 @@ def render(opts, run):
     blocks = ''
     for cell in range(opts['cells']):
         block = template('osmo-bsc-bts.cfg', cell_values(cell))
+        if opts.get('fixed_hr'):
+            block, hits = re.subn(r'(?m)^(\s*timeslot 2\n[ \t]+phys_chan_config )DYNAMIC/OSMOCOM$',
+                                  r'\g<1>TCH/H', block)
+            if hits != 1:
+                raise NetError('expected one dynamic timeslot 2 per cell')
         if opts.get('cbch_combined'):
             block = replace_line(block, r'phys_chan_config SDCCH8\+CBCH', 'phys_chan_config SDCCH8')
             block = replace_line(block, r'phys_chan_config CCCH\+SDCCH4',
@@ -440,6 +445,7 @@ def main():
     p.add_argument('--codecs', default='fr',
                    help='speech codecs in preference order (the BSC takes the first one the call '
                         'allows), from fr,efr,amr,hr,amr-hr')
+    p.add_argument('--fixed-hr', action='store_true', help='reserve timeslot 2 for TCH/H')
     p.add_argument('--cbch-combined', action='store_true',
                    help='place CBCH on the combined CCCH/SDCCH4 timeslot')
     p.add_argument('--two-phase', action='store_true',
@@ -472,6 +478,7 @@ def main():
             if bad or not codecs:
                 raise NetError(f'bad --codecs {a.codecs!r}: choose from {",".join(CODECS)}')
             start({'cells': a.cells, 'a5': a.a5, 'codecs': codecs, 'egprs': a.egprs,
+                   'fixed_hr': a.fixed_hr,
                    'cbch_combined': a.cbch_combined, 'trace_meas': a.trace_meas,
                    'two_phase': a.two_phase, 'trace_pcu': a.trace_pcu,
                    'gprs_ciphering': not a.no_gprs_ciphering,

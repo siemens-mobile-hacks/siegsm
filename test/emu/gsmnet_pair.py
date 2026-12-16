@@ -151,12 +151,30 @@ def sustain(phones, seconds):
 	raise Failure("no sustained downlink on all participating traffic channels")
 
 
+def reserve_first_subslot():
+	# Dynamic slots do not have an addressable TCH/H until allocated.
+	for bts in (0, 1):
+		show = ("vty", "bsc", f"show lchan summary {bts} 0 2 0")
+		if "State ESTABLISHED" in net(*show).stdout:
+			continue
+		result = net("vty", "bsc", f"bts {bts} trx 0 timeslot 2 sub-slot 0 activate hr")
+		if result.returncode or "activating lchan" not in result.stdout:
+			raise Failure(f"BTS {bts} cannot reserve subslot 0: {result.stdout}")
+		deadline = time.monotonic() + 10
+		while "State ESTABLISHED" not in net(*show).stdout:
+			if time.monotonic() > deadline:
+				raise Failure(f"BTS {bts} did not activate TCH/H subslot 0")
+			time.sleep(0.1)
+
+
 def dial(caller, receiver, folder):
 	print(f"{caller.board} -> {receiver.board}", flush=True)
 	phones = (caller, receiver)
 	for phone in phones:
 		phone.await_line(r"telephony: registered 001-01 signal [1-9]", timeout=420)
 		phone.pos = phone.log.stat().st_size
+	if caller.hr_subslot == 1:
+		reserve_first_subslot()
 	caller.press(*receiver.number)
 	caller.shot(folder, "dial")
 	caller.press("f3")
@@ -179,13 +197,15 @@ def call(caller, receiver, folder, seconds, *, centre=False, dtmf=False, connect
 		phone.await_line(r"audiod: handset call on 0", timeout=15)
 		phone.await_line(rf"telephony: tch tn [0-7] tsc [0-7] tch_mode {phone.speech_mode}\b", timeout=15)
 		phone.shot(folder, f"active-{caller.number}")
-	if caller.half_rate:
+	if caller.hr_subslot is not None:
 		channels = net("vty", "bsc", "show lchan")
 		if channels.returncode:
 			raise Failure("cannot read the BSC channels")
 		for phone in phones:
 			match = phone.await_line(r"telephony: tch/h tn ([0-7]) sub ([01])")
 			tn, sub = match.groups()
+			if int(sub) != phone.hr_subslot:
+				raise Failure(f"{phone.board}: expected HR subslot {phone.hr_subslot}, got {sub}")
 			if not any(f"Timeslot {tn}, Lchan {sub}: Type TCH_H" in item and
 			           "State: ESTABLISHED" in item and f"IMSI: {phone.imsi}" in item
 			           for item in re.split(r"(?m)^BTS ", channels.stdout)):
@@ -255,6 +275,7 @@ def pair_parser(description, name):
 	parser.add_argument("--no-build", action="store_true", help="use existing EL71 and S75 debug builds")
 	parser.add_argument("--trace-meas", action="store_true", help="log BSC measurement reports")
 	parser.add_argument("--trace-pcu", action="store_true", help="log PCU allocation decisions")
+	parser.add_argument("--hr-subslot", type=int, choices=(0, 1), help="require a specific TCH/H subchannel")
 	parser.add_argument("--codecs", choices=("fr", "efr,fr", "hr"), default="fr")
 	parser.add_argument("--a5", choices=("0", "1", "3"), default="0",
 	                    help="the network's A5 algorithms (1 or 3: the MSC then requires authentication)")
@@ -287,14 +308,19 @@ def run_pair(parser, args, scenario, *, trace_audio=False, microphones=False, pe
 	# With --a5 1 or 3 the MSC requires authentication, so the subscribers get their Ki
 	# from the loop below, before any phone starts (doc/research/emulator-gsm.md §1.2).
 	codecs = getattr(args, "codecs", "fr")
+	subslot = getattr(args, "hr_subslot", None)
+	if subslot is not None and codecs != "hr":
+		parser.error("--hr-subslot requires --codecs hr")
 	for phone in phones:
-		phone.half_rate = codecs == "hr"
+		phone.hr_subslot = (subslot or 0) if codecs == "hr" else None
 		phone.speech_mode = 33 if codecs == "efr,fr" else 1
 	start_args = ["start", "--cells", "2", "--codecs", codecs]
 	if getattr(args, "a5", "0") != "0":
 		start_args += ["--a5", args.a5]
 	if getattr(args, "cbch_combined", False):
 		start_args.append("--cbch-combined")
+	if subslot == 1:
+		start_args.append("--fixed-hr")
 	if args.trace_meas:
 		start_args.append("--trace-meas")
 	if two_phase:
