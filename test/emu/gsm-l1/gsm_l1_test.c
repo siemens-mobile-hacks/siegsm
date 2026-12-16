@@ -346,7 +346,12 @@ HALTEST_SUITE(gsm_l1) {
 	tap_diag("SDCCH blocks: %u ok, UA control %02x", t.sdcch_ok, t.ua_control);
 	tap_ok(t.sdcch_ok >= 1, "SDCCH blocks decoded (%u)", t.sdcch_ok);
 
-	(void)request(GSM_L1_DM_REL_REQ, fill_rel);
+	t.si_seen = 0;
+	t.ccch_ok = 0;
+	if (tap_ok(request(GSM_L1_DM_REL_REQ, fill_rel), "SDCCH release requested")) {
+		tap_ok(wait_until(si3_si4, 20000), "SI3 and SI4 received after release");
+		tap_ok(wait_until(paging, 20000), "paging resumes after release");
+	}
 	gsm_l1_stop();
 	tap_ok(true, "gsm_l1_stop");
 }

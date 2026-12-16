@@ -244,6 +244,10 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 		case GSM_L1_DM_REL_REQ:
 			if ((l1.rach_ra & 0xF0u) != 0x70u)
 				l1_cancel_rach();
+			/* End the SDCCH before resuming common-channel reads. TCH uses IDLE
+			 * in l1_tch_release() instead (gsm-l1-dsp.md facts 44, 46). */
+			if (l1.dm && !l1.dm_tch)
+				(void)l1_dsp_send(L1_CMD_BB_OFF, NULL, 0);
 			l1.dm = false;
 			l1_tch_release();
 			l1.tx_dcch.pending = l1.dcch_queued = false;
