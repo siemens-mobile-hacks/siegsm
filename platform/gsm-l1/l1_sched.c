@@ -217,6 +217,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			}
 			l1.tch_restart = again && tn == l1.dm_tn;
 			l1.dm_tch = tch;
+			l1.tch_type = gsm_l1_tch_type(m->dm_est.tch_mode);
 			l1.dm_tn = tn;
 			/* TS 48.058 channel number: bits 0..2 are the timeslot. */
 			l1.dm_sdcch8 = (nr & 0xC0u) == 0x40u;
@@ -239,6 +240,15 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			 * has the assignment (T-EL71-IDLE 8.2890 s, before the channel's first receive at
 			 * 8.3352 s); the channel's receives follow at the mid-frame interrupt. */
 			(void)l1_dsp_send(L1_CMD_BB_OFF, NULL, 0);
+			break;
+		}
+		case GSM_L1_TCH_MODE_REQ: {
+			uint8_t type = gsm_l1_tch_type(m->tch_mode);
+			if (l1.dm && l1.dm_tch && l1.tch_type != type) {
+				l1.tch_type = type;
+				if (l1.tch_phase == 2u)
+					l1.tch_restart = true;
+			}
 			break;
 		}
 		case GSM_L1_DM_REL_REQ:

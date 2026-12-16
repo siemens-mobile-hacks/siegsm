@@ -120,11 +120,11 @@ void l1_tch_frame_start(void) {
 	if (!l1.dm_tch)
 		return;
 	if (l1.tch_restart) {
-		if (!l1.dsp_ready || l1_dsp_pending() || l1_dsp_tch26(l1.dm_tsc, l1.fn + 1u) != 0)
+		if (!l1.dsp_ready || l1_dsp_pending() || l1_dsp_tch26(l1.dm_tsc, l1.fn + 1u, l1.tch_type) != 0)
 			return;
 		l1.tch_restart = false;
 	} else if (l1.tch_phase == 1u) {
-		if (!l1.dsp_ready || l1_dsp_pending() || l1_dsp_tch26(l1.dm_tsc, l1.fn + 1u) != 0)
+		if (!l1.dsp_ready || l1_dsp_pending() || l1_dsp_tch26(l1.dm_tsc, l1.fn + 1u, l1.tch_type) != 0)
 			return;
 		l1.tch_phase = 2;
 		l1.tch_stat.fn = l1.fn + 1u;

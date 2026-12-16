@@ -132,7 +132,7 @@ int l1_dsp_cch_rx(unsigned int tsc, enum l1_blk_class cls, uint32_t fn);
 int l1_dsp_cch_tx(unsigned int tsc, uint32_t fn);
 /* Both are non-blocking: 0, or -EBUSY (the DSP still busy with the previous command). */
 /* TCH_26 (gsm-l1-dsp.md fact 34): the stock's full-rate speech channel. Non-blocking. */
-int l1_dsp_tch26(unsigned int tsc, uint32_t fn);
+int l1_dsp_tch26(unsigned int tsc, uint32_t fn, uint8_t type);
 /* The uplink block of the traffic channel, written from its last word as the stock does. */
 void l1_dsp_tch_ul(const uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int base);
 void l1_dsp_tch_facch_go(void);
@@ -377,6 +377,7 @@ struct l1_sched_state {
 	 * phase: 1 the TCH_26 command is not sent, 2 the TPU frame runs on the timeslot, 3 released
 	 * and the frame moves back at the next frame start. */
 	bool dm_tch;
+	uint8_t tch_type;
 	uint8_t dm_tn;
 	uint8_t tch_phase;
 	bool tch_restart; /* the command is to go again, the frame staying on the timeslot */

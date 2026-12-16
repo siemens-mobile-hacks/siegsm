@@ -97,6 +97,7 @@ enum gsm_l1_msg_type {
 	GSM_L1_NEIGH_PM_REQ,
 	GSM_L1_PDCH_REQ,
 	GSM_L1_PDCH_UL_REQ,
+	GSM_L1_TCH_MODE_REQ,
 	/* confirmations and indications (the scheduler to the thread side) */
 	GSM_L1_RESET_CONF,
 	GSM_L1_PM_IND,
@@ -139,6 +140,20 @@ struct gsm_l1_assignment {
 	struct gsm_l1_channel carrier;
 	bool fixed;
 };
+
+/* TS 44.018 channel mode to TCH_26 CHT (gsm-l1-dsp.md facts 34, 50).
+ * Signalling on TCH/F uses the same FACCH and SACCH as full-rate speech. */
+static inline unsigned int gsm_l1_tch_type(uint8_t mode) {
+	switch (mode) {
+	case 0:
+	case 1:
+		return 1;
+	case 0x21:
+		return 2;
+	default:
+		return 0;
+	}
+}
 
 struct gsm_l1_msg {
 	uint8_t type; /* enum gsm_l1_msg_type */
@@ -190,11 +205,12 @@ struct gsm_l1_msg {
 			struct gsm_l1_assignment assignment;
 			uint8_t chan_nr;
 			uint8_t tsc;
-			uint8_t tch_mode; /* L1CTL_TCH_MODE_*; only L1CTL_TCH_MODE_SIGN is run */
+			uint8_t tch_mode; /* TS 44.018 channel mode */
 			uint8_t cipher;   /* 0: off, else the A5 algorithm number */
 			uint8_t key[GSM_L1_KEY_BYTES];
 			uint8_t key_len;  /* bytes of key that count (8 for A5/1, A5/3) */
 		} dm_est;
+		uint8_t tch_mode; /* TCH_MODE_REQ */
 		struct {
 			uint8_t chan_nr;
 		} dm_rel;

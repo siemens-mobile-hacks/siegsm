@@ -1125,13 +1125,17 @@ static int request(const uint8_t *msg, size_t len) {
 			       m.pdch_ul.block[3], m.pdch_ul.block[4]);
 		break;
 	}
-	case L1CTL_TCH_MODE_REQ:
-		/* Answered as asked: the layer runs signalling only, which is what the
-		 * mobile app asks for until a call comes. */
+	case L1CTL_TCH_MODE_REQ: {
+		int rc;
 		if (n < sizeof(struct l1ctl_tch_mode_req))
 			return -EINVAL;
-		send_l23(L1CTL_TCH_MODE_CONF, 0, p, sizeof(struct l1ctl_tch_mode_conf));
-		return 0;
+		m.type = GSM_L1_TCH_MODE_REQ;
+		m.tch_mode = ((const struct l1ctl_tch_mode_req *)p)->tch_mode;
+		rc = queue(&m);
+		if (rc == 0)
+			send_l23(L1CTL_TCH_MODE_CONF, 0, p, sizeof(struct l1ctl_tch_mode_conf));
+		return rc;
+	}
 	case L1CTL_DM_FREQ_REQ:
 	case L1CTL_TRAFFIC_REQ:
 	case L1CTL_EXT_RACH_REQ:

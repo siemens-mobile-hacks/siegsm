@@ -175,6 +175,7 @@ def call(caller, receiver, folder, seconds, *, centre=False):
 	receiver.await_line(f"telephony: call incoming active {caller.number}")
 	for phone in phones:
 		phone.await_line(r"audiod: handset call on 0", timeout=15)
+		phone.await_line(rf"telephony: tch tn [0-7] tsc [0-7] tch_mode {phone.speech_mode}\b", timeout=15)
 		phone.shot(folder, f"active-{caller.number}")
 	starts = {p: p.wav.stat().st_size for p in phones if p.microphone}
 	sustain(phones, seconds)
@@ -218,6 +219,7 @@ def pair_parser(description, name):
 	parser.add_argument("--name", default=name)
 	parser.add_argument("--board", choices=["el71"], help="check.sh runs the pair once under EL71")
 	parser.add_argument("--no-build", action="store_true", help="use existing EL71 and S75 debug builds")
+	parser.add_argument("--codecs", choices=("fr", "efr,fr"), default="fr")
 	parser.add_argument("--a5", choices=("0", "1", "3"), default="0",
 	                    help="the network's A5 algorithms (1 or 3: the MSC then requires authentication)")
 	return parser
@@ -248,7 +250,10 @@ def run_pair(parser, args, scenario, *, trace_audio=False, microphones=False, pe
 	started = []
 	# With --a5 1 or 3 the MSC requires authentication, so the subscribers get their Ki
 	# from the loop below, before any phone starts (doc/research/emulator-gsm.md §1.2).
-	start_args = ["start", "--cells", "2", "--codecs", "fr"]
+	codecs = getattr(args, "codecs", "fr")
+	for phone in phones:
+		phone.speech_mode = 33 if codecs == "efr,fr" else 1
+	start_args = ["start", "--cells", "2", "--codecs", codecs]
 	if getattr(args, "a5", "0") != "0":
 		start_args += ["--a5", args.a5]
 	check(net, *start_args)
