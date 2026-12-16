@@ -268,6 +268,13 @@ void l1_sched_fbsb_frame(unsigned int bank) {
 			return;
 		case L1_FBSB_FC_WAIT:
 			l1.fc_frames++;
+			if (l1_dsp_fcch_done(l1.fcch) && l1.fcch[0] == 2 && !l1_fcch_freq_ok((int16_t)l1.fcch[4])) {
+				/* A result too far from the carrier is not the cell's (stock A0A6BC22:
+				 * |freq| > 0x167, the search again). */
+				l1.fbsb_trace[l1.fc_tries].fc_freq = (int16_t)l1.fcch[4];
+				fbsb_retry(bank, GSM_L1_FBSB_NOT_FOUND);
+				return;
+			}
 			if (l1_dsp_fcch_done(l1.fcch) && l1.fcch[0] == 2) {
 				/* This frame ends where the SCH frame starts: the SCH window goes out
 				 * now, for the frame that begins at the correction. */
@@ -330,7 +337,11 @@ void l1_sched_fbsb_frame(unsigned int bank) {
 			if (l1.sch_reads++ == 0) {
 				/* This frame runs to the stock's long boundary: the rest of the SCH frame
 				 * and the whole frame after it, so the next frame starts L1_FRAME_ADVANCE
-				 * ticks before a burst. */
+				 * ticks before a burst. The stock moves this boundary by the equaliser's
+				 * position (A0A6BC22, A0A6BFF4: 0x1ADB + position - 0x256); FW89's two cuts
+				 * (this and L1_SCH_BOUNDARY) were placed without it, and applying the move
+				 * here read blocks flagged FACCH with good CRCs and garbage in them seconds
+				 * into a traffic channel (gsm-gap-list gap 5): not applied. */
 				hal_tpu_frame_ticks(L1_AFTER_SCH_TICKS);
 			}
 			l1_publish_idle(bank);
@@ -361,7 +372,7 @@ void l1_sched_fbsb_frame(unsigned int bank) {
 				l1.ccch_mode = l1.fbsb_ccch_mode;
 				l1.rx_bursts = 0;
 				(void)l1_dsp_send(L1_CMD_BB_OFF, NULL, 0); /* the FCCH job ends here */
-				l1_dsp_rearm_modulator();
+				l1_dsp_rearm_modulator(l1.cell.band);
 				l1_camp();
 				l1.fbsb_trace[l1.fc_tries].outcome = GSM_L1_FBSB_OK;
 				fbsb_conf(GSM_L1_FBSB_OK);

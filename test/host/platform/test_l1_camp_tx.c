@@ -70,8 +70,17 @@ static int check_facch(void) {
 	return l1.tx_dcch.pending || l1.dcch_queued;
 }
 
+/* The stock's check on an FCCH result (A0A6BC22): its frequency within ±0x167. */
+static int check_sync_rules(void) {
+	int errors = 0;
+
+	errors += !l1_fcch_freq_ok(0) || !l1_fcch_freq_ok(0x167) || !l1_fcch_freq_ok(-0x167);
+	errors += l1_fcch_freq_ok(0x168) || l1_fcch_freq_ok(-0x168) || l1_fcch_freq_ok(0x7FFF);
+	return errors;
+}
+
 int main(void) {
-	int errors = check_burst(false) + check_burst(true) + check_facch();
+	int errors = check_burst(false) + check_burst(true) + check_facch() + check_sync_rules();
 	for (int traffic = 0; traffic < 2; traffic++) {
 		l1 = (struct l1_sched_state){
 		        .dm = true, .dsp_ready = true, .dm_tch = traffic, .dm_sub = 2, .dm_tn = 2};

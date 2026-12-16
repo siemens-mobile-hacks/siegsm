@@ -83,10 +83,11 @@ int l1_dsp_setup(void);
 void l1_dsp_release(void);
 /*
  * After BB_OFF the modulator needs MODU_INIT again before it transmits (the stock: 8.0444 s):
- * queued by l1_dsp_rearm_modulator() for the frame interrupt, sent by l1_dsp_setup_poll()
- * once the pipe is free; true once nothing is pending.
+ * queued by l1_dsp_rearm_modulator(band) for the frame interrupt, sent by l1_dsp_setup_poll()
+ * once the pipe is free; true once nothing is pending. The MODU_INIT carries the band's I/Q
+ * offsets (EELITE 65, l1_modu_cal.h), as the stock's does after a change of band (A0BADF62).
  */
-void l1_dsp_rearm_modulator(void);
+void l1_dsp_rearm_modulator(unsigned int band);
 bool l1_dsp_setup_poll(void);
 /* BB_OFF and IDLE, as the stock ends a session. */
 void l1_dsp_sleep(void);
@@ -236,6 +237,14 @@ void l1_slots_rf_init(unsigned int bank);
 #define L1_AFTER_SCH_TICKS 16266u /* the next frame: the rest of the SCH frame and one whole frame */
 #define L1_FRAME_ADVANCE  48u      /* the frame boundary before the FCCH burst: the stock's CORRECTION (T-EL71-IDLE: 0x10E7 for start 11797) */
 #define L1_MID_FRAME_TICKS 0x2300u /* INT1: the camp's step, after the monitor windows (0x20D0) */
+
+/*
+ * The stock's check on an FCCH result (l1_sch_result_handler A0A6BC22): its frequency is usable
+ * within ±0x167; otherwise the search is made again.
+ */
+static inline bool l1_fcch_freq_ok(int16_t freq) {
+	return freq <= 0x167 && freq >= -0x167;
+}
 
 /* ---- queues between the thread side and the scheduler ---- */
 

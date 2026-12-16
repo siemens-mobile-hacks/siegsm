@@ -8,11 +8,14 @@
 #include <stdint.h>
 #include <string.h>
 
+#include <board.h>
 #include <hal/dsp.h>
 #include <hal/os.h>
 #include <platform/dsp.h>
 
+#include "l1_agc.h"
 #include "l1_internal.h"
+#include "l1_modu_cal.h"
 
 #define FCCH_SENTINEL 0xA500u
 #define SCH_SENTINEL  0x5A00u
@@ -88,13 +91,14 @@ bool l1_cipher_poll(void) {
  * parameter, the AFC word 0x57A at its start-up value, IDLE, the I/Q swaps, MODU_INIT again
  * with IQ_SETUP = 1, IDLE. Then DSET_SCAL as the audio start sends it (3.36 s, before the
  * stock's first BCCH read): the baseband's scaling, which the equaliser's soft output shift is
- * chosen against. MODU_INIT's offsets are the EL71's (fact 7); the emulator's phones take them.
+ * chosen against.
+ *
+ * MODU_INIT's words are the phone's own, from EELITE 65 (l1_modu_cal.h; the stock's dsp_modu_init
+ * reads that block, and stops outside service mode when it is missing or has another version or
+ * size). The I/Q offset pair is the band's: band 0 at the set-up, as the stock's; after a search
+ * the pair of the cell found (l1_dsp_rearm_modulator()).
  */
-#ifdef L1_MODU_ZERO
-static const uint16_t MODU_INIT[] = {0, 0, 220, 220, 0, 21, 1, 0, 0};
-#else
-static const uint16_t MODU_INIT[] = {0xFFFB, 0xFFE7, 220, 220, 0, 21, 1, 0, 8};
-#endif
+static uint8_t modu[L1_MODU_SIZE];
 static const uint16_t RF_ADAPT[] = {0, 0x0599, 1, 0x0010, 0, 0xFB8C};
 
 static const struct {
@@ -119,19 +123,26 @@ static const struct {
 	  0x0C80, 0x0CC6, 0x0B54, 0x0C80, 0x0C85, 0x0B68, 0x0C80, 0x0C6C, 0x2CEC}, 21},
 };
 
-static int l1_dsp_modu_init(void) {
-	return l1_dsp_cmd(L1_CMD_MODU_INIT, MODU_INIT, 9);
-}
-
 int l1_dsp_setup(void) {
 	static const uint16_t scal[] = {0x2000, 0x2000};
-	static const uint16_t modu_first[] = {MODU_INIT[0], MODU_INIT[1], 220, 220, 0, 21, 0, 0, MODU_INIT[8]};
 	const uint16_t on = 1;
+	uint16_t modu_first[L1_MODU_WORDS];
+	struct l1_agc_src src;
 	int ret;
 
 	ret = dsp_power_hold();
 	if (ret < 0)
 		return ret;
+	static const uint16_t id = L1_MODU_BLOCK_ID; /* never inline: 24 bytes */
+
+	l1_find_blocks(&id, 1u, &src, NULL);
+	ret = l1_modu_check(&src);
+	if (ret < 0) {
+		hal_log(HAL_LOG_ERR, "gsm-l1: EELITE %u unusable (%d), no modulator\n", L1_MODU_BLOCK_ID, ret);
+		goto fail;
+	}
+	memcpy(modu, src.data, sizeof(modu));
+	l1_modu_params(modu, 0u, false, modu_first);
 	for (unsigned int i = 0; i < sizeof(PROFILES) / sizeof(PROFILES[0]) && ret == 0; i++)
 		ret = l1_dsp_cmd(L1_CMD_DEC_INIT, PROFILES[i].params, PROFILES[i].n);
 	if (ret == 0)
@@ -146,8 +157,12 @@ int l1_dsp_setup(void) {
 		ret = l1_dsp_cmd(L1_CMD_IQ_SWAP_1, &on, 1);
 	if (ret == 0)
 		ret = l1_dsp_cmd(L1_CMD_IQ_SWAP_2, &on, 1);
-	if (ret == 0)
-		ret = l1_dsp_modu_init();
+	if (ret == 0) {
+		uint16_t again[L1_MODU_WORDS];
+
+		l1_modu_params(modu, 0u, true, again);
+		ret = l1_dsp_cmd(L1_CMD_MODU_INIT, again, L1_MODU_WORDS);
+	}
 	if (ret == 0)
 		ret = l1_dsp_cmd(L1_CMD_IDLE, NULL, 0);
 #ifndef L1_NO_DSET_SCAL
@@ -175,18 +190,18 @@ fail:
  */
 static const struct {
 	uint16_t id;
-	uint16_t params[9];
 	uint8_t n;
 } REARM[] = {
-	{L1_CMD_BB_OFF, {0}, 0},
-	{L1_CMD_MODU_INIT, {MODU_INIT[0], MODU_INIT[1], MODU_INIT[2], MODU_INIT[3], MODU_INIT[4],
-	                   MODU_INIT[5], MODU_INIT[6], MODU_INIT[7], MODU_INIT[8]}, 9},
+	{L1_CMD_BB_OFF, 0},
+	{L1_CMD_MODU_INIT, L1_MODU_WORDS},
 };
+static uint16_t rearm_modu[L1_MODU_WORDS]; /* MODU_INIT for the cell's band (the stock's hook A0BADF62) */
 
 static uint8_t rearm_step; /* 0: nothing; 1..: the delay, then the commands */
 static const uint8_t REARM_DELAY = 3; /* the stock leaves two frames before its next receive */
 
-void l1_dsp_rearm_modulator(void) {
+void l1_dsp_rearm_modulator(unsigned int band) {
+	l1_modu_params(modu, band, true, rearm_modu);
 	rearm_step = 1;
 }
 
@@ -212,7 +227,7 @@ bool l1_dsp_setup_poll(void) {
 	cmd = step >> 1;
 	if (l1_dsp_pending())
 		return false;
-	if (l1_dsp_send(REARM[cmd].id, REARM[cmd].params, REARM[cmd].n) == 0)
+	if (l1_dsp_send(REARM[cmd].id, cmd == 1u ? rearm_modu : NULL, REARM[cmd].n) == 0)
 		rearm_step++;
 	return false;
 }
@@ -337,16 +352,19 @@ bool l1_dsp_dl_block(uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int *status) {
 /* ---- receive and transmit ---- */
 
 /*
- * The frame a CCH command is for, in words 2-4 before it: FN mod 104, T3, 1. The stock sends them
- * with every CCH_RX and CCH_TX of its dedicated mode (T-EL71-IDLE 8.0536-9.5 s: 0x27 0x16 before
- * the receive of the frame 1807's block, 0x36 0x25 before the transmit of frame 1822's), not
- * with the idle mode's receives nor its other commands. Without them the DSP takes CCH_TX but
- * builds the block's first burst from an empty copy (gsm-l1-dsp.md fact 17).
+ * The frame a CCH command is for, in words 2-4 before it: FN mod 104, T3 and T1 (FN div 1326, 11
+ * bits). The stock keeps the three (A8EA29DE, A8EA29E6, A8EA29E2) frame by frame
+ * (A0983DEC) and writes them with every CCH_RX and CCH_TX of its dedicated mode and its TCH_26
+ * (dsp_start_cch_tx A0A74F04, dsp_start_tch26 A0A74FDC; T-EL71-IDLE: 0x27 0x16 before the
+ * receive of the frame 1807's block), not with the idle mode's receives nor its other commands.
+ * Without them the DSP takes CCH_TX but builds the block's first burst from an empty copy
+ * (gsm-l1-dsp.md fact 17); the DSP's cipher unit takes its frame count from them too (A5/1-3:
+ * T1, T3 and T2 from FN mod 104), so a constant T1 keys every ciphered block for another frame.
  */
 static void l1_dsp_frame(uint32_t fn) {
 	hal_dsp_shared_set(2, (uint16_t)(fn % 104u));
 	hal_dsp_shared_set(3, (uint16_t)(fn % 51u));
-	hal_dsp_shared_set(4, 1);
+	hal_dsp_shared_set(4, (uint16_t)((fn / 1326u) % 2048u));
 }
 
 int l1_dsp_cch_rx(unsigned int tsc, enum l1_blk_class cls, uint32_t fn) {
