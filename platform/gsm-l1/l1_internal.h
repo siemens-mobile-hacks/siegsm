@@ -117,7 +117,8 @@ void l1_dsp_rach_words(uint8_t ra, uint8_t bsic);
 /* The next uplink block, in little-endian words. */
 void l1_dsp_ul_block(const uint8_t block[GSM_L1_BLOCK_BYTES]);
 /* The downlink block when a new one arrived; marks it taken. */
-bool l1_dsp_dl_block(uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int *status);
+bool l1_dsp_dl_block(uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int *status,
+                     uint8_t *errors);
 
 /* ---- CCH_RX / CCH_TX parameter sets (gsm-l1-dsp.md fact 9) ---- */
 
@@ -138,7 +139,7 @@ int l1_dsp_tch26(unsigned int tsc, uint32_t fn, uint8_t type);
 void l1_dsp_tch_ul(const uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int base);
 void l1_dsp_tch_facch_go(void);
 /* 1 for a block, 0 if absent, -EBADMSG for failed FACCH (gsm-l1-dsp.md fact 52). */
-int l1_dsp_tch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], bool facch);
+int l1_dsp_tch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], bool facch, uint8_t *errors);
 
 /* ---- the packet channel's mode (gsm-l1-dsp.md facts 38-43) ---- */
 

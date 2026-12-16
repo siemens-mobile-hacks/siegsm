@@ -44,7 +44,8 @@ void l1_tch_xram_release(void) {
 	tch_xram(false);
 }
 
-static void dl_ind(uint8_t link_id, uint32_t fn, const uint8_t block[GSM_L1_BLOCK_BYTES]) {
+static void dl_ind(uint8_t link_id, uint32_t fn, uint8_t errors,
+                   const uint8_t block[GSM_L1_BLOCK_BYTES]) {
 	struct gsm_l1_msg ind;
 
 	memset(&ind, 0, sizeof(ind));
@@ -53,6 +54,7 @@ static void dl_ind(uint8_t link_id, uint32_t fn, const uint8_t block[GSM_L1_BLOC
 	ind.data_ind.chan_nr = l1.dm_chan_nr;
 	ind.data_ind.link_id = link_id;
 	ind.data_ind.fn = fn;
+	ind.data_ind.num_biterr = errors;
 	l1_read_burst_level();
 	ind.data_ind.rx_level = l1.rxlev;
 	ind.data_ind.fire_crc = GSM_L1_CRC_OK;
@@ -63,18 +65,19 @@ static void dl_ind(uint8_t link_id, uint32_t fn, const uint8_t block[GSM_L1_BLOC
 static void downlink(uint32_t next) {
 	uint8_t block[GSM_L1_BLOCK_BYTES];
 
-	int result = l1_dsp_tch_dl(block, true);
+	uint8_t errors;
+	int result = l1_dsp_tch_dl(block, true, &errors);
 	if (result < 0)
 		l1.tch_stat.bad++;
 	else if (result > 0) {
-		dl_ind(0, l1.fn, block);
+		dl_ind(0, l1.fn, errors, block);
 		l1.tch_stat.facch_rx++;
 		l1.block_read = true; /* the DSP is between blocks here (gsm-l1-dsp.md fact 30) */
 	}
 	/* The block is read in the frames after its fourth burst; the stock reads it once a period. */
 	if (next % SACCH_MF >= SACCH_DL + BLOCK && next % SACCH_MF < SACCH_DL + 4u * BLOCK &&
-	    l1_dsp_tch_dl(block, false) > 0) {
-		dl_ind(GSM_L1_LINK_SACCH, next - next % SACCH_MF + SACCH_DL, block);
+	    l1_dsp_tch_dl(block, false, &errors) > 0) {
+		dl_ind(GSM_L1_LINK_SACCH, next - next % SACCH_MF + SACCH_DL, errors, block);
 		l1.tch_stat.sacch_rx++;
 	}
 }

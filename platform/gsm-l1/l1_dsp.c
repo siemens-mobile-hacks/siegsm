@@ -332,7 +332,15 @@ void l1_dsp_ul_block(const uint8_t block[GSM_L1_BLOCK_BYTES]) {
 		hal_dsp_shared_set(L1_W_UL_BLOCK + i, words[i]);
 }
 
-bool l1_dsp_dl_block(uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int *status) {
+/* Control block error count precedes its result word (DSP fact 55).
+ * L1CTL has one byte. Saturate before handing the buffer back to the DSP. */
+static uint8_t block_errors(unsigned int status) {
+	uint16_t n = hal_dsp_shared_get(status - 1u);
+	return n > UINT8_MAX ? UINT8_MAX : (uint8_t)n;
+}
+
+bool l1_dsp_dl_block(uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int *status,
+                     uint8_t *errors) {
 	uint16_t words[12];
 	unsigned int st = hal_dsp_shared_get(L1_W_DL_STATUS);
 
@@ -340,12 +348,14 @@ bool l1_dsp_dl_block(uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int *status) {
 	/* A completed CRC failure is a loss indication. The busy state (6) also
 	 * has bit 1 set, so check the whole low nibble before consuming it. */
 	if ((st & 0x0Fu) == L1_DL_FAILED) {
+		*errors = block_errors(L1_W_DL_STATUS);
 		memset(block, 0, GSM_L1_BLOCK_BYTES);
 		hal_dsp_shared_set(L1_W_DL_STATUS, (uint16_t)((st & ~0x0Fu) | L1_DL_TAKEN));
 		return true;
 	}
 	if ((st & 0x0Fu) != L1_DL_NEW && (st & 0x0Fu) != L1_DL_SUSPECT)
 		return false;
+	*errors = block_errors(L1_W_DL_STATUS);
 	hal_dsp_shared_read(L1_W_DL_BLOCK, words, 12);
 	for (unsigned int i = 0; i < 12; i++) {
 		block[2 * i] = (uint8_t)words[i];
@@ -435,7 +445,7 @@ void l1_dsp_tch_facch_go(void) {
 	hal_dsp_shared_set(L1_W_TCH_UL_GO, 1);
 }
 
-int l1_dsp_tch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], bool facch) {
+int l1_dsp_tch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], bool facch, uint8_t *errors) {
 	unsigned int status = facch ? L1_W_TCH_DL_FACCH : L1_W_TCH_DL_SACCH;
 	uint16_t words[12];
 
@@ -443,11 +453,13 @@ int l1_dsp_tch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], bool facch) {
 		return 0;
 	uint16_t result = hal_dsp_shared_get(status);
 	if (facch && result == 2) {
+		*errors = block_errors(status);
 		hal_dsp_shared_set(status, 3);
 		return -EBADMSG;
 	}
 	if (result > 1)
 		return 0;
+	*errors = block_errors(status);
 	hal_dsp_shared_read(status + 1, words, 12);
 	for (unsigned int i = 0; i < GSM_L1_BLOCK_BYTES; i++)
 		block[i] = (uint8_t)(words[i / 2] >> (8u * (i & 1u)));

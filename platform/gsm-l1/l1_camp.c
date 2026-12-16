@@ -111,7 +111,7 @@ static void poll_dl_block(void) {
 	if (l1.rx_bursts == 0 || l1.fn < l1.rx_fn + BLOCK - 1u)
 		return;
 	memset(&ind, 0, sizeof(ind));
-	if (l1_dsp_dl_block(ind.data_ind.block, &status)) {
+	if (l1_dsp_dl_block(ind.data_ind.block, &status, &ind.data_ind.num_biterr)) {
 		ind.type = GSM_L1_DATA_IND;
 		ind.data_ind.cell = l1.rx_carrier;
 		ind.data_ind.chan_nr = l1.rx_chan_nr;

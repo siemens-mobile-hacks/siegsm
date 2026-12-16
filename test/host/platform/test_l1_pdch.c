@@ -79,36 +79,47 @@ int main(void) {
 			assert(!l1_dsp_pdch_dl(rx, &len, &good, &data));
 		}
 	}
+	uint8_t errors;
 	/* FACCH has a separate presence word. Both status words accept 0 and 1. */
 	for (unsigned int facch = 0; facch < 2; facch++) {
 		unsigned int word = facch ? 0x143 : 0x151;
 		for (unsigned int value = 0; value <= 2; value++) {
+			errors = 99;
+			ram[word - 1] = 7 + facch;
 			ram[word] = value;
 			ram[word + 1] = 0x3210;
 			ram[0x141] = 0;
 			if (facch)
-				assert(!l1_dsp_tch_dl(rx, true));
+				assert(!l1_dsp_tch_dl(rx, true, &errors));
+			assert(errors == 99);
 			ram[0x141] = 1;
 			int expected = value < 2 ? 1 : facch ? -EBADMSG : 0;
-			assert(l1_dsp_tch_dl(rx, facch) == expected);
+			assert(l1_dsp_tch_dl(rx, facch, &errors) == expected);
+			assert(errors == (expected ? 7 + facch : 99));
 			assert(ram[0x141] == 1 && ram[word] == (expected ? 3 : value));
 			if (value < 2)
 				assert(rx[0] == 0x10 && rx[1] == 0x32);
-			assert(!l1_dsp_tch_dl(rx, facch));
+			assert(!l1_dsp_tch_dl(rx, facch, &errors));
 		}
 	}
 	unsigned int status;
+	errors = 42;
+	ram[0xd9] = 456;
 	ram[L1_W_DL_STATUS] = 0x46;
-	assert(!l1_dsp_dl_block(rx, &status) && ram[L1_W_DL_STATUS] == 0x46);
+	assert(!l1_dsp_dl_block(rx, &status, &errors) && ram[L1_W_DL_STATUS] == 0x46);
+	assert(errors == 42);
 	ram[L1_W_DL_STATUS] = 0x42;
 	memset(rx, 0xaa, sizeof(rx));
-	assert(l1_dsp_dl_block(rx, &status) && status == 0x42);
-	assert(ram[L1_W_DL_STATUS] == 0x43 && !l1_dsp_dl_block(rx, &status));
+	assert(l1_dsp_dl_block(rx, &status, &errors) && status == 0x42);
+	assert(ram[L1_W_DL_STATUS] == 0x43 && !l1_dsp_dl_block(rx, &status, &errors));
 	for (unsigned int i = 0; i < GSM_L1_BLOCK_BYTES; i++)
 		assert(rx[i] == 0);
+	assert(errors == UINT8_MAX);
+	ram[0xd9] = 12;
 	ram[L1_W_DL_STATUS] = 0x40;
 	ram[L1_W_DL_BLOCK] = 0x1234;
-	assert(l1_dsp_dl_block(rx, &status) && status == 0x40 && rx[0] == 0x34 && rx[1] == 0x12);
+	assert(l1_dsp_dl_block(rx, &status, &errors) && status == 0x40 && rx[0] == 0x34 && rx[1] == 0x12);
+	assert(errors == 12);
 	l1_dsp_pdch_ul(tx, 23, true);
 	assert(ram[UL] == 6);
 	l1_dsp_pdch_ul(NULL, 0, false);

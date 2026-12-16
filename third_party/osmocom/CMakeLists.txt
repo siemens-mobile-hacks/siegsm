@@ -325,16 +325,17 @@ endif()
 
 include(mobile-patch.cmake)
 osmo_lib(l23_mobile "${l23}/src/mobile" gsm48_cc.c
-	gsm44068_gcc_bcc.c gsm48_rr.c gsm414.c mnccms.c mncc_sock.c primitives.c tch.c
+	gsm44068_gcc_bcc.c gsm414.c mnccms.c mncc_sock.c primitives.c tch.c
 	tch_data.c tch_data_sock.c tch_voice.c transaction.c vty_interface.c script_nolua.c
 	app_mobile.c)
 if(OSMO_PORT STREQUAL "nuttx")
 	target_sources(l23_common PRIVATE "${port}/l23_sms.c" "${port}/l23_ussd.c")
 	target_include_directories(l23_common PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../include")
+	osmo_mobile_patch(l23_mobile rxqual gsm48_rr.c)
 	osmo_mobile_patch(l23_mobile sms gsm411_sms.c)
 	osmo_mobile_patch(l23_mobile ussd gsm480_ss.c)
 else()
-	target_sources(l23_mobile PRIVATE "${l23}/src/mobile/gsm411_sms.c" "${l23}/src/mobile/gsm480_ss.c")
+	target_sources(l23_mobile PRIVATE "${l23}/src/mobile/gsm48_rr.c" "${l23}/src/mobile/gsm411_sms.c" "${l23}/src/mobile/gsm480_ss.c")
 endif()
 # gsm48_mm.c from a patched copy (patches/mobile-mm-no-cell-quiet.patch: MM's "no cell found"
 # while idle at debug, two lines per power scan without it).

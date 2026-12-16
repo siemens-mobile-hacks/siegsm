@@ -1,0 +1,18 @@
+mobile: use the L1CTL error counts in the serving-cell report
+
+Against osmocom-bb 168b8c5.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
+@@ -105,2 +105,3 @@
+ #include <stdint.h>
++#include "l23_rxqual.h"
+ #include <errno.h>
+@@ -3776,3 +3777,6 @@
+ 			(meas->rxlev + (meas->frames / 2)) / meas->frames;
+-		serv_rxqual_full = serv_rxqual_sub = 0; // FIXME
++		/* Control blocks delivered over L1CTL. Speech and DTX subsets
++		 * are not yet available to this estimator. */
++		serv_rxqual_full = serv_rxqual_sub =
++			l23_control_rxqual(meas->berr, meas->frames);
+ 	}
