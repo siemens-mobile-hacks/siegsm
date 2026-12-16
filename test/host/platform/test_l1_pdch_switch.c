@@ -1,0 +1,100 @@
+/* SPDX-License-Identifier: MIT */
+#include <assert.h>
+#include <hal/dsp.h>
+#include <hal/tpu.h>
+#include <platform/dsp.h>
+#include "l1_internal.h"
+
+struct l1_sched_state l1;
+static unsigned polls, writes, confirms, starts;
+static uint32_t ticks;
+
+void dsp_staging_claim(void) {}
+void dsp_staging_release(void) {}
+bool dsp_staging_busy(void) { return false; }
+void l1_cancel_rach(void) { assert(0); }
+bool l1_dsp_pending(void) { return false; }
+int l1_dsp_reply(void) { return 0; }
+bool l1_agc_on(void) { return false; }
+uint8_t l1_rxlev_of(int16_t level) { return level; }
+void hal_tpu_frame_ticks(uint32_t n) { ticks = n; }
+uint16_t hal_dsp_shared_get(unsigned int word) { (void)word; return 0; }
+void hal_dsp_flags_clear(uint16_t flags) { (void)flags; assert(0); }
+
+int l1_dsp_send(uint16_t id, const uint16_t *params, size_t n) {
+	assert(id == L1_CMD_BB_OFF && !params && !n);
+	return 0;
+}
+
+int l1_dsp_pdch(unsigned int tsc, unsigned int usf, uint32_t fn) {
+	assert(!tsc && usf == L1_PDCH_NO_USF && l1_pdch_block_start(fn));
+	starts++;
+	return 0;
+}
+
+bool l1_dsp_pdch_dl(uint8_t block[GSM_L1_PDCH_MAX], uint8_t *len, bool *good, bool *data) {
+	(void)block;
+	(void)len;
+	(void)good;
+	(void)data;
+	return false;
+}
+
+void l1_dsp_pdch_ul(const uint8_t *block, uint8_t len, bool control) {
+	if (!block)
+		return;
+	assert(control && len == 23 && l1.pdch_tn == 7 && l1.fn == 3191);
+	writes++;
+}
+
+bool l1_ring_put(struct l1_ring *ring, const struct gsm_l1_msg *m) {
+	assert(ring == &l1.ind);
+	if (m->type == GSM_L1_PDCH_RTS_IND && m->pdch_rts.fn == 3193) {
+		assert(m->pdch_rts.tn == 7);
+		polls++;
+	}
+	if (m->type == GSM_L1_PDCH_UL_CONF) {
+		assert(m->pdch_conf.tn == 7 && m->pdch_conf.fn == 3193);
+		confirms++;
+	}
+	return true;
+}
+
+int main(void) {
+	struct gsm_l1_msg cfg = {.type = GSM_L1_PDCH_REQ,
+	        .pdch_req = {.tn = 7, .uplink = 1, .start_fn = UINT32_MAX}};
+	struct gsm_l1_msg ack = {.type = GSM_L1_PDCH_UL_REQ,
+	        .pdch_ul = {.tn = 7, .fn = 3193, .len = 23, .block = {0x40, 0x04}}};
+	l1.dsp_ready = true;
+	l1_pdch_reset();
+	l1_pdch_apply(&cfg);
+	for (l1.fn = 3160; l1.fn < 3220; l1.fn++) {
+		if (l1.fn == 3183) {
+			cfg.pdch_req.tn = 2;
+			cfg.pdch_req.start_fn = 3206;
+			l1_pdch_apply(&cfg);
+		}
+		if (l1.fn == 3186) {
+			assert(polls == 1);
+			l1_pdch_apply(&ack);
+		}
+		l1_pdch_frame_start();
+		l1_pdch_frame_step(l1.fn + 1);
+		if (l1.fn >= 3183 && l1.fn <= 3197)
+			assert(l1.pdch_tn == 7);
+	}
+	assert(writes == 1 && confirms == 1 && starts == 2);
+	assert(l1.pdch_tn == 2 && ticks == HAL_TPU_FRAME_TICKS + 2500);
+	assert(l1.pdch_stat.tx_late == 0);
+
+	/* A release before the starting frame cancels the queued slot. */
+	cfg.pdch_req.tn = 4;
+	cfg.pdch_req.start_fn = 3250;
+	l1_pdch_apply(&cfg);
+	cfg.pdch_req.tn = GSM_L1_PDCH_NONE;
+	l1_pdch_apply(&cfg);
+	for (; l1.fn < 3270; l1.fn++)
+		l1_pdch_frame_start();
+	assert(starts == 2 && l1.pdch_tn == GSM_L1_PDCH_NONE);
+	return 0;
+}
