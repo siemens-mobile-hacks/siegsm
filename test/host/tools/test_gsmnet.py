@@ -433,6 +433,22 @@ class Render(unittest.TestCase):
                 gsmnet_cbch.check_paging(log, suffix)
             gsmnet_cbch.check_paging("telephony: cbch fn 110 crc 0 header 20", suffix)
 
+    def test_multipage_cbch(self):
+        msg = gsmnet_cbch.page(0x1234, "UNSUBSCRIBED", 51, 2, 2)
+        self.assertEqual(len(msg), 88)
+        self.assertEqual(msg[:6], bytes.fromhex("123400330122"))
+        for first in (8, 32):
+            fn = 408 * 40 + first
+            def line(offset, header, crc=0):
+                return f"telephony: cbch fn {fn + offset} crc {crc} header {header}\n"
+            start = line(0, "20")
+            end = "".join(line(n * 408 + i * 51, h)
+                          for n in (2, 3) for i, h in enumerate(("20", "21", "22", "33")))
+            self.assertEqual(gsmnet_cbch.skipped_page(start + end, first), fn)
+            for extra in (line(51, "21"), line(408, "20"), line(459, "ff", 2)):
+                self.assertIsNone(gsmnet_cbch.skipped_page(start + extra + end, first))
+            self.assertIsNone(gsmnet_cbch.skipped_page(start + end[:-8], first))
+
     def test_combined_cbch(self):
         for combined in (True, False):
             _, cfg = self.render(cbch_combined=combined)
