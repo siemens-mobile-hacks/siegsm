@@ -406,8 +406,7 @@ void l1_sched_frame(void) {
 			l1_sched_fbsb_frame(bank);
 			break;
 		case L1_MODE_CAMP:
-			hal_tpu_mid_irq_tick(L1_MID_FRAME_TICKS); /* the stock sets INT1 every frame; the packet
-			                                          * channel moves it (l1_pdch_frame_start) */
+			hal_tpu_mid_irq_tick(L1_MID_FRAME_TICKS);
 			l1_dsp_frame_ack();
 			l1_tx_frame_ramp(); /* the frame's transmit, published the frame before */
 			if (l1.have_fn)
@@ -454,8 +453,6 @@ int l1_sched_start(void) {
 	hal_afc_init();
 	afc_start();
 	hal_tpu_init(HAL_TPU_FRAME_TICKS);
-	/* After hal_tpu_init: the reset programs INT1, and on the phone a TPU register access before
-	 * the module's clock is on is a data abort (the emulator takes it). */
 	l1_pdch_reset();
 	ret = hal_tpu_irq_attach(on_frame, NULL, 8);
 	if (ret == 0)

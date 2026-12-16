@@ -110,7 +110,6 @@ void l1_pdch_reset(void) {
 		l1.pdch_tx[i].slot.pending = false;
 		l1.pdch_tx[i].slot.active = false;
 	}
-	hal_tpu_mid_irq_tick(L1_MID_FRAME_TICKS);
 }
 
 bool l1_pdch_busy(void) {
@@ -337,7 +336,6 @@ void l1_pdch_frame_any(void) {
 void l1_pdch_frame_start(void) {
 	if (l1.pdch_phase == PHASE_OFF)
 		return;
-	hal_tpu_mid_irq_tick(L1_PDCH_TICK);
 	if (!command_done())
 		return;
 	switch (l1.pdch_phase) {

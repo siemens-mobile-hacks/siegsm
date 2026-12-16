@@ -499,8 +499,7 @@ void l1_sched_apply(struct gsm_l1_msg *m);
 #define L1_PDCH_PERIOD 13u
 bool l1_pdch_block_start(uint32_t fn);
 /* The mid-frame step (next: the frame published now): the RTS_IND of the block start RTS_LEAD
- * frames on. While the channel is on, the step runs at L1_PDCH_TICK (set at every frame start). */
-#define L1_PDCH_TICK 9850u
+ * frames on. Packet records have already been read at frame start (DSP facts 41, 53). */
 void l1_pdch_frame_step(uint32_t next);
 /* At the frame start: the DSP's mode started and ended, the block it decoded last, the uplink
  * record of the block two frames on, and the confirmation of the block sent. */
