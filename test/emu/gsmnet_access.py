@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Require single-slot GPRS allocation after two-phase packet access on each cell."""
+"""Verify two-phase grants or the one-phase capability and handset slot on each cell."""
 
 import re
 import sys
@@ -48,7 +48,36 @@ def access_trace(log, pcu):
 	return f"PCU reservations {seen}, phone events {events[-8:]}"
 
 
-def scenario(phones, folder):
+def downlink(pcu, imsi, log):
+	# A one-phase RACH carries no class. Inspect the subsequent BSSGP capability.
+	access = pcu.find("(one phase packet access)")
+	if access < 0:
+		return None
+	window = pcu[access:]
+	for match in re.finditer(r"Got downlink MS class (\d+)/(\d+)\b", window):
+		block = window[match.end():].split("Got downlink MS class", 1)[0]
+		if not re.search(rf"IMSI[: -]+{imsi}\b", block):
+			continue
+		if match.groups() != ("1", "0"):
+			raise Failure(f"unexpected {match[0]} for {imsi}")
+		grant = re.search(rf"TBF\(DL:[^\n]*IMSI-{imsi}:[^\n]*Allocated: [^\n]*"
+		                  r"ul_slots = ([0-9a-fA-F]+), dl_slots = ([0-9a-fA-F]+)", block)
+		if not grant:
+			continue
+		ul, dl = (int(x, 16) for x in grant.groups())
+		if not 0 < dl <= 255 or not 0 <= ul <= 255 or ul & (ul - 1):
+			raise Failure(f"unexpected masks ul={ul:02x} dl={dl:02x}")
+		slot = re.search(rf"gprs downlink tbf tn ([0-7]) ul={ul:02x} dl={dl:02x}\b", log)
+		if not slot:
+			continue
+		bit = 1 << int(slot[1])
+		if not dl & bit or (ul and ul != bit):
+			raise Failure(f"slot outside the common allocation: {slot[0]}")
+		warning = " (PCU grant exceeds class 1)" if dl & (dl - 1) else ""
+		return f"one-phase class 1/0, TN{slot[1]} mask {dl:02x}{warning}"
+
+
+def scenario(phones, folder, *, one_phase=False, packet=False):
 	pending = list(phones)
 	cells = set()
 	deadline = time.monotonic() + 180
@@ -60,7 +89,13 @@ def scenario(phones, folder):
 			cell = serving_cell(log)
 			if cell is None or "gprs ul block cnf" not in log:
 				continue
-			result = allocation(log, read(folder / f"pcu{cell}.log"))
+			pcu = read(folder / f"pcu{cell}.log")
+			if one_phase:
+				result = downlink(pcu, phone.imsi, log)
+				if not re.search(r"telephony: registered 001-01 signal [1-9]", log):
+					continue
+			else:
+				result = allocation(log, pcu)
 			if result:
 				if cell in cells:
 					raise Failure(f"both phones reported cell {cell}")
@@ -76,16 +111,26 @@ def scenario(phones, folder):
 			cell = serving_cell(log)
 			pcu = read(folder / f"pcu{cell}.log") if cell is not None else ""
 			missing.append(f"{phone.board} cell {cell} {access_trace(log, pcu)} in {phone.log}")
-		raise Failure("missing class 1 request and grant on " + " and ".join(missing))
+		raise Failure("missing class 1 allocation or registration on " + " and ".join(missing))
+	if packet:
+		from gsmnet_cipher import packet_service
+		for phone in phones:
+			packet_service(phone)
 
 
 if __name__ == "__main__":
 	parser = pair_parser(__doc__, "gsmnet-access")
+	parser.add_argument("--one-phase", action="store_true", help="check BSSGP class and downlink after attach")
+	parser.add_argument("--packet", action="store_true", help="also require PDP, tunnel and timing checks")
+	args = parser.parse_args()
+	args.trace_pcu = True
 	try:
-		result = run_pair(parser, parser.parse_args(), scenario, two_phase=True)
+		result = run_pair(parser, args, lambda phones, folder: scenario(
+		        phones, folder, one_phase=args.one_phase, packet=args.packet), two_phase=not args.one_phase)
 	except Failure as error:
 		print(f"FAIL {error}")
 		sys.exit(1)
 	if not result:
-		print("PASS two-phase packet allocation on EL71 and S75")
+		mode = "one-phase" if args.one_phase else "two-phase"
+		print(f"PASS {mode} packet allocation on EL71 and S75")
 	sys.exit(result)
