@@ -103,6 +103,8 @@ void l1_pdch_reset(void) {
 	l1.pdch_new_usf = L1_PDCH_NO_USF;
 	l1.pdch_ul_fn = 0;
 	l1.pdch_rts_fn = 0;
+	l1.pdch_usf = L1_PDCH_NO_USF;
+	memset(l1.pdch_rts_usf, L1_PDCH_NO_USF, sizeof(l1.pdch_rts_usf));
 	l1.pdch_release_frames = 0;
 	for (unsigned int i = 0; i < TX_SLOTS; i++) {
 		l1.pdch_tx[i].slot.pending = false;
@@ -212,8 +214,9 @@ static void downlink(void) {
 		return;
 	if (!data || !good) {
 		l1.pdch_stat.lost++;
-		if (!data)
-			return;
+		/* L1CTL has no packet CRC field. Discard both the payload and grant. */
+		l1.pdch_usf = L1_PDCH_NO_USF;
+		return;
 	}
 	l1.pdch_stat.read++;
 	l1.pdch_stat.last_fn = fn;
@@ -222,7 +225,7 @@ static void downlink(void) {
 	ind.pdch_dl.tn = l1.pdch_tn;
 	ind.pdch_dl.fn = fn;
 	ind.pdch_dl.usf = ind.pdch_dl.block[0] & 7u; /* the first octet's last bits (44.060) */
-	ind.pdch_dl.fire_crc = good ? GSM_L1_CRC_OK : GSM_L1_CRC_BAD;
+	ind.pdch_dl.fire_crc = GSM_L1_CRC_OK;
 	if (l1_agc_on()) {
 		l1.pdch_rxlev = l1.rxlev; /* from the serving monitor of every packet frame */
 	} else {
@@ -232,8 +235,7 @@ static void downlink(void) {
 	}
 	ind.pdch_dl.rx_level = l1.pdch_rxlev;
 	(void)l1_ring_put(&l1.ind, &ind);
-	if (good)
-		l1.pdch_usf = ind.pdch_dl.usf;
+	l1.pdch_usf = ind.pdch_dl.usf;
 	l1.block_read = true;
 }
 
@@ -464,7 +466,7 @@ void l1_pdch_window(unsigned int bank) {
 static void learn_usf(uint32_t fn) {
 	uint8_t usf = l1.pdch_rts_usf[(fn / BLOCK) % 4u];
 
-	if (usf != USF_FREE)
+	if (usf < USF_FREE)
 		l1.pdch_new_usf = usf;
 }
 

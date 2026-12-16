@@ -1327,10 +1327,10 @@ void l1_report(void) {
 
 	gsm_l1_rx_info(&rx);
 	if (rx.cal == 0)
-		printf("telephony: l1 rx calibration eelite afc=%04x cell gain=%04x rxlev=%u\n", rx.afc,
+		printf("telephony: l1 rx calibration eelite afc=%04x cell gain=%04x rxlev=%u (camp uncalibrated)\n", rx.afc,
 		       rx.cell_gain, rx.rxlev);
 	else
-		printf("telephony: l1 rx calibration %s %d block %u afc=%04x cell gain=%04x rxlev=%u\n",
+		printf("telephony: l1 rx calibration %s %d block %u afc=%04x cell gain=%04x rxlev=%u (camp uncalibrated)\n",
 		       rx.cal > 0 ? "none" : "nominal", rx.cal, rx.cal_block, rx.afc, rx.cell_gain, rx.rxlev);
 	printf("telephony: l1 tx %s power=%u ta=%u\n", gsm_l1_transmit_on() ? "on" : "off", rx.tx_power,
 	       rx.tx_ta);
