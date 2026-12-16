@@ -164,7 +164,7 @@ def dial(caller, receiver, folder):
 	receiver.shot(folder, "ringing")
 
 
-def call(caller, receiver, folder, seconds, *, centre=False):
+def call(caller, receiver, folder, seconds, *, centre=False, dtmf=False):
 	dial(caller, receiver, folder)
 	phones = (caller, receiver)
 	for phone in phones:
@@ -177,6 +177,12 @@ def call(caller, receiver, folder, seconds, *, centre=False):
 		phone.await_line(r"audiod: handset call on 0", timeout=15)
 		phone.await_line(rf"telephony: tch tn [0-7] tsc [0-7] tch_mode {phone.speech_mode}\b", timeout=15)
 		phone.shot(folder, f"active-{caller.number}")
+	if dtmf:
+		caller.pos = caller.log.stat().st_size
+		caller.press("1", "2")
+		# await_line searches from pos without consuming matches.
+		caller.await_line(r"(?s)telephony: dtmf start.*?telephony: dtmf stop.*?"
+		                  r"telephony: dtmf start.*?telephony: dtmf stop", timeout=30)
 	starts = {p: p.wav.stat().st_size for p in phones if p.microphone}
 	sustain(phones, seconds)
 	for phone, start in starts.items():
@@ -285,6 +291,7 @@ def run_pair(parser, args, scenario, *, trace_audio=False, microphones=False, pe
 
 def main():
 	parser = pair_parser(__doc__.splitlines()[0], "gsmnet-pair")
+	parser.add_argument("--dtmf", action="store_true", help="require two acknowledged keypad tones per call")
 	parser.add_argument("--trace-audio", action="store_true", help="compare handset DSP and PMIC routing and record WAV")
 	parser.add_argument("--microphones", action="store_true",
 	                    help="use web QEMU MIC, trace handset routing and verify far-end tones (minimum 8 s)")
@@ -297,8 +304,8 @@ def main():
 		args.seconds = max(8, args.seconds)
 
 	def both_ways(phones, folder):
-		call(phones[0], phones[1], folder, args.seconds)
-		call(phones[1], phones[0], folder, args.seconds)
+		call(phones[0], phones[1], folder, args.seconds, dtmf=args.dtmf)
+		call(phones[1], phones[0], folder, args.seconds, dtmf=args.dtmf)
 
 	result = run_pair(parser, args, both_ways, trace_audio=args.trace_audio, microphones=args.microphones)
 	if result:

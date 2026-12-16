@@ -331,6 +331,7 @@ osmo_lib(l23_mobile "${l23}/src/mobile" gsm48_cc.c
 if(OSMO_PORT STREQUAL "nuttx")
 	target_sources(l23_common PRIVATE "${port}/l23_sms.c" "${port}/l23_ussd.c")
 	target_include_directories(l23_common PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../include")
+	osmo_mobile_patch(l23_mobile dtmf mnccms.c)
 	osmo_mobile_patch(l23_mobile rxqual gsm48_rr.c)
 	osmo_mobile_patch(l23_mobile sms gsm411_sms.c)
 	osmo_mobile_patch(l23_mobile ussd gsm480_ss.c)

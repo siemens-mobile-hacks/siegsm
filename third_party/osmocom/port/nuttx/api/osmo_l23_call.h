@@ -53,3 +53,5 @@ int osmo_l23_call_clear(void);
 
 /* DTMF tones during a call: digits, * and #. */
 int osmo_l23_call_dtmf(const char *digits);
+int osmo_l23_call_hold(void);
+int osmo_l23_call_retrieve(void);

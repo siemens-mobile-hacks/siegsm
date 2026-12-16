@@ -22,6 +22,7 @@ LLIST_HEAD(ms_list);
 static struct osmocom_ms phone;
 static struct osmo_fd *wake;
 static int errors, answers, hangups, rejects, notifications;
+static int holds, retrieves, disconnects;
 static char digits[32];
 
 #define CHECK(expr) do { if (!(expr)) { \
@@ -72,6 +73,18 @@ void mncc_set_cause(struct gsm_mncc *m, int loc, int value) {
 
 int mncc_tx_to_cc(void *ms, int type, void *arg) {
 	struct gsm_mncc *m = arg;
+	if (type == MNCC_HOLD_REQ || type == MNCC_RETRIEVE_REQ || type == MNCC_DISC_REQ) {
+		CHECK(m->callref == 7);
+		if (type == MNCC_HOLD_REQ)
+			holds++;
+		else if (type == MNCC_RETRIEVE_REQ)
+			retrieves++;
+		else {
+			CHECK(m->cause.value == GSM48_CC_CAUSE_NORM_CALL_CLEAR);
+			disconnects++;
+		}
+		return 0;
+	}
 	CHECK(type == MNCC_REL_REQ && m->cause.value == GSM48_CC_CAUSE_USER_BUSY);
 	rejects++;
 	return 0;
@@ -112,13 +125,25 @@ int main(void) {
 	CHECK(answers == 1 && state() == L23_CALL_INCOMING);
 	notify(MNCC_SETUP_COMPL_IND, 7);
 	CHECK(state() == L23_CALL_ACTIVE);
+	CHECK(osmo_l23_call_retrieve() == -EINVAL);
+	CHECK(osmo_l23_call_hold() == 0);
+	dispatch();
+	CHECK(holds == 1 && state() == L23_CALL_ACTIVE);
 	notify(MNCC_HOLD_CNF, 7);
+	CHECK(osmo_l23_call_dtmf("3") == -EINVAL);
+	CHECK(osmo_l23_call_retrieve() == 0);
+	dispatch();
+	CHECK(retrieves == 1);
 	CHECK(state() == L23_CALL_HELD);
 	notify(MNCC_RETRIEVE_CNF, 7);
 	CHECK(state() == L23_CALL_ACTIVE);
 	notify(MNCC_SETUP_IND, 8);
 	notify(MNCC_REL_IND, 8);
 	CHECK(state() == L23_CALL_ACTIVE);
+	notify(MNCC_HOLD_CNF, 7);
+	CHECK(osmo_l23_call_hangup() == 0);
+	dispatch();
+	CHECK(disconnects == 1 && hangups == 0);
 	notify(MNCC_REL_IND, 7);
 	CHECK(state() == L23_CALL_ENDED);
 	CHECK(osmo_l23_call_clear() == 0);
@@ -149,7 +174,13 @@ int main(void) {
 	dispatch();
 	CHECK(strcmp(digits, "12*****") == 0);
 	CHECK(hangups == 1);
+	CHECK(osmo_l23_call_dtmf("#") == 0);
 	notify(MNCC_REL_CNF, 10);
+	notify(MNCC_SETUP_IND, 11);
+	notify(MNCC_SETUP_COMPL_IND, 11);
+	dispatch();
+	CHECK(strcmp(digits, "12*****") == 0);
+	notify(MNCC_REL_CNF, 11);
 	CHECK(state() == L23_CALL_ENDED);
 	close(wake->fd);
 	return errors ? 1 : 0;

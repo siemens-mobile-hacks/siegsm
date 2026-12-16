@@ -1,0 +1,29 @@
+mobile: queue keypad tones and recover after rejection
+
+Against osmocom-bb 168b8c5.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/mnccms.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/mnccms.c
+@@ -1071,2 +1071,3 @@
+ 		if (mncc->msg_type != MNCC_START_DTMF_RSP) {
++			call->dtmf_state = DTMF_ST_IDLE;
+ 			LOGP(DMNCC, LOGL_INFO, "DTMF was rejected\n");
+@@ -1120,5 +1121,16 @@
+ 	if (call->dtmf_state != DTMF_ST_IDLE) {
+-		LOGP(DMNCC, LOGL_INFO, "sending DTMF already\n");
++		/* Keep unsent keys through START, MARK, STOP and SPACE. */
++		char *pending = call->dtmf + call->dtmf_index;
++		size_t remaining = strlen(pending);
++		size_t extra = strlen(dtmf);
++
++		if (remaining + extra >= sizeof(call->dtmf))
++			return -EBUSY;
++		memmove(call->dtmf, pending, remaining);
++		memcpy(call->dtmf + remaining, dtmf, extra + 1);
++		call->dtmf_index = 0;
++		return 0;
++	}
++	if (strlen(dtmf) >= sizeof(call->dtmf))
+ 		return -EINVAL;
+-	}
+ 

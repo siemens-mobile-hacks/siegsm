@@ -13,6 +13,7 @@
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/eventfd.h>
 #include <unistd.h>
@@ -28,10 +29,12 @@
 
 #include "osmo_l23_call.h"
 
-enum req_op { REQ_DIAL = 0, REQ_ANSWER, REQ_REJECT, REQ_HANGUP, REQ_CLEAR, REQ_DTMF };
+enum req_op { REQ_DIAL = 0, REQ_ANSWER, REQ_REJECT, REQ_HANGUP, REQ_CLEAR, REQ_DTMF, REQ_HOLD, REQ_RETRIEVE };
 
 struct req {
 	uint8_t op;
+	uint32_t ref;
+	bool known;
 	char text[L23_NUMBER_MAX + 1];
 };
 
@@ -121,6 +124,13 @@ static int call_recv(struct osmocom_ms *ms, int msg_type, void *arg) {
 		if (current.number[0] == '\0' && (data->fields & MNCC_F_CONNECTED))
 			number_from(current.number, &data->connected);
 		break;
+	case MNCC_START_DTMF_RSP:
+	case MNCC_STOP_DTMF_RSP:
+	case MNCC_START_DTMF_REJ:
+		/* Never log the digit. */
+		printf("telephony: dtmf %s\n", msg_type == MNCC_START_DTMF_RSP ? "start" :
+		        msg_type == MNCC_STOP_DTMF_RSP ? "stop" : "rejected");
+		break;
 	case MNCC_HOLD_CNF:
 	case MNCC_HOLD_IND:
 		if (current.state == L23_CALL_ACTIVE)
@@ -165,6 +175,10 @@ static void run_request(const struct req *r) {
 
 	if (!ms)
 		return;
+	/* A queued key must not reach a subsequent call. The layer23 thread
+	 * alone changes the call state, including while dispatching requests. */
+	if (r->known && (!have_ref || r->ref != callref))
+		return;
 	switch (r->op) {
 	case REQ_DIAL:
 		if (mncc_call(ms, r->text, GSM_CALL_T_VOICE) == 0) {
@@ -200,7 +214,23 @@ static void run_request(const struct req *r) {
 		break;
 	}
 	case REQ_HANGUP:
-		mncc_hangup(ms);
+		if (current.state != L23_CALL_HELD) {
+			mncc_hangup(ms);
+			break;
+		}
+		/* mncc_hangup skips held calls. */
+		memset(&rel, 0, sizeof(rel));
+		rel.callref = callref;
+		mncc_set_cause(&rel, GSM48_CAUSE_LOC_USER, GSM48_CC_CAUSE_NORM_CALL_CLEAR);
+		mncc_tx_to_cc(ms, MNCC_DISC_REQ, &rel);
+		break;
+	case REQ_HOLD:
+	case REQ_RETRIEVE:
+		if (current.state != (r->op == REQ_HOLD ? L23_CALL_ACTIVE : L23_CALL_HELD))
+			break;
+		memset(&rel, 0, sizeof(rel));
+		rel.callref = callref;
+		mncc_tx_to_cc(ms, r->op == REQ_HOLD ? MNCC_HOLD_REQ : MNCC_RETRIEVE_REQ, &rel);
 		break;
 	case REQ_CLEAR:
 		pthread_mutex_lock(&mutex);
@@ -214,7 +244,8 @@ static void run_request(const struct req *r) {
 		char digits[sizeof(r->text)];
 
 		memcpy(digits, r->text, sizeof(digits));
-		mncc_dtmf(ms, digits);
+		if (current.state == L23_CALL_ACTIVE)
+			mncc_dtmf(ms, digits);
 		break;
 	}
 	}
@@ -295,10 +326,15 @@ static int submit(uint8_t op, const char *text) {
 	if (wake_fd < 0)
 		return -ENOTCONN;
 	pthread_mutex_lock(&mutex);
-	if (queue_n >= QUEUE_LEN) {
+	if (((op == REQ_HOLD || op == REQ_DTMF) && current.state != L23_CALL_ACTIVE) ||
+	    (op == REQ_RETRIEVE && current.state != L23_CALL_HELD)) {
+		ret = -EINVAL;
+	} else if (queue_n >= QUEUE_LEN) {
 		ret = -EBUSY;
 	} else {
 		queue[queue_n].op = op;
+		queue[queue_n].known = have_ref && op != REQ_DIAL;
+		queue[queue_n].ref = callref;
 		if (text)
 			memcpy(queue[queue_n].text, text, strnlen(text, L23_NUMBER_MAX) + 1);
 		else
@@ -339,7 +375,15 @@ int osmo_l23_call_clear(void) {
 int osmo_l23_call_dtmf(const char *digits) {
 	size_t n = strlen(digits);
 
-	if (n == 0 || n > L23_NUMBER_MAX || strspn(digits, "0123456789*#") != n)
+	if (n == 0 || n > 31 || strspn(digits, "0123456789*#") != n)
 		return -EINVAL;
 	return submit(REQ_DTMF, digits);
+}
+
+int osmo_l23_call_hold(void) {
+	return submit(REQ_HOLD, NULL);
+}
+
+int osmo_l23_call_retrieve(void) {
+	return submit(REQ_RETRIEVE, NULL);
 }
