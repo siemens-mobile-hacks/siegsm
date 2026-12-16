@@ -11,7 +11,7 @@ from gsmnet_call import ROOT, SIEGSM, emu, read
 from gsmnet_pair import Failure, Phone, check, pair_parser, run_pair
 
 sys.path.insert(0, str(SIEGSM / 'tools/gsmnet'))
-from gsmnet import vty  # noqa: E402
+from gsmnet import BTS, vty  # noqa: E402
 
 
 def delivered():
@@ -21,9 +21,36 @@ def delivered():
 	return int(match.group(1))
 
 
+NAME = 'FWTEST'
+
+
+def named_exchange(phone, text):
+	# The MSC counter can advance before the RP acknowledgement arrives.
+	sys.path.insert(0, str(BTS / 'services'))
+	from osmocom import Smpp, SMPP_SUBMIT_SM, cstring
+
+	before = delivered()
+	payload = text.encode('utf-16-be')
+	# SMPP source TON 5 (alphanumeric), destination international ISDN, DCS UCS-2.
+	body = (bytes([0, 5, 0]) + cstring(NAME) + bytes([1, 1]) + cstring(phone.number) +
+	        bytes([0, 0, 0, 0, 0, 0, 0, 8, 0, len(payload)]) + payload)
+	client = Smpp()
+	try:
+		client.request(SMPP_SUBMIT_SM, body)
+	finally:
+		client.close()
+	verify(phone, NAME, text, 0)
+	deadline = time.monotonic() + 30
+	while delivered() <= before:
+		if time.monotonic() >= deadline:
+			raise Failure('MSC MT counter did not advance for named SMS')
+		time.sleep(1)
+
+
 def verify(phone, peer, text, state, index=0):
+	address = NAME if peer == NAME else rf'\+?{peer.number}'
 	pattern = (rf'sms: id=\d+ state={state} error=0 unread={int(state in (0, 4))} '
-	           rf'number=\+?{peer.number} text={re.escape(text)}\r?\n')
+	           rf'number={address} text={re.escape(text)}\r?\n')
 	deadline = time.monotonic() + 90
 	while time.monotonic() < deadline:
 		pos = phone.log.stat().st_size
@@ -86,7 +113,8 @@ def reboot(phone, peer, incoming, outgoing, latest, incoming_state=0):
 	try:
 		restarted.await_line('telephony: start both 0')
 		verify(restarted, peer, incoming, incoming_state, latest)
-		verify(restarted, peer, outgoing, 2, 1 - latest)
+		if outgoing is not None:
+			verify(restarted, peer, outgoing, 2, 1 - latest)
 	finally:
 		emu('stop', restarted.name)
 
@@ -94,6 +122,7 @@ def reboot(phone, peer, incoming, outgoing, latest, incoming_state=0):
 def main():
 	parser = pair_parser(__doc__, 'gsmnet-sms')
 	options = parser.add_mutually_exclusive_group()
+	options.add_argument('--named', action='store_true', help='receive from an alphanumeric sender')
 	options.add_argument('--report', action='store_true', help='require a delivery report and reboot')
 	options.add_argument('--multipart', action='store_true', help='send two segments per text')
 	args = parser.parse_args()
@@ -108,7 +137,10 @@ def main():
 		for phone in phones:
 			phone.await_line(r'telephony: registered 001-01 signal [1-9]', timeout=420)
 			phone.await_line('telephony: summary 30 ', timeout=150)
-		if args.report:
+		if args.named:
+			for phone in phones:
+				named_exchange(phone, cyrillic)
+		elif args.report:
 			reports.append(report_exchange(phones[0], phones[1], latin))
 		else:
 			exchange(phones[0], phones[1], latin, parts)
@@ -118,6 +150,11 @@ def main():
 	result = run_pair(parser, args, scenario, persist=True)
 	if result:
 		return result
+	if args.named:
+		for phone in saved:
+			reboot(phone, NAME, cyrillic, None, 0)
+		print('PASS named sender and UCS-2 text survived reboot on EL71 and S75')
+		return 0
 	if args.report:
 		reboot(saved[0], saved[1], reports[0], latin, 0, 4)
 		print('PASS delivery report matched MSC reference and survived reboot')
