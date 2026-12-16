@@ -313,7 +313,7 @@ target_link_libraries(l23_common PUBLIC osmo_vty osmo_gsm osmo_gprs_rlcmac osmo_
 	osmo_gprs_sndcp)
 if(OSMO_PORT STREQUAL "nuttx")
 	# Calls go through the mobile app's MNCC handler (l23_call.c).
-	target_sources(l23_common PRIVATE "${port}/l1ctl_inproc.c" "${port}/l23_status.c"
+	target_sources(l23_common PRIVATE "${port}/l1ctl_inproc.c" "${port}/l23_status.c" "${port}/l23_cell.c"
 		"${port}/l23_sim.c" "${port}/l23_call.c")
 	target_include_directories(l23_common PUBLIC "${port}/api")
 	# The mobile app's l23_app_info has no TUN callback; the APNs take the modem app's (the one
