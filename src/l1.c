@@ -612,7 +612,7 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 
 /*
  * L1CTL's band_arfcn to the layer's band and ARFCN: the PCS 1900 channels carry bit 15, the
- * other bands are told apart by their ranges (GSM 900 0-124, GSM 850 128-251, DCS 1800 512-885).
+ * other bands are told apart by their ranges (GSM 900 0-124 and 975-1023, GSM 850 128-251, DCS 1800 512-885).
  */
 static bool channel_of(uint16_t band_arfcn, struct gsm_l1_channel *c) {
 	if (band_arfcn & ARFCN_PCS) {
@@ -621,7 +621,7 @@ static bool channel_of(uint16_t band_arfcn, struct gsm_l1_channel *c) {
 		return c->arfcn >= 512u && c->arfcn <= 810u;
 	}
 	c->arfcn = band_arfcn;
-	if (band_arfcn <= 124u)
+	if (gsm_l1_gsm900_arfcn(band_arfcn))
 		c->band = GSM_L1_BAND_GSM900;
 	else if (band_arfcn >= 128u && band_arfcn <= 251u)
 		c->band = GSM_L1_BAND_GSM850;

@@ -37,6 +37,9 @@ int main(void) {
 	assert(l1_assigned_carrier(assignment, serving).arfcn == 30);
 	assignment.fixed = false;
 	assert(l1_assigned_carrier(assignment, serving).arfcn == 517);
+	assert(gsm_l1_gsm900_arfcn(124) && !gsm_l1_gsm900_arfcn(125));
+	assert(!gsm_l1_gsm900_arfcn(974) && gsm_l1_gsm900_arfcn(975));
+	assert(gsm_l1_gsm900_arfcn(1023) && !gsm_l1_gsm900_arfcn(1024));
 	assert(gsm_l1_tch_type(0) == 1 && gsm_l1_tch_type(1) == 1);
 	assert(gsm_l1_tch_type(0x21) == 2 && gsm_l1_tch_type(0x41) == 0);
 	assert(!hal_tpu_frame_late(2166) && hal_tpu_frame_late(2167));

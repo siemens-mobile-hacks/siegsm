@@ -56,7 +56,7 @@ src/gmm/gmm_pdu.c:
                                    assignment for ever, the MS on the PDCH with nothing to send)
   (port/rlcmac_size.c fails the build if the entity or the block store grows back)
 and one to its copy of osmocom-bb's src/host/layer23/src/common/support.c:
-  mobile-no-a5-2.patch             no A5/2 in the mobile's support, so none in Classmark 2
+  mobile-no-a5-2.patch             no A5/2, railway bands or half-rate speech in mobile support
                                    (3GPP TS 43.020); test/emu/telephony.py --both decodes the
                                    classmarks on the air
 and one to its copy of osmocom-bb's src/host/layer23/src/common/l1ctl.c:

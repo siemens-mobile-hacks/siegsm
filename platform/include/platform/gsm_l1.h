@@ -111,6 +111,10 @@ enum gsm_l1_msg_type {
 	GSM_L1_PDCH_UL_CONF,
 };
 
+static inline bool gsm_l1_gsm900_arfcn(uint16_t arfcn) {
+	return arfcn <= 124u || (arfcn >= 975u && arfcn <= 1023u);
+}
+
 struct gsm_l1_channel {
 	uint8_t band; /* enum gsm_l1_band */
 	uint16_t arfcn;
