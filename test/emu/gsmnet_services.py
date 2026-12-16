@@ -12,6 +12,8 @@ def main():
 	parser = pair_parser(__doc__, 'gsmnet-services')
 	parser.add_argument('--first', choices=('el71', 's75'), default='el71',
 	                    help='place this outgoing call first, still require both directions')
+	parser.add_argument('--waiting', action='store_true',
+	                    help='exercise rejection and answer of a second call instead of tones')
 	args = parser.parse_args()
 	if args.codecs != 'fr':
 		parser.error('this media relay supports GSM FR')
@@ -28,11 +30,32 @@ def main():
 		caller.await_line(r'telephony: call outgoing active', timeout=15)
 		offset = receiver.wav.stat().st_size
 
+	def waiting(caller, receiver):
+		for answer in (False, True):
+			receiver.pos = receiver.log.stat().st_size
+			controller.offer_waiting()
+			receiver.await_line('telephony: call incoming waiting 1002', timeout=20)
+			receiver.shot(receiver.log.parent, 'waiting')
+			if answer:
+				receiver.press('f3')
+				receiver.await_line('telephony: call incoming two 1002', timeout=15)
+				receiver.shot(receiver.log.parent, 'answered')
+			receiver.press('f4')
+			if not controller.released.wait(10) or controller.answered != answer:
+				raise Failure('unexpected waiting leg release or answer')
+			if answer:
+				receiver.await_line(f'telephony: call incoming held {caller.number}', timeout=15)
+				receiver.press('f1')
+			receiver.await_line(f'telephony: call incoming active {caller.number}', timeout=15)
+
 	def scenario(phones, folder):
 		nonlocal offset
 		if args.first == 's75':
 			phones = phones[::-1]
 		for caller, receiver in (phones, phones[::-1]):
+			if args.waiting:
+				call(caller, receiver, folder, 3, connected=waiting)
+				continue
 			offset = 0
 			digits = ''
 			try:
@@ -58,7 +81,8 @@ def main():
 		return SKIP
 	if result:
 		return result
-	print('PASS hold, resume and DTMF received on EL71 and S75')
+	service = 'reject, answer and retrieve waiting calls' if args.waiting else 'hold, resume and receive DTMF'
+	print(f'PASS {service} on EL71 and S75')
 	return 0
 
 
