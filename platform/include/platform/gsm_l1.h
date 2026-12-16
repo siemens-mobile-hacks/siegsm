@@ -293,7 +293,7 @@ struct gsm_l1_msg {
 			uint8_t fire_crc; /* GSM_L1_CRC_* */
 			uint8_t block[GSM_L1_BLOCK_BYTES];
 		} data_ind;
-		/* PARAM_REQ: timing advance (0..63) and power in dBm for the uplink bursts. */
+		/* PARAM_REQ: timing advance (0..63, 0x7f retains it) and power level for the uplink bursts. */
 		struct {
 			uint8_t timing_advance;
 			uint8_t tx_power;

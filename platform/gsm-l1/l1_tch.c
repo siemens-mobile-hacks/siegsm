@@ -313,9 +313,12 @@ bool l1_tch_frame_step(unsigned int bank) {
 	bool on = l1.tch_phase == 2u;
 	struct l1_win *w = l1_win_begin();
 
-	uplink_tch();
-	if (on)
+	/* A pending SABM belongs to the new channel. Submitting it before
+	 * TCH_26 starts loses its confirmation when the DSP state resets. */
+	if (on) {
+		uplink_tch();
 		downlink(next);
+	}
 	(void)l1_cipher_poll();
 	l1_read_monitors(hist);
 	memset(hist, 0, sizeof(*hist));

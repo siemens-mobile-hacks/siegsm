@@ -1,10 +1,45 @@
 /* SPDX-License-Identifier: MIT */
 #include <assert.h>
+#include <hal/afc.h>
+#include <hal/dsp.h>
+#include <hal/rf.h>
 #include <hal/tpu.h>
 #include <platform/dsp.h>
 #include "l1_internal.h"
 
-struct l1_sched_state l1;
+/* Link the production request dispatch without emulating unrelated hardware. */
+void l1_cancel_rach(void) {}
+void l1_clear_neighbours(void) {}
+void l1_tx_dm_start(void) {}
+void l1_tx_param(uint8_t pcl) { (void)pcl; }
+void l1_pdch_reset(void) { assert(0); }
+void l1_flush_scan(void) { assert(0); }
+void l1_dsp_mon_index(unsigned int index) { (void)index; assert(0); }
+void l1_set_neighbours(const struct gsm_l1_msg *m) { (void)m; assert(0); }
+void l1_pdch_apply(const struct gsm_l1_msg *m) { (void)m; assert(0); }
+void l1_queue_data(const struct gsm_l1_msg *m) { (void)m; assert(0); }
+void l1_cipher_key(uint8_t algo, const uint8_t key[GSM_L1_KEY_BYTES], uint8_t len) {
+	(void)algo;
+	(void)key;
+	(void)len;
+	assert(0);
+}
+bool l1_rach_frame_ok(uint32_t fn) { (void)fn; assert(0); }
+uint16_t l1_afc_start(void) { assert(0); }
+void hal_afc_set(uint16_t value, bool enable) { (void)value; (void)enable; assert(0); }
+void hal_dsp_shared_fill(unsigned int word, uint16_t value, size_t n) {
+	(void)word;
+	(void)value;
+	(void)n;
+	assert(0);
+}
+struct hal_rf_channel hal_rf_channel(unsigned int index) { (void)index; assert(0); }
+unsigned int hal_rf_index(uint8_t band, uint16_t arfcn) {
+	(void)band;
+	(void)arfcn;
+	assert(0);
+}
+
 static unsigned int ticks, starts, idles, claims, mode;
 
 void dsp_xram_claim(void) {
@@ -26,8 +61,9 @@ bool l1_dsp_pending(void) {
 }
 
 int l1_dsp_send(uint16_t id, const uint16_t *params, size_t n) {
-	assert(id == L1_CMD_IDLE && !params && !n);
-	idles++;
+	assert((id == L1_CMD_IDLE || id == L1_CMD_BB_OFF) && !params && !n);
+	if (id == L1_CMD_IDLE)
+		idles++;
 	return 0;
 }
 
@@ -96,6 +132,41 @@ static void check_half(void) {
 	l1.dm_chan_nr = 0;
 }
 
+static void check_reassignment(void) {
+	struct gsm_l1_msg param = {.type = GSM_L1_PARAM_REQ, .param.timing_advance = 17};
+	struct gsm_l1_msg channel = {.type = GSM_L1_DM_EST_REQ, .dm_est.tsc = 3,
+	                             .dm_est.chan_nr = GSM_L1_CHAN_TCHH(1) | 5, .dm_est.tch_mode = 1};
+	struct gsm_l1_msg release = {.type = GSM_L1_DM_REL_REQ};
+
+	l1 = (struct l1_sched_state){.mode = L1_MODE_CAMP, .have_fn = true, .dsp_ready = true};
+	/* gsm48_rr_activate_channel sends PARAM before EST. */
+	l1_sched_apply(&param);
+	l1_sched_apply(&channel);
+	assert(l1.dm_ta == 17);
+	l1_tch_frame_start();
+	assert(l1.tch_phase == 2 && ticks == HAL_TPU_FRAME_TICKS + 5 * 1250);
+	param.param.timing_advance = 0x7f;
+	l1_sched_apply(&param);
+	assert(l1.dm_ta == 17);
+	param.param.timing_advance = 64;
+	l1_sched_apply(&param);
+	assert(l1.dm_ta == 63);
+	l1.tx_dcch.active = l1.tx_acch.active = true;
+	l1_sched_apply(&release);
+	assert(!l1.tx_dcch.active && !l1.tx_acch.active);
+	/* A failed assignment restores the previous control channel immediately. */
+	param.param.timing_advance = 11;
+	l1_sched_apply(&param);
+	channel.dm_est.chan_nr = 0x20;
+	channel.dm_est.tch_mode = 0;
+	l1_sched_apply(&channel);
+	l1_tch_frame_start();
+	assert(ticks == HAL_TPU_FRAME_TICKS + 3 * 1250 && l1.fn == 1);
+	assert(l1.dm && !l1.dm_tch && !l1.tch_phase && l1.dm_ta == 11 && !claims);
+	l1_sched_apply(&release);
+	assert(!l1.dm_ta);
+}
+
 int main(void) {
 	check_quality();
 	check_half();
@@ -149,5 +220,6 @@ int main(void) {
 	l1.tch_again = true;
 	l1_tch_off();
 	assert(!claims && !l1.tch_again && ticks == HAL_TPU_FRAME_TICKS + 7 * 1250);
+	check_reassignment();
 	return 0;
 }

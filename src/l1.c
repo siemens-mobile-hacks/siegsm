@@ -1121,7 +1121,7 @@ static int request(const uint8_t *msg, size_t len) {
 			return -EINVAL;
 		p += sizeof(struct l1ctl_info_ul);
 		m.type = GSM_L1_PARAM_REQ;
-		m.param.timing_advance = ((const struct l1ctl_par_req *)p)->ta & 0x3Fu;
+		m.param.timing_advance = ((const struct l1ctl_par_req *)p)->ta;
 		m.param.tx_power = ((const struct l1ctl_par_req *)p)->tx_power;
 		break;
 	case L1CTL_CRYPTO_REQ: {

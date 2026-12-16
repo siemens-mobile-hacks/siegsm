@@ -80,6 +80,13 @@ static void afc_start(void) {
 	l1.afc = v | 0x8000u;
 }
 
+/* A confirmation carries the current channel number. A block of the
+ * previous channel must never complete under a replacement identity. */
+static void clear_dedicated_tx(void) {
+	l1.tx_dcch = (struct l1_tx_slot){0};
+	l1.tx_acch = (struct l1_tx_slot){0};
+}
+
 /* Back to idle: the dedicated channel and the queued bursts are dropped, and a scan in
  * progress is reported as far as it got. */
 static void to_idle(void) {
@@ -90,8 +97,8 @@ static void to_idle(void) {
 	l1.dm = false;
 	l1.freq_pending = false;
 	l1_tch_off();
-	l1.tx_dcch.pending = l1.tx_dcch.queued = false;
-	l1.tx_acch.pending = l1.tx_acch.queued = false;
+	l1.dm_ta = 0;
+	clear_dedicated_tx();
 	l1_cancel_rach();
 	l1_pdch_reset();
 	l1.cbch_enabled = l1.cbch_reserved = l1.cbch_selected = false;
@@ -223,6 +230,10 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			uint8_t tn = nr & 7u;
 			bool again = tch && l1.dm_tch && l1.tch_phase == 2u;
 
+			/* DM_REL and fallback to SDCCH can arrive in the same turn.
+			 * Restore the old traffic slot before dropping dm_tch. */
+			if (!tch && l1.dm_tch)
+				l1_tch_off();
 			if (again && tn != l1.dm_tn)
 				l1_tch_release();
 			if (tch && l1.tch_phase == 3u)
@@ -245,13 +256,12 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			l1.freq_pending = false;
 			l1.dm_chan_nr = nr;
 			l1.dm_tsc = m->dm_est.tsc & 7u;
-			l1.dm_ta = 0;
+			/* PARAM_REQ already supplied this assignment's TA and power. */
 			l1.dm_cipher = m->dm_est.cipher;
 			memcpy(l1.dm_key, m->dm_est.key, GSM_L1_KEY_BYTES);
 			if (l1.dm_cipher)
 				l1_cipher_key(l1.dm_cipher, l1.dm_key, m->dm_est.key_len);
-			l1.tx_dcch.pending = l1.tx_dcch.queued = false;
-			l1.tx_acch.pending = l1.tx_acch.queued = false;
+			clear_dedicated_tx();
 			l1_clear_neighbours();
 			l1.dm = true;
 			l1_tx_dm_start();
@@ -290,15 +300,17 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 				l1_clear_neighbours();
 			l1.dm = false;
 			l1_tch_release();
-			l1.tx_dcch.pending = l1.tx_dcch.queued = false;
-			l1.tx_acch.pending = l1.tx_acch.queued = false;
+			clear_dedicated_tx();
+			l1.dm_ta = 0;
 			l1.dm_cipher = 0;
 			break;
 		case GSM_L1_DATA_REQ:
 			l1_queue_data(m);
 			break;
 		case GSM_L1_PARAM_REQ:
-			l1.dm_ta = m->param.timing_advance & 0x3Fu;
+			/* EL71 A0B1ED44 leaves the applied advance alone for 0x7f. */
+			if (m->param.timing_advance != 0x7f)
+				l1.dm_ta = m->param.timing_advance > 63 ? 63 : m->param.timing_advance;
 			l1_tx_param(m->param.tx_power);
 			break;
 		case GSM_L1_CRYPTO_REQ:
