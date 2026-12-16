@@ -83,7 +83,8 @@ static int submit(struct osmo_fd *ofd, unsigned what) {
 	}
 	pthread_mutex_lock(&lock);
 	memcpy(sms->address, address, sizeof(address));
-	sms->msg_ref = (uint8_t)pending;
+	sms->msg_ref = (uint8_t)(pending + (payload.udhi ? payload.data[6] - 1 : 0));
+	sms->ud_hdr_ind = payload.udhi;
 	sms->data_coding_scheme = payload.dcs;
 	sms->user_data_len = payload.udl;
 	memcpy(sms->user_data, payload.data, sizeof(payload.data));
@@ -113,7 +114,9 @@ void osmo_l23_sms_init(void) {
 int osmo_l23_sms_send(uint32_t id, const char *number, const struct siegsm_sms_data *data) {
 	if (!id || !number || !*number || strlen(number) >= sizeof(address) || !data ||
 	        !data->udl || (data->dcs == 0 ? data->udl > 160 :
-	        (data->dcs != 8 || data->udl > 140 || data->udl % 2)))
+	        (data->dcs != 8 || data->udl > 140 || data->udl % 2 != data->udhi)) ||
+	        (data->udhi && (data->udl <= 7 || data->data[0] != 6 || data->data[1] != 8 ||
+	        data->data[2] != 4 || !data->data[6] || data->data[6] > data->data[5])))
 		return -EINVAL;
 	int ret = 0;
 	pthread_mutex_lock(&lock);

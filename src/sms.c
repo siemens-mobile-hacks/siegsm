@@ -111,6 +111,59 @@ int siegsm_sms_encode(const char *text, struct siegsm_sms_data *out) {
 	return 0;
 }
 
+int siegsm_sms_split(const char *text, uint16_t ref, struct siegsm_sms_data *out) {
+	unsigned used, limit;
+	int rc = siegsm_sms_length(text, &used, &limit);
+	if (rc && rc != -E2BIG)
+		return rc;
+	if (strlen(text) >= SIEGSM_SMS_TEXT)
+		return -E2BIG;
+	if (!used)
+		return -EINVAL;
+	if (!rc) {
+		if (out)
+			rc = siegsm_sms_encode(text, out);
+		return rc ? rc : 1;
+	}
+
+	/* The seven-octet header occupies exactly eight GSM septets. Select the
+	 * alphabet once, even if only the final part needs UCS-2. */
+	bool ucs = limit == 70;
+	const unsigned char *p = (const unsigned char *)text;
+	unsigned count = 0, left = 0;
+	struct siegsm_sms_data *part = NULL;
+	while (*p) {
+		uint16_t c = (uint16_t)next(&p);
+		unsigned code = ucs ? c : (unsigned)symbol(c);
+		unsigned need = ucs || code >= 128 ? 2 : 1;
+		if (left < need) {
+			if (++count > SIEGSM_SMS_PARTS)
+				return -E2BIG;
+			left = ucs ? 133 : 152;
+			if (out) {
+				part = out + count - 1;
+				*part = (struct siegsm_sms_data){.udhi = 1, .dcs = ucs ? 8 : 0,
+				        .udl = ucs ? 7 : 8, .data = {6, 8, 4, ref >> 8, ref & 255, 0, count}};
+			}
+		}
+		left -= need;
+		if (!part)
+			continue;
+		if (ucs) {
+			part->data[part->udl++] = c >> 8;
+			part->data[part->udl++] = c & 255;
+		} else {
+			if (need == 2)
+				put(part, 27);
+			put(part, code & 127);
+		}
+	}
+	if (out)
+		for (unsigned i = 0; i < count; i++)
+			out[i].data[5] = count;
+	return (int)count;
+}
+
 static char *append(char *p, uint16_t c) {
 	if (c < 128) {
 		*p++ = (char)c;

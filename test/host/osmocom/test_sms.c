@@ -16,7 +16,32 @@ static void roundtrip(const char *s, unsigned dcs, unsigned length) {
 	assert(siegsm_sms_decode(data.dcs, data.udl, data.data, bytes - 1, text) == -EINVAL);
 }
 
+static void split(void) {
+	struct siegsm_sms_data parts[SIEGSM_SMS_PARTS];
+	char text[482];
+	assert(siegsm_sms_split("", 0, NULL) == -EINVAL);
+	assert(siegsm_sms_split("Hi", 1, parts) == 1 && !parts[0].udhi);
+	memset(text, 'a', 151);
+	strcpy(text + 151, "^12345678");
+	assert(siegsm_sms_split(text, 0xabcd, parts) == 2);
+	assert(parts[0].udl == 159 && parts[1].udl == 18);
+	assert(!memcmp(parts[1].data, (uint8_t[]){6, 8, 4, 0xab, 0xcd, 2, 2}, 7));
+	assert((parts[1].data[7] & 127) == 27);
+	memset(text, '^', 480);
+	text[480] = 0;
+	assert(siegsm_sms_split(text, 0, parts) == 7 && parts[0].udl == 160);
+	memset(text, 'a', 478);
+	strcpy(text + 478, "Ж");
+	assert(siegsm_sms_split(text, 0, NULL) == 8);
+	assert(siegsm_sms_split(text, 0, parts) == 8);
+	assert(parts[0].dcs == 8 && parts[0].udl == 139 && parts[7].data[6] == 8);
+	memset(text, 'a', 481);
+	text[481] = 0;
+	assert(siegsm_sms_split(text, 0, parts) == -E2BIG);
+}
+
 int main(void) {
+	split();
 	char text[SIEGSM_SMS_TEXT];
 	struct siegsm_sms_data data;
 	static const uint8_t hello[] = {0xe8, 0x32, 0x9b, 0xfd, 0x06};
