@@ -83,10 +83,11 @@ int l1_dsp_setup(void);
 void l1_dsp_release(void);
 /*
  * After BB_OFF the modulator needs MODU_INIT again before it transmits (the stock: 8.0444 s):
- * queued by l1_dsp_rearm_modulator() for the frame interrupt, sent by l1_dsp_setup_poll()
- * once the pipe is free; true once nothing is pending.
+ * queued by l1_dsp_rearm_modulator(band) for the frame interrupt, sent by l1_dsp_setup_poll()
+ * once the pipe is free; true once nothing is pending. The MODU_INIT carries the band's I/Q
+ * offsets (EELITE 65, l1_modu_cal.h), as the stock's does after a change of band (A0BADF62).
  */
-void l1_dsp_rearm_modulator(void);
+void l1_dsp_rearm_modulator(unsigned int band);
 bool l1_dsp_setup_poll(void);
 /* BB_OFF and IDLE, as the stock ends a session. */
 void l1_dsp_sleep(void);

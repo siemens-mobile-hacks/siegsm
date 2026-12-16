@@ -361,7 +361,7 @@ void l1_sched_fbsb_frame(unsigned int bank) {
 				l1.ccch_mode = l1.fbsb_ccch_mode;
 				l1.rx_bursts = 0;
 				(void)l1_dsp_send(L1_CMD_BB_OFF, NULL, 0); /* the FCCH job ends here */
-				l1_dsp_rearm_modulator();
+				l1_dsp_rearm_modulator(l1.cell.band);
 				l1_camp();
 				l1.fbsb_trace[l1.fc_tries].outcome = GSM_L1_FBSB_OK;
 				fbsb_conf(GSM_L1_FBSB_OK);
