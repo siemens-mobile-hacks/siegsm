@@ -1,7 +1,11 @@
 /* SPDX-License-Identifier: MIT */
 #include <assert.h>
 #include <poll.h>
+#include <errno.h>
+#include <string.h>
+#include <time.h>
 #include <osmocom/bb/common/ms.h>
+#include <osmocom/bb/common/sim.h>
 #include <osmocom/bb/common/subscriber.h>
 #include <osmocom/bb/common/vty.h>
 #include <osmocom/core/select.h>
@@ -46,8 +50,102 @@ static void dispatch(void) {
 	assert(wake->cb(wake, OSMO_FD_READ) == 0);
 }
 
+static time_t seconds;
+int clock_gettime(clockid_t id, struct timespec *now) {
+	assert(id == CLOCK_MONOTONIC);
+	*now = (struct timespec){.tv_sec = seconds};
+	return 0;
+}
+
+static struct msgb request;
+static struct {
+	struct sim_hdr hdr;
+	uint8_t bytes[L23_SIM_SMS_SIZE];
+} reply;
+static void (*complete)(struct osmocom_ms *, struct msgb *);
+static unsigned jobs;
+
+uint32_t sim_open(struct osmocom_ms *ms, void (*cb)(struct osmocom_ms *, struct msgb *)) {
+	assert(ms == &phone && !complete);
+	complete = cb;
+	return 15;
+}
+
+void sim_close(struct osmocom_ms *ms, uint32_t handle) {
+	assert(ms == &phone && handle == 15 && complete);
+	complete = NULL;
+}
+
+struct msgb *gsm_sim_msgb_alloc(uint32_t handle, uint8_t type) {
+	reply.hdr = (struct sim_hdr){.handle = handle, .job_type = type};
+	request.data = (uint8_t *)&reply;
+	request.len = sizeof(reply.hdr);
+	return &request;
+}
+
+void sim_job(struct osmocom_ms *ms, struct msgb *msg) {
+	assert(ms == &phone && msg == &request && reply.hdr.job_type == SIM_JOB_READ_RECORD);
+	assert(reply.hdr.path[0] == 0x7f10 && !reply.hdr.path[1] && reply.hdr.file == 0x6f3c);
+	assert(reply.hdr.rec_no == 20 && reply.hdr.rec_mode == 4);
+	jobs++;
+}
+
+void msgb_free(struct msgb *msg) {
+	assert(msg == &request);
+}
+
+static void sim_sms(void) {
+	uint32_t ticket, next;
+	uint8_t data[L23_SIM_SMS_SIZE];
+	assert(osmo_l23_sim_sms_start(0, &ticket) == -EINVAL);
+	assert(osmo_l23_sim_sms_start(255, &ticket) == -EINVAL);
+	assert(!osmo_l23_sim_sms_start(20, &ticket));
+	assert(osmo_l23_sim_sms_start(1, &next) == -EBUSY);
+	dispatch();
+	assert(jobs == 1 && osmo_l23_sim_sms_poll(ticket, data) == -EAGAIN);
+	assert(osmo_l23_sim_sms_start(1, &next) == -EBUSY);
+	reply.hdr.job_type = SIM_JOB_OK;
+	request.len += sizeof(data);
+	memset(reply.bytes, 0x42, sizeof(data));
+	complete(&phone, &request);
+	assert(!osmo_l23_sim_sms_poll(ticket, data) && !memcmp(data, reply.bytes, sizeof(data)));
+	assert(osmo_l23_sim_sms_poll(ticket, data) == -ECANCELED);
+	assert(!osmo_l23_sim_sms_start(20, &next));
+	dispatch();
+	reply.hdr.job_type = SIM_JOB_OK;
+	request.len += sizeof(data) - 1;
+	complete(&phone, &request);
+	assert(osmo_l23_sim_sms_poll(next, data) == -EIO);
+	assert(!osmo_l23_sim_sms_start(20, &next));
+	dispatch();
+	seconds += 5;
+	assert(osmo_l23_sim_sms_poll(next, data) == -ETIMEDOUT);
+	assert(!osmo_l23_sim_sms_start(20, &ticket));
+	complete(&phone, &request);
+	assert(osmo_l23_sim_sms_poll(ticket, data) == -EAGAIN);
+	dispatch();
+	complete(&phone, &request);
+	assert(osmo_l23_sim_sms_poll(ticket, data) == -EIO);
+	assert(osmo_l23_sim_sms_poll(next, data) == -ECANCELED);
+	assert(!osmo_l23_sim_sms_start(20, &ticket));
+	dispatch();
+	osmo_l23_sim_suspend();
+	dispatch();
+	reply.hdr.job_type = SIM_JOB_OK;
+	request.len += sizeof(data);
+	complete(&phone, &request);
+	assert(osmo_l23_sim_sms_poll(ticket, data) == -ECANCELED);
+	osmo_l23_sim_resume();
+	dispatch();
+}
+
 int main(void) {
 	osmo_l23_sim_init();
+	uint32_t ticket;
+	uint8_t data[L23_SIM_SMS_SIZE];
+	assert(!osmo_l23_sim_sms_start(1, &ticket));
+	dispatch();
+	assert(osmo_l23_sim_sms_poll(ticket, data) == -ENODEV);
 	osmo_l23_sim_suspend();
 	dispatch();
 	assert(!osmo_l23_sim_detaching());
@@ -55,6 +153,7 @@ int main(void) {
 	dispatch();
 	llist_add(&phone.entity, &ms_list);
 	phone.started = phone.subscr.sim_valid = true;
+	sim_sms();
 	osmo_l23_sim_suspend();
 	dispatch();
 	assert(!osmo_l23_sim_detaching() && !removes);

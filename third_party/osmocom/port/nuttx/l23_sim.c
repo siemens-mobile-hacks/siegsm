@@ -10,9 +10,11 @@
 #include <stdbool.h>
 #include <string.h>
 #include <sys/eventfd.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <osmocom/bb/common/ms.h>
+#include <osmocom/bb/common/sim.h>
 #include <osmocom/bb/common/subscriber.h>
 #include <osmocom/bb/common/vty.h>
 #include <osmocom/core/linuxlist.h>
@@ -30,6 +32,124 @@ static bool insert_pending;
 static bool suspended, detaching;
 static bool removed; /* layer23 thread only */
 
+/* Only the select loop owns SIM handles. pin_mutex protects the mailbox.
+ * One active job at a time, including while the caller stops polling. */
+static struct {
+	uint32_t ticket, handle;
+	unsigned pending;
+	struct timespec deadline;
+	int result;
+	uint8_t data[L23_SIM_SMS_SIZE];
+} sms;
+
+/* Release only the mailbox. The select loop owns the old job until
+ * reply or teardown, so a delayed callback still closes its own handle. */
+static void sms_cancel(int error) {
+	sms.pending = 0;
+	sms.handle = 0;
+	sms.result = error;
+	memset(sms.data, 0, sizeof(sms.data));
+}
+
+static void sms_expire(struct timespec now) {
+	if (sms.ticket && (sms.result == -EAGAIN || !sms.result) &&
+	        (now.tv_sec > sms.deadline.tv_sec || (now.tv_sec == sms.deadline.tv_sec &&
+	        now.tv_nsec >= sms.deadline.tv_nsec)))
+		sms_cancel(-ETIMEDOUT);
+}
+
+int osmo_l23_sim_sms_start(unsigned record, uint32_t *ticket) {
+	if (!ticket || !record || record > 254)
+		return -EINVAL;
+	pthread_mutex_lock(&pin_mutex);
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	sms_expire(now);
+	int rc = 0;
+	if (wake_fd < 0 || suspended)
+		rc = -ENOTCONN;
+	else if (sms.pending || sms.handle)
+		rc = -EBUSY;
+	else if (eventfd_write(wake_fd, 1))
+		rc = -EIO;
+	else {
+		if (!++sms.ticket)
+			sms.ticket++;
+		*ticket = sms.ticket;
+		sms.pending = record;
+		sms.deadline = now;
+		sms.deadline.tv_sec += 5;
+		sms.result = -EAGAIN;
+		memset(sms.data, 0, sizeof(sms.data));
+	}
+	pthread_mutex_unlock(&pin_mutex);
+	return rc;
+}
+
+int osmo_l23_sim_sms_poll(uint32_t ticket, uint8_t record[L23_SIM_SMS_SIZE]) {
+	if (!ticket || !record)
+		return -EINVAL;
+	pthread_mutex_lock(&pin_mutex);
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	sms_expire(now);
+	int rc = ticket == sms.ticket ? sms.result : -ECANCELED;
+	if (!rc) {
+		memcpy(record, sms.data, sizeof(sms.data));
+		memset(sms.data, 0, sizeof(sms.data));
+		sms.result = -ECANCELED;
+	}
+	pthread_mutex_unlock(&pin_mutex);
+	return rc;
+}
+
+static void sms_reply(struct osmocom_ms *ms, struct msgb *msg) {
+	struct sim_hdr *sh = (struct sim_hdr *)msg->data;
+	sim_close(ms, sh->handle);
+	pthread_mutex_lock(&pin_mutex);
+	if (sms.handle == (uint32_t)sh->handle) {
+		sms.handle = 0;
+		if (sms.result == -EAGAIN) {
+			sms.result = -EIO;
+			if (ms->subscr.sim_valid && sh->job_type == SIM_JOB_OK &&
+			        msg->len == sizeof(*sh) + sizeof(sms.data)) {
+				memcpy(sms.data, sh + 1, sizeof(sms.data));
+				sms.result = 0;
+			}
+		}
+	}
+	pthread_mutex_unlock(&pin_mutex);
+	msgb_free(msg);
+}
+
+/* Called under pin_mutex by the select loop. */
+static void sms_dispatch(struct osmocom_ms *ms) {
+	if (!sms.pending)
+		return;
+	unsigned record = sms.pending;
+	sms.pending = 0;
+	if (!ms || !ms->started || !ms->subscr.sim_valid || suspended) {
+		sms.result = -ENODEV;
+		return;
+	}
+	uint32_t handle = sim_open(ms, sms_reply);
+	struct msgb *msg = handle ? gsm_sim_msgb_alloc(handle, SIM_JOB_READ_RECORD) : NULL;
+	if (!msg) {
+		if (handle)
+			sim_close(ms, handle);
+		sms.result = -ENOMEM;
+		return;
+	}
+	struct sim_hdr *sh = (struct sim_hdr *)msg->data;
+	sh->path[0] = 0x7f10; /* DF TELECOM */
+	sh->path[1] = 0;
+	sh->file = 0x6f3c;
+	sh->rec_no = record;
+	sh->rec_mode = 4; /* absolute */
+	sms.handle = handle;
+	sim_job(ms, msg);
+}
+
 void osmo_l23_sim_detached(void) {
 	pthread_mutex_lock(&pin_mutex);
 	detaching = false;
@@ -44,6 +164,8 @@ static void set_suspended(bool off) {
 	pthread_mutex_lock(&pin_mutex);
 	if (wake_fd >= 0 && suspended != off) {
 		suspended = off;
+		if (off)
+			sms_cancel(-ECANCELED);
 		detaching = off;
 		if (eventfd_write(wake_fd, 1) != 0)
 			detaching = false;
@@ -82,6 +204,8 @@ static int wake_read(struct osmo_fd *ofd, unsigned int what) {
 	bool off = suspended;
 	insert = insert_pending;
 	insert_pending = false;
+	sms_dispatch(llist_empty(&ms_list) ? NULL :
+	        llist_first_entry(&ms_list, struct osmocom_ms, entity));
 	pthread_mutex_unlock(&pin_mutex);
 	if (llist_empty(&ms_list)) {
 		pthread_mutex_lock(&pin_mutex);

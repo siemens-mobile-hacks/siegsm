@@ -6,6 +6,8 @@
  */
 #pragma once
 
+#include <stdint.h>
+
 /* osmo_l23_sim_init() runs in layer23's thread, from the L1CTL transport's layer2_open(). */
 void osmo_l23_sim_init(void);
 
@@ -24,3 +26,10 @@ void osmo_l23_sim_resume(void);
 
 /* The MM detach end handler has invalidated the subscriber. */
 void osmo_l23_sim_detached(void);
+
+#define L23_SIM_SMS_SIZE 176
+/* Absolute EF-SMS records 1..254. A new read supersedes an uncollected
+ * result. Poll with the returned ticket until the result differs from
+ * -EAGAIN. Tickets expire after five seconds. No caller buffer is retained. */
+int osmo_l23_sim_sms_start(unsigned record, uint32_t *ticket);
+int osmo_l23_sim_sms_poll(uint32_t ticket, uint8_t record[L23_SIM_SMS_SIZE]);
