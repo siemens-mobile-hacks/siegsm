@@ -66,12 +66,13 @@ class PacketAccess(unittest.TestCase):
         self.assertFalse(gsmnet_access.pageable(traffic))
 
     def test_pacch_response(self):
-        answer = 'Answering PACCH circuit page after PDCH release\ntelephony: rach fn 123 ra 01'
+        answer = 'PACCH match=1\ntelephony: PACCH RR result 0 age 95 ms\ntelephony: rach fn 123 ra 01'
         self.assertEqual(gsmnet_access.paging_count('paging_resp:accepted:    17 (0/s)'), 17)
         with self.assertRaises(gsmnet_access.Failure):
             gsmnet_access.paging_count('paging_resp:rejected: 2')
         self.assertTrue(gsmnet_access.answered_page(answer, 2, 3))
         for log in ('telephony: rach fn 123 ra 01', 'gprs pdch tn 3\n' + answer,
+                    answer.replace('result 0', 'result -1'), answer.replace('match=1', 'match=0'),
                     answer.replace('ra 01', 'dropped: access ended'), answer.splitlines()[0]):
             self.assertFalse(gsmnet_access.answered_page(log, 2, 3))
         for count in (2, 4):

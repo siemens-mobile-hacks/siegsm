@@ -201,7 +201,7 @@ target_link_libraries(osmo_gprs_common PUBLIC osmo_gsm)
 osmo_lib(osmo_gprs_csn1 "${gprs}/src/csn1" csn1.c csn1_dec.c csn1_enc.c)
 target_link_libraries(osmo_gprs_csn1 PUBLIC osmo_core)
 osmo_lib(osmo_gprs_rlcmac "${gprs}/src/rlcmac" codel.c coding_scheme.c csn1_ts_24_008.c
-	csn1_ts_44_018.c csn1_ts_44_060.c gre.c pdch_ul_controller.c llc_queue.c rlc_window.c
+	csn1_ts_44_018.c csn1_ts_44_060.c pdch_ul_controller.c llc_queue.c rlc_window.c
 	rlc_window_dl.c rlc_window_ul.c rlc.c rlcmac_dec.c rlcmac_prim.c
 	tbf.c tbf_dl.c tbf_dl_fsm.c tbf_ul_fsm.c
 	ts_44_060.c ts_44_064.c misc.c)
@@ -221,7 +221,8 @@ target_link_libraries(osmo_gprs_rlcmac PUBLIC osmo_gprs_csn1 osmo_gsm)
 #   rlcmac-packet-page.patch         pass decoded circuit pages to the mobile RR adapter
 set(rlcmac_patched "${gen}/patched-gprs")
 set(rlcmac_patched_inc "${rlcmac_patched}/include/osmocom/gprs/rlcmac")
-set(rlcmac_patched_files "${rlcmac_patched}/src/rlcmac/sched.c"
+set(rlcmac_patched_files "${rlcmac_patched}/src/rlcmac/gre.c"
+	"${rlcmac_patched}/src/rlcmac/sched.c"
 	"${rlcmac_patched}/src/rlcmac/rlcmac_enc.c"
 	"${rlcmac_patched}/src/rlcmac/rlcmac.c"
 	"${rlcmac_patched}/src/rlcmac/tbf_ul.c"
@@ -245,7 +246,7 @@ add_custom_command(OUTPUT ${rlcmac_patched_files} ${gmm_patched_files}
 	COMMAND ${CMAKE_COMMAND} -E remove_directory "${rlcmac_patched}"
 	COMMAND ${CMAKE_COMMAND} -E make_directory "${rlcmac_patched}/src/rlcmac" "${rlcmac_patched}/src/gmm"
 		"${rlcmac_patched_inc}"
-	COMMAND ${CMAKE_COMMAND} -E copy "${gprs}/src/rlcmac/rlcmac_enc.c" "${gprs}/src/rlcmac/sched.c"
+	COMMAND ${CMAKE_COMMAND} -E copy "${gprs}/src/rlcmac/gre.c" "${gprs}/src/rlcmac/rlcmac_enc.c" "${gprs}/src/rlcmac/sched.c"
 		"${gprs}/src/rlcmac/rlcmac.c" "${gprs}/src/rlcmac/tbf_ul.c" "${gprs}/src/rlcmac/tbf_ul_ass_fsm.c"
 		"${gprs}/src/rlcmac/tbf_dl_ass_fsm.c" "${rlcmac_patched}/src/rlcmac"
 	COMMAND ${CMAKE_COMMAND} -E copy "${gprs}/include/osmocom/gprs/rlcmac/rlc.h"

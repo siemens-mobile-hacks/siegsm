@@ -94,7 +94,7 @@ def answered_page(log, before, after):
 		return False
 	# Match the handset's subscriber-checked PACCH path on the same transfer.
 	window = log.split("gprs pdch tn ", 1)[0]
-	return bool(re.search(r"Answering PACCH circuit page after PDCH release.*?telephony: rach fn \d+ ra [0-9a-f]{2}", window, re.S))
+	return bool(re.search(r"PACCH match=1\b.*?PACCH RR result 0 age \d+ ms.*?telephony: rach fn \d+ ra [0-9a-f]{2}", window, re.S))
 
 
 def pageable(log):

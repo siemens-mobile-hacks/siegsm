@@ -23,6 +23,7 @@
 #include <osmocom/core/talloc.h>
 #include <osmocom/core/utils.h>
 #include <osmocom/core/timer.h>
+#include <osmocom/gprs/rlcmac/csn1_defs.h>
 #include <osmocom/gprs/rlcmac/rlcmac.h>
 #include <osmocom/gprs/rlcmac/rlcmac_prim.h>
 #include <osmocom/gprs/rlcmac/types.h>
@@ -39,7 +40,18 @@ static const uint8_t ia_dl_tbf[23] = {0x2d, 0x06, 0x3f, 0x30, 0x0f, 0x02, 0x00, 
 /* An LLC UI frame's start: what goes up is not looked at. */
 static const uint8_t llc_frame[] = {0x01, 0xc0, 0x00, 0x08, 0x01, 0x01, 0xd5, 0x71, 0x00, 0x00};
 
-static unsigned int rach_reqs, pdch_ests, releases;
+static unsigned int rach_reqs, pdch_ests, releases, pages;
+static bool circuit_busy;
+
+bool osmo_l23_packet_page(const Packet_Paging_Request_t *req) {
+	OSMO_ASSERT(req->Count_Repeated_Page_info == 1);
+	pages++;
+	return circuit_busy;
+}
+
+bool osmo_l23_packet_access_blocked(void) {
+	return circuit_busy;
+}
 static int dl_tfi = -1;
 static uint8_t ul_block[23];
 static bool ul_block_seen;
@@ -160,12 +172,35 @@ int main(int argc, char **argv) {
 		return 1;
 	}
 
-	if (argc == 2) {
+	if (argc == 2 && strcmp(argv[1], "page")) {
 		single_block(argv[1]);
 		return 0;
 	}
 	prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_ccch_data_ind(0, (uint8_t *)ia_dl_tbf);
 	OSMO_ASSERT(osmo_gprs_rlcmac_prim_lower_up(prim) == 0);
+	if (argc == 2) {
+		uint8_t wire[23] = {0x47, 0x88, 0x31, 0x47, 0xea, 0xcf, 0x78};
+		OSMO_ASSERT(pdch_ests == 1 && dl_tfi >= 0);
+		osmo_gettimeofday_override = true;
+		for (unsigned i = 0; i < 2; i++) {
+			circuit_busy = i != 0;
+			prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_data_ind(
+			        TS, 4 + 4 * i, 0, 0, 0, wire, sizeof(wire));
+			OSMO_ASSERT(osmo_gprs_rlcmac_prim_lower_up(prim) == 0);
+			OSMO_ASSERT(pages == i + 1);
+			osmo_gettimeofday_override_add(0, 100000);
+			osmo_timers_update();
+			OSMO_ASSERT(releases == i);
+		}
+		/* Queued data must wait until circuit service returns to idle. */
+		for (unsigned i = 0; i < 2; i++) {
+			circuit_busy = i == 0;
+			prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_ccch_ready_ind();
+			OSMO_ASSERT(osmo_gprs_rlcmac_prim_lower_up(prim) == 0);
+			OSMO_ASSERT(rach_reqs == i + 1);
+		}
+		return 0;
+	}
 	if (pdch_ests != 1 || dl_tfi < 0) {
 		printf("FAIL: the downlink assignment was not taken (PDCH %u, TFI %d)\n", pdch_ests,
 		        dl_tfi);

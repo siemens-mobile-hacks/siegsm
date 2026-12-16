@@ -216,6 +216,7 @@ def call(caller, receiver, folder, seconds, *, centre=False, dtmf=False, connect
 		phone.shot(folder, f"active-{caller.number}")
 	if caller.hr_subslot is not None:
 		channels = net("vty", "bsc", "show lchan")
+		(folder / f"active-{caller.number}-lchan.log").write_text(channels.stdout)
 		if channels.returncode:
 			raise Failure("cannot read the BSC channels")
 		for phone in phones:

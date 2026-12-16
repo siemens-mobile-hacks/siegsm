@@ -14,10 +14,11 @@ static unsigned callbacks;
 static const struct log_info_cat cats[] = {{.name = "DRLCMAC", .enabled = 1, .loglevel = LOGL_NOTICE}};
 static const struct log_info logs = {.cat = cats, .num_cat = 1};
 
-void osmo_l23_packet_page(const Packet_Paging_Request_t *req) {
+bool osmo_l23_packet_page(const Packet_Paging_Request_t *req) {
 	callbacks++;
 	assert(req->Count_Repeated_Page_info == (callbacks == 1 ? 3 : 1));
 	assert(page_record(&page, &ms, req, UINT32_MAX - 50));
+	return true;
 }
 
 int main(void) {

@@ -71,7 +71,8 @@
 
 int osmo_l23_gprs_pdch_release(struct osmocom_ms *ms);
 int osmo_l23_rr_packet_page(struct osmocom_ms *ms, uint8_t need, uint8_t type);
-void osmo_l23_packet_page(const Packet_Paging_Request_t *req);
+bool osmo_l23_packet_access_blocked(void);
+bool osmo_l23_packet_page(const Packet_Paging_Request_t *req);
 
 /* The APN node comes after the mobile app's last one (MODEM_APN_NODE, third_party/osmocom/
  * CMakeLists.txt): both apps' own first node is layer23's last plus one. */
@@ -81,6 +82,7 @@ int osmo_send_l1(struct osmocom_ms *ms, struct msgb *msg);
 
 static struct osmocom_ms *gprs_ms;
 static struct l23_packet_page circuit_page;
+static bool circuit_priority;
 static lapdm_cb_t rr_rcv[2]; /* the mobile RR's L3 callback, by LAPDm entity */
 
 int osmo_l23_packet_capability(MS_RA_capability_value_t *cap) {
@@ -116,6 +118,7 @@ static int subscr_signal(unsigned int subsys, unsigned int signal, void *handler
 	case S_L23_SUBSCR_SIM_ATTACHED:
 		return modem_gprs_attach_if_needed(ms);
 	case S_L23_SUBSCR_SIM_DETACHED:
+		circuit_priority = false;
 		circuit_page.pending = false;
 		return modem_gmm_gmmreg_detach_req(ms);
 	case S_L23_SUBSCR_SIM_AUTH_RESP:
@@ -175,9 +178,13 @@ static uint32_t page_time_ms(void) {
 	return (uint32_t)now.tv_sec * 1000u + now.tv_nsec / 1000000u;
 }
 
-void osmo_l23_packet_page(const Packet_Paging_Request_t *req) {
+bool osmo_l23_packet_access_blocked(void) {
+	return circuit_priority;
+}
+
+bool osmo_l23_packet_page(const Packet_Paging_Request_t *req) {
 	if (!gprs_ms)
-		return;
+		return false;
 	bool matched = grr_transfer(gprs_ms) && gprs_ms->rrlayer.state == GSM48_RR_ST_IDLE &&
 	               page_record(&circuit_page, gprs_ms, req, page_time_ms());
 #ifdef FW89_DEBUG
@@ -186,10 +193,12 @@ void osmo_l23_packet_page(const Packet_Paging_Request_t *req) {
 	       camped(gprs_ms), !osmo_lai_cmp(&gprs_ms->subscr.lai, &gprs_ms->cellsel.sel_cgi.lai),
 	       req->Count_Repeated_Page_info);
 #endif
-	if (matched)
+	if (matched) {
+		circuit_priority = true;
 		LOGP(DRR, LOGL_NOTICE, "PACCH circuit page pending, channel %u\n", circuit_page.need);
-	else
+	} else
 		LOGP(DRR, LOGL_DEBUG, "No matching idle circuit subscriber for PACCH page\n");
+	return matched;
 }
 
 /* A copy of an RSLms message to the packet FSM's callback (modem_grr_rslms_cb), which frees it. */
@@ -230,7 +239,11 @@ static int rsl_tap(struct msgb *msg, struct lapdm_entity *le, void *ctx) {
 	           (rllh->chan_nr == RSL_CHAN_BCCH || rllh->chan_nr == RSL_CHAN_PCH_AGCH)) {
 		cell_block = true;
 	}
-	if (cell_block)
+	/* Keep GRR in PACKET_NOT_READY until RR has handled the page.
+	 * The first BCCH after circuit release resumes queued LLC traffic. */
+	if (cell_block && !circuit_page.pending && ms->rrlayer.state == GSM48_RR_ST_IDLE)
+		circuit_priority = false;
+	if (cell_block && !circuit_priority)
 		to_grr(ms, msg, le);
 	int rc = rr_rcv[entity](msg, le, ctx);
 	/* The first serving block after PDCH also may carry a normal page.
@@ -247,6 +260,9 @@ static int rsl_tap(struct msgb *msg, struct lapdm_entity *le, void *ctx) {
 			return rc;
 		}
 		int page_rc = osmo_l23_rr_packet_page(ms, circuit_page.need, circuit_page.mi.type);
+#ifdef FW89_DEBUG
+		printf("telephony: PACCH RR result %d age %u ms\n", page_rc, (unsigned)(now - circuit_page.received));
+#endif
 		if (page_rc < 0)
 			LOGP(DRR, LOGL_NOTICE, "RR rejected PACCH circuit page after PDCH release: %d\n", page_rc);
 		else
