@@ -9,18 +9,49 @@ Against osmocom-bb 168b8c5.
 --- a/osmocom-bb/src/host/layer23/src/modem/app_modem.c
 +++ b/osmocom-bb/src/host/layer23/src/modem/app_modem.c
 @@ -58,4 +58,5 @@
- 
+
  #include <l1ctl_proto.h>
 +#include <platform/gsm_l1.h>
- 
+
  #include "config.h"
-@@ -66,4 +67,9 @@
+@@ -65,19 +66,24 @@
+ int modem_gprs_attach_if_needed(struct osmocom_ms *ms)
  {
- 	int rc;
+-	int rc;
+-
+-	if (app_data.modem_state != MODEM_ST_IDLE)
+-		return 0;
+-
+-	if (ms->grr_fi->state == GRR_ST_PACKET_NOT_READY)
+-		return 0;
+-
+-	if (!ms->subscr.sim_valid)
+-		return 0;
+-
+-	app_data.modem_state = MODEM_ST_ATTACHING;
+-	rc = modem_gmm_gmmreg_attach_req(ms);
+-	if (rc < 0)
+-		app_data.modem_state = MODEM_ST_IDLE;
+-	return rc;
++	int rc;
 +
 +	/* The SIM and GRR can both request attachment while camping
 +	 * receive-only. Leave GMM idle and avoid issuing a packet RACH. */
 +	if (ms->settings.no_lupd || !gsm_l1_transmit_on())
 +		return 0;
- 
- 	if (app_data.modem_state != MODEM_ST_IDLE)
++
++	if (app_data.modem_state != MODEM_ST_IDLE)
++		return 0;
++
++	if (ms->grr_fi->state == GRR_ST_PACKET_NOT_READY)
++		return 0;
++
++	if (!ms->subscr.sim_valid)
++		return 0;
++
++	app_data.modem_state = MODEM_ST_ATTACHING;
++	rc = modem_gmm_gmmreg_attach_req(ms);
++	if (rc < 0)
++		app_data.modem_state = MODEM_ST_IDLE;
++	return rc;
+ }

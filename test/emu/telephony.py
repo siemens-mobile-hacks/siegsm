@@ -38,7 +38,7 @@ the S68 until its transmit power chain is known, D38) is checked receive only in
 the cell found and SYSTEM INFORMATION 3 read, the SIM read, the refusal printed once, the cell
 camped on ("telephony: unregistered <operator> signal <n>"), no RACH, dedicated channel or data
 request taken by layer 1, no registration; the PIN pass the same after the PIN; the one-boot pass
-no uplink burst on the air (the GSMTAP copy, RACH included) while the stack tries, then About.
+no uplink burst on the air (the GSMTAP copy, RACH included) during the receive-only session, then About.
 The instances are stopped; the serial logs are
 build/run/<name>/serial.log, build/run/<name>-pin/serial.log and build/run/<name>-both/serial.log.
 
@@ -57,7 +57,6 @@ import socket
 import subprocess
 import sys
 import threading
-import tomllib
 import zlib
 from pathlib import Path
 
@@ -254,18 +253,6 @@ def pin_pass(board, name, flash):
 	return failures
 
 
-# The digit of Settings' row in the main menu of the mobile app's image (not a debug build: no
-# UI demo, no Hello), from FW89_APP_ORDER in the top-level CMakeLists.txt.
-def settings_digit(build):
-	"""Settings' digit in the menu of the image built in build: its place in the app table the
-	build generated (debug images list uidemo and hello first)."""
-	images = tomllib.loads((ROOT / "boards" / "images.toml").read_text())["image"]
-	board, _, kind = build.name.partition("-")
-	image = next((n for n, i in images.items() if board in i["boards"]), board)
-	table = (build.parent / f"{image}-{kind}" / "cmake" / "apps_table.c").read_text()
-	return str(re.findall(r"&fw89_app_(\w+),", table).index("settings") + 1)
-
-
 HTTP_PORTS = {"el71": 18099, "s75": 18098, "s68": 18097}  # check.sh runs the boards at once
 LOADED = re.compile(rb"browser: (loaded|failed) [^\r\n]*\r?\n")
 
@@ -278,7 +265,6 @@ def both_pass(board, name, args):
 	inst = name
 	failures = []
 	port = HTTP_PORTS[board]
-	out = ROOT / "build" / f"{board}-debug"
 	if not args.no_build:
 		run = subprocess.run([sys.executable, str(ROOT / "tools/fw89.py"), "build", "--board", board,
 		                      "--debug"], cwd=ROOT, stdout=subprocess.PIPE,
@@ -317,9 +303,7 @@ def both_pass(board, name, args):
 			why = strip(started.group(0).decode()).strip() if started else "nothing after the banner"
 			return [f"the app did not start ({why})"]
 
-		# The screen stays on and the keypad unlocked (test-cfg hold=1): the pass takes minutes,
-		# and About's keys at its end must not go to a dark screen (the first only lights it, and
-		# the menu's digit then typed a letter into the browser's address).
+		# Keep the screen awake and keypad unlocked for the entire pass.
 		if not emu_ok("serial", inst, "--send", r"fw89 test-cfg hold=1\r", "--expect", r"test-cfg: OK",
 		              "--timeout", 20):
 			return ["no \"test-cfg: OK\""]
@@ -401,18 +385,24 @@ def both_pass(board, name, args):
 			# (Back steps through the pages loaded first).
 			emu("key", inst, "f4")
 			emu("wait", inst, "--seconds", 2)
-		# Receive only (D38): the cell camped on, then the stack's location update tried and
-		# refused by layer 1 (it asks within seconds of camping); About from the idle screen.
+		# Receive only (D38): camp and stay idle without requesting access.
 		elif not await_(CAMPED.pattern.decode(), "no cell camped on (telephony: unregistered ... signal)",
 		                600) or not await_(r"telephony: summary 30 ", "no 'telephony: summary 30'", 300):
 			return failures
-		# About (doc/ui/README.md): the SIM's number on its row.
-		for k in ("kp_enter", settings_digit(out), "kp_enter", "f2", "up", "kp_enter"):
-			emu("key", inst, k)
+		# *#06# opens About from Home regardless of the installed apps.
+		# The initial selection is Device (2/10), Phone number is 6/10.
+		if err := phone.command("test-cfg trace=1 hold=1"):
+			return failures + [err]
+		start = phone.size()
+		for key in ("star", "hash", "0", "6", "hash"):
+			if not emu_ok("key", inst, phone.keys[key]):
+				return failures + [f"About shortcut failed at {key}"]
 			emu("wait", inst, "--seconds", 1)
-		emu("wait", inst, "--seconds", 2)
+		if err := phone.await_path("about/about", start):
+			return failures + [err]
 		for _ in range(4):
-			emu("key", inst, "down")
+			if not emu_ok("key", inst, phone.keys["down"]):
+				return failures + ["About: Down failed"]
 			emu("wait", inst, "--seconds", 1)
 		emu("wait", inst, "--seconds", 1)
 		golden = ROOT / "test/emu" / board / "goldens" / "telephony-about.png"
