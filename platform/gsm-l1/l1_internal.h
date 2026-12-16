@@ -236,7 +236,16 @@ void l1_slots_rf_init(unsigned int bank);
 
 /* The stock's group enables of the sync windows (gsm-l1.md facts 15-16). */
 #define L1_SCH_BOUNDARY   0x0E8Bu /* the CORRECTION after the SCH window: the SCH frame ends there */
-#define L1_AFTER_SCH_TICKS 16266u /* the next frame: the rest of the SCH frame and one whole frame */
+/* SCH frame correction, gsm-l1-dsp.md fact 54. Avoid unsigned rollover on bad DSP data. */
+static inline uint32_t l1_after_sch_ticks(int16_t position) {
+	int32_t correction = 0x1ADB + position - 0x256;
+	if (correction < -9999 || correction > 9999)
+		return 16266u;
+	if (correction < 0)
+		correction += (int32_t)HAL_TPU_FRAME_TICKS;
+	return HAL_TPU_FRAME_TICKS + (uint32_t)correction;
+}
+
 #define L1_FRAME_ADVANCE  48u      /* the frame boundary before the FCCH burst: the stock's CORRECTION (T-EL71-IDLE: 0x10E7 for start 11797) */
 #define L1_MID_FRAME_TICKS 0x2300u /* INT1: the camp's step, after the monitor windows (0x20D0) */
 
