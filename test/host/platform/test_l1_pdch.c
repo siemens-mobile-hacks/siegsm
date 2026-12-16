@@ -43,10 +43,10 @@ static void check_monitors(void) {
 int main(void) {
 	check_monitors();
 	/* Assignment at TN7 polls frame 3193 before the next TBF on TN2. */
-	assert(l1_pdch_wait_slot(3193, 3206));
-	assert(l1_pdch_wait_slot(3205, 3206));
-	assert(!l1_pdch_wait_slot(3206, 3206));
-	assert(!l1_pdch_wait_slot(3207, 3206));
+	assert(l1_pdch_wait_slot(3193, 3202));
+	assert(l1_pdch_wait_slot(3201, 3202));
+	assert(!l1_pdch_wait_slot(3202, 3202));
+	assert(!l1_pdch_wait_slot(3203, 3202));
 	assert(!l1_pdch_wait_slot(3193, UINT32_MAX));
 	assert(l1_pdch_wait_slot(2715647, 0));
 	assert(!l1_pdch_wait_slot(2715649, 0));

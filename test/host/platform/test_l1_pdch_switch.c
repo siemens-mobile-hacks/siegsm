@@ -71,7 +71,7 @@ int main(void) {
 	for (l1.fn = 3160; l1.fn < 3220; l1.fn++) {
 		if (l1.fn == 3183) {
 			cfg.pdch_req.tn = 2;
-			cfg.pdch_req.start_fn = 3206;
+			cfg.pdch_req.start_fn = 3202;
 			l1_pdch_apply(&cfg);
 		}
 		if (l1.fn == 3186) {
