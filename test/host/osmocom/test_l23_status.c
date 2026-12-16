@@ -9,6 +9,7 @@
 #include <osmocom/core/linuxlist.h>
 
 #include "osmo_l23_status.h"
+#include "../l23_paging.h"
 
 LLIST_HEAD(ms_list);
 static struct osmocom_ms phone;
@@ -17,6 +18,52 @@ static int registration(void) {
 	struct l23_status s;
 	assert(osmo_l23_status(&s) == 0);
 	return s.registration;
+}
+
+static void check_paging(void) {
+	struct gsm322_cellsel *cs = &phone.cellsel;
+	struct gsm48_sysinfo *si = &cs->sel_si;
+	cs->selected = 1;
+	cs->state = GSM322_C3_CAMPED_NORMALLY;
+	cs->sel_arfcn = 63;
+	si->si3 = 1;
+	for (unsigned combined = 0; combined <= 1; combined++) {
+		si->ccch_conf = combined;
+		unsigned blocks = combined ? 3 : 9;
+		for (unsigned period = 2; period <= 9; period++) {
+			si->pag_mf_periods = period;
+			unsigned cycle = blocks * period;
+			for (unsigned suffix = 0; suffix < 1000; suffix++) {
+				char *imsi = phone.subscr.imsi;
+				imsi[12] = '0' + suffix / 100;
+				imsi[13] = '0' + suffix / 10 % 10;
+				imsi[14] = '0' + suffix % 10;
+				struct osmo_l1ctl_paging p = l23_paging(&phone, false);
+				assert(p.arfcn == 63 && p.period == period && p.combined == combined);
+				for (unsigned mf = 0; mf < period; mf++) {
+					unsigned first = mf * blocks;
+					bool primary = suffix % cycle == first;
+					bool extended = (suffix + 2) % cycle == first;
+					assert(!!(p.protected_mf & (1u << mf)) == (primary || extended));
+				}
+			}
+		}
+	}
+	assert(!l23_paging(&phone, true).period);
+	si->bs_ag_blks_res = 1;
+	assert(!l23_paging(&phone, false).period);
+	si->bs_ag_blks_res = 0;
+	si->ccch_conf = 2;
+	assert(!l23_paging(&phone, false).period);
+	si->ccch_conf = 0;
+	si->si3 = 0;
+	assert(!l23_paging(&phone, false).period);
+	si->si3 = 1;
+	phone.subscr.imsi[3] = '?';
+	assert(!l23_paging(&phone, false).period);
+	strcpy(phone.subscr.imsi, "001010000001000");
+	cs->selected = 0;
+	assert(!l23_paging(&phone, false).period);
 }
 
 int main(void) {
@@ -30,6 +77,7 @@ int main(void) {
 	mm->state = GSM48_MM_ST_MM_IDLE;
 	mm->substate = GSM48_MM_SST_NORMAL_SERVICE;
 	assert(registration() == L23_REGISTERED);
+	check_paging();
 	phone.cellsel.sel_cgi.lai.plmn = (struct osmo_plmn_id){.mcc = 310, .mnc = 26};
 	strcpy(phone.subscr.imsi, "310261000000000");
 	assert(registration() == L23_ROAMING);

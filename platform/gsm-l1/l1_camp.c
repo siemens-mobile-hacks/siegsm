@@ -116,9 +116,12 @@ static void poll_dl_block(void) {
 		ind.data_ind.fire_crc = status & 0x02u ? GSM_L1_CRC_BAD : GSM_L1_CRC_OK; /* bit 1: the block's CRC */
 		const uint8_t *b = ind.data_ind.block;
 		if (l1.rx_chan_nr == GSM_L1_CHAN_BCCH && ind.data_ind.fire_crc == GSM_L1_CRC_OK &&
-		    b[1] == 6 && b[2] == 0x1b)
-			l1.cbch_reserved = (b[0] & 3u) == 1 && (b[0] >> 2) >= 12 &&
-			                   (b[10] & 7u) <= 1 && (b[10] & 0x38u) != 0;
+		    b[1] == 6 && b[2] == 0x1b) {
+			bool valid = (b[0] & 3u) == 1 && (b[0] >> 2) >= 12 && (b[10] & 7u) <= 1;
+			l1.cbch_reserved = valid && (b[10] & 0x38u) != 0;
+			l1.si3_period = valid ? (b[11] & 7u) + 2 : 0;
+			l1.si3_combined = b[10] & 1u;
+		}
 		(void)l1_ring_put(&l1.ind, &ind);
 		l1.rx_bursts = 0;
 		l1.pdch_stat.cell_read++;
@@ -453,8 +456,8 @@ void l1_sched_camp_frame(unsigned int bank) {
 	 * A late subscription cannot interrupt a page already in progress. */
 	if (t3 == 6)
 		l1.cbch_selected = next % 408u < 204u && !l1_cbch_skipped(next, l1.cbch_skip_fn, l1.cbch_skip_pages) &&
-		                   l1_cbch_can_preempt(&l1) && !rach;
-	else if (t3 == 8 && !l1_cbch_can_preempt(&l1))
+		                   l1_cbch_can_preempt(&l1, next) && !rach;
+	else if (t3 == 8 && !l1_cbch_can_preempt(&l1, next))
 		l1.cbch_selected = false;
 	if (l1.dm) {
 		tsc = l1.dm_tsc;

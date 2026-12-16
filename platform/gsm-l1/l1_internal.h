@@ -422,6 +422,8 @@ struct l1_sched_state {
 	bool cbch_enabled;
 	uint8_t cbch_tsc, cbch_tn, cbch_skip_pages;
 	bool cbch_reserved, cbch_selected;
+	uint8_t cbch_period, cbch_combined, si3_period, si3_combined;
+	uint16_t cbch_protected_mf;
 	uint16_t cbch_shift, grant_wait;
 	uint32_t cbch_skip_fn;
 	uint8_t bsic;
@@ -585,8 +587,15 @@ static inline bool l1_cbch_skipped(uint32_t next, uint32_t ended, unsigned pages
 	return ended && next / 51u > ended / 51u && next / 408u - ended / 408u <= pages;
 }
 
-static inline bool l1_cbch_can_preempt(const struct l1_sched_state *s) {
-	return s->cbch_enabled && s->cbch_tn && s->cbch_reserved &&
+static inline bool l1_cbch_can_preempt(const struct l1_sched_state *s, uint32_t fn) {
+	bool available = s->cbch_reserved;
+	if (!available && s->cbch_period >= 2 && s->cbch_period <= 9 &&
+	    s->cbch_period == s->si3_period && s->cbch_combined == s->si3_combined &&
+	    s->ccch_mode == (s->cbch_combined ? GSM_L1_CCCH_COMBINED : GSM_L1_CCCH_NON_COMBINED)) {
+		unsigned mf = (fn / 51u) % s->cbch_period;
+		available = !(s->cbch_protected_mf & (1u << mf));
+	}
+	return s->cbch_enabled && s->cbch_tn && available &&
 	       s->ccch_mode != GSM_L1_CCCH_NONE && !s->grant_wait && !s->rach_pending &&
 	       !s->dm && !s->reset_wait && s->pdch_tn == GSM_L1_PDCH_NONE;
 }

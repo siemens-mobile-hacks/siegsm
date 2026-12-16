@@ -17,6 +17,15 @@ typedef int (*osmo_l1ctl_sink_t)(void *data, const uint8_t *msg, size_t len);
 void osmo_l1ctl_inproc_set_bands(uint16_t mask);
 void osmo_l1ctl_inproc_set_sink(osmo_l1ctl_sink_t sink, void *data);
 
+/* Derived schedule only. A zero period withdraws permission to use an
+ * unreserved CCCH block. The callback runs on the Layer23 thread. */
+struct osmo_l1ctl_paging {
+	uint16_t arfcn, protected_mf;
+	uint8_t period, combined;
+};
+typedef int (*osmo_l1ctl_paging_sink_t)(const struct osmo_l1ctl_paging *p);
+void osmo_l1ctl_inproc_set_paging_sink(osmo_l1ctl_paging_sink_t sink);
+
 /* Hands a message from layer 1 to layer23. Any thread may call it, but not an interrupt
  * handler. Returns 0, -EAGAIN when the queue is full or -ENOTCONN before layer23 opened the
  * transport. */

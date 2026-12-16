@@ -305,20 +305,30 @@ int main(void) {
 	errors += check_half_facch();
 	l1 = (struct l1_sched_state){.cbch_enabled = true, .cbch_tn = 1,
 	                             .ccch_mode = GSM_L1_CCCH_COMBINED, .pdch_tn = GSM_L1_PDCH_NONE};
-	errors += l1_cbch_can_preempt(&l1);
+	errors += l1_cbch_can_preempt(&l1, 6);
+	l1.cbch_period = l1.si3_period = 3;
+	l1.cbch_combined = l1.si3_combined = 1;
+	l1.cbch_protected_mf = 2;
+	for (unsigned frame = 6; frame < 51 * 18; frame += 51)
+		errors += l1_cbch_can_preempt(&l1, frame) != ((frame / 51) % 3 != 1);
+	l1.si3_period = 4;
+	errors += l1_cbch_can_preempt(&l1, 6);
+	l1.si3_period = 3;
+	l1.si3_combined = 0;
+	errors += l1_cbch_can_preempt(&l1, 6);
 	l1.cbch_reserved = true;
-	errors += !l1_cbch_can_preempt(&l1);
+	errors += !l1_cbch_can_preempt(&l1, 6);
 	l1.grant_wait = 1;
-	errors += l1_cbch_can_preempt(&l1);
+	errors += l1_cbch_can_preempt(&l1, 6);
 	l1.grant_wait = 0;
 	l1.rach_pending = true;
-	errors += l1_cbch_can_preempt(&l1);
+	errors += l1_cbch_can_preempt(&l1, 6);
 	l1.rach_pending = false;
 	l1.pdch_tn = 7;
-	errors += l1_cbch_can_preempt(&l1);
+	errors += l1_cbch_can_preempt(&l1, 6);
 	l1.pdch_tn = GSM_L1_PDCH_NONE;
 	l1.dm = true;
-	errors += l1_cbch_can_preempt(&l1);
+	errors += l1_cbch_can_preempt(&l1, 6);
 	errors += check_dedicated_monitor();
 	errors += !l1_cbch_skipped(408 + 8, 8, 2);
 	errors += !l1_cbch_skipped(816 + 161, 8, 2);

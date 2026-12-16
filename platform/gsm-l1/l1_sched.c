@@ -95,6 +95,7 @@ static void to_idle(void) {
 	l1_cancel_rach();
 	l1_pdch_reset();
 	l1.cbch_enabled = l1.cbch_reserved = l1.cbch_selected = false;
+	l1.cbch_period = l1.si3_period = 0;
 	l1.grant_wait = 0;
 	l1.mode = L1_MODE_IDLE;
 }
@@ -167,6 +168,12 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 		case GSM_L1_CBCH_REQ:
 			if (l1.mode == L1_MODE_CAMP && l1.cell.arfcn == m->cbch.cell.arfcn &&
 			    l1.cell.band == m->cbch.cell.band) {
+				if (m->cbch.paging_update) {
+					l1.cbch_period = m->cbch.period;
+					l1.cbch_combined = m->cbch.combined;
+					l1.cbch_protected_mf = m->cbch.protected_mf;
+					break;
+				}
 				if (m->cbch.skip_fn) {
 					if (l1.cbch_tn == m->cbch.tn && l1.cbch_tsc == m->cbch.tsc &&
 					    m->cbch.skip_pages < 15) {
