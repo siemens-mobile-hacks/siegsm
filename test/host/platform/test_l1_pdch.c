@@ -23,7 +23,25 @@ void hal_dsp_shared_read(unsigned int word, uint16_t *dst, size_t n) {
 	memcpy(dst, ram + word, n * sizeof(*dst));
 }
 
+static void check_monitors(void) {
+	for (unsigned int i = 0; i < 8; i++) {
+		uint16_t *slot = &ram[L1_W_MON_VALUES + i];
+		*slot = 0x1237;
+		assert(l1_dsp_camp_level(i) == 0x48d);
+		assert(*slot == 0x9237);
+		assert(l1_dsp_camp_level(i) == L1_LEVEL_NONE);
+		assert(*slot == 0x9237);
+		*slot = 0xff80;
+		assert(l1_dsp_camp_level(i) == 0);
+		assert(*slot == 0xff80);
+		*slot = 0xfffc;
+		assert(l1_dsp_mon_level(i) == -4);
+		assert(*slot == UINT16_MAX);
+	}
+}
+
 int main(void) {
+	check_monitors();
 	static const unsigned int bytes[] = {23, 34, 40, 54};
 	uint8_t tx[54], rx[54], len;
 	bool good, data;

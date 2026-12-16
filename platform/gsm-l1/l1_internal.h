@@ -112,6 +112,7 @@ void l1_dsp_frame_ack(void);
 /* The monitor's result at word L1_W_MON_VALUES + m: the level in quarter dB, or < 0 when none;
  * the slot is reset for the next window. */
 int16_t l1_dsp_mon_level(unsigned int m);
+int16_t l1_dsp_camp_level(unsigned int region);
 
 /* Access burst: ra, with the cell's BSIC in the sync word (inference from the stock's values). */
 void l1_dsp_rach_words(uint8_t ra, uint8_t bsic);
@@ -587,7 +588,6 @@ void l1_pdch_reset(void);
 /* Helpers shared by the steps. */
 #define L1_LEVEL_NONE INT16_MIN /* no reading */
 uint8_t l1_rxlev_of(int16_t level); /* of a monitor level in quarter dB, uncalibrated (the S68's) */
-int16_t l1_serving_level(unsigned int region); /* the serving monitor's result, marked read */
 
 /*
  * The receive gains (l1_agc.c, l1_agc.h): l1_agc_load() at the layer's start reads the phone's

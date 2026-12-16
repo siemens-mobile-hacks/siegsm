@@ -70,17 +70,6 @@ uint8_t l1_rxlev_of(int16_t level) {
 	return (uint8_t)rxlev;
 }
 
-/* The serving cell's monitor result at word L1_W_MON_VALUES + region, in quarter dB; 0 when
- * nothing was measured. Read once: the stock marks the word with bit 15 (gsm-l1-dsp.md fact 9). */
-int16_t l1_serving_level(unsigned int region) {
-	uint16_t raw = hal_dsp_shared_get(L1_W_MON_VALUES + region);
-
-	if (raw & 0x8000u)
-		return L1_LEVEL_NONE;
-	hal_dsp_shared_set(L1_W_MON_VALUES + region, raw | 0x8000u);
-	return (int16_t)(raw >> 2);
-}
-
 /* ---- requests ---- */
 
 /* The start value with the output on, as the stock writes it at start and before each search. */

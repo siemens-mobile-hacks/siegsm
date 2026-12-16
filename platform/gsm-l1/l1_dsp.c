@@ -284,7 +284,7 @@ bool l1_dsp_sch_done(uint16_t out[4], int16_t *position) {
 /*
  * The frame's handshake on word 0xC0 (gsm-l1-dsp.md fact 22), the monitor's first slot: the DSP
  * writes its per-frame result there at its frame task, and the stock's layer 1 marks it taken at
- * the next frame start with bit 15 set and the rest as it was. l1_serving_level() does the same
+ * the next frame start with bit 15 set and the rest as it was. l1_dsp_camp_level() does the same
  * for the monitor results at the mid-frame interrupt.
  */
 void l1_dsp_frame_ack(void) {
@@ -296,6 +296,19 @@ void l1_dsp_frame_ack(void) {
 
 void l1_dsp_mon_index(unsigned int index) {
 	hal_dsp_shared_set(L1_W_MON_INDEX, (uint16_t)index);
+}
+
+/* Serving and neighbour results share the idle handshake (gsm-l1-dsp.md fact 14).
+ * The scan below has its own signed samples and empty marker. */
+int16_t l1_dsp_camp_level(unsigned int region) {
+	uint16_t raw = hal_dsp_shared_get(L1_W_MON_VALUES + region);
+
+	if (raw == 0xff80u)
+		return 0;
+	if (raw & 0x8000u)
+		return L1_LEVEL_NONE;
+	hal_dsp_shared_set(L1_W_MON_VALUES + region, raw | 0x8000u);
+	return (int16_t)(raw >> 2);
 }
 
 int16_t l1_dsp_mon_level(unsigned int monitor) {
