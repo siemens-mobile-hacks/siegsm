@@ -10,6 +10,8 @@ from gsmnet_pair import Failure, call, pair_parser, run_pair
 
 def main():
 	parser = pair_parser(__doc__, 'gsmnet-services')
+	parser.add_argument('--first', choices=('el71', 's75'), default='el71',
+	                    help='place this outgoing call first, still require both directions')
 	args = parser.parse_args()
 	if args.codecs != 'fr':
 		parser.error('this media relay supports GSM FR')
@@ -28,6 +30,8 @@ def main():
 
 	def scenario(phones, folder):
 		nonlocal offset
+		if args.first == 's75':
+			phones = phones[::-1]
 		for caller, receiver in (phones, phones[::-1]):
 			offset = 0
 			digits = ''
