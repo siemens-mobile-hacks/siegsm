@@ -392,6 +392,12 @@ void l1_sched_camp_frame(unsigned int bank) {
 			link_id = GSM_L1_LINK_SACCH;
 			start = dl_sacch(l1.dm_sdcch8, l1.dm_sub);
 		}
+	} else if (combined && l1.cbch_enabled && l1_cbch_frame(next)) {
+		rx = true;
+		cls = L1_BLK_CBCH;
+		chan_nr = GSM_L1_CHAN_CBCH4;
+		tsc = l1.cbch_tsc;
+		start = 32;
 	} else if (in_block(t3, BCCH_FIRST, MF)) {
 		rx = true;
 		cls = L1_BLK_BCCH;

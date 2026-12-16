@@ -130,6 +130,7 @@ int gsm_l1_request(const struct gsm_l1_msg *req) {
 			return l1_ring_put(&l1.req, req) ? 0 : -ENOBUFS;
 		case GSM_L1_RESET_REQ:
 		case GSM_L1_PM_REQ:
+		case GSM_L1_CBCH_REQ:
 		case GSM_L1_CCCH_MODE_REQ:
 		case GSM_L1_DM_REL_REQ:
 		case GSM_L1_PARAM_REQ:

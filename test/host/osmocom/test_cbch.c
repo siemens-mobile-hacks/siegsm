@@ -1,0 +1,139 @@
+/* SPDX-License-Identifier: MIT */
+#undef NDEBUG
+#include <assert.h>
+#include <errno.h>
+#include <string.h>
+
+#include <siegsm/cbch.h>
+#include "cbch.h"
+
+static struct siegsm_cbch_page out;
+static uint8_t si4[23] = {
+	[0] = 0x41, [1] = 6, [2] = 0x1c, [13] = 0x64,
+	[14] = 0x30, [15] = 0xa2, [16] = 0,
+};
+
+static void page(uint8_t number, uint16_t topic, uint8_t dcs, uint8_t serial, char ch) {
+	uint8_t block[23] = {0x30, 0x12, serial, topic >> 8, topic, dcs, number};
+	for (unsigned i = 7; i < 23; i += 2)
+		block[i + 1] = i == 7 ? ch : '\r';
+	cbch_block(32, true, block);
+}
+
+static void config(void) {
+	uint8_t tsc = 0;
+	struct siegsm_cbch_filter filters[] = {
+		{.first = 50, .last = 59, .languages = SIEGSM_CBCH_ALL_LANGUAGES},
+		{.first = 61, .last = 62, .languages = 2},
+	};
+	assert(!cbch_si4(si4, 512, &tsc));
+	assert(siegsm_cbch_subscribe(NULL, 1) == -EINVAL);
+	assert(siegsm_cbch_subscribe(filters, 9) == -EINVAL);
+	assert(!siegsm_cbch_subscribe(filters, 2));
+	assert(!cbch_si4(si4, 513, &tsc));
+	si4[0] = 0x31;
+	assert(!cbch_si4(si4, 512, &tsc));
+	si4[0] = 0x41;
+	si4[15] |= 0x10;
+	assert(!cbch_si4(si4, 512, &tsc));
+	si4[15] &= ~0x10;
+	si4[14]++;
+	assert(!cbch_si4(si4, 512, &tsc));
+	si4[14]--;
+	assert(cbch_si4(si4, 512, &tsc) && tsc == 5);
+}
+
+static void pages(void) {
+	uint8_t tsc;
+	page(0x10, 50, 0x48, 0, 'X');
+	page(0x01, 50, 0x48, 0, 'X');
+	page(0x21, 50, 0x48, 0, 'X');
+	page(0x11, 49, 0x48, 0, 'X');
+	page(0x11, 60, 0x48, 0, 'X');
+	page(0x11, 61, 0x48, 0, 'X');
+	page(0x11, 51, 0x44, 0, 'X');
+	assert(siegsm_cbch_read(1, &out) == -ENOENT);
+	for (int p = 15; p > 0; p--) {
+		page(p * 16 + 15, 59, 0x48, 3, 'A' + p - 1);
+		assert(cbch_si4(si4, 512, &tsc));
+		if (p > 1)
+			assert(siegsm_cbch_read(1, &out) == -ENOENT);
+	}
+	page(0x1f, 59, 0x48, 3, 'X');
+	for (unsigned i = 1; i <= 15; i++) {
+		assert(!siegsm_cbch_read(i, &out));
+		assert(out.pages == 15 && out.page == i && out.id == 59 && out.serial == 0x1203);
+		assert(out.text[0] == (int)('A' + i - 1) && !out.text[1]);
+	}
+	assert(siegsm_cbch_read(16, &out) == -ENOENT);
+	assert(siegsm_cbch_read(0, &out) == -EINVAL);
+	page(0x12, 50, 0x48, 4, 'A');
+	page(0x22, 50, 0x48, 5, 'B');
+	assert(!siegsm_cbch_read(1, &out) && out.id == 59);
+	page(0x12, 50, 0x48, 5, 'C');
+	assert(!siegsm_cbch_read(1, &out) && out.id == 50 && !strcmp(out.text, "C"));
+	cbch_reset();
+	assert(siegsm_cbch_read(1, &out) == -ENOENT);
+}
+
+static void blocks(void) {
+	char text[94];
+	memset(text, '\r', 93);
+	memcpy(text, "A test", 6);
+	text[93] = 0;
+	struct siegsm_sms_data data;
+	assert(!siegsm_sms_encode(text, &data));
+	uint8_t raw[88] = {0x01, 0x23, 0, 62, 1, 0x11};
+	memcpy(raw + 6, data.data, 82);
+	uint8_t block[4][23];
+	for (unsigned i = 0; i < 4; i++) {
+		block[i][0] = i == 3 ? 0x33 : (0x20 | i);
+		memcpy(block[i] + 1, raw + 22 * i, 22);
+	}
+	uint8_t tsc;
+	assert(cbch_si4(si4, 512, &tsc));
+	for (unsigned test = 0; test < 9; test++) {
+		for (unsigned i = 0; i < 4; i++) {
+			if (test == 1 && i == 1)
+				continue;
+			uint32_t fn = 32 + 51 * i;
+			uint8_t b[23];
+			memcpy(b, block[i], 23);
+			if (test == 2 && i > 0)
+				fn += 408;
+			if (test == 3)
+				fn += 51;
+			if (test == 4)
+				b[0] ^= 0x40;
+			if (test == 5 && i == 0)
+				b[0] = 0x28;
+			if (test == 6 && i == 2)
+				b[0] = 0x2f;
+			if (test == 7 && i == 0)
+				b[5] = 0;
+			cbch_block(fn, test || i != 2, b);
+		}
+		if (test < 8)
+			assert(siegsm_cbch_read(1, &out) == -ENOENT);
+	}
+	assert(!siegsm_cbch_read(1, &out) && !strcmp(out.text, "A test"));
+	assert(out.serial == 0x123 && out.page == 1 && out.pages == 1);
+	struct siegsm_cbch_filter f = {.first = 62, .last = 62, .invert = true,
+	        .languages = SIEGSM_CBCH_ALL_LANGUAGES};
+	assert(!siegsm_cbch_subscribe(&f, 1));
+	assert(cbch_si4(si4, 512, &tsc));
+	page(0x11, 62, 0x48, 6, 'X');
+	assert(siegsm_cbch_read(1, &out) == -ENOENT);
+	page(0x11, 63, 0x48, 6, 'A');
+	assert(!siegsm_cbch_read(1, &out) && out.id == 63);
+	assert(!siegsm_cbch_subscribe(NULL, 0));
+	assert(!cbch_si4(si4, 512, &tsc));
+	assert(siegsm_cbch_read(1, &out) == -ENOENT);
+}
+
+int main(void) {
+	config();
+	pages();
+	blocks();
+	return 0;
+}

@@ -59,6 +59,7 @@ enum gsm_l1_ccch_mode {
  * SDCCH/8 s (timeslot 0), and TCH/F with its SACCH on timeslot tn. */
 #define GSM_L1_CHAN_BCCH    0x80u
 #define GSM_L1_CHAN_CCCH    0x90u
+#define GSM_L1_CHAN_CBCH4   0xc8u /* Osmocom CBCH over SDCCH/4 */
 #define GSM_L1_CHAN_SDCCH4(s) (0x20u | ((s) << 3))
 #define GSM_L1_CHAN_SDCCH8(s) (0x40u | ((s) << 3))
 #define GSM_L1_CHAN_TCHF      0x08u /* | tn: full rate, signalled as speech; its FACCH and SACCH
@@ -103,6 +104,7 @@ enum gsm_l1_msg_type {
 	GSM_L1_PDCH_UL_REQ,
 	GSM_L1_TCH_MODE_REQ,
 	GSM_L1_DM_FREQ_REQ,
+	GSM_L1_CBCH_REQ,
 	/* confirmations and indications (the scheduler to the thread side) */
 	GSM_L1_RESET_CONF,
 	GSM_L1_PM_IND,
@@ -203,6 +205,11 @@ struct gsm_l1_msg {
 		struct {
 			uint8_t mode; /* enum gsm_l1_ccch_mode */
 		} ccch_mode;
+		struct {
+			struct gsm_l1_channel cell;
+			uint8_t tsc;
+			bool enabled;
+		} cbch;
 		/* RACH_REQ: an access burst with ra in the frame now + offset (L1CTL's convention:
 		 * the frame that is starting when the scheduler takes the request, plus offset).
 		 * combined: the channel is in combined configuration. */

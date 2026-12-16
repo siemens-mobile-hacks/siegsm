@@ -92,6 +92,7 @@ static void to_idle(void) {
 	l1.tx_acch.pending = false;
 	l1_cancel_rach();
 	l1_pdch_reset();
+	l1.cbch_enabled = false;
 	l1.mode = L1_MODE_IDLE;
 }
 
@@ -159,6 +160,13 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			l1.fc_sent = false;
 			l1.fbsb = L1_FBSB_RF_QUIET;
 			l1.mode = L1_MODE_FBSB;
+			break;
+		case GSM_L1_CBCH_REQ:
+			if (l1.mode == L1_MODE_CAMP && l1.cell.arfcn == m->cbch.cell.arfcn &&
+			    l1.cell.band == m->cbch.cell.band) {
+				l1.cbch_enabled = m->cbch.enabled && m->cbch.tsc < 8;
+				l1.cbch_tsc = m->cbch.tsc;
+			}
 			break;
 		case GSM_L1_CCCH_MODE_REQ:
 			l1.ccch_mode = m->ccch_mode.mode;

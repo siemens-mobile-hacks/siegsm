@@ -153,6 +153,12 @@ static int check_power_period(bool traffic, bool eight, unsigned sub) {
 int main(void) {
 	int errors = check_burst(false) + check_burst(true) + check_facch() + check_sync_rules();
 	errors += check_neighbours();
+	for (unsigned fn = 0; fn < 816; fn++) {
+		unsigned t = fn % 408;
+		bool expected = (t >= 32 && t <= 35) || (t >= 83 && t <= 86) ||
+		                (t >= 134 && t <= 137) || (t >= 185 && t <= 188);
+		errors += l1_cbch_frame(fn) != expected;
+	}
 	for (unsigned i = 0; i < 8; i++) {
 		errors += check_power_period(true, false, i);
 		errors += check_power_period(false, true, i);

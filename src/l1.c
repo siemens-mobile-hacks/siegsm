@@ -62,6 +62,7 @@
 
 #include <siegsm/l1.h>
 #include <siegsm/port.h>
+#include "cbch.h"
 
 #define MSG_MAX 512
 #define ARFCN_PCS 0x8000u /* layer23's flag on the PCS 1900 channels */
@@ -419,6 +420,26 @@ static void pdch_end_report(void) {
 }
 
 static int queue(const struct gsm_l1_msg *req);
+static pthread_mutex_t radio_lock = PTHREAD_MUTEX_INITIALIZER; /* the session vs the requests */
+
+/* Worker-owned. Serialize SI4 updates with the layer23 producer of the
+ * single-writer request ring. Retry a refused change on the next SI4. */
+static bool cbch_active;
+static uint8_t cbch_tsc;
+
+static void configure_cbch(const struct gsm_l1_msg *ind) {
+	struct gsm_l1_msg cfg = {.type = GSM_L1_CBCH_REQ};
+	cfg.cbch.cell = ind->data_ind.cell;
+	cfg.cbch.enabled = cbch_si4(ind->data_ind.block, cfg.cbch.cell.arfcn, &cfg.cbch.tsc);
+	if (cbch_active == cfg.cbch.enabled && (!cbch_active || cbch_tsc == cfg.cbch.tsc))
+		return;
+	pthread_mutex_lock(&radio_lock);
+	if (!queue(&cfg)) {
+		cbch_active = cfg.cbch.enabled;
+		cbch_tsc = cfg.cbch.tsc;
+	}
+	pthread_mutex_unlock(&radio_lock);
+}
 
 /* The held reset goes to the layer after all: another request came before the search, or the
  * search is for another cell. One reset of the layer answers them all; the others get their
@@ -476,6 +497,8 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 #endif
 		break;
 	case GSM_L1_FBSB_CONF:
+		cbch_active = false;
+		cbch_reset();
 		send_fbsb_conf(&ind->fbsb_conf.cell, ind->fbsb_conf.bsic, ind->fbsb_conf.fn,
 		               ind->fbsb_conf.freq_err, ind->fbsb_conf.result);
 #ifdef FW89_DEBUG
@@ -523,6 +546,15 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 		send_dl(L1CTL_DATA_CONF, ind);
 		break;
 	case GSM_L1_DATA_IND:
+		if (ind->data_ind.chan_nr == GSM_L1_CHAN_CBCH4) {
+			cbch_block(ind->data_ind.fn, ind->data_ind.fire_crc == GSM_L1_CRC_OK,
+			        ind->data_ind.block);
+#ifdef FW89_DEBUG
+			printf("telephony: cbch fn %u crc %u header %02x\n", (unsigned)ind->data_ind.fn,
+			        ind->data_ind.fire_crc, ind->data_ind.block[0]);
+#endif
+			break;
+		}
 #ifdef FW89_DEBUG
 		if (cell_block(ind))
 			cell_block_seen(ind);
@@ -534,6 +566,8 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 			if (i < 4) {
 				si_cache[i] = *ind;
 				si_have[i] = true;
+				if (i == 2)
+					configure_cbch(ind);
 			}
 		}
 #ifdef FW89_DEBUG
@@ -756,7 +790,6 @@ static void pm_scan(uint16_t from, uint16_t to) {
  * is asked of the layer again; otherwise layer23 is told the cell is lost, and it searches again
  * (camped: a reselection; searching: the next channel).
  */
-static pthread_mutex_t radio_lock = PTHREAD_MUTEX_INITIALIZER; /* the session vs the requests */
 static volatile bool radio_wanted = true;
 static volatile bool radio_up;  /* the layer's session runs (radio_lock) */
 static bool pm_waiting;         /* a scan to ask again when the radio is back (radio_lock) */
@@ -1199,6 +1232,8 @@ static void radio_off(void) {
 		printf("telephony: detach deadline reached\n");
 	pthread_mutex_lock(&radio_lock);
 	gsm_l1_stop();
+	cbch_active = false;
+	cbch_reset();
 	radio_up = false;
 	if (pm_parts > 0)
 		pm_waiting = true;
