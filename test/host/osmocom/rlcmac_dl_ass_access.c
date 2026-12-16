@@ -99,24 +99,29 @@ static const struct log_info_cat cats[] = {
 static const struct log_info log_info = {.cat = cats, .num_cat = ARRAY_SIZE(cats)};
 
 /* Two-phase CCCH assignment from the S75 emulator, TN7, start FN 6391. */
-static void single_block(bool late) {
+static void single_block(const char *mode) {
+	bool late = strcmp(mode, "exact") != 0;
+	uint32_t received = !strcmp(mode, "same") ? 6391 : !strcmp(mode, "past") ? 6392 : 6381;
 	uint8_t ia[23] = {0x2d, 0x06, 0x3f, 0x10, 0x0f, 0x02, 0x00, 0x78, 0x25, 0xa0,
 	        0x00, 0x00, 0xc0, 0x09, 0x10, 0xab, 0x2b, 0x2b, 0x2b, 0x2b, 0x2b, 0x2b, 0x2b};
 	struct osmo_gprs_rlcmac_prim *prim;
 	osmo_gettimeofday_override = true;
-	prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_ccch_data_ind(6381, ia);
+	prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_ccch_data_ind(received, ia);
 	OSMO_ASSERT(osmo_gprs_rlcmac_prim_lower_up(prim) == 0);
 	OSMO_ASSERT(pdch_ests == 1);
-	prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_rts_ind(TS, 6387, 7);
-	OSMO_ASSERT(osmo_gprs_rlcmac_prim_lower_up(prim) == 0);
-	OSMO_ASSERT(!ul_block_seen);
-	if (!late) {
-		prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_rts_ind(TS, 6391, 7);
+	/* No TBF is configured if the reservation was already unusable on CCCH. */
+	if (received < 6391) {
+		prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_rts_ind(TS, 6387, 7);
 		OSMO_ASSERT(osmo_gprs_rlcmac_prim_lower_up(prim) == 0);
-		OSMO_ASSERT(ul_block_seen);
+		OSMO_ASSERT(!ul_block_seen);
+		if (!late) {
+			prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_rts_ind(TS, 6391, 7);
+			OSMO_ASSERT(osmo_gprs_rlcmac_prim_lower_up(prim) == 0);
+			OSMO_ASSERT(ul_block_seen);
+		}
+		prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_rts_ind(TS, 6400, 7);
+		OSMO_ASSERT(osmo_gprs_rlcmac_prim_lower_up(prim) == 0);
 	}
-	prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_rts_ind(TS, 6400, 7);
-	OSMO_ASSERT(osmo_gprs_rlcmac_prim_lower_up(prim) == 0);
 	osmo_gettimeofday_override_add(0, 100000);
 	osmo_timers_update();
 	OSMO_ASSERT(releases == (late ? 1 : 0));
@@ -156,7 +161,7 @@ int main(int argc, char **argv) {
 	}
 
 	if (argc == 2) {
-		single_block(strcmp(argv[1], "late") == 0);
+		single_block(argv[1]);
 		return 0;
 	}
 	prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_ccch_data_ind(0, (uint8_t *)ia_dl_tbf);
