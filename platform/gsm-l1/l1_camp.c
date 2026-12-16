@@ -167,8 +167,13 @@ struct gsm_l1_channel l1_dedicated_monitor(bool transmitting) {
 	if (!l1.dm || !l1.nb_n || transmitting)
 		return l1.dm_carrier;
 	if (l1.dm_tch) {
-		unsigned int pos = (l1.fn % 26u + 26u - 13u * (gsm_l1_tch_phase(l1.dm_chan_nr, l1.dm_tn) & 1u)) % 26u;
-		if (pos == 23u || pos == 24u)
+		/* A0C80832 skips 11 and 12 on HR1. Its monitor phase differs
+		 * by one frame from the odd-slot full-rate schedule. */
+		unsigned int first = (l1.dm_tn & 1u) ? 10u : 23u;
+		if (gsm_l1_half_rate(l1.dm_chan_nr))
+			first = (l1.dm_chan_nr & 8u) ? 11u : 23u;
+		unsigned int pos = l1.fn % 26u;
+		if (pos == first || pos == first + 1u)
 			return l1.dm_carrier;
 	} else {
 		unsigned int half = l1.dm_sdcch8 ? 4u : 2u;

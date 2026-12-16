@@ -165,8 +165,10 @@ static void check_reassignment(void) {
 	l1_sched_apply(&param);
 	assert(l1.dm_ta == 63);
 	l1.tx_dcch.active = l1.tx_acch.active = true;
+	l1.tx_dcch.pending = l1.tx_dcch.queued = true;
 	l1_sched_apply(&release);
 	assert(!l1.tx_dcch.active && !l1.tx_acch.active);
+	assert(!l1.tx_dcch.pending && !l1.tx_dcch.queued);
 	/* A failed assignment restores the previous control channel immediately. */
 	param.param.timing_advance = 11;
 	l1_sched_apply(&param);

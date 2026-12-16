@@ -76,9 +76,11 @@ static int check_burst(bool late) {
 }
 
 static uint8_t sacch_header[4];
-static unsigned sacch_writes;
+static unsigned sacch_writes, facch_writes, requests;
 
 void l1_dsp_tch_ul(const uint8_t block[GSM_L1_BLOCK_BYTES], unsigned base) {
+	if (base == L1_W_TCH_UL_FACCH)
+		facch_writes++;
 	if (base == L1_W_TCH_UL_SACCH) {
 		memcpy(sacch_header, block, sizeof(sacch_header));
 		sacch_writes++;
@@ -86,6 +88,7 @@ void l1_dsp_tch_ul(const uint8_t block[GSM_L1_BLOCK_BYTES], unsigned base) {
 }
 
 void l1_dsp_tch_facch_go(void) {
+	requests++;
 }
 
 static void send_sacch(uint32_t fn, uint8_t level, uint8_t ta) {
@@ -220,6 +223,36 @@ static int check_power_period(bool traffic, bool eight, unsigned sub) {
 	return l1.tx_level != 6 || l1.tx_stepping;
 }
 
+static int check_half_monitor(void) {
+	struct gsm_l1_msg m = {.type = GSM_L1_NEIGH_PM_REQ, .neigh_pm_req.n = 1};
+	m.neigh_pm_req.slots[0] = 512;
+	for (unsigned tn = 0; tn < 8; tn++) {
+		for (unsigned sub = 0; sub < 2; sub++) {
+			l1 = (struct l1_sched_state){.dm = true, .dm_tch = true, .dm_tn = tn,
+			                             .dm_chan_nr = GSM_L1_CHAN_TCHH(sub) | tn,
+			                             .dm_carrier.arfcn = 99};
+			l1_set_neighbours(&m);
+			for (unsigned fn = 0; fn < 106; fn++) {
+				unsigned previous = reads;
+				unsigned pos = fn % 26;
+				l1.fn = l1.frames = fn;
+				l1_collect_monitor();
+				bool collect = sub ? pos != 13 && pos != 14 : pos != 25 && pos != 0;
+				if (reads != previous + (fn >= 2 && collect))
+					return 1;
+				if (fn < 104) {
+					bool prepare = sub ? pos != 11 && pos != 12 : pos != 23 && pos != 24;
+					if (l1_dedicated_monitor(false).arfcn != (prepare ? 512 : 99)) {
+						fprintf(stderr, "HR monitor TN%u sub%u frame %u\n", tn, sub, fn);
+						return 1;
+					}
+				}
+			}
+		}
+	}
+	return 0;
+}
+
 static int check_dedicated_monitor(void) {
 	struct gsm_l1_msg m = {.type = GSM_L1_NEIGH_PM_REQ, .neigh_pm_req.n = 32};
 	l1 = (struct l1_sched_state){.dm = true, .dm_carrier.arfcn = 99};
@@ -281,18 +314,39 @@ static int check_dedicated_monitor(void) {
 	return l1_dedicated_monitor(false).arfcn != 99;
 }
 
-static int check_half_facch(void) {
-	for (unsigned int sub = 0; sub < 2; sub++) {
-		for (unsigned int fn = 1; fn <= 26; fn++) {
-			uint8_t nr = GSM_L1_CHAN_TCHH(sub);
-			l1 = (struct l1_sched_state){.dm = true, .dm_tch = true, .dm_chan_nr = nr, .fn = fn - 1};
-			l1.tx_dcch.pending = true;
-			uplink_tch();
-			unsigned int n = 0;
-			for (unsigned int f = fn; f < l1.tx_dcch.last_fn; f++)
-				n += f % 13 != 12 && l1_tch_burst(f, nr);
-			if (n != 6 || l1.tx_dcch.last_fn > fn + 13)
-				return 1;
+/* EL71 preparation schedules A0C804F2, A0C80692 and A0C80832. */
+static int check_facch_schedule(void) {
+	for (unsigned tn = 0; tn < 8; tn++) {
+		for (unsigned mode = 0; mode < 3; mode++) {
+			uint8_t nr = (mode ? GSM_L1_CHAN_TCHH(mode - 1) : GSM_L1_CHAN_TCHF) | tn;
+			for (uint32_t fn = GSM_L1_HYPERFRAME - 52; fn < GSM_L1_HYPERFRAME + 52; fn++) {
+				l1 = (struct l1_sched_state){.dm = true, .dm_tch = true, .dm_chan_nr = nr,
+				                             .dm_tn = tn, .fn = fn};
+				l1.tx_dcch.pending = true;
+				facch_writes = requests = 0;
+				unsigned pos = fn % 26;
+				bool due = pos == 5 || pos == 14 || pos == 23 ||
+				           (!mode && (pos == 1 || pos == 10 || pos == 18));
+				uplink_tch();
+				uplink_tch(); /* two IRQs must not duplicate the request */
+				if (facch_writes != due || requests != due || l1.tx_dcch.active != due ||
+				    l1.tx_dcch.pending == due) {
+					fprintf(stderr, "FACCH TN%u mode %u frame %u\n", tn, mode, fn);
+					return 1;
+				}
+				if (!due)
+					continue;
+				if (!mode) {
+					if (l1.tx_dcch.last_fn != fn + 9)
+						return 1;
+					continue;
+				}
+				unsigned n = 0;
+				for (uint32_t f = fn + 1; f < l1.tx_dcch.last_fn; f++)
+					n += f % 13 != 12 && l1_tch_burst(f, nr);
+				if (n != 6 || l1.tx_dcch.last_fn > fn + 14)
+					return 1;
+			}
 		}
 	}
 	return 0;
@@ -302,7 +356,7 @@ int main(void) {
 	int errors = check_burst(false) + check_burst(true) + check_facch() + check_sync_rules();
 	errors += check_sacch_signalling();
 	errors += check_neighbours();
-	errors += check_half_facch();
+	errors += check_facch_schedule();
 	l1 = (struct l1_sched_state){.cbch_enabled = true, .cbch_tn = 1,
 	                             .ccch_mode = GSM_L1_CCCH_COMBINED, .pdch_tn = GSM_L1_PDCH_NONE};
 	errors += l1_cbch_can_preempt(&l1, 6);
@@ -333,6 +387,7 @@ int main(void) {
 	l1.dm = true;
 	errors += l1_cbch_can_preempt(&l1, 6);
 	errors += check_dedicated_monitor();
+	errors += check_half_monitor();
 	errors += !l1_cbch_skipped(408 + 8, 8, 2);
 	errors += !l1_cbch_skipped(816 + 161, 8, 2);
 	errors += l1_cbch_skipped(1224 + 8, 8, 2);
