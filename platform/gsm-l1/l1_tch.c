@@ -71,6 +71,7 @@ void l1_tch_measure(uint32_t fn, int facch, uint16_t speech, int sacch) {
 			unsigned int sub = rxqual(period.subset, 378 + 456);
 			quality = (int)(full | (sub << 4));
 			l1.tch_stat.periods++;
+			l1.tch_stat.last_quality = (uint8_t)quality;
 		} else {
 			quality = -1;
 		}

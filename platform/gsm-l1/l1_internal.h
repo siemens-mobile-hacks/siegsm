@@ -439,6 +439,7 @@ struct l1_sched_state {
 		uint32_t fn; /* the frame the channel started on */
 		uint32_t first_bad, last_bad, periods;
 		uint16_t first_errors;
+		uint8_t last_quality;
 		uint8_t ta;
 	} tch_stat;
 	uint8_t dm_ta;
