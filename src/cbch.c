@@ -71,12 +71,12 @@ int siegsm_cbch_filters(struct siegsm_cbch_filter *filters, unsigned capacity) {
 }
 
 /* The fixed SI4 fields occupy 13 octets including the pseudo-length.
- * Only serving-carrier subchannel 2, SDCCH/4 TN0 or SDCCH/8 TN1..3. */
+ * Only serving-carrier subchannel 2, SDCCH/4 TN0 or SDCCH/8 TN1..7. */
 bool cbch_si4(const uint8_t b[23], uint16_t arfcn, uint8_t *tsc) {
 	const uint8_t *desc = b + 14;
 	bool valid = (b[0] & 3) == 1 && (b[0] >> 2) >= 16 && (b[0] >> 2) <= 22 &&
 	        b[1] == 6 && b[2] == 0x1c && b[13] == 0x64 &&
-	        (desc[0] == 0x30 || (desc[0] >= 0x51 && desc[0] <= 0x53)) &&
+	        (desc[0] == 0x30 || (desc[0] >= 0x51 && desc[0] <= 0x57)) &&
 	        !(desc[1] & 0x10) && ((desc[1] & 3) * 256 + desc[2]) == arfcn;
 	pthread_mutex_lock(&lock);
 	bool active = valid && subscribed;

@@ -10,7 +10,7 @@ from gsmnet_call import SIEGSM, emu, read
 from gsmnet_pair import Failure, check, pair_parser, run_pair
 
 sys.path.insert(0, str(SIEGSM / "tools/gsmnet"))
-from gsmnet import vty  # noqa: E402
+from gsmnet import cell_values, vty  # noqa: E402
 
 
 def page(serial, text):
@@ -34,8 +34,13 @@ def complete_block_set(log, first=32):
 def scenario(phones, folder, first=32):
 	for phone in phones:
 		command(phone, "subscribe 50", "subscribe 0")
-	for cell, phone in enumerate(phones):
+	cells = {str(cell_values(i)["ARFCN"]): i for i in range(len(phones))}
+	for phone in phones:
 		phone.await_line(r"telephony: registered 001-01 signal [1-9]", timeout=180)
+		sync = re.findall(r"telephony: fbsb (\d+) fn=\d+ result=0\b", read(phone.log))
+		if not sync or sync[-1] not in cells:
+			raise Failure(f"{phone.board} missing a distinct serving cell in {phone.log}")
+		cell = cells.pop(sync[-1])
 		serial = 0x4011 + cell
 		text = phone.board.upper() + " CELL BROADCAST " + "0123456789" * 6
 		response = vty("bsc", f"bts {cell} smscb-command default 4 {page(serial, text).hex()}")
@@ -61,7 +66,8 @@ def scenario(phones, folder, first=32):
 
 if __name__ == "__main__":
 	parser = pair_parser(__doc__, "gsmnet-cbch")
-	parser.add_argument("--sdcch8", action="store_true", help="use the network's default TN1 CBCH")
+	parser.add_argument("--sdcch8", nargs="?", const=1, type=int, choices=range(1, 8),
+	                    help="use SDCCH/8 on this timeslot (default TN1)")
 	args = parser.parse_args()
 	args.cbch_combined = not args.sdcch8
 	try:
