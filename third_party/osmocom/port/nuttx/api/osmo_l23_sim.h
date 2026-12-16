@@ -32,4 +32,6 @@ void osmo_l23_sim_detached(void);
  * result. Poll with the returned ticket until the result differs from
  * -EAGAIN. Tickets expire after five seconds. No caller buffer is retained. */
 int osmo_l23_sim_sms_start(unsigned record, uint32_t *ticket);
-int osmo_l23_sim_sms_poll(uint32_t ticket, uint8_t record[L23_SIM_SMS_SIZE]);
+int osmo_l23_sim_sms_poll(uint32_t ticket, uint8_t record[L23_SIM_SMS_SIZE], unsigned *count);
+/* SELECT response on the Layer 23 thread. */
+void osmo_l23_sim_sms_size(uint32_t handle, unsigned bytes, unsigned stride);

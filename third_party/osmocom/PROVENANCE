@@ -59,6 +59,8 @@ and one to its copy of osmocom-bb's src/host/layer23/src/common/support.c:
   mobile-no-a5-2.patch             no A5/2, railway bands or half-rate speech in mobile support
                                    (3GPP TS 43.020); test/emu/telephony.py --both decodes the
                                    classmarks on the air
+and one to its NuttX copy of src/host/layer23/src/common/sim.c:
+  sim-sms-count.patch             report the EF-SMS record count at SELECT to the active reader
 and one to its copy of osmocom-bb's src/host/layer23/src/common/l1ctl.c:
   l1ctl-fbsb-fail-info.patch       a cell search that finds nothing is logged at info, not as an
                                    error (most channels of a sweep end so)

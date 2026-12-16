@@ -36,7 +36,7 @@ static bool removed; /* layer23 thread only */
  * One active job at a time, including while the caller stops polling. */
 static struct {
 	uint32_t ticket, handle;
-	unsigned pending;
+	unsigned pending, count;
 	struct timespec deadline;
 	int result;
 	uint8_t data[L23_SIM_SMS_SIZE];
@@ -77,6 +77,7 @@ int osmo_l23_sim_sms_start(unsigned record, uint32_t *ticket) {
 			sms.ticket++;
 		*ticket = sms.ticket;
 		sms.pending = record;
+		sms.count = 0;
 		sms.deadline = now;
 		sms.deadline.tv_sec += 5;
 		sms.result = -EAGAIN;
@@ -86,7 +87,16 @@ int osmo_l23_sim_sms_start(unsigned record, uint32_t *ticket) {
 	return rc;
 }
 
-int osmo_l23_sim_sms_poll(uint32_t ticket, uint8_t record[L23_SIM_SMS_SIZE]) {
+void osmo_l23_sim_sms_size(uint32_t handle, unsigned bytes, unsigned stride) {
+	if (stride != L23_SIM_SMS_SIZE || bytes % stride || bytes / stride > 254)
+		return;
+	pthread_mutex_lock(&pin_mutex);
+	if (handle && sms.handle == handle)
+		sms.count = bytes / stride;
+	pthread_mutex_unlock(&pin_mutex);
+}
+
+int osmo_l23_sim_sms_poll(uint32_t ticket, uint8_t record[L23_SIM_SMS_SIZE], unsigned *count) {
 	if (!ticket || !record)
 		return -EINVAL;
 	pthread_mutex_lock(&pin_mutex);
@@ -95,6 +105,8 @@ int osmo_l23_sim_sms_poll(uint32_t ticket, uint8_t record[L23_SIM_SMS_SIZE]) {
 	sms_expire(now);
 	int rc = ticket == sms.ticket ? sms.result : -ECANCELED;
 	if (!rc) {
+		if (count)
+			*count = sms.count;
 		memcpy(record, sms.data, sizeof(sms.data));
 		memset(sms.data, 0, sizeof(sms.data));
 		sms.result = -ECANCELED;

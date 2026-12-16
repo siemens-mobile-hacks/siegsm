@@ -276,11 +276,11 @@ target_link_libraries(osmo_gprs_sm PUBLIC osmo_gprs_common osmo_gsm)
 
 # --- layer23 (GPL-2.0-or-later; modem/ and a few files AGPL-3.0-or-later) ---------------------
 set(l23_common_src apn.c apn_fsm.c gps.c l1ctl_lapdm_glue.c logging.c ms.c networks.c
-	sap_fsm.c sap_proto.c sap_interface.c settings.c sim.c subscriber.c sysinfo.c
+	sap_fsm.c sap_proto.c sap_interface.c settings.c subscriber.c sysinfo.c
 	utils.c vty.c)
 if(NOT OSMO_PORT STREQUAL "nuttx")
 	# On FW89 the in-process transport (port/nuttx/l1ctl_inproc.c) replaces the Unix socket.
-	list(APPEND l23_common_src l1l2_interface.c)
+	list(APPEND l23_common_src l1l2_interface.c sim.c)
 endif()
 osmo_lib(l23_common "${l23}/src/common" ${l23_common_src})
 # support.c is built from a patched copy (patches/mobile-no-a5-2.patch: no A5/2 in the
@@ -320,6 +320,16 @@ target_link_libraries(l23_common PUBLIC osmo_vty osmo_gsm osmo_gprs_rlcmac osmo_
 	osmo_gprs_sndcp)
 if(OSMO_PORT STREQUAL "nuttx")
 	# Calls go through the mobile app's MNCC handler (l23_call.c).
+	# Retain EF-SMS record count from SELECT for the asynchronous SIM reader.
+	set(sim_dir "${gen}/patched-sim/src/host/layer23/src/common")
+	set(sim_patch "${CMAKE_CURRENT_LIST_DIR}/patches/sim-sms-count.patch")
+	add_custom_command(OUTPUT "${sim_dir}/sim.c"
+		COMMAND ${CMAKE_COMMAND} -E make_directory "${sim_dir}"
+		COMMAND ${CMAKE_COMMAND} -E copy "${l23}/src/common/sim.c" "${sim_dir}"
+		COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${gen}"
+			git -C "${gen}/patched-sim" apply -p2 "${sim_patch}"
+		DEPENDS "${l23}/src/common/sim.c" "${sim_patch}" VERBATIM)
+	target_sources(l23_common PRIVATE "${sim_dir}/sim.c")
 	target_sources(l23_common PRIVATE "${port}/l1ctl_inproc.c" "${port}/l23_status.c" "${port}/l23_cell.c"
 		"${port}/l23_sim.c" "${port}/l23_call.c")
 	target_include_directories(l23_common PUBLIC "${port}/api")
