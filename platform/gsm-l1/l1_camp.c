@@ -96,9 +96,6 @@ void l1_read_burst_level(void) {
 		l1.rxlev = l1_rxlev_of(level);
 }
 
-/* l1_tch.c */
-void uplink_tch(void);
-
 /* The downlink block, read at the mid-frame interrupt of its fourth burst's frame (the DSP
  * decodes the burst's samples first); given up four frames later. */
 static void poll_dl_block(void) {
@@ -286,12 +283,12 @@ void l1_queue_data(const struct gsm_l1_msg *m) {
 		return;
 	struct l1_tx_slot *slot = (m->data_req.link_id & GSM_L1_LINK_SACCH) ? &l1.tx_acch : &l1.tx_dcch;
 	if (slot->pending) {
-		/* LAPDm can submit the RR acknowledgement of CM SERVICE ACCEPT
-		 * or CONNECT and the next I frame in one scheduler tick. Keep both
-		 * in order, even when the DSP already has the first block's words. */
-		if (slot == &l1.tx_dcch && !l1.dcch_queued) {
-			memcpy(l1.dcch_next, m->data_req.block, GSM_L1_BLOCK_BYTES);
-			l1.dcch_queued = true;
+		/* DCCH may get an acknowledgement followed by an I frame.
+		 * SACCH can get SAPI 3 signalling while a measurement report
+		 * awaits its turn. Never change words already given to the DSP. */
+		if (!slot->queued) {
+			memcpy(slot->next, m->data_req.block, GSM_L1_BLOCK_BYTES);
+			slot->queued = true;
 		}
 		return;
 	}
@@ -304,10 +301,10 @@ void l1_block_started(struct l1_tx_slot *slot, uint32_t last_fn) {
 	slot->written = false;
 	slot->active = true;
 	slot->last_fn = last_fn;
-	slot->pending = slot == &l1.tx_dcch && l1.dcch_queued;
+	slot->pending = slot->queued;
 	if (slot->pending) {
-		memcpy(slot->block, l1.dcch_next, GSM_L1_BLOCK_BYTES);
-		l1.dcch_queued = false;
+		memcpy(slot->block, slot->next, GSM_L1_BLOCK_BYTES);
+		slot->queued = false;
 	}
 }
 

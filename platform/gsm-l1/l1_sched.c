@@ -90,8 +90,8 @@ static void to_idle(void) {
 	l1.dm = false;
 	l1.freq_pending = false;
 	l1_tch_off();
-	l1.tx_dcch.pending = l1.dcch_queued = false;
-	l1.tx_acch.pending = false;
+	l1.tx_dcch.pending = l1.tx_dcch.queued = false;
+	l1.tx_acch.pending = l1.tx_acch.queued = false;
 	l1_cancel_rach();
 	l1_pdch_reset();
 	l1.cbch_enabled = false;
@@ -232,8 +232,8 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			memcpy(l1.dm_key, m->dm_est.key, GSM_L1_KEY_BYTES);
 			if (l1.dm_cipher)
 				l1_cipher_key(l1.dm_cipher, l1.dm_key, m->dm_est.key_len);
-			l1.tx_dcch.pending = l1.dcch_queued = false;
-			l1.tx_acch.pending = false;
+			l1.tx_dcch.pending = l1.tx_dcch.queued = false;
+			l1.tx_acch.pending = l1.tx_acch.queued = false;
 			l1_clear_neighbours();
 			l1.dm = true;
 			l1_tx_dm_start();
@@ -272,8 +272,8 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 				l1_clear_neighbours();
 			l1.dm = false;
 			l1_tch_release();
-			l1.tx_dcch.pending = l1.dcch_queued = false;
-			l1.tx_acch.pending = false;
+			l1.tx_dcch.pending = l1.tx_dcch.queued = false;
+			l1.tx_acch.pending = l1.tx_acch.queued = false;
 			l1.dm_cipher = 0;
 			break;
 		case GSM_L1_DATA_REQ:

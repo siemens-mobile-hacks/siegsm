@@ -306,6 +306,8 @@ enum l1_fbsb_phase {
 
 struct l1_tx_slot {
 	volatile bool pending;
+	bool queued;
+	uint8_t next[GSM_L1_BLOCK_BYTES];
 	bool written; /* the words are in the shared RAM, the command is not sent yet */
 	bool active;
 	uint32_t last_fn;
@@ -455,8 +457,6 @@ struct l1_sched_state {
 	uint8_t dm_cipher; /* 0: off, else the A5 algorithm number */
 	uint8_t dm_key[GSM_L1_KEY_BYTES];
 	struct l1_tx_slot tx_dcch;
-	bool dcch_queued;
-	uint8_t dcch_next[GSM_L1_BLOCK_BYTES];
 	struct l1_tx_slot tx_acch;
 	uint8_t tx_kind; /* enum l1_tx_kind: what the frame after the one being published carries */
 	bool dsp_ready; /* the set-up commands queued for the interrupt are through */
@@ -557,6 +557,7 @@ void l1_pdch_staging_release(void); /* layer 1 stops */
 /* l1_sched_camp.c: camped on the cell. */
 void l1_camp(void);
 void l1_queue_data(const struct gsm_l1_msg *m);
+void uplink_tch(void);
 void l1_block_started(struct l1_tx_slot *slot, uint32_t last_fn);
 void l1_camp_frame_tx(void);    /* the frame start before an uplink block: it goes to the DSP */
 void l1_camp_frame_start(void); /* the mid-frame interrupt's first part: the uplink the next frame carries */
