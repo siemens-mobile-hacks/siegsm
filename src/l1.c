@@ -114,6 +114,22 @@ static uint32_t last_cell_fn;
 static char last_cell_kind;
 static uint32_t ccch_blocks, bcch_blocks, cell_bad, ia_count;
 
+/* Observe only LAPDm metadata. A channel confirmation covers a
+ * scheduled uplink block and does not establish reception by the BTS. */
+static _Atomic bool trace_sdcch;
+static void sdcch_trace(const char *event, uint32_t rx_fn, const uint8_t *block) {
+	struct gsm_l1_channel cell;
+	uint32_t frame, mid, commit, current = 0;
+	if (block && ((block[0] >> 2) & 7u) != 3)
+		return;
+	trace_sdcch = true;
+	(void)gsm_l1_camped(&cell, NULL, &current, NULL);
+	gsm_l1_late_counts(&frame, &mid, &commit);
+	printf("telephony: sdcch %s fn %lu rx %lu ctrl %02x late %lu/%lu/%lu\n",
+	       event, (unsigned long)current, (unsigned long)rx_fn, block ? block[1] : 0,
+	       (unsigned long)frame, (unsigned long)mid, (unsigned long)commit);
+}
+
 static bool cell_block(const struct gsm_l1_msg *ind) {
 	return ind->data_ind.chan_nr == GSM_L1_CHAN_CCCH || ind->data_ind.chan_nr == GSM_L1_CHAN_BCCH;
 }
@@ -556,6 +572,11 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 		break;
 	}
 	case GSM_L1_DATA_CONF:
+#ifdef FW89_DEBUG
+		if (trace_sdcch && !(ind->data_conf.link_id & GSM_L1_LINK_SACCH) &&
+		    !gsm_l1_traffic(ind->data_conf.chan_nr))
+			sdcch_trace("conf", 0, NULL);
+#endif
 		send_dl(L1CTL_DATA_CONF, ind);
 		break;
 	case GSM_L1_DATA_IND:
@@ -583,6 +604,9 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 #ifdef FW89_DEBUG
 		if (cell_block(ind))
 			cell_block_seen(ind);
+		else if (!gsm_l1_traffic(ind->data_ind.chan_nr) && !(ind->data_ind.link_id & GSM_L1_LINK_SACCH) &&
+		         ind->data_ind.fire_crc == GSM_L1_CRC_OK)
+			sdcch_trace("dl", ind->data_ind.fn, ind->data_ind.block);
 #endif
 		/* Only successfully decoded BCCH blocks may replace cached system information. */
 		if (ind->data_ind.chan_nr == 0x80u && ind->data_ind.fire_crc == GSM_L1_CRC_OK) {
@@ -872,6 +896,9 @@ static int request(const uint8_t *msg, size_t len) {
 		flush_reset();
 	switch (h->msg_type) {
 	case L1CTL_RESET_REQ: {
+#ifdef FW89_DEBUG
+		trace_sdcch = false;
+#endif
 		const struct l1ctl_reset *req;
 
 		if (n < sizeof(*req))
@@ -1015,6 +1042,9 @@ static int request(const uint8_t *msg, size_t len) {
 		break;
 	}
 	case L1CTL_DM_REL_REQ: {
+#ifdef FW89_DEBUG
+		trace_sdcch = false;
+#endif
 		uint8_t chan_nr;
 
 		if (n < sizeof(struct l1ctl_info_ul))
@@ -1060,6 +1090,8 @@ static int request(const uint8_t *msg, size_t len) {
 		m.data_req.link_id = ((const struct l1ctl_info_ul *)p)->link_id;
 		memcpy(m.data_req.block, p + sizeof(struct l1ctl_info_ul), GSM_L1_BLOCK_BYTES);
 #ifdef FW89_DEBUG
+		if (!gsm_l1_traffic(m.data_req.chan_nr) && !(m.data_req.link_id & GSM_L1_LINK_SACCH))
+			sdcch_trace("ul", 0, m.data_req.block);
 		if (gsm_l1_traffic(m.data_req.chan_nr))
 			printf("telephony: tch ul %s: %02x %02x %02x %02x %02x %02x\n",
 			       m.data_req.link_id & GSM_L1_LINK_SACCH ? "sacch" : "facch", m.data_req.block[0],
