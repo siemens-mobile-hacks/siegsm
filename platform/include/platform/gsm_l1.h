@@ -59,6 +59,7 @@ enum gsm_l1_ccch_mode {
  * SDCCH/8 s (timeslot 0), and TCH/F with its SACCH on timeslot tn. */
 #define GSM_L1_CHAN_BCCH    0x80u
 #define GSM_L1_CHAN_CCCH    0x90u
+#define GSM_L1_CHAN_CBCH8   0xd0u /* | tn: Osmocom CBCH over SDCCH/8 */
 #define GSM_L1_CHAN_CBCH4   0xc8u /* Osmocom CBCH over SDCCH/4 */
 #define GSM_L1_CHAN_SDCCH4(s) (0x20u | ((s) << 3))
 #define GSM_L1_CHAN_SDCCH8(s) (0x40u | ((s) << 3))
@@ -228,7 +229,7 @@ struct gsm_l1_msg {
 		} ccch_mode;
 		struct {
 			struct gsm_l1_channel cell;
-			uint8_t tsc;
+			uint8_t tsc, tn;
 			bool enabled;
 		} cbch;
 		/* RACH_REQ: an access burst with ra in the frame now + offset (L1CTL's convention:

@@ -303,12 +303,29 @@ int main(void) {
 	errors += check_sacch_signalling();
 	errors += check_neighbours();
 	errors += check_half_facch();
+	l1 = (struct l1_sched_state){.cbch_enabled = true, .cbch_tn = 1,
+	                             .ccch_mode = GSM_L1_CCCH_COMBINED, .pdch_tn = GSM_L1_PDCH_NONE};
+	errors += l1_cbch_can_preempt(&l1);
+	l1.cbch_reserved = true;
+	errors += !l1_cbch_can_preempt(&l1);
+	l1.grant_wait = 1;
+	errors += l1_cbch_can_preempt(&l1);
+	l1.grant_wait = 0;
+	l1.rach_pending = true;
+	errors += l1_cbch_can_preempt(&l1);
+	l1.rach_pending = false;
+	l1.pdch_tn = 7;
+	errors += l1_cbch_can_preempt(&l1);
+	l1.pdch_tn = GSM_L1_PDCH_NONE;
+	l1.dm = true;
+	errors += l1_cbch_can_preempt(&l1);
 	errors += check_dedicated_monitor();
 	for (unsigned fn = 0; fn < 816; fn++) {
 		unsigned t = fn % 408;
 		bool expected = (t >= 32 && t <= 35) || (t >= 83 && t <= 86) ||
 		                (t >= 134 && t <= 137) || (t >= 185 && t <= 188);
-		errors += l1_cbch_frame(fn) != expected;
+		errors += l1_cbch_frame(fn, 32) != expected;
+		errors += l1_cbch_frame(fn, 8) != (t < 204 && t % 51 >= 8 && t % 51 <= 11);
 	}
 	for (unsigned i = 0; i < 8; i++) {
 		errors += check_power_period(true, false, i);

@@ -114,6 +114,11 @@ static void poll_dl_block(void) {
 		l1_read_burst_level();
 		ind.data_ind.rx_level = l1.rxlev;
 		ind.data_ind.fire_crc = status & 0x02u ? GSM_L1_CRC_BAD : GSM_L1_CRC_OK; /* bit 1: the block's CRC */
+		const uint8_t *b = ind.data_ind.block;
+		if (l1.rx_chan_nr == GSM_L1_CHAN_BCCH && ind.data_ind.fire_crc == GSM_L1_CRC_OK &&
+		    b[1] == 6 && b[2] == 0x1b)
+			l1.cbch_reserved = (b[0] & 3u) == 1 && (b[0] >> 2) >= 12 &&
+			                   (b[10] & 7u) <= 1 && (b[10] & 0x38u) != 0;
 		(void)l1_ring_put(&l1.ind, &ind);
 		l1.rx_bursts = 0;
 		l1.pdch_stat.cell_read++;
@@ -376,6 +381,8 @@ void l1_camp_frame_start(void) {
 			l1_dsp_rach_words(l1.rach_ra, l1.bsic);
 			l1.rach_pending = false;
 			l1.tx_kind = L1_TX_RACH;
+			l1.grant_wait = 1084; /* Layer 23 T3126, five seconds rounded up */
+			l1.cbch_selected = false;
 			rach_conf(l1.rach_fn, l1.ccch_mode == GSM_L1_CCCH_COMBINED);
 		}
 		return;
@@ -442,6 +449,12 @@ void l1_sched_camp_frame(unsigned int bank) {
 		l1_pdch_window(bank);
 		return;
 	}
+	/* Decide before the first burst of the overlapping CCCH block.
+	 * A late subscription cannot interrupt a page already in progress. */
+	if (t3 == 6)
+		l1.cbch_selected = next % 408u < 204u && l1_cbch_can_preempt(&l1) && !rach;
+	else if (t3 == 8 && !l1_cbch_can_preempt(&l1))
+		l1.cbch_selected = false;
 	if (l1.dm) {
 		tsc = l1.dm_tsc;
 		chan_nr = l1.dm_chan_nr;
@@ -455,7 +468,13 @@ void l1_sched_camp_frame(unsigned int bank) {
 			link_id = GSM_L1_LINK_SACCH;
 			start = dl_sacch(l1.dm_sdcch8, l1.dm_sub);
 		}
-	} else if (combined && l1.cbch_enabled && l1_cbch_frame(next)) {
+	} else if (l1.cbch_selected && t3 >= 6 && t3 < 12) {
+		rx = t3 >= 8;
+		cls = L1_BLK_CBCH;
+		chan_nr = GSM_L1_CHAN_CBCH8 | l1.cbch_tn;
+		tsc = l1.cbch_tsc;
+		start = 8;
+	} else if (combined && l1.cbch_enabled && !l1.cbch_tn && l1_cbch_frame(next, 32)) {
 		rx = true;
 		cls = L1_BLK_CBCH;
 		chan_nr = GSM_L1_CHAN_CBCH4;
@@ -550,10 +569,15 @@ void l1_sched_camp_frame(unsigned int bank) {
 	if (rx && pos == 0 && l1.rx_bursts == 0 && l1.dsp_ready) {
 		/* The DSP takes a new receive only once the block before is read: a block that
 		 * follows another back to back is left to the air when the DSP is late. */
-		if (l1_dsp_cch_rx(tsc, cls, next) != 0)
+		if (l1_dsp_cch_rx(tsc, cls, next) != 0) {
 			l1.pdch_stat.cell_refused++;
-		else
+		} else {
 			l1.pdch_stat.cell_armed++;
+			if (cls == L1_BLK_CBCH && l1.cbch_tn) {
+				l1.cbch_shift = 1250u * l1.cbch_tn;
+				hal_tpu_frame_ticks(HAL_TPU_FRAME_TICKS + l1.cbch_shift);
+			}
+		}
 		hal_dsp_flags_clear(0x0002u);
 		l1.rx_carrier = carrier;
 		l1.rx_chan_nr = chan_nr;

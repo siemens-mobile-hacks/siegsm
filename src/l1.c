@@ -425,18 +425,21 @@ static pthread_mutex_t radio_lock = PTHREAD_MUTEX_INITIALIZER; /* the session vs
 /* Worker-owned. Serialize SI4 updates with the layer23 producer of the
  * single-writer request ring. Retry a refused change on the next SI4. */
 static bool cbch_active;
-static uint8_t cbch_tsc;
+static uint8_t cbch_tsc, cbch_tn;
 
 static void configure_cbch(const struct gsm_l1_msg *ind) {
 	struct gsm_l1_msg cfg = {.type = GSM_L1_CBCH_REQ};
 	cfg.cbch.cell = ind->data_ind.cell;
 	cfg.cbch.enabled = cbch_si4(ind->data_ind.block, cfg.cbch.cell.arfcn, &cfg.cbch.tsc);
-	if (cbch_active == cfg.cbch.enabled && (!cbch_active || cbch_tsc == cfg.cbch.tsc))
+	cfg.cbch.tn = ind->data_ind.block[14] & 7u;
+	if (cbch_active == cfg.cbch.enabled &&
+	    (!cbch_active || (cbch_tsc == cfg.cbch.tsc && cbch_tn == cfg.cbch.tn)))
 		return;
 	pthread_mutex_lock(&radio_lock);
 	if (!queue(&cfg)) {
 		cbch_active = cfg.cbch.enabled;
 		cbch_tsc = cfg.cbch.tsc;
+		cbch_tn = cfg.cbch.tn;
 	}
 	pthread_mutex_unlock(&radio_lock);
 }
@@ -546,7 +549,8 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 		send_dl(L1CTL_DATA_CONF, ind);
 		break;
 	case GSM_L1_DATA_IND:
-		if (ind->data_ind.chan_nr == GSM_L1_CHAN_CBCH4) {
+		if (ind->data_ind.chan_nr == GSM_L1_CHAN_CBCH4 ||
+		    (ind->data_ind.chan_nr & 0xf8u) == GSM_L1_CHAN_CBCH8) {
 			cbch_block(ind->data_ind.fn, ind->data_ind.fire_crc == GSM_L1_CRC_OK,
 			        ind->data_ind.block);
 #ifdef FW89_DEBUG
