@@ -336,9 +336,18 @@ def read_pid():
 
 
 def alive(pid):
+    # A stale pid file can name another job after PID reuse. Check the
+    # supervisor and the run directory before reporting or stopping it.
+    if pid <= 1:
+        return False
+    proc = Path('/proc') / str(pid)
     try:
+        if sys.platform.startswith('linux'):
+            argv = (proc / 'cmdline').read_bytes().rstrip(b'\0').split(b'\0')
+            return (len(argv) == 3 and Path(os.fsdecode(argv[1])).name == 'gsmnet.py'
+                    and argv[2] == b'_supervise' and (proc / 'fd/1').samefile(RUN / 'supervisor.out'))
         os.kill(pid, 0)
-    except ProcessLookupError:
+    except (FileNotFoundError, PermissionError, ProcessLookupError):
         return False
     return True
 

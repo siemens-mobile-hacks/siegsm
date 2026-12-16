@@ -55,6 +55,14 @@ def rlc_ul_block(bsn, data, lis=(), countdown=15):
     return block + b'\x2b' * (23 - len(block))
 
 
+class Supervisor(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith('linux'), "requires procfs")
+    def test_ignore_reused_pid(self):
+        import os
+        self.assertFalse(gsmnet.alive(os.getpid()))
+        self.assertFalse(gsmnet.alive(-1))
+
+
 class PacketAccess(unittest.TestCase):
     def test_pacch_preconditions(self):
         traffic = 'gprs pdch tn 2\ngprs downlink tbf tn 2 ul=04 dl=04\n'
