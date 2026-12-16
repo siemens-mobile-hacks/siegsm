@@ -136,6 +136,9 @@ def render(opts, run):
     bsc = replace_line(bsc, r'codec-list .*', f'codec-list {codecs}')
     a5 = ' '.join(sorted({'0', opts['a5']}))
     bsc = bsc.replace('network\n', f'network\n encryption a5 {a5}\n', 1)
+    if opts.get('trace_meas'):
+        bsc = ('log stderr\n logging filter all 1\n logging color 0\n'
+               ' logging level meas debug\n' + bsc)
     configs['bsc'] = bsc
 
     msc = template('osmo-msc.cfg', operator)
@@ -441,6 +444,8 @@ def main():
                    help='place CBCH on the combined CCCH/SDCCH4 timeslot')
     p.add_argument('--two-phase', action='store_true',
                    help='grant a single block for a Packet Resource Request on each PCU')
+    p.add_argument('--trace-meas', action='store_true',
+                   help='log decoded radio measurements in the BSC')
     p.add_argument('--trace-pcu', action='store_true',
                    help='include packet allocation decisions in the PCU debug logs')
     p.add_argument('--egprs', action='store_true', help='EDGE cell (BSC gprs mode egprs)')
@@ -467,7 +472,7 @@ def main():
             if bad or not codecs:
                 raise NetError(f'bad --codecs {a.codecs!r}: choose from {",".join(CODECS)}')
             start({'cells': a.cells, 'a5': a.a5, 'codecs': codecs, 'egprs': a.egprs,
-                   'cbch_combined': a.cbch_combined,
+                   'cbch_combined': a.cbch_combined, 'trace_meas': a.trace_meas,
                    'two_phase': a.two_phase, 'trace_pcu': a.trace_pcu,
                    'gprs_ciphering': not a.no_gprs_ciphering,
                    'auth_required': a.auth_required or a.a5 != '0',

@@ -191,6 +191,11 @@ class Render(unittest.TestCase):
             expected = 'CCCH+SDCCH4+CBCH' if combined else 'SDCCH8+CBCH'
             self.assertEqual(cfg['bsc'].count('phys_chan_config ' + expected + '\n'), 2)
 
+    def test_measurement_logging(self):
+        for enabled in (False, True):
+            _, cfg = self.render(trace_meas=enabled)
+            self.assertEqual('logging level meas debug' in cfg['bsc'], enabled)
+
     def test_packet_access(self):
         for two_phase in (False, True):
             for trace in (False, True):

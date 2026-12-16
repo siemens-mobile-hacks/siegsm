@@ -8,7 +8,7 @@ import sys
 import time
 
 from gsmnet_call import ROOT, SIEGSM, emu, read
-from gsmnet_pair import Failure, Phone, check, pair_parser, run_pair
+from gsmnet_pair import Failure, Phone, call, check, pair_parser, run_pair
 
 sys.path.insert(0, str(SIEGSM / 'tools/gsmnet'))
 from gsmnet import BTS, vty  # noqa: E402
@@ -67,20 +67,27 @@ def verify(phone, peer, text, state, index=0):
 	raise Failure(f'{phone.name} expected {pattern}, see {phone.log}')
 
 
-def exchange(sender, receiver, text, parts):
+def exchange(sender, receiver, text, parts, *, in_call=False):
 	before = delivered()
 	print(f'{sender.board} -> {receiver.board}: {text}', flush=True)
-	for phone in (sender, receiver):
-		phone.pos = phone.log.stat().st_size
+	if not in_call:
+		for phone in (sender, receiver):
+			phone.pos = phone.log.stat().st_size
 	command = 'send2' if parts == 2 else 'send'
 	check(emu, 'serial', sender.name, '--send', f'fw89 sms {command} {receiver.number} {text}\\r',
 	      '--expect', 'sms: send 0 id=', '--timeout', '20')
 	verify(sender, receiver, text, 2)
 	verify(receiver, sender, text, 0)
-	for phone in (sender, receiver):
-		phone.await_line(r'RR_REL_IND.*sapi 3')
-		phone.await_line(r'new state wait for network command -> MM IDLE, normal service|'
-		                 r'telephony: registered 001-01 signal [1-9]')
+	if in_call:
+		# A TCH can keep its SAPI 3 link after the text. Wait for RP-ACK at the MSC.
+		deadline = time.monotonic() + 30
+		while delivered() - before < parts and time.monotonic() < deadline:
+			time.sleep(0.5)
+	else:
+		for phone in (sender, receiver):
+			phone.await_line(r'RR_REL_IND.*sapi 3')
+			phone.await_line(r'new state wait for network command -> MM IDLE, normal service|'
+			                 r'telephony: registered 001-01 signal [1-9]')
 	if delivered() - before < parts:
 		raise Failure('MSC did not confirm mobile-terminated SMS delivery')
 
@@ -122,6 +129,7 @@ def reboot(phone, peer, incoming, outgoing, latest, incoming_state=0):
 def main():
 	parser = pair_parser(__doc__, 'gsmnet-sms')
 	options = parser.add_mutually_exclusive_group()
+	options.add_argument('--in-call', action='store_true', help='send both texts while talking')
 	options.add_argument('--named', action='store_true', help='receive from an alphanumeric sender')
 	options.add_argument('--report', action='store_true', help='require a delivery report and reboot')
 	options.add_argument('--multipart', action='store_true', help='send two segments per text')
@@ -133,11 +141,17 @@ def main():
 	saved = []
 	reports = []
 
+	def connected(caller, receiver):
+		exchange(caller, receiver, latin, 1, in_call=True)
+		exchange(receiver, caller, cyrillic, 1, in_call=True)
+
 	def scenario(phones, folder):
 		for phone in phones:
 			phone.await_line(r'telephony: registered 001-01 signal [1-9]', timeout=420)
 			phone.await_line('telephony: summary 30 ', timeout=150)
-		if args.named:
+		if args.in_call:
+			call(phones[0], phones[1], folder, 5, connected=connected)
+		elif args.named:
 			for phone in phones:
 				named_exchange(phone, cyrillic)
 		elif args.report:

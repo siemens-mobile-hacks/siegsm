@@ -166,7 +166,7 @@ def dial(caller, receiver, folder):
 	receiver.shot(folder, "ringing")
 
 
-def call(caller, receiver, folder, seconds, *, centre=False, dtmf=False):
+def call(caller, receiver, folder, seconds, *, centre=False, dtmf=False, connected=None):
 	dial(caller, receiver, folder)
 	phones = (caller, receiver)
 	for phone in phones:
@@ -179,6 +179,8 @@ def call(caller, receiver, folder, seconds, *, centre=False, dtmf=False):
 		phone.await_line(r"audiod: handset call on 0", timeout=15)
 		phone.await_line(rf"telephony: tch tn [0-7] tsc [0-7] tch_mode {phone.speech_mode}\b", timeout=15)
 		phone.shot(folder, f"active-{caller.number}")
+	if connected:
+		connected(caller, receiver)
 	if dtmf:
 		caller.pos = caller.log.stat().st_size
 		caller.press("1", "2")
@@ -240,6 +242,7 @@ def pair_parser(description, name):
 	parser.add_argument("--name", default=name)
 	parser.add_argument("--board", choices=["el71"], help="check.sh runs the pair once under EL71")
 	parser.add_argument("--no-build", action="store_true", help="use existing EL71 and S75 debug builds")
+	parser.add_argument("--trace-meas", action="store_true", help="log BSC measurement reports")
 	parser.add_argument("--trace-pcu", action="store_true", help="log PCU allocation decisions")
 	parser.add_argument("--codecs", choices=("fr", "efr,fr"), default="fr")
 	parser.add_argument("--a5", choices=("0", "1", "3"), default="0",
@@ -280,6 +283,8 @@ def run_pair(parser, args, scenario, *, trace_audio=False, microphones=False, pe
 		start_args += ["--a5", args.a5]
 	if getattr(args, "cbch_combined", False):
 		start_args.append("--cbch-combined")
+	if args.trace_meas:
+		start_args.append("--trace-meas")
 	if two_phase:
 		start_args.append("--two-phase")
 	if two_phase or args.trace_pcu:
