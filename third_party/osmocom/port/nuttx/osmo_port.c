@@ -136,6 +136,9 @@ int osmo_sockaddr_is_any(const struct osmo_sockaddr *addr)
 	static const uint8_t zero[16];
 
 	switch (addr->u.sa.sa_family) {
+	case AF_UNSPEC:
+		/* Layer 23 requests dynamic PDP allocation with a zeroed sockaddr. */
+		return 1;
 	case AF_INET:
 		return addr->u.sin.sin_addr.s_addr == 0;
 	case AF_INET6:
