@@ -419,11 +419,11 @@ int l1_dsp_cch_tx(unsigned int tsc, uint32_t fn) {
 
 /*
  * TCH_26 as the stock sends it for a full-rate speech channel (T-EL71-TCH 210.8629 s): CHT 1, CIPH,
- * TSC, the constant 3, the constant 2, the constant 4, then six zero words, after words 2-4 and
+ * TSC, the constant 3, TN (fact 57), the constant 4, then six zero words, after words 2-4 and
  * with words 0x18A and 0x18B cleared. The stock sends it right after BB_OFF.
  */
-int l1_dsp_tch26(unsigned int tsc, uint32_t fn, uint8_t type) {
-	uint16_t params[12] = {type, 0xFFFFu, (uint16_t)tsc, 3, 2, 4, 0, 0, 0, 0, 0, 0};
+int l1_dsp_tch26(unsigned int tn, unsigned int tsc, uint32_t fn, uint8_t type) {
+	uint16_t params[12] = {type, 0xFFFFu, (uint16_t)tsc, 3, (uint16_t)tn, 4, 0, 0, 0, 0, 0, 0};
 
 
 	l1_dsp_frame(fn);

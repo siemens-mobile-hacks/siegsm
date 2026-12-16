@@ -31,14 +31,23 @@ int l1_dsp_send(uint16_t id, const uint16_t *params, size_t n) {
 	return 0;
 }
 
-int l1_dsp_tch26(unsigned int tsc, uint32_t fn, uint8_t type) {
-	assert(claims && tsc == 3 && fn == l1.fn + 1);
+int l1_dsp_tch26(unsigned int tn, unsigned int tsc, uint32_t fn, uint8_t type) {
+	assert(claims && tn == l1.dm_tn && tsc == 3 && fn == l1.fn + 1);
 	mode = type;
 	starts++;
 	return 0;
 }
 
 int main(void) {
+	static const unsigned int last[] = {90, 103, 12, 25, 38, 51, 64, 77};
+	static const unsigned int first[] = {12, 25, 38, 51, 64, 77, 90, 103};
+	for (unsigned int tn = 0; tn < 8; tn++) {
+		for (unsigned int n = 0; n < 104; n++) {
+			uint32_t fn = 2715648u + last[tn] + n;
+			assert(l1_sacch_age(fn, tn) == n);
+			assert((n == 25) == ((fn + 1) % 104 == first[tn]));
+		}
+	}
 	l1.dm = l1.dm_tch = l1.dsp_ready = true;
 	l1.dm_tsc = 3;
 	l1.dm_tn = 2;

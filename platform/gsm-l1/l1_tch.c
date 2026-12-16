@@ -21,8 +21,13 @@
 #define BLOCK      4u
 #define TS_TICKS   1250u
 #define FACCH_FRAMES 8u /* a FACCH/F block takes half of each of eight frames */
-#define SACCH_DL   12u /* the SACCH blocks' first frames (T3 of 104) */
-#define SACCH_UL   37u
+/* TS 45.008 8.4.1, gsm-l1-dsp.md fact 57. Relative to the reporting
+ * period the bursts are at 12, 38, 64 and 90, on both links. */
+unsigned int l1_sacch_age(uint32_t fn, unsigned int tn) {
+	unsigned int fourth = (90u + 13u * tn) % SACCH_MF;
+
+	return (fn % SACCH_MF + SACCH_MF - fourth) % SACCH_MF;
+}
 
 /* The channel's DSP work uses XRAM that FW89's DSP decoders use too (doc/hw/dsp-memory-map.md
  * fact 26): claimed while dm_tch, from before its TCH_26. Not in l1, which the start clears. */
@@ -75,9 +80,10 @@ static void downlink(uint32_t next) {
 		l1.block_read = true; /* the DSP is between blocks here (gsm-l1-dsp.md fact 30) */
 	}
 	/* The block is read in the frames after its fourth burst; the stock reads it once a period. */
-	if (next % SACCH_MF >= SACCH_DL + BLOCK && next % SACCH_MF < SACCH_DL + 4u * BLOCK &&
+	unsigned int age = l1_sacch_age(next, l1.dm_tn);
+	if (age >= BLOCK && age < 4u * BLOCK && next >= age &&
 	    l1_dsp_tch_dl(block, false, &errors) > 0) {
-		dl_ind(GSM_L1_LINK_SACCH, next - next % SACCH_MF + SACCH_DL, errors, block);
+		dl_ind(GSM_L1_LINK_SACCH, next - age, errors, block);
 		l1.tch_stat.sacch_rx++;
 	}
 }
@@ -94,7 +100,7 @@ void uplink_tch(void) {
 	}
 	/* The SACCH block goes to its buffer in the frame before its first burst; one asked for later
 	 * waits for the next period. */
-	if (l1.tx_acch.pending && !l1.tx_acch.active && l1.fn % SACCH_MF == SACCH_UL - 1u) {
+	if (l1.tx_acch.pending && !l1.tx_acch.active && l1_sacch_age(next, l1.dm_tn) == MF - 1u) {
 		l1_dsp_tch_ul(l1.tx_acch.block, L1_W_TCH_UL_SACCH);
 		l1_block_started(&l1.tx_acch, next + BLOCK);
 		l1.tch_stat.sacch_tx++;
@@ -111,11 +117,13 @@ void l1_tch_frame_start(void) {
 	if (!l1.dm_tch)
 		return;
 	if (l1.tch_restart) {
-		if (!l1.dsp_ready || l1_dsp_pending() || l1_dsp_tch26(l1.dm_tsc, l1.fn + 1u, l1.tch_type) != 0)
+		if (!l1.dsp_ready || l1_dsp_pending() ||
+		    l1_dsp_tch26(l1.dm_tn, l1.dm_tsc, l1.fn + 1u, l1.tch_type) != 0)
 			return;
 		l1.tch_restart = false;
 	} else if (l1.tch_phase == 1u) {
-		if (!l1.dsp_ready || l1_dsp_pending() || l1_dsp_tch26(l1.dm_tsc, l1.fn + 1u, l1.tch_type) != 0)
+		if (!l1.dsp_ready || l1_dsp_pending() ||
+		    l1_dsp_tch26(l1.dm_tn, l1.dm_tsc, l1.fn + 1u, l1.tch_type) != 0)
 			return;
 		l1.tch_phase = 2;
 		l1.tch_stat.fn = l1.fn + 1u;
@@ -156,7 +164,7 @@ bool l1_tch_frame_step(unsigned int bank) {
 	if (on) {
 		/* Retain the carrier of the frame reported to layer 23 across a retune. */
 		l1.tch_rx = l1.dm_carrier;
-		if (next % SACCH_MF == SACCH_DL)
+		if (l1_sacch_age(next, l1.dm_tn) == 0)
 			l1.sacch_rx = l1.dm_carrier;
 		l1_slots_receive(bank, l1.dm_carrier, l1_agc_gain(l1.dm_carrier));
 		l1_win_rx(w);
