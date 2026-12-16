@@ -373,7 +373,11 @@ void l1_sched_frame(void) {
 	/* Requests wait while a reset is pending and the start-up sequence runs after it: the
 	 * FBSB_REQ that follows a RESET_REQ stays queued until the layer is idle again (applied
 	 * before the restart, it was lost with the restart, traced). */
-	while (l1.mode != L1_MODE_OFF && !l1.reset_wait && l1_ring_get(&l1.req, &m))
+	/* A power scan owns its result buffer through the final indication.
+	 * Draining the next PM_REQ here used to discard a range before its
+	 * first measurement, leaving the bridge waiting forever for F_LAST. */
+	while (l1.mode != L1_MODE_OFF && l1.mode != L1_MODE_SCAN &&
+	       !l1.reset_wait && l1_ring_get(&l1.req, &m))
 		l1_sched_apply(&m);
 	if (l1.have_fn)
 		l1.fn++;

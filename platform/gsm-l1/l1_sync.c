@@ -32,18 +32,21 @@ static const uint16_t FC_INIT[] = {0, 0x73, 0x23}; /* MODE, THRSH, HYST */
 static void scan_measure(unsigned int at, uint16_t used, int16_t level, bool report) {
 	struct hal_rf_channel ch = hal_rf_channel(at);
 	struct gsm_l1_channel c = {.band = ch.band, .arfcn = ch.arfcn};
-	uint8_t rxlev = l1_agc_measured(c, used, level == L1_LEVEL_NONE ? 0 : level);
+	/* Account for every requested channel, even if the monitor did not
+	 * supply a sample. Never feed a missing value into the gain loop. */
+	uint8_t rxlev = level == L1_LEVEL_NONE ? 0 : l1_agc_measured(c, used, level);
 
 	if (!report)
 		return;
-	struct gsm_l1_meas *m = &l1.scan_ind.pm_ind.m[l1.scan_ind.pm_ind.n++];
-
-	m->c = c;
-	m->rxlev = rxlev;
+	/* A full batch may be the last. Keep it until the next reading or flush. */
 	if (l1.scan_ind.pm_ind.n == GSM_L1_PM_MAX) {
 		(void)l1_ring_put(&l1.ind, &l1.scan_ind);
 		l1.scan_ind.pm_ind.n = 0;
 	}
+	struct gsm_l1_meas *m = &l1.scan_ind.pm_ind.m[l1.scan_ind.pm_ind.n++];
+
+	m->c = c;
+	m->rxlev = rxlev;
 }
 
 void l1_flush_scan(void) {
@@ -72,8 +75,11 @@ bool l1_sched_scan_frame(unsigned int bank) {
 		uint16_t req = read->scan_req[m];
 
 		/* the uncalibrated (S68) scan skips negative readings, as before */
-		if (req != UINT16_MAX && level != L1_LEVEL_NONE && (l1_agc_on() || level >= 0))
+		if (req != UINT16_MAX) {
+			if (!l1_agc_on() && level < 0)
+				level = L1_LEVEL_NONE;
 			scan_measure(req & ~SCAN_REPORT, read->gain[m], level, (req & SCAN_REPORT) != 0);
+		}
 		read->scan_req[m] = UINT16_MAX;
 	}
 	while (n < L1_NB_PER_FRAME) {
