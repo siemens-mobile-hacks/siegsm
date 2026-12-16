@@ -572,7 +572,7 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 		}
 #ifdef FW89_DEBUG
 		/* the traffic channel's blocks: the layer's FACCH and SACCH handling, in both directions */
-		if ((ind->data_ind.chan_nr & 0xF8u) == GSM_L1_CHAN_TCHF)
+		if (gsm_l1_traffic(ind->data_ind.chan_nr))
 			printf("telephony: tch dl %s fn %u crc %u: %02x %02x %02x %02x %02x %02x\n",
 			       ind->data_ind.link_id & GSM_L1_LINK_SACCH ? "sacch" : "facch", (unsigned)ind->data_ind.fn,
 			       ind->data_ind.fire_crc, ind->data_ind.block[0], ind->data_ind.block[1], ind->data_ind.block[2],
@@ -974,9 +974,13 @@ static int request(const uint8_t *msg, size_t len) {
 			printf("telephony: gprs pdch tn %u tsc %u\n", m.pdch_req.tn, m.pdch_req.tsc);
 			return queue(&m);
 		}
+		if (gsm_l1_traffic(chan_nr) && !gsm_l1_channel_type(chan_nr, req->tch_mode))
+			return -ENOTSUP;
 		dm_chan_nr = chan_nr;
-		if ((chan_nr & 0xF8u) == GSM_L1_CHAN_TCHF)
+		if (gsm_l1_traffic(chan_nr))
 			printf("telephony: tch tn %u tsc %u tch_mode %u\n", chan_nr & 7u, req->tsc & 7u, req->tch_mode);
+		if (gsm_l1_half_rate(chan_nr))
+			printf("telephony: tch/h tn %u sub %u\n", chan_nr & 7u, (chan_nr >> 3) & 1u);
 		m.type = GSM_L1_DM_EST_REQ;
 		m.dm_est.assignment = assignment;
 		m.dm_est.chan_nr = dm_chan_nr;
@@ -1007,7 +1011,7 @@ static int request(const uint8_t *msg, size_t len) {
 		m.type = GSM_L1_DM_REL_REQ;
 		m.dm_rel.chan_nr = chan_nr;
 		/* The request names no channel (layer23's has zeros there): the last one established. */
-		if ((dm_chan_nr & 0xF8u) == GSM_L1_CHAN_TCHF) {
+		if (gsm_l1_traffic(dm_chan_nr)) {
 			/* the channel's counters as they stand (the layer keeps them until the next one) */
 			struct gsm_l1_tch_trace t;
 
@@ -1030,7 +1034,7 @@ static int request(const uint8_t *msg, size_t len) {
 		m.data_req.link_id = ((const struct l1ctl_info_ul *)p)->link_id;
 		memcpy(m.data_req.block, p + sizeof(struct l1ctl_info_ul), GSM_L1_BLOCK_BYTES);
 #ifdef FW89_DEBUG
-		if ((m.data_req.chan_nr & 0xF8u) == GSM_L1_CHAN_TCHF)
+		if (gsm_l1_traffic(m.data_req.chan_nr))
 			printf("telephony: tch ul %s: %02x %02x %02x %02x %02x %02x\n",
 			       m.data_req.link_id & GSM_L1_LINK_SACCH ? "sacch" : "facch", m.data_req.block[0],
 			       m.data_req.block[1], m.data_req.block[2], m.data_req.block[3], m.data_req.block[4],
@@ -1179,6 +1183,8 @@ static int request(const uint8_t *msg, size_t len) {
 			return -EINVAL;
 		m.type = GSM_L1_TCH_MODE_REQ;
 		m.tch_mode = ((const struct l1ctl_tch_mode_req *)p)->tch_mode;
+		if (!gsm_l1_channel_type(dm_chan_nr, m.tch_mode))
+			return -ENOTSUP;
 		rc = queue(&m);
 		if (rc == 0)
 			send_l23(L1CTL_TCH_MODE_CONF, 0, p, sizeof(struct l1ctl_tch_mode_conf));

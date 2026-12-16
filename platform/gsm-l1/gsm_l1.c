@@ -111,8 +111,8 @@ int gsm_l1_request(const struct gsm_l1_msg *req) {
 		return -EINVAL;
 	if (req->type == GSM_L1_TCH_MODE_REQ && !gsm_l1_tch_type(req->tch_mode))
 		return -ENOTSUP;
-	if (req->type == GSM_L1_DM_EST_REQ && (req->dm_est.chan_nr & 0xF8u) == GSM_L1_CHAN_TCHF &&
-	    !gsm_l1_tch_type(req->dm_est.tch_mode))
+	if (req->type == GSM_L1_DM_EST_REQ && gsm_l1_traffic(req->dm_est.chan_nr) &&
+	    !gsm_l1_channel_type(req->dm_est.chan_nr, req->dm_est.tch_mode))
 		return -ENOTSUP;
 	switch (req->type) {
 		case GSM_L1_RACH_REQ:

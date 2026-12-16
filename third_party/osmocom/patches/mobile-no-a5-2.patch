@@ -10,8 +10,8 @@ CIPHERING MODE COMMAND for A5/2 gets an RR STATUS, and a configuration
 with "a5/2" is answered "A5/2 not supported". A5/1 stays; A5/3 stays
 off as before (layer 1's A5/3 key layout is not verified).
 
-The RF scan ends at E-GSM and L1 has no half-rate traffic path.
-Do not offer railway extensions or half-rate codecs.
+The RF scan ends at E-GSM. Keep railway extensions disabled.
+TCH/H speech version 1 uses CHT 9. Half-rate AMR stays disabled.
 
 Against osmocom-bb 168b8c5.
 
@@ -36,5 +36,5 @@ Against osmocom-bb 168b8c5.
 @@ -98,3 +98,3 @@
  	sup->full_v3 = 0;
 -	sup->half_v1 = 1;
-+	sup->half_v1 = 0;
++	sup->half_v1 = 1; /* GSM HR, DSP TCH_26 channel type 9 */
  	sup->half_v3 = 0;

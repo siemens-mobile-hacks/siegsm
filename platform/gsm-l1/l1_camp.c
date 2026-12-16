@@ -61,7 +61,7 @@ static unsigned int ul_sacch(bool sdcch8, unsigned int s) {
  * Their own SACCH bursts start at different points in that period. */
 bool l1_report_period_start(uint32_t fn) {
 	if (l1.dm_tch)
-		return fn % 104u == 13u * (l1.dm_tn & 7u);
+		return fn % 104u == 13u * gsm_l1_tch_phase(l1.dm_chan_nr, l1.dm_tn);
 	return fn % SACCH_MF == (l1.dm_sdcch8 ? 12u : 37u);
 }
 
@@ -159,7 +159,7 @@ struct gsm_l1_channel l1_dedicated_monitor(bool transmitting) {
 	if (!l1.dm || !l1.nb_n || transmitting)
 		return l1.dm_carrier;
 	if (l1.dm_tch) {
-		unsigned int pos = (l1.fn % 26u + 26u - 13u * (l1.dm_tn & 1u)) % 26u;
+		unsigned int pos = (l1.fn % 26u + 26u - 13u * (gsm_l1_tch_phase(l1.dm_chan_nr, l1.dm_tn) & 1u)) % 26u;
 		if (pos == 23u || pos == 24u)
 			return l1.dm_carrier;
 	} else {

@@ -137,7 +137,7 @@ int l1_dsp_cch_rx(unsigned int tsc, enum l1_blk_class cls, uint32_t fn);
 int l1_dsp_cch_tx(unsigned int tsc, uint32_t fn);
 /* Both are non-blocking: 0, or -EBUSY (the DSP still busy with the previous command). */
 /* TCH_26 (gsm-l1-dsp.md fact 34): the stock's full-rate speech channel. Non-blocking. */
-int l1_dsp_tch26(unsigned int tn, unsigned int tsc, uint32_t fn, uint8_t type);
+int l1_dsp_tch26(unsigned int tn, unsigned int tsc, uint32_t fn, uint8_t type, uint8_t sub);
 /* The uplink block of the traffic channel, written from its last word as the stock does. */
 void l1_dsp_tch_ul(const uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int base);
 void l1_dsp_tch_facch_go(void);
@@ -546,6 +546,7 @@ void l1_flush_scan(void); /* the PM_IND being filled, as the last */
  * at the mid-frame interrupt (the downlink blocks, the uplink ones, the next frame's window);
  * true once the step published the window. l1_tch_off() leaves it at once. */
 void l1_tch_measure(uint32_t fn, int facch, uint16_t speech, int sacch);
+bool l1_tch_burst(uint32_t fn, uint8_t nr);
 unsigned int l1_sacch_age(uint32_t fn, unsigned int tn);
 void l1_tch_frame_start(void);
 bool l1_tch_frame_step(unsigned int bank);

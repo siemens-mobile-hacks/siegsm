@@ -31,7 +31,8 @@ int l1_dsp_send(uint16_t id, const uint16_t *params, size_t n) {
 	return 0;
 }
 
-int l1_dsp_tch26(unsigned int tn, unsigned int tsc, uint32_t fn, uint8_t type) {
+int l1_dsp_tch26(unsigned int tn, unsigned int tsc, uint32_t fn, uint8_t type, uint8_t sub) {
+	assert(sub == (type == 9 ? (l1.dm_chan_nr >> 3) & 1u : 0u));
 	assert(claims && tn == l1.dm_tn && tsc == 3 && fn == l1.fn + 1);
 	mode = type;
 	starts++;
@@ -59,8 +60,45 @@ static void check_quality(void) {
 	}
 }
 
+static void check_half(void) {
+	for (unsigned int tn = 0; tn < 8; tn++) {
+		unsigned int nr0 = GSM_L1_CHAN_TCHH(0) | tn;
+		unsigned int nr1 = GSM_L1_CHAN_TCHH(1) | tn;
+		for (unsigned int fn = 0; fn < 104; fn++) {
+			assert(l1_tch_burst(fn, nr0) != l1_tch_burst(fn, nr1));
+			assert(l1_tch_burst(fn, GSM_L1_CHAN_TCHF | tn));
+		}
+		for (unsigned int sub = 0; sub < 2; sub++) {
+			unsigned int nr = sub ? nr1 : nr0;
+			assert(gsm_l1_traffic(nr) && gsm_l1_channel_type(nr, 1) == 9);
+			assert(!gsm_l1_channel_type(nr, 33) && !gsm_l1_channel_type(nr, 65));
+			unsigned int phase = gsm_l1_tch_phase(nr, tn);
+			assert(phase == (tn & 6u) + sub);
+			unsigned int start = 104 + 13 * phase;
+			l1.dm_tn = tn;
+			l1.dm_chan_nr = nr;
+			for (unsigned int run = 0; run < 3; run++, start += 104) {
+				unsigned int bursts = 0;
+				for (unsigned int fn = start; fn < start + 104; fn++) {
+					bursts += l1_tch_burst(fn, nr);
+					if ((fn - start) % 26 == 12)
+						assert(l1_tch_burst(fn, nr));
+					unsigned int sid = fn % 52 == (sub ? 20u : 7u);
+					int facch = run == 2 && fn % 52 == (sub ? 24u : 7u) ? 0 : -1;
+					l1_tch_measure(fn, facch, run && sid ? 12 : 0, fn == start + 95 ? 0 : -1);
+				}
+				l1_tch_measure(start + 104, -1, 0, -1);
+				assert(bursts == 52);
+				assert(gsm_l1_tch_quality() == (run == 1 ? 0x42 : 0));
+			}
+		}
+	}
+	l1.dm_chan_nr = 0;
+}
+
 int main(void) {
 	check_quality();
+	check_half();
 	static const unsigned int last[] = {90, 103, 12, 25, 38, 51, 64, 77};
 	static const unsigned int first[] = {12, 25, 38, 51, 64, 77, 90, 103};
 	for (unsigned int tn = 0; tn < 8; tn++) {
@@ -102,7 +140,10 @@ int main(void) {
 
 	l1.dm_tch = true;
 	l1.tch_phase = 1;
+	l1.dm_chan_nr = GSM_L1_CHAN_TCHH(1) | l1.dm_tn;
+	l1.tch_type = gsm_l1_channel_type(l1.dm_chan_nr, 1);
 	l1_tch_frame_start();
+	assert(mode == 9);
 	l1_tch_release();
 	l1.dm_tn = 4;
 	l1.tch_again = true;
