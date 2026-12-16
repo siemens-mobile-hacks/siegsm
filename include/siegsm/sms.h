@@ -10,6 +10,8 @@ struct siegsm_sms_data {
 	uint8_t udl;
 	uint8_t data[140];
 	uint8_t udhi;
+	uint8_t reference; /* TP-MR assigned by the sender */
+	uint8_t request_report; /* TP-SRR */
 };
 
 #define SIEGSM_SMS_TEXT 481

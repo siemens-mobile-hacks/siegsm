@@ -83,7 +83,7 @@ static void done(uint32_t id, int rc) {
 }
 
 int main(void) {
-	struct siegsm_sms_data part = {.udhi = true, .udl = 10, .data = {6, 8, 4, 0, 1, 2, 1}};
+	struct siegsm_sms_data part = {.udhi = true, .reference = 255, .request_report = 1, .udl = 10, .data = {6, 8, 4, 0, 1, 2, 1}};
 	llist_add(&phone.entity, &ms_list);
 	strcpy(phone.subscr.sms_sca, "+1234");
 	osmo_l23_sms_callbacks(NULL, done, allowed);
@@ -93,10 +93,12 @@ int main(void) {
 	dispatch();
 	CHECK(submissions == 1 && sms.ud_hdr_ind);
 	uint8_t first = sms.msg_ref;
+	CHECK(first == 255 && sms.status_rep_req);
 	osmo_l23_sms_report(&sms, 0);
 
 	phone.mmlayer.state = GSM48_MM_ST_WAIT_NETWORK_CMD;
 	part.data[6]++;
+	part.reference++;
 	CHECK(osmo_l23_sms_send(1, "1002", &part) == 0);
 	dispatch();
 	tick();

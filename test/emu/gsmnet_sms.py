@@ -3,10 +3,11 @@
 """Two FW89 phones exchange a GSM-7 and a Cyrillic text over the local Osmocom network."""
 
 import re
+import sqlite3
 import sys
 import time
 
-from gsmnet_call import SIEGSM, emu, read
+from gsmnet_call import ROOT, SIEGSM, emu, read
 from gsmnet_pair import Failure, Phone, check, pair_parser, run_pair
 
 sys.path.insert(0, str(SIEGSM / 'tools/gsmnet'))
@@ -21,7 +22,7 @@ def delivered():
 
 
 def verify(phone, peer, text, state, index=0):
-	pattern = (rf'sms: id=\d+ state={state} error=0 unread={int(state == 0)} '
+	pattern = (rf'sms: id=\d+ state={state} error=0 unread={int(state in (0, 4))} '
 	           rf'number=\+?{peer.number} text={re.escape(text)}\r?\n')
 	deadline = time.monotonic() + 90
 	while time.monotonic() < deadline:
@@ -57,14 +58,34 @@ def exchange(sender, receiver, text, parts):
 		raise Failure('MSC did not confirm mobile-terminated SMS delivery')
 
 
-def reboot(phone, peer, incoming, outgoing, latest):
+def report_exchange(sender, receiver, text):
+	before = delivered()
+	check(emu, 'serial', sender.name, '--send', f'fw89 sms send-report {receiver.number} {text}\\r',
+	      '--expect', 'sms: send 0 id=', '--timeout', '20')
+	verify(receiver, sender, text, 0)
+	db = ROOT / 'build/gsmnet/sms.db'
+	with sqlite3.connect(f'{db.as_uri()}?mode=ro', uri=True) as conn:
+		row = conn.execute('SELECT status_rep_req, msg_ref FROM SMS WHERE dest_addr=? '
+		                   'AND is_report=0 ORDER BY id DESC LIMIT 1', (receiver.number,)).fetchone()
+	if not row or row[0] != 1:
+		raise Failure('MSC did not record the report request')
+	report = f'TP-MR {row[1]}  TP-ST 00'
+	print('MSC accepted report request', row[1], flush=True)
+	verify(sender, receiver, report, 4)
+	verify(sender, receiver, text, 2, 1)
+	if delivered() <= before:
+		raise Failure('MSC did not confirm delivery')
+	return report
+
+
+def reboot(phone, peer, incoming, outgoing, latest, incoming_state=0):
 	saved = phone.log.with_name('flash.bin')
 	restarted = Phone(phone.name + '-reboot', phone.board, phone.number, saved)
 	check(emu, 'start', restarted.name, '--device', f'siemens-{phone.board}', '--flash', saved,
 	      '--serial', '--sim', 'none')
 	try:
 		restarted.await_line('telephony: start both 0')
-		verify(restarted, peer, incoming, 0, latest)
+		verify(restarted, peer, incoming, incoming_state, latest)
 		verify(restarted, peer, outgoing, 2, 1 - latest)
 	finally:
 		emu('stop', restarted.name)
@@ -72,25 +93,35 @@ def reboot(phone, peer, incoming, outgoing, latest):
 
 def main():
 	parser = pair_parser(__doc__, 'gsmnet-sms')
-	parser.add_argument('--multipart', action='store_true', help='send two segments per text')
+	options = parser.add_mutually_exclusive_group()
+	options.add_argument('--report', action='store_true', help='require a delivery report and reboot')
+	options.add_argument('--multipart', action='store_true', help='send two segments per text')
 	args = parser.parse_args()
 	parts = 2 if args.multipart else 1
 	# Leave one septet before the boundary so the escape pair must move together.
 	latin = ('A' * 146 if args.multipart else '') + 'Hello^[]{}~'
 	cyrillic = 'Привет' * (12 if args.multipart else 1)
 	saved = []
+	reports = []
 
 	def scenario(phones, folder):
 		for phone in phones:
 			phone.await_line(r'telephony: registered 001-01 signal [1-9]', timeout=420)
 			phone.await_line('telephony: summary 30 ', timeout=150)
-		exchange(phones[0], phones[1], latin, parts)
-		exchange(phones[1], phones[0], cyrillic, parts)
+		if args.report:
+			reports.append(report_exchange(phones[0], phones[1], latin))
+		else:
+			exchange(phones[0], phones[1], latin, parts)
+			exchange(phones[1], phones[0], cyrillic, parts)
 		saved.extend(phones)
 
 	result = run_pair(parser, args, scenario, persist=True)
 	if result:
 		return result
+	if args.report:
+		reboot(saved[0], saved[1], reports[0], latin, 0, 4)
+		print('PASS delivery report matched MSC reference and survived reboot')
+		return 0
 	reboot(saved[0], saved[1], cyrillic, latin, 0)
 	reboot(saved[1], saved[0], latin, cyrillic, 1)
 	print('PASS EL71 and S75 exchanged GSM-7 and UCS-2, confirmed by MSC and both stores')

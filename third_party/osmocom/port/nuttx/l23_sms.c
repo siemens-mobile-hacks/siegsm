@@ -29,7 +29,6 @@ static l23_sms_result_fn result_fn;
 static l23_sms_allowed_fn allowed_fn;
 static struct osmo_timer_list release_timer;
 static unsigned waits;
-static uint8_t next_ref = 1;
 
 void osmo_l23_sms_callbacks(l23_sms_receive_fn receive, l23_sms_result_fn result,
         l23_sms_allowed_fn allowed) {
@@ -103,7 +102,8 @@ static void dispatch(void *unused) {
 	}
 	pthread_mutex_lock(&lock);
 	memcpy(sms->address, address, sizeof(address));
-	sms->msg_ref = next_ref++;
+	sms->msg_ref = payload.reference;
+	sms->status_rep_req = payload.request_report;
 	sms->ud_hdr_ind = payload.udhi;
 	sms->data_coding_scheme = payload.dcs;
 	sms->user_data_len = payload.udl;
