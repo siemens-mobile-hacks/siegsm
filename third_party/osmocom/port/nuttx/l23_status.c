@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <string.h>
 
+#include <osmocom/bb/common/networks.h>
 #include <osmocom/bb/common/ms.h>
 #include <osmocom/bb/common/vty.h>
 #include <osmocom/bb/mobile/gsm322.h>
@@ -60,13 +61,9 @@ int osmo_l23_status(struct l23_status *out) {
 			out->registration = L23_SEARCHING;
 			break;
 		case GSM48_MM_SST_NORMAL_SERVICE: {
-			const char *imsi = ms->subscr.imsi;
-			size_t mnc = strlen(imsi) >= 6 && plmn->mnc_3_digits ? 3u : 2u;
-
-			out->registration = strlen(imsi) >= 3u + mnc &&
-			                    plmn->mcc == (uint16_t)(imsi[0] - '0') * 100 +
-			                    (uint16_t)(imsi[1] - '0') * 10 + (uint16_t)(imsi[2] - '0') &&
-			                    strncmp(osmo_mnc_name(plmn->mnc, plmn->mnc_3_digits), imsi + 3, mnc) == 0 ?
+			char *imsi = ms->subscr.imsi;
+			out->registration = strlen(imsi) >= 6 &&
+			                    gsm_match_mnc(plmn->mcc, plmn->mnc, plmn->mnc_3_digits, imsi) ?
 			                    L23_REGISTERED : L23_ROAMING;
 			break;
 		}

@@ -9,10 +9,33 @@ only: "Event EVENT_PLMN_SEARCH_END unhandled in state A6 no SIM inserted",
 no PLMN is selected, and MM waits in "PLMN search" for ever. The search now
 starts from A0, as at switch on.
 
+Use the SIM's MNC comparison rule for both preference and forbidden
+matches when building the list of available networks.
+
 Against osmocom-bb 168b8c5.
 --- a/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
 +++ b/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
-@@ -1373,6 +1373,11 @@
+@@ -43,4 +43,5 @@
+ 
+ #include <l1ctl_proto.h>
++#include "siegsm_plmn.h"
+ 
+ const char *ba_version = "osmocom BA V1\n";
+@@ -929,5 +930,5 @@
+ 		found = NULL;
+ 		llist_for_each_entry(temp, &temp_list, entry) {
+-			if (osmo_plmn_cmp(&temp->plmn, &sim_entry->plmn) == 0) {
++			if (siegsm_plmn_match(&temp->plmn, &sim_entry->plmn)) {
+ 				found = temp;
+ 				break;
+@@ -983,5 +984,5 @@
+ 	llist_for_each_entry(temp, &plmn->sorted_plmn, entry) {
+ 		llist_for_each_entry(na_entry, &subscr->plmn_na, entry) {
+-			if (osmo_plmn_cmp(&temp->plmn, &na_entry->plmn) == 0) {
++			if (siegsm_plmn_match(&temp->plmn, &na_entry->plmn)) {
+ 				temp->cause = na_entry->cause;
+ 				break;
+@@ -1373,6 +1374,11 @@
  
  	memset(&plmn->plmn, 0, sizeof(plmn->plmn));
  

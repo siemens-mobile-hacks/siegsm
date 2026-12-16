@@ -1,0 +1,113 @@
+/* SPDX-License-Identifier: MIT */
+#include <assert.h>
+#include <osmocom/core/logging.h>
+#undef LOGP
+#define LOGP(...) ((void)0)
+#include "subscriber.c"
+#include "networks.c"
+
+/* Capture the actual SIM update queued by the subscriber. */
+static uint8_t written[12];
+static unsigned writes;
+
+struct msgb *gsm_sim_msgb_alloc(uint32_t handle, uint8_t job_type) {
+	assert(job_type == SIM_JOB_UPDATE_BINARY);
+	struct msgb *msg = msgb_alloc(sizeof(struct sim_hdr) + sizeof(written), "test-sim");
+	assert(msg);
+	memset(msgb_put(msg, sizeof(struct sim_hdr)), 0, sizeof(struct sim_hdr));
+	return msg;
+}
+
+void sim_job(struct osmocom_ms *ms, struct msgb *msg) {
+	const struct sim_hdr *h = (const void *)msg->data;
+	assert(h->path[0] == 0x7f20 && h->file == 0x6f7b);
+	assert(msgb_length(msg) == sizeof(*h) + sizeof(written));
+	memcpy(written, msg->data + sizeof(*h), sizeof(written));
+	writes++;
+	msgb_free(msg);
+}
+
+static void check_record(unsigned index, unsigned mcc, unsigned mnc, bool three) {
+	struct osmo_plmn_id decoded;
+	osmo_plmn_from_bcd(written + index * 3, &decoded);
+	assert(decoded.mcc == mcc && decoded.mnc == mnc && decoded.mnc_3_digits == three);
+}
+
+int main(void) {
+	struct osmocom_ms *ms = talloc_zero(NULL, struct osmocom_ms);
+	assert(ms);
+	struct gsm_subscriber *sub = &ms->subscr;
+	sub->ms = ms;
+	sub->sim_type = GSM_SIM_TYPE_L1PHY;
+	sub->sim_valid = true;
+	strcpy(sub->imsi, "001010000000000");
+	INIT_LLIST_HEAD(&sub->plmn_na);
+	INIT_LLIST_HEAD(&sub->plmn_list);
+	const uint8_t original[] = {0x62, 0xf2, 0x10, 0xff, 0xff, 0xff, 0x13, 0x00, 0x62, 0x00, 0xf1, 0x10};
+	uint8_t data[sizeof(original)];
+	memcpy(data, original, sizeof(data));
+	assert(!subscr_sim_plmnsel(ms, data, sizeof(data)));
+	assert(!memcmp(data, original, sizeof(data)));
+	assert(llist_count(&sub->plmn_list) == 3);
+	struct gsm_sub_plmn_list *pref = llist_first_entry(&sub->plmn_list, struct gsm_sub_plmn_list, entry);
+	assert(pref->plmn.mcc == 262 && pref->plmn.mnc == 1 && !pref->plmn.mnc_3_digits);
+	pref = llist_entry(pref->entry.next, struct gsm_sub_plmn_list, entry);
+	assert(pref->plmn.mcc == 310 && pref->plmn.mnc == 260 && pref->plmn.mnc_3_digits);
+	uint8_t user[] = {0x62, 0xf2, 0x10, 0x80, 0x00, 0x13, 0x00, 0x62, 0x00, 0x80};
+	uint8_t operator[] = {0x00, 0xf1, 0x10, 0, 0};
+	assert(!subscr_sim_plmn_act(ms, user, sizeof(user)));
+	assert(!subscr_sim_plmn_act(ms, operator, sizeof(operator)));
+	assert(!subscr_sim_plmnsel(ms, data, sizeof(data)));
+	assert(llist_count(&sub->plmn_list) == 2);
+	pref = llist_first_entry(&sub->plmn_list, struct gsm_sub_plmn_list, entry);
+	assert(pref->plmn.mcc == 310 && pref->plmn.mnc == 260);
+	pref = llist_entry(pref->entry.next, struct gsm_sub_plmn_list, entry);
+	assert(pref->plmn.mcc == 1 && pref->plmn.mnc == 1);
+	sub->sim_state = PLMN_LEGACY;
+	assert(!subscr_sim_plmn_act(ms, user, 5));
+	assert(!subscr_sim_plmnsel(ms, data, sizeof(data)));
+	assert(llist_empty(&sub->plmn_list));
+	assert(!subscr_sim_fplmn(ms, data, sizeof(data)));
+	assert(!memcmp(data, original, sizeof(data)));
+	assert(llist_count(&sub->plmn_na) == 2);
+	struct osmo_plmn_id home = {.mcc = 1, .mnc = 1};
+	struct osmo_plmn_id us = {.mcc = 310, .mnc = 26};
+	struct osmo_plmn_id de = {.mcc = 262, .mnc = 1};
+	assert(!gsm_subscr_is_forbidden_plmn(sub, &home));
+	assert(gsm_subscr_is_forbidden_plmn(sub, &us));
+	assert(gsm_subscr_is_forbidden_plmn(sub, &de));
+	assert(gsm_match_mnc(310, 26, false, "310260000000000"));
+	assert(!gsm_match_mnc(316, 26, false, "316261000000000"));
+	assert(gsm_match_mnc(317, 26, false, "317261000000000"));
+	assert(!siegsm_plmn_match(&us, &(struct osmo_plmn_id){.mcc=310, .mnc=261, .mnc_3_digits=true}));
+	assert(siegsm_plmn_match(&de, &(struct osmo_plmn_id){.mcc=262, .mnc=11, .mnc_3_digits=true}));
+	assert(gsm_subscr_add_forbidden_plmn(sub, &home, 11) < 0);
+	assert(writes == 1 && !gsm_subscr_is_forbidden_plmn(sub, &home));
+	check_record(2, 262, 1, false);
+	check_record(3, 310, 260, true);
+	writes = 0;
+	assert(!gsm_subscr_add_forbidden_plmn(sub, &de, 11));
+	assert(writes == 1 && llist_count(&sub->plmn_na) == 2);
+	for (unsigned i = 0; i < 6; i++)
+		assert(written[i] == 0xff);
+	check_record(2, 310, 260, true);
+	check_record(3, 262, 1, false);
+	for (unsigned i = 1; i <= 12; i++) {
+		struct osmo_plmn_id visited = {.mcc = 234, .mnc = i};
+		assert(!gsm_subscr_add_forbidden_plmn(sub, &visited, 11));
+	}
+	assert(llist_count(&sub->plmn_na) == 12 && writes == 13);
+	assert(!gsm_subscr_is_forbidden_plmn(sub, &de));
+	for (unsigned i = 0; i < 4; i++)
+		check_record(i, 234, i + 9, false);
+	gsm_subscr_del_forbidden_plmn(sub, &(struct osmo_plmn_id){.mcc = 234, .mnc = 10});
+	assert(llist_count(&sub->plmn_na) == 11 && writes == 14);
+	check_record(0, 234, 8, false);
+	check_record(1, 234, 9, false);
+	check_record(2, 234, 11, false);
+	check_record(3, 234, 12, false);
+	assert(!subscr_sim_fplmn(ms, written, sizeof(written)));
+	assert(llist_count(&sub->plmn_na) == 4 && writes == 14);
+	talloc_free(ms);
+	return 0;
+}

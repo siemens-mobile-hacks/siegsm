@@ -1,0 +1,244 @@
+layer23: decode SIM network records and keep the forbidden list in recency order
+
+The readers encoded zero-initialized entries into the incoming EF rather
+than decoding the records. Empty slots can precede real entries. Keep
+twelve entries, place the latest four at the end of EF-FPLMN and exclude
+the home network. Compare MCC as a decimal number and IMSI digits as text.
+
+Against osmocom-bb 168b8c5.
+--- a/osmocom-bb/src/host/layer23/src/common/networks.c
++++ b/osmocom-bb/src/host/layer23/src/common/networks.c
+@@ -1849,7 +1849,7 @@
+ 
+ 	/* 4. BCCH-MCC in the range 310-316 */
+-	if (gsm_mcc_to_hex(mcc) >= 310 && mnc_hex <= 316) {
++	if (mcc >= 310 && mcc <= 316) {
+ 		/* 5. 3rd diit of SIM-MNC is 0 */
+-		if (imsi[5] != 0)
++		if (imsi[5] != '0')
+ 			return 0;
+ 	}
+--- a/osmocom-bb/src/host/layer23/src/common/subscriber.c
++++ b/osmocom-bb/src/host/layer23/src/common/subscriber.c
+@@ -31,4 +31,5 @@
+ #include <osmocom/bb/common/sap_proto.h>
+ #include <osmocom/bb/common/networks.h>
++#include "siegsm_plmn.h"
+ #include <osmocom/bb/common/subscriber.h>
+ #include <osmocom/bb/common/vty.h>
+@@ -362,4 +363,10 @@
+ }
+ 
++static bool is_home_plmn(struct gsm_subscriber *subscr, const struct osmo_plmn_id *plmn)
++{
++	return subscr->sim_valid && strlen(subscr->imsi) >= 6 &&
++		gsm_match_mnc(plmn->mcc, plmn->mnc, plmn->mnc_3_digits, subscr->imsi);
++}
++
+ /* del forbidden PLMN. if PLMN is NULL, flush complete list */
+ int gsm_subscr_del_forbidden_plmn(struct gsm_subscriber *subscr, const struct osmo_plmn_id *plmn)
+@@ -369,5 +376,5 @@
+ 
+ 	llist_for_each_entry_safe(na, na2, &subscr->plmn_na, entry) {
+-		if (!plmn || (osmo_plmn_cmp(&na->plmn, plmn) == 0)) {
++		if (!plmn || siegsm_plmn_match(&na->plmn, plmn)) {
+ 			LOGP(DPLMN, LOGL_INFO, "Delete from list of forbidden PLMNs (mcc-mnc=%s)\n",
+ 			     osmo_plmn_name(&na->plmn));
+@@ -393,19 +400,27 @@
+ 	struct gsm_sub_plmn_na *na;
+ 
+-	/* if already in the list, remove and add to tail */
+-	gsm_subscr_del_forbidden_plmn(subscr, plmn);
+-
+-	LOGP(DPLMN, LOGL_INFO, "Add to list of forbidden PLMNs "
+-		"(mcc-mnc=%s)\n", osmo_plmn_name(plmn));
+-	na = talloc_zero(subscr->ms, struct gsm_sub_plmn_na);
+-	if (!na)
+-		return -ENOMEM;
+-	memcpy(&na->plmn, plmn, sizeof(struct osmo_plmn_id));
+-	na->cause = cause ? : -1; /* cause 0 is not allowed */
++	if (is_home_plmn(subscr, plmn))
++		return -EINVAL;
++
++	/* Move a duplicate to the newest position without an intermediate
++	 * SIM update. A full list discards the oldest entry. */
++	llist_for_each_entry(na, &subscr->plmn_na, entry) {
++		if (siegsm_plmn_match(&na->plmn, plmn)) {
++			llist_del(&na->entry);
++			goto append;
++		}
++	}
++	if (llist_count(&subscr->plmn_na) >= 12) {
++		na = llist_first_entry(&subscr->plmn_na, struct gsm_sub_plmn_na, entry);
++		llist_del(&na->entry);
++	} else {
++		na = talloc_zero(subscr->ms, struct gsm_sub_plmn_na);
++		if (!na)
++			return -ENOMEM;
++	}
++append:
++	na->plmn = *plmn;
++	na->cause = cause ? : -1;
+ 	llist_add_tail(&na->entry, &subscr->plmn_na);
+-
+-	/* don't add Home PLMN to SIM */
+-	if (subscr->sim_valid && gsm_match_mnc(plmn->mcc, plmn->mnc, plmn->mnc_3_digits, subscr->imsi))
+-		return -EINVAL;
+ 
+ 	/* update plmn not allowed list on SIM */
+@@ -421,5 +436,5 @@
+ 
+ 	llist_for_each_entry(na, &subscr->plmn_na, entry) {
+-		if (osmo_plmn_cmp(&na->plmn, plmn) == 0)
++		if (siegsm_plmn_match(&na->plmn, plmn))
+ 			return 1;
+ 	}
+@@ -909,6 +924,9 @@
+ }
+ 
+-static int subscr_sim_plmnsel(struct osmocom_ms *ms, uint8_t *data,
+-	uint8_t length)
++/* The per-subscriber SIM reader state records whether either 5-byte
++ * selector was present, even if no record offered GSM. */
++enum { PLMN_LEGACY = 0, PLMN_WITH_ACT };
++
++static int subscr_sim_plmns(struct osmocom_ms *ms, uint8_t *data, uint8_t length, unsigned stride)
+ {
+ 	struct gsm_subscriber *subscr = &ms->subscr;
+@@ -916,30 +934,36 @@
+ 	struct llist_head *lh, *lh2;
+ 
+-	/* flush list */
+-	llist_for_each_safe(lh, lh2, &subscr->plmn_list) {
+-		llist_del(lh);
+-		talloc_free(lh);
+-	}
+-
+-	while(length >= 3) {
+-		/* end of list inside mandatory fields */
+-		if (data[0] == 0xff && data[1] == 0xff && data[2] == 0x0ff)
+-			break;
+-
+-		/* add to list */
++	if (stride == 3 && subscr->sim_state == PLMN_WITH_ACT)
++		return 0;
++	if (subscr->sim_state == PLMN_LEGACY) {
++		llist_for_each_safe(lh, lh2, &subscr->plmn_list) {
++			llist_del(lh);
++			talloc_free(lh);
++		}
++	}
++	if (stride == 5)
++		subscr->sim_state = PLMN_WITH_ACT;
++	for (; length >= stride; data += stride, length -= stride) {
++		if (data[0] == 0xff)
++			continue;
++		if (stride == 5 && !(data[4] & 0x80) && (data[3] || data[4]))
++			continue;
+ 		plmn = talloc_zero(ms, struct gsm_sub_plmn_list);
+ 		if (!plmn)
+ 			return -ENOMEM;
+-		osmo_plmn_to_bcd(&data[0], &plmn->plmn);
++		osmo_plmn_from_bcd(data, &plmn->plmn);
+ 		llist_add_tail(&plmn->entry, &subscr->plmn_list);
+-
+-		LOGP(DMM, LOGL_INFO, "received PLMN selector (mcc-mnc=%s) from SIM\n",
+-		     osmo_plmn_name(&plmn->plmn));
+-
+-		data += 3;
+-		length -= 3;
+-	}
+-
+-	return 0;
++	}
++	return 0;
++}
++
++static int subscr_sim_plmnsel(struct osmocom_ms *ms, uint8_t *data, uint8_t length)
++{
++	return subscr_sim_plmns(ms, data, length, 3);
++}
++
++static int subscr_sim_plmn_act(struct osmocom_ms *ms, uint8_t *data, uint8_t length)
++{
++	return subscr_sim_plmns(ms, data, length, 5);
+ }
+ 
+@@ -1007,4 +1031,5 @@
+ 	struct gsm_subscriber *subscr = &ms->subscr;
+ 	struct gsm_sub_plmn_na *na;
++	bool removed_home = false;
+ 	struct llist_head *lh, *lh2;
+ 
+@@ -1019,8 +1044,10 @@
+ 	}
+ 
+-	while (length >= 3) {
+-		/* end of list inside mandatory fields */
+-		if (data[0] == 0xff && data[1] == 0xff && data[2] == 0x0ff)
+-			break;
++	/* Only the four records in the twelve-byte EF belong to the card list. */
++	if (length > 12)
++		length = 12;
++	for (; length >= 3; data += 3, length -= 3) {
++		if (data[0] == 0xff)
++			continue;
+ 
+ 		/* add to list */
+@@ -1028,14 +1055,16 @@
+ 		if (!na)
+ 			return -ENOMEM;
+-		osmo_plmn_to_bcd(&data[0], &na->plmn);
++		osmo_plmn_from_bcd(data, &na->plmn);
++		if (is_home_plmn(subscr, &na->plmn)) {
++			removed_home = true;
++			talloc_free(na);
++			continue;
++		}
+ 		LOGP(DMM, LOGL_INFO, "received Forbidden PLMN %s from SIM\n",
+ 			osmo_plmn_name(&na->plmn));
+ 		na->cause = -1; /* must have a value, but SIM stores no cause */
+ 		llist_add_tail(&na->entry, &subscr->plmn_na);
+-
+-		data += 3;
+-		length -= 3;
+-	}
+-	return 0;
++	}
++	return removed_home ? subscr_write_plmn_na(ms) : 0;
+ }
+ 
+@@ -1053,4 +1082,6 @@
+ 	{ 1, { 0x7f20, 0 }, 0x6f53, SIM_JOB_READ_BINARY, subscr_sim_locigprs },
+ 	{ 0, { 0x7f20, 0 }, 0x6f20, SIM_JOB_READ_BINARY, subscr_sim_kc },
++	{ 0, { 0x7f20, 0 }, 0x6f60, SIM_JOB_READ_BINARY, subscr_sim_plmn_act },
++	{ 0, { 0x7f20, 0 }, 0x6f61, SIM_JOB_READ_BINARY, subscr_sim_plmn_act },
+ 	{ 0, { 0x7f20, 0 }, 0x6f30, SIM_JOB_READ_BINARY, subscr_sim_plmnsel },
+ 	{ 0, { 0x7f20, 0 }, 0x6f31, SIM_JOB_READ_BINARY, subscr_sim_hpplmn },
+@@ -1265,4 +1296,5 @@
+ 
+ 	/* start with first index */
++	subscr->sim_state = PLMN_LEGACY;
+ 	subscr->sim_file_index = 0;
+ 	return subscr_sim_request(ms);
+@@ -1307,14 +1339,10 @@
+ 	nsh->path[1] = 0;
+ 	nsh->file = 0x6f7b;
+-	for (i = 0; i < 4; i++) {
+-		if (nas[i]) {
+-			osmo_plmn_to_bcd(data, &nas[i]->plmn);
+-			data += 3;
+-		} else {
+-			*data++ = 0xff;
+-			*data++ = 0xff;
+-			*data++ = 0xff;
+-		}
+-	}
++	memset(data, 0xff, 12);
++	if (count > 4)
++		count = 4;
++	data += 3 * (4 - count);
++	for (i = 0; i < count; i++)
++		osmo_plmn_to_bcd(data + 3 * i, &nas[i]->plmn);
+ 	sim_job(ms, nmsg);
+ 
