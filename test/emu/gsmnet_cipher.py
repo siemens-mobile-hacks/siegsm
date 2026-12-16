@@ -49,6 +49,16 @@ def packet_service(phone):
 	if result.returncode or not link or link.group(1).startswith("0.0.0.0/"):
 		raise Failure(f"{phone.name}: no active PDP context: {log[-400:]}")
 	print(f"{phone.board}: PDP active {link.group(1)}", flush=True)
+	start = phone.log.stat().st_size
+	result = emu("serial", phone.name, "--send", "fw89 radio\r", "--expect", "late_commit=",
+	             "--timeout", "20")
+	log = read(phone.log, start)
+	timing = re.search(r"telephony: timing late_frame=(\d+) late_mid=(\d+) late_commit=(\d+)\b", log)
+	if result.returncode or not timing:
+		raise Failure(f"{phone.name}: no packet timing report: {log[-400:]}")
+	print(f"{phone.board}: {timing.group()}", flush=True)
+	if any(map(int, timing.groups())):
+		raise Failure(f"{phone.name}: missed radio deadlines after packet activation")
 
 
 def scenario(phones, folder, calls=False, packet=False):
