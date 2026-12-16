@@ -94,7 +94,8 @@ static void to_idle(void) {
 	l1.tx_acch.pending = l1.tx_acch.queued = false;
 	l1_cancel_rach();
 	l1_pdch_reset();
-	l1.cbch_enabled = false;
+	l1.cbch_enabled = l1.cbch_reserved = l1.cbch_selected = false;
+	l1.grant_wait = 0;
 	l1.mode = L1_MODE_IDLE;
 }
 
@@ -166,7 +167,9 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 		case GSM_L1_CBCH_REQ:
 			if (l1.mode == L1_MODE_CAMP && l1.cell.arfcn == m->cbch.cell.arfcn &&
 			    l1.cell.band == m->cbch.cell.band) {
-				l1.cbch_enabled = m->cbch.enabled && m->cbch.tsc < 8;
+				l1.cbch_enabled = m->cbch.enabled && m->cbch.tsc < 8 && m->cbch.tn < 4;
+				l1.cbch_tn = m->cbch.tn;
+				l1.cbch_selected = false;
 				l1.cbch_tsc = m->cbch.tsc;
 			}
 			break;
@@ -368,7 +371,8 @@ void l1_sched_frame(void) {
 	/* A power scan owns its result buffer through the final indication.
 	 * Draining the next PM_REQ here used to discard a range before its
 	 * first measurement, leaving the bridge waiting forever for F_LAST. */
-	while (l1.mode != L1_MODE_OFF && l1.mode != L1_MODE_SCAN &&
+	/* Hold requests across a shifted CBCH receive until TN0 is restored. */
+	while (!l1.cbch_shift && l1.mode != L1_MODE_OFF && l1.mode != L1_MODE_SCAN &&
 	       !l1.reset_wait && l1_ring_get(&l1.req, &m))
 		l1_sched_apply(&m);
 	if (l1.have_fn)
@@ -413,7 +417,16 @@ void l1_sched_frame(void) {
 			l1_sched_fbsb_frame(bank);
 			break;
 		case L1_MODE_CAMP:
-			hal_tpu_mid_irq_tick(L1_MID_FRAME_TICKS);
+			if (l1.cbch_shift && l1.fn == l1.rx_fn + 3u) {
+				/* EL71 A0A6F39E. End the fourth burst's frame on TN0. */
+				hal_tpu_frame_ticks(HAL_TPU_FRAME_TICKS - l1.cbch_shift);
+				hal_tpu_mid_irq_tick(9000u - l1.cbch_shift);
+				l1.cbch_shift = 0;
+			} else {
+				hal_tpu_mid_irq_tick(L1_MID_FRAME_TICKS);
+			}
+			if (l1.grant_wait)
+				l1.grant_wait--;
 			l1_collect_monitor();
 			l1_dsp_frame_ack();
 			l1_tx_frame_ramp(); /* the frame's transmit, published the frame before */

@@ -420,7 +420,9 @@ struct l1_sched_state {
 	/* camped */
 	uint8_t ccch_mode;
 	bool cbch_enabled;
-	uint8_t cbch_tsc;
+	uint8_t cbch_tsc, cbch_tn;
+	bool cbch_reserved, cbch_selected;
+	uint16_t cbch_shift, grant_wait;
 	uint8_t bsic;
 	uint8_t tsc; /* the serving cell's */
 	uint8_t rxlev; /* its level, RXLEV */
@@ -573,8 +575,14 @@ void l1_set_neighbours(const struct gsm_l1_msg *m);
 void l1_read_monitors(const struct l1_mon_hist *h); /* TS0's uplink is a RACH frame in this configuration */
 /* EL71 decoder selector 5, doc/hw/gsm-l1.md. For TN0 SDCCH/4
  * the scheduler arms the next burst on T3=31, four times per 408 frames. */
-static inline bool l1_cbch_frame(uint32_t next) {
-	return next % 408u < 204u && next % 51u >= 32u && next % 51u < 36u;
+static inline bool l1_cbch_frame(uint32_t next, unsigned int first) {
+	return next % 408u < 204u && next % 51u - first < 4u;
+}
+
+static inline bool l1_cbch_can_preempt(const struct l1_sched_state *s) {
+	return s->cbch_enabled && s->cbch_tn && s->cbch_reserved &&
+	       s->ccch_mode != GSM_L1_CCCH_NONE && !s->grant_wait && !s->rach_pending &&
+	       !s->dm && !s->reset_wait && s->pdch_tn == GSM_L1_PDCH_NONE;
 }
 
 void l1_sched_camp_frame(unsigned int bank);
