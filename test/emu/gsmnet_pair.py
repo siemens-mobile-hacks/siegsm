@@ -31,6 +31,15 @@ class Failure(Exception):
 	pass
 
 
+def serving_cell(log):
+	"""The mux assigns cells in connection order, independent of board order."""
+	from gsmnet import cell_values
+	sync = re.findall(r"telephony: fbsb (\d+) fn=\d+ result=0\b", log)
+	if sync:
+		return next((i for i in range(2) if str(cell_values(i)["ARFCN"]) == sync[-1]), None)
+	return None
+
+
 def check(command, *args):
 	result = command(*args)
 	if result.returncode:

@@ -25,6 +25,7 @@ else:
     emu = None
 import gsmnet  # noqa: E402
 import gsmnet_audio  # noqa: E402
+import gsmnet_access  # noqa: E402
 import gsmnet_mncc as mncc  # noqa: E402
 import gsmtap  # noqa: E402
 import stock_check  # noqa: E402
@@ -51,6 +52,26 @@ def rlc_ul_block(bsn, data, lis=(), countdown=15):
                    for i, (li, more) in enumerate(lis))
     block = header + octets + data
     return block + b'\x2b' * (23 - len(block))
+
+
+class PacketAccess(unittest.TestCase):
+    def test_serving_cell(self):
+        sync = 'telephony: fbsb {} fn=103 result={} try=0\n'
+        log = sync.format(517, 0) + sync.format(512, 3)
+        self.assertEqual(gsmnet_access.serving_cell(log), 1)
+        self.assertEqual(gsmnet_access.serving_cell(log + sync.format(512, 0)), 0)
+        self.assertIsNone(gsmnet_access.serving_cell(sync.format(517, 3)))
+
+    def test_grant(self):
+        pcu = ('Allocated a single block at SBFn=4576 TRX=0 TS=7\n'
+               '(ts=7) FN=4576 PKT RESOURCE REQ: on SBA\n'
+               'Slot Allocation decision for class 1\nAllocated: TBF ul_slots = 04\n')
+        log = 'gprs ul block cnf fn 4576 tn 7\ngprs uplink tbf tn 2 ul=04 dl=00\n'
+        self.assertIn('TN2 mask 04', gsmnet_access.allocation(log, pcu))
+        self.assertIsNone(gsmnet_access.allocation(log.replace('4576', '4580'), pcu))
+        self.assertIn('4576/TN7', gsmnet_access.access_trace('', pcu))
+        with self.assertRaises(gsmnet_access.Failure):
+            gsmnet_access.allocation(log, pcu.replace('04', '0c'))
 
 
 class HandsetAudio(unittest.TestCase):
