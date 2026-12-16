@@ -35,6 +35,9 @@ static inline int gsm_l1_pdch_coding(size_t len) {
 #define GSM_L1_KEY_BYTES   16u
 #define GSM_L1_QUEUE_DEPTH 16u /* requests waiting for the scheduler */
 
+/* EELITE 299 monitor ranges (doc/hw/gsm-l1-calibration.md). */
+uint16_t gsm_l1_band_mask(void);
+
 /* Bands, in the order of the RF scan table (hal/rf.h). */
 enum gsm_l1_band {
 	GSM_L1_BAND_GSM900 = 0,

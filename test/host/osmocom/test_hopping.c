@@ -3,8 +3,18 @@
 #include <osmocom/gsm/gsm0502.h>
 #include <osmocom/gsm/gsm_utils.h>
 #include "l1_internal.h"
+#include "l1_agc.h"
 
 int main(void) {
+	const uint8_t data[] = {0x28, 1};
+	struct l1_agc_src src = {0};
+	assert(l1_band_mask(&src, true) == 0x1B);
+	assert(l1_band_mask(&src, false) == 0x3B);
+	src = (struct l1_agc_src){data, 1, 0, true};
+	assert(l1_band_mask(&src, true) == 0x1B);
+	src.size = 2;
+	assert(l1_band_mask(&src, true) == 0x128);
+
 	struct gsm_l1_channel serving = {GSM_L1_BAND_GSM900, 25};
 	struct gsm_l1_assignment a = {.carrier.band = GSM_L1_BAND_DCS1800};
 	for (unsigned int i = 0; i < 64; i++)

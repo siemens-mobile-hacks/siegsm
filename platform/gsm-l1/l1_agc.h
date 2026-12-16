@@ -31,6 +31,14 @@ struct l1_agc_src {
 	bool found;
 };
 
+/* EELITE 299. Only the EL71 fallback is verified. Preserve the other
+ * boards' supported bands when no usable record is present. */
+static inline uint16_t l1_band_mask(const struct l1_agc_src *src, bool el71) {
+	if (!src->found || src->size < 2)
+		return el71 ? 0x1Bu : 0x3Bu;
+	return src->data[0] | (uint16_t)src->data[1] << 8;
+}
+
 struct l1_agc_band {
 	int16_t band_offset;
 	int16_t range_offset[L1_AGC_RANGES];

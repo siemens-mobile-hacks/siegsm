@@ -29,6 +29,7 @@
 #include <osmocom/core/select.h>
 #include <osmocom/core/signal.h>
 
+#include "l23_bands.h"
 #include "osmo_l1ctl_inproc.h"
 #include "osmo_l23_call.h"
 #include "osmo_l23_sms.h"
@@ -152,12 +153,19 @@ static int efd_cb(struct osmo_fd *ofd, unsigned int what) {
 	return 0;
 }
 
+static uint16_t bands = UINT16_MAX;
+
+void osmo_l1ctl_inproc_set_bands(uint16_t mask) {
+	bands = mask;
+}
+
 int layer2_open(struct osmocom_ms *ms, const char *socket_path) {
 	int fd;
 
 	(void)socket_path;
 	if (rx_ms)
 		return -EBUSY;
+	l23_apply_bands(ms, bands);
 	if (osmo_l23_gprs_start)
 		osmo_l23_gprs_start(ms);
 	fd = eventfd(0, EFD_NONBLOCK);

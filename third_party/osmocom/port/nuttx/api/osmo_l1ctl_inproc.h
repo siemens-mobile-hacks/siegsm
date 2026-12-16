@@ -13,6 +13,8 @@
  * the call. Returns 0 or a negative errno. */
 typedef int (*osmo_l1ctl_sink_t)(void *data, const uint8_t *msg, size_t len);
 
+/* Configure the EELITE 299 monitor bands before layer2_open. */
+void osmo_l1ctl_inproc_set_bands(uint16_t mask);
 void osmo_l1ctl_inproc_set_sink(osmo_l1ctl_sink_t sink, void *data);
 
 /* Hands a message from layer 1 to layer23. Any thread may call it, but not an interrupt

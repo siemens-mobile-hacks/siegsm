@@ -50,6 +50,15 @@ void l1_find_blocks(const uint16_t *ids, unsigned int n, struct l1_agc_src *src,
 	}
 }
 
+uint16_t gsm_l1_band_mask(void) {
+	const uint16_t id = 299;
+	struct l1_agc_src src;
+	uint8_t copy[1][EELITE_INLINE_MAX];
+
+	l1_find_blocks(&id, 1, &src, copy);
+	return l1_band_mask(&src, fw89_board_is(FW89_PHONE_EL71));
+}
+
 void l1_agc_load(void) {
 	struct l1_agc_src src[L1_AGC_BLOCKS];
 

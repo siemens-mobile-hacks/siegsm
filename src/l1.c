@@ -1302,6 +1302,7 @@ int l1_start(void) {
 	struct sched_param sp = {.sched_priority = L1_PRIORITY};
 	int ret;
 
+	osmo_l1ctl_inproc_set_bands(gsm_l1_band_mask());
 	osmo_l1ctl_inproc_set_sink(from_l23, NULL);
 	/* The worker carries layer 1's requests to the stack as they come: the stack answers them
 	 * within ten frames, so the worker must not wait behind an app (traced: the browser's TLS
