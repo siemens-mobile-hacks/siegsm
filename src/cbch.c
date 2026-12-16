@@ -28,7 +28,8 @@ static struct {
 	struct page page;
 } partial;
 static uint8_t channel[3];
-static bool enabled;
+static bool enabled, have_cell;
+static uint8_t cell[7]; /* SI3 cell identity and LAI */
 
 static void reset(void) {
 	partial.next = 0;
@@ -36,8 +37,32 @@ static void reset(void) {
 	enabled = false;
 }
 
+/* A search interrupts assembly. A delivered bulletin remains readable
+ * while the receiver reacquires the serving cell. */
+void cbch_resync(void) {
+	pthread_mutex_lock(&lock);
+	partial.next = 0;
+	assembling.total = 0;
+	enabled = false;
+	pthread_mutex_unlock(&lock);
+}
+
+void cbch_si3(const uint8_t b[23]) {
+	if ((b[0] & 3) != 1 || (b[0] >> 2) < 12 || (b[0] >> 2) > 22 || b[1] != 6 || b[2] != 0x1b)
+		return;
+	pthread_mutex_lock(&lock);
+	if (have_cell && memcmp(cell, b + 3, sizeof(cell))) {
+		partial.next = 0;
+		assembling.total = latest.total = 0;
+	}
+	memcpy(cell, b + 3, sizeof(cell));
+	have_cell = true;
+	pthread_mutex_unlock(&lock);
+}
+
 void cbch_reset(void) {
 	pthread_mutex_lock(&lock);
+	have_cell = false;
 	reset();
 	pthread_mutex_unlock(&lock);
 }

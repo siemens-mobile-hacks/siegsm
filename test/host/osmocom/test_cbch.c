@@ -80,6 +80,20 @@ static void pages(void) {
 	assert(!siegsm_cbch_read(1, &out) && out.id == 59);
 	page(0x12, 50, 0x48, 5, 'C');
 	assert(!siegsm_cbch_read(1, &out) && out.id == 50 && !strcmp(out.text, "C"));
+	uint8_t si3[23] = {0x49, 6, 0x1b, 0, 1, 0, 0xf1, 0x10, 0, 1};
+	cbch_si3(si3);
+	page(0x12, 50, 0x48, 6, 'D');
+	cbch_resync();
+	assert(!siegsm_cbch_read(1, &out) && !strcmp(out.text, "C"));
+	cbch_si3(si3);
+	assert(cbch_si4(si4, 512, &tsc));
+	page(0x22, 50, 0x48, 6, 'E');
+	assert(!siegsm_cbch_read(1, &out) && !strcmp(out.text, "C"));
+	si3[4]++;
+	cbch_si3(si3);
+	assert(siegsm_cbch_read(1, &out) == -ENOENT);
+	page(0x11, 50, 0x48, 7, 'F');
+	assert(!siegsm_cbch_read(1, &out));
 	cbch_reset();
 	assert(siegsm_cbch_read(1, &out) == -ENOENT);
 }

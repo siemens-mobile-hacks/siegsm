@@ -527,7 +527,7 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 		break;
 	case GSM_L1_FBSB_CONF:
 		cbch_active = false;
-		cbch_reset();
+		cbch_resync();
 		send_fbsb_conf(&ind->fbsb_conf.cell, ind->fbsb_conf.bsic, ind->fbsb_conf.fn,
 		               ind->fbsb_conf.freq_err, ind->fbsb_conf.result);
 #ifdef FW89_DEBUG
@@ -616,7 +616,9 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 			if (i < 4) {
 				si_cache[i] = *ind;
 				si_have[i] = true;
-				if (i == 2)
+				if (i == 1)
+					cbch_si3(ind->data_ind.block);
+				else if (i == 2)
 					configure_cbch(ind);
 			}
 		}
