@@ -145,12 +145,12 @@ void l1_dsp_tch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int base);
  * Non-blocking: 0 or -EBUSY. */
 #define L1_PDCH_NO_USF 8u
 int l1_dsp_pdch(unsigned int tsc, unsigned int usf, uint32_t fn);
-/* The uplink of the next block: a block (CS-1 data, or control when control is set) or none
+/* The uplink of the next block: a block (CS-1 through CS-4 data or CS-1 control) or none
  * (block NULL), written two frames before the block's first. */
-void l1_dsp_pdch_ul(const uint8_t *block, bool control);
+void l1_dsp_pdch_ul(const uint8_t *block, uint8_t len, bool control);
 /* The downlink block the DSP decoded last, once: true when there was a new one; *good: its CRC
  * held; *data: a block of the channel's (not the DSP's own filler). */
-bool l1_dsp_pdch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], bool *good, bool *data);
+bool l1_dsp_pdch_dl(uint8_t block[GSM_L1_PDCH_MAX], uint8_t *len, bool *good, bool *data);
 
 /* ---- the TPU windows (l1_windows.c) ---- */
 
@@ -417,7 +417,11 @@ struct l1_sched_state {
 	uint8_t pdch_rxlev;      /* its level, RXLEV */
 	uint8_t pdch_release_frames; /* the release asked for: frames since (0: none; thirty end it whatever came) */
 	struct {
-		struct l1_tx_slot slot;
+		struct l1_pdch_slot {
+			bool pending, active;
+			uint8_t len;
+			uint8_t block[GSM_L1_PDCH_MAX];
+		} slot;
 		uint32_t fn;        /* the block it is for (pending), or goes out in (active) */
 		uint32_t req_fn;    /* the frame the upper layers named (confirmed as such) */
 	} pdch_tx[L1_PDCH_TX_SLOTS]; /* the uplink blocks: pending for fn, then active until confirmed */

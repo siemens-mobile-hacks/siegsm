@@ -15,6 +15,21 @@
 #include <stdint.h>
 
 #define GSM_L1_BLOCK_BYTES 23u
+#define GSM_L1_PDCH_MAX    54u
+
+/* Padded L1CTL octets for the DSP's coding indices (gsm-l1-dsp.md fact 47). */
+static inline uint8_t gsm_l1_pdch_bytes(unsigned int coding) {
+	static const uint8_t bytes[] = {23, 34, 40, 54};
+	return coding < 4 ? bytes[coding] : 0;
+}
+
+static inline int gsm_l1_pdch_coding(size_t len) {
+	for (int i = 0; i < 4; i++)
+		if (len == gsm_l1_pdch_bytes(i))
+			return i;
+	return -1;
+}
+
 #define GSM_L1_PM_MAX      12u /* measurements in one PM_IND */
 #define GSM_L1_NEIGH_MAX   12u /* neighbour cells in one NEIGH_PM_REQ */
 #define GSM_L1_KEY_BYTES   16u
@@ -46,8 +61,7 @@ enum gsm_l1_ccch_mode {
                                     * carry the blocks, the speech frames stay in the DSP */
 #define GSM_L1_LINK_SACCH   0x40u /* link_id bit: the slow associated control channel */
 
-/* A packet data channel (GPRS) on timeslot 0xFF: none. Its blocks are CS-1, the DSP's signalling
- * coding, received on the serving cell's training sequence. */
+/* A packet data channel (GPRS) on timeslot 0xFF: none. Data blocks use CS-1 through CS-4. */
 #define GSM_L1_PDCH_NONE 0xFFu
 
 /* What a DATA_IND's fire_crc says: 0 the block passed, 1 the DSP flagged it. */
@@ -226,7 +240,8 @@ struct gsm_l1_msg {
 		struct {
 			uint8_t tn;
 			uint32_t fn;
-			uint8_t block[GSM_L1_BLOCK_BYTES];
+			uint8_t len;
+			uint8_t block[GSM_L1_PDCH_MAX];
 		} pdch_ul;
 		/* PDCH_DL_IND: a block received, its first frame, and the USF of its header. */
 		struct {
@@ -237,7 +252,8 @@ struct gsm_l1_msg {
 			uint8_t snr;
 			uint8_t num_biterr;
 			uint8_t fire_crc; /* GSM_L1_CRC_* */
-			uint8_t block[GSM_L1_BLOCK_BYTES];
+			uint8_t len;
+			uint8_t block[GSM_L1_PDCH_MAX];
 		} pdch_dl;
 		/* PDCH_RTS_IND: the next block the layer can transmit starts at fn (a PDCH_UL_REQ for
 		 * it is taken until the frame before), with the USF of the block received last: the
@@ -251,7 +267,8 @@ struct gsm_l1_msg {
 		struct {
 			uint8_t tn;
 			uint32_t fn;
-			uint8_t block[GSM_L1_BLOCK_BYTES];
+			uint8_t len;
+			uint8_t block[GSM_L1_PDCH_MAX];
 		} pdch_conf;
 	};
 };

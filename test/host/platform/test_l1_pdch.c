@@ -1,0 +1,61 @@
+/* SPDX-License-Identifier: MIT */
+#include <assert.h>
+#include <string.h>
+
+#include <hal/dsp.h>
+#include "l1_internal.h"
+
+/* EL71 DSP shared RAM, gsm-l1-dsp.md facts 41, 42, 47 and 48. */
+enum { UL = 0x26a, DL = 0x3b2 };
+static uint16_t ram[0x600];
+
+uint16_t hal_dsp_shared_get(unsigned int word) {
+	return ram[word];
+}
+
+void hal_dsp_shared_set(unsigned int word, uint16_t value) {
+	ram[word] = value;
+}
+
+void hal_dsp_shared_read(unsigned int word, uint16_t *dst, size_t n) {
+	memcpy(dst, ram + word, n * sizeof(*dst));
+}
+
+int main(void) {
+	static const unsigned int bytes[] = {23, 34, 40, 54};
+	uint8_t tx[54], rx[54], len;
+	bool good, data;
+	for (unsigned int i = 0; i < sizeof(tx); i++)
+		tx[i] = (uint8_t)(i + 1);
+	for (unsigned int n = 0; n <= 255; n++) {
+		int expected = -1;
+		for (int i = 0; i < 4; i++)
+			if (n == bytes[i])
+				expected = i;
+		assert(gsm_l1_pdch_coding(n) == expected);
+	}
+	for (unsigned int cs = 0; cs < 4; cs++) {
+		memset(ram, 0xff, sizeof(ram));
+		l1_dsp_pdch_ul(tx, bytes[cs], false);
+		assert(ram[UL] == cs && ram[UL + 1] == 0x0201);
+		unsigned int words = (bytes[cs] + 1) / 2;
+		assert(ram[UL + words + 1] == 0xffff);
+		if (!cs)
+			assert(ram[UL + words] == 23);
+		memcpy(ram + DL + 3, ram + UL + 1, words * sizeof(uint16_t));
+		ram[DL + 2] = cs;
+		for (unsigned int status = 0; status < 4; status++) {
+			ram[DL + 1] = status;
+			memset(rx, 0, sizeof(rx));
+			assert(l1_dsp_pdch_dl(rx, &len, &good, &data));
+			assert(len == bytes[cs] && data && !memcmp(tx, rx, len));
+			assert(good == (status == 0 || (cs == 0 && status == 1) || (cs == 3 && status == 2)));
+			assert(!l1_dsp_pdch_dl(rx, &len, &good, &data));
+		}
+	}
+	l1_dsp_pdch_ul(tx, 23, true);
+	assert(ram[UL] == 6);
+	l1_dsp_pdch_ul(NULL, 0, false);
+	assert(ram[UL] == 0xffff);
+	return 0;
+}

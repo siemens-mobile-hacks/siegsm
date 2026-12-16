@@ -205,7 +205,7 @@ static void downlink(void) {
 	int16_t level;
 
 	memset(&ind, 0, sizeof(ind));
-	if (!l1_dsp_pdch_dl(ind.pdch_dl.block, &good, &data))
+	if (!l1_dsp_pdch_dl(ind.pdch_dl.block, &ind.pdch_dl.len, &good, &data))
 		return;
 	if (fn < l1.pdch_on_fn)
 		return;
@@ -246,7 +246,7 @@ static int pick(uint32_t u) {
 	int best = -1;
 
 	for (unsigned int i = 0; i < TX_SLOTS; i++) {
-		const struct l1_tx_slot *slot = &l1.pdch_tx[i].slot;
+		const struct l1_pdch_slot *slot = &l1.pdch_tx[i].slot;
 		uint32_t fn = l1.pdch_tx[i].fn;
 
 		if (!slot->pending || (int32_t)(fn - u) > 0)
@@ -265,7 +265,7 @@ static int pick(uint32_t u) {
 
 static void confirm(void) {
 	for (unsigned int i = 0; i < TX_SLOTS; i++) {
-		struct l1_tx_slot *slot = &l1.pdch_tx[i].slot;
+		struct l1_pdch_slot *slot = &l1.pdch_tx[i].slot;
 		struct gsm_l1_msg conf;
 
 		if (!slot->active || l1.fn <= l1.pdch_tx[i].fn + BLOCK)
@@ -276,7 +276,8 @@ static void confirm(void) {
 		/* The frame the upper layers named, not the one sent at: they match a control
 		 * block's confirmation against it (libosmo-gprs frees the TBF on it). */
 		conf.pdch_conf.fn = l1.pdch_tx[i].req_fn;
-		memcpy(conf.pdch_conf.block, slot->block, GSM_L1_BLOCK_BYTES);
+		conf.pdch_conf.len = slot->len;
+		memcpy(conf.pdch_conf.block, slot->block, slot->len);
 		slot->active = false;
 		(void)l1_ring_put(&l1.ind, &conf);
 	}
@@ -293,12 +294,12 @@ static void uplink(bool release) {
 	if (i >= 0 && release && !is_control(l1.pdch_tx[i].slot.block))
 		i = -1;
 	if (i < 0) {
-		l1_dsp_pdch_ul(NULL, false);
+		l1_dsp_pdch_ul(NULL, 0, false);
 		return;
 	}
-	struct l1_tx_slot *slot = &l1.pdch_tx[i].slot;
+	struct l1_pdch_slot *slot = &l1.pdch_tx[i].slot;
 
-	l1_dsp_pdch_ul(slot->block, is_control(slot->block));
+	l1_dsp_pdch_ul(slot->block, slot->len, is_control(slot->block));
 	slot->pending = false;
 	slot->active = true;
 	l1.pdch_tx[i].fn = u;
@@ -310,7 +311,7 @@ static void uplink(bool release) {
 
 static bool uplink_busy(void) {
 	for (unsigned int i = 0; i < TX_SLOTS; i++) {
-		const struct l1_tx_slot *slot = &l1.pdch_tx[i].slot;
+		const struct l1_pdch_slot *slot = &l1.pdch_tx[i].slot;
 
 		if (slot->active || (slot->pending && is_control(slot->block)))
 			return true;
@@ -351,14 +352,14 @@ void l1_pdch_frame_start(void) {
 			/* The command again with the TBF's USF, between two blocks: the block whose record
 			 * is set for the next one waits for a later one. */
 			for (unsigned int i = 0; i < TX_SLOTS; i++) {
-				struct l1_tx_slot *slot = &l1.pdch_tx[i].slot;
+				struct l1_pdch_slot *slot = &l1.pdch_tx[i].slot;
 
 				if (slot->active && l1.pdch_tx[i].fn == l1.fn + 1u) {
 					slot->active = false;
 					slot->pending = true;
 				}
 			}
-			l1_dsp_pdch_ul(NULL, false);
+			l1_dsp_pdch_ul(NULL, 0, false);
 			start();
 			break;
 		}
@@ -520,6 +521,8 @@ void l1_pdch_apply(const struct gsm_l1_msg *m) {
 
 		l1.pdch_stat.ul_req++;
 		if (l1.pdch_phase != PHASE_ON || m->pdch_ul.tn != l1.pdch_tn ||
+		    gsm_l1_pdch_coding(m->pdch_ul.len) < 0 ||
+		    (is_control(m->pdch_ul.block) && m->pdch_ul.len != GSM_L1_BLOCK_BYTES) ||
 		    !l1_pdch_block_start(m->pdch_ul.fn)) {
 			l1.pdch_stat.tx_late++;
 			break;
@@ -550,7 +553,8 @@ void l1_pdch_apply(const struct gsm_l1_msg *m) {
 		}
 		if ((int32_t)(m->pdch_ul.fn - (l1.fn + UL_LEAD)) <= 0)
 			l1.pdch_stat.tx_late++; /* past its block's record: it goes at the next block */
-		memcpy(l1.pdch_tx[idx].slot.block, m->pdch_ul.block, GSM_L1_BLOCK_BYTES);
+		l1.pdch_tx[idx].slot.len = m->pdch_ul.len;
+		memcpy(l1.pdch_tx[idx].slot.block, m->pdch_ul.block, m->pdch_ul.len);
 		l1.pdch_tx[idx].fn = m->pdch_ul.fn;
 		l1.pdch_tx[idx].req_fn = m->pdch_ul.fn;
 		l1.pdch_tx[idx].slot.pending = true;

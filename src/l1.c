@@ -542,10 +542,10 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 		send_dl(L1CTL_DATA_IND, ind);
 		break;
 	case GSM_L1_PDCH_DL_IND: {
-		/* L1CTL_GPRS_DL_BLOCK_IND: the header, the measurement, the USF, the block (CS-1). */
+		/* L1CTL_GPRS_DL_BLOCK_IND: the header, the measurement, the USF, the block (CS-1 through CS-4). */
 		struct {
 			struct l1ctl_gprs_dl_block_ind ind;
-			uint8_t data[GSM_L1_BLOCK_BYTES];
+			uint8_t data[GSM_L1_PDCH_MAX];
 		} __attribute__((packed)) m;
 
 		memset(&m, 0, sizeof(m));
@@ -555,8 +555,8 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 		m.ind.meas.ber10k = htons(ind->pdch_dl.num_biterr * 100u);
 		m.ind.meas.ci_cb = htons((uint16_t)(int16_t)(ind->pdch_dl.snr * 10));
 		m.ind.usf = ind->pdch_dl.usf;
-		memcpy(m.data, ind->pdch_dl.block, GSM_L1_BLOCK_BYTES);
-		send_l23(L1CTL_GPRS_DL_BLOCK_IND, 0, &m, sizeof(m));
+		memcpy(m.data, ind->pdch_dl.block, ind->pdch_dl.len);
+		send_l23(L1CTL_GPRS_DL_BLOCK_IND, 0, &m, sizeof(m) - sizeof(m.data) + ind->pdch_dl.len);
 		if (pdch_blocks++ == 0 || (pdch_blocks & 0x3Fu) == 0)
 			printf("telephony: gprs block fn %u tn %u usf %u crc %u\n", (unsigned)ind->pdch_dl.fn,
 			       ind->pdch_dl.tn, ind->pdch_dl.usf, ind->pdch_dl.fire_crc);
@@ -575,14 +575,14 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 	case GSM_L1_PDCH_UL_CONF: {
 		struct {
 			struct l1ctl_gprs_ul_block_cnf cnf;
-			uint8_t data[GSM_L1_BLOCK_BYTES];
+			uint8_t data[GSM_L1_PDCH_MAX];
 		} __attribute__((packed)) m;
 
 		memset(&m, 0, sizeof(m));
 		m.cnf.fn = htonl(ind->pdch_conf.fn);
 		m.cnf.tn = ind->pdch_conf.tn;
-		memcpy(m.data, ind->pdch_conf.block, GSM_L1_BLOCK_BYTES);
-		send_l23(L1CTL_GPRS_UL_BLOCK_CNF, 0, &m, sizeof(m));
+		memcpy(m.data, ind->pdch_conf.block, ind->pdch_conf.len);
+		send_l23(L1CTL_GPRS_UL_BLOCK_CNF, 0, &m, sizeof(m) - sizeof(m.data) + ind->pdch_conf.len);
 		if (ul_confs++ == 0 || (ul_confs & 0xFu) == 0)
 			printf("telephony: gprs ul block cnf fn %u tn %u\n", (unsigned)ind->pdch_conf.fn, ind->pdch_conf.tn);
 		break;
@@ -1094,18 +1094,19 @@ static int request(const uint8_t *msg, size_t len) {
 	case L1CTL_GPRS_UL_BLOCK_REQ: {
 		const struct l1ctl_gprs_ul_block_req *req = (const struct l1ctl_gprs_ul_block_req *)p;
 
-		if (n < sizeof(*req) + GSM_L1_BLOCK_BYTES || pdch_tn == GSM_L1_PDCH_NONE)
+		if (n < sizeof(*req) || gsm_l1_pdch_coding(n - sizeof(*req)) < 0 || pdch_tn == GSM_L1_PDCH_NONE)
 			return -EINVAL;
 		memset(&m, 0, sizeof(m));
 		m.type = GSM_L1_PDCH_UL_REQ;
 		m.pdch_ul.tn = pdch_tn;
 		m.pdch_ul.fn = ntohl(req->hdr.fn);
-		memcpy(m.pdch_ul.block, req->data, GSM_L1_BLOCK_BYTES);
+		m.pdch_ul.len = (uint8_t)(n - sizeof(*req));
+		memcpy(m.pdch_ul.block, req->data, m.pdch_ul.len);
 		/* The console follows the packet traffic at a distance: a line per block would cost
 		 * the stack its block pace (the console drains at the baud rate). */
 		if (ul_blocks++ == 0 || (ul_blocks & 0x7u) == 0)
-			printf("telephony: gprs ul block fn %u tn %u: %02x %02x %02x %02x %02x\n", (unsigned)m.pdch_ul.fn,
-			       m.pdch_ul.tn, m.pdch_ul.block[0], m.pdch_ul.block[1], m.pdch_ul.block[2],
+			printf("telephony: gprs ul block fn %u tn %u len %u: %02x %02x %02x %02x %02x\n", (unsigned)m.pdch_ul.fn,
+			       m.pdch_ul.tn, m.pdch_ul.len, m.pdch_ul.block[0], m.pdch_ul.block[1], m.pdch_ul.block[2],
 			       m.pdch_ul.block[3], m.pdch_ul.block[4]);
 		break;
 	}

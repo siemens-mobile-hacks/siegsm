@@ -448,7 +448,6 @@ void l1_dsp_tch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int base) {
 #define W_PDCH_UL_ON   0x56Au /* per channel: the channel's number when its uplink record is set */
 #define W_PDCH_DL      0x3B2u /* per channel, 0x1E words apart: ?, status, coding, the block */
 #define PDCH_CHANNELS  4u
-#define UL_DATA_CS1    0u
 #define UL_CONTROL     6u
 
 /* As the stock's dsp_start_pdch (A0B1FDEA) for one timeslot of GPRS: the frame of the first block
@@ -470,12 +469,17 @@ int l1_dsp_pdch(unsigned int tsc, unsigned int usf, uint32_t fn) {
 	return ret;
 }
 
-void l1_dsp_pdch_ul(const uint8_t *block, bool control) {
+void l1_dsp_pdch_ul(const uint8_t *block, uint8_t len, bool control) {
 	for (unsigned int n = 0; n < PDCH_CHANNELS; n++)
 		hal_dsp_shared_set(W_PDCH_UL + 0x52u * n, 0xFFFFu);
 	if (block) {
-		hal_dsp_shared_set(W_PDCH_UL, control ? UL_CONTROL : UL_DATA_CS1);
-		l1_dsp_tch_ul(block, W_PDCH_UL + 1u);
+		hal_dsp_shared_set(W_PDCH_UL, control ? UL_CONTROL : (unsigned int)gsm_l1_pdch_coding(len));
+		for (unsigned int i = (len + 1u) / 2u; i-- > 0;) {
+			uint16_t word = block[2 * i];
+			if (2 * i + 1 < len)
+				word |= (uint16_t)block[2 * i + 1] << 8;
+			hal_dsp_shared_set(W_PDCH_UL + 1u + i, word);
+		}
 	}
 	for (unsigned int n = 0; n < PDCH_CHANNELS; n++) {
 		hal_dsp_shared_set(W_PDCH_UL_ON + n, n == 0 && block ? 0u : 0xFFFFu);
@@ -485,7 +489,7 @@ void l1_dsp_pdch_ul(const uint8_t *block, bool control) {
 
 /* The status word: bit 15 the ARM's "taken"; for CS-1 0 and 1 are a good block (A0B2023A); the
  * coding word: bits 1:0 the coding scheme, bit 4 a block the DSP made up itself. */
-bool l1_dsp_pdch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], bool *good, bool *data) {
+bool l1_dsp_pdch_dl(uint8_t block[GSM_L1_PDCH_MAX], uint8_t *len, bool *good, bool *data) {
 	uint16_t status = hal_dsp_shared_get(W_PDCH_DL + 1u);
 	uint16_t coding;
 
@@ -493,8 +497,12 @@ bool l1_dsp_pdch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], bool *good, bool *data) {
 		return false;
 	hal_dsp_shared_set(W_PDCH_DL + 1u, status | 0x8000u);
 	coding = hal_dsp_shared_get(W_PDCH_DL + 2u);
-	*good = (coding & 3u) == 0 && status <= 1u;
+	*good = status == 0 || (coding == 0 && status == 1) || (coding == 3 && status == 2);
+	*len = gsm_l1_pdch_bytes(coding & 3u);
 	*data = (coding & 0x10u) == 0;
-	l1_dsp_tch_dl(block, W_PDCH_DL + 3u);
+	uint16_t words[GSM_L1_PDCH_MAX / 2];
+	hal_dsp_shared_read(W_PDCH_DL + 3u, words, (*len + 1u) / 2u);
+	for (unsigned int i = 0; i < *len; i++)
+		block[i] = (uint8_t)(words[i / 2] >> (8 * (i & 1u)));
 	return true;
 }
