@@ -177,7 +177,9 @@ static uint32_t page_time_ms(void) {
 void osmo_l23_packet_page(const Packet_Paging_Request_t *req) {
 	if (gprs_ms && grr_transfer(gprs_ms) && gprs_ms->rrlayer.state == GSM48_RR_ST_IDLE &&
 	    page_record(&circuit_page, gprs_ms, req, page_time_ms()))
-		LOGP(DRR, LOGL_INFO, "PACCH circuit page pending\n");
+		LOGP(DRR, LOGL_NOTICE, "PACCH circuit page pending, channel %u\n", circuit_page.need);
+	else
+		LOGP(DRR, LOGL_DEBUG, "No matching idle circuit subscriber for PACCH page\n");
 }
 
 /* A copy of an RSLms message to the packet FSM's callback (modem_grr_rslms_cb), which frees it. */
@@ -223,10 +225,17 @@ static int rsl_tap(struct msgb *msg, struct lapdm_entity *le, void *ctx) {
 	int rc = rr_rcv[entity](msg, le, ctx);
 	/* The first serving block after PDCH also may carry a normal page.
 	 * Process that first, then answer the saved page only if still idle. */
-	if (ms->rrlayer.state != GSM48_RR_ST_IDLE)
+	if (ms->rrlayer.state != GSM48_RR_ST_IDLE && circuit_page.pending) {
+		LOGP(DRR, LOGL_NOTICE, "Discarding PACCH circuit page, RR already active\n");
 		circuit_page.pending = false;
-	if (cell_block && circuit_page.pending && !grr_access(ms) && !grr_transfer(ms) &&
-	    page_take(&circuit_page, ms, page_time_ms())) {
+	}
+	if (cell_block && circuit_page.pending && !grr_access(ms) && !grr_transfer(ms)) {
+		uint32_t now = page_time_ms();
+		if (!page_take(&circuit_page, ms, now)) {
+			LOGP(DRR, LOGL_NOTICE, "Stale PACCH circuit page at %u ms\n",
+			     (unsigned)(now - circuit_page.received));
+			return rc;
+		}
 		int page_rc = osmo_l23_rr_packet_page(ms, circuit_page.need, circuit_page.mi.type);
 		if (page_rc < 0)
 			LOGP(DRR, LOGL_NOTICE, "RR rejected PACCH circuit page after PDCH release: %d\n", page_rc);

@@ -80,5 +80,13 @@ int main(void) {
 	assert(!page_take(&page, &ms, 2));
 	item->u.Page_req_RR.u.Mobile_Identity.Length = 0;
 	assert(!page_record(&page, &ms, &req, 3));
+	/* Local PCU, TN2 at FN 3245. One short RR identity, any channel. */
+	uint8_t wire[23] = {0x47, 0x88, 0x31, 0x47, 0xea, 0xcf, 0x78};
+	ms.subscr.lai = ms.cellsel.sel_cgi.lai;
+	ms.subscr.tmsi = 0x28fd59ef;
+	prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_data_ind(2, 3245, 0, 0, 0, wire, sizeof(wire));
+	assert(osmo_gprs_rlcmac_prim_lower_up(prim) == 0);
+	assert(callbacks == 3 && page.need == 0 && page.mi.type == GSM_MI_TYPE_TMSI);
+	assert(page_take(&page, &ms, 0));
 	return 0;
 }
