@@ -444,6 +444,8 @@ const char *gsm_l1_temp_name(uint8_t status);
 void gsm_l1_rx_info(struct gsm_l1_rx_info *out);
 /* Timing violations since the last radio start. Safe while the radio is off. */
 void gsm_l1_late_counts(uint32_t *frame, uint32_t *mid, uint32_t *commit);
+/* Both readings are zero until the first late INT1. */
+void gsm_l1_first_late_mid(uint16_t *tick, uint16_t *scheduled);
 
 /*
  * The packet channel's counters, for diagnostics: blocks armed and read, late interrupts taken,

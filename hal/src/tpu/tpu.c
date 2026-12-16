@@ -20,6 +20,13 @@
 #define SRC0_ACK (MOD_SRC_CLRR)
 
 static volatile uint32_t late_frame, late_mid, late_commit;
+static volatile uint32_t first_late_mid;
+
+void hal_tpu_first_late_mid(uint16_t *tick, uint16_t *scheduled) {
+	uint32_t sample = first_late_mid;
+	*tick = (uint16_t)sample;
+	*scheduled = (uint16_t)(sample >> 16);
+}
 
 void hal_tpu_late_counts(uint32_t *frame, uint32_t *mid, uint32_t *commit) {
 	*frame = late_frame;
@@ -28,7 +35,7 @@ void hal_tpu_late_counts(uint32_t *frame, uint32_t *mid, uint32_t *commit) {
 }
 
 void hal_tpu_init(uint32_t ticks) {
-	late_frame = late_mid = late_commit = 0;
+	late_frame = late_mid = late_commit = first_late_mid = 0;
 	TPU_CLC = 1u << MOD_CLC_RMC_SHIFT;
 	TPU_RFCON1 = TPU_RFCON1_STBSEL_ACTIVE_HIGH;
 	TPU_RFCON2 = 0;
@@ -152,8 +159,13 @@ static void on_mid(int irq, void *arg) {
 	(void)irq;
 	(void)arg;
 	TPU_SRC(1) = TPU_SRC(1) | SRC0_ACK;
-	if (hal_tpu_mid_late(TPU_COUNTER, TPU_INT(1)))
+	uint32_t tick = TPU_COUNTER;
+	uint32_t scheduled = TPU_INT(1);
+	if (hal_tpu_mid_late(tick, scheduled)) {
+		if (!late_mid)
+			first_late_mid = (scheduled << 16) | (uint16_t)tick;
 		late_mid++;
+	}
 	if (mid_handler)
 		mid_handler(irq, mid_arg);
 }

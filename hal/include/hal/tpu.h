@@ -126,6 +126,8 @@ static inline bool hal_tpu_commit_late(uint32_t tick, uint32_t overflow) {
 }
 
 void hal_tpu_late_counts(uint32_t *frame, uint32_t *mid, uint32_t *commit);
+/* Both readings are zero until the first late INT1. */
+void hal_tpu_first_late_mid(uint16_t *tick, uint16_t *scheduled);
 
 /*
  * The frame interrupt (INT0, at the start of every frame): the handler runs with the source

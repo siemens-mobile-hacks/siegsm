@@ -1356,6 +1356,11 @@ void l1_report_timing(void) {
 	gsm_l1_late_counts(&frame, &mid, &commit);
 	printf("telephony: timing late_frame=%lu late_mid=%lu late_commit=%lu\n",
 	       (unsigned long)frame, (unsigned long)mid, (unsigned long)commit);
+	if (mid) {
+		uint16_t tick, scheduled;
+		gsm_l1_first_late_mid(&tick, &scheduled);
+		printf("telephony: first late INT1 tick=%u scheduled=%u\n", tick, scheduled);
+	}
 }
 
 void l1_report(void) {

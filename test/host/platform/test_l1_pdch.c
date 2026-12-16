@@ -46,6 +46,8 @@ int main(void) {
 	assert(!hal_tpu_frame_late(2166) && hal_tpu_frame_late(2167));
 	assert(hal_tpu_mid_late(20, 9000) && !hal_tpu_mid_late(9000, 9000));
 	assert(!hal_tpu_mid_late(9900, 9000) && hal_tpu_mid_late(9901, 9000));
+	assert(hal_tpu_mid_late(0, L1_MID_FRAME_TICKS));
+	assert(!hal_tpu_mid_late(L1_MID_FRAME_TICKS, L1_MID_FRAME_TICKS));
 	assert(!hal_tpu_commit_late(9899, 9999) && hal_tpu_commit_late(9900, 9999));
 	assert(gsm_l1_pdch_slot(0, 4) == GSM_L1_PDCH_NONE);
 	assert(gsm_l1_pdch_slot(0x14, 4) == 4);
