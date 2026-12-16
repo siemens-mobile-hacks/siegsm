@@ -22,8 +22,6 @@
 _Static_assert(EELITE_INLINE_MAX == 16u, "l1_find_blocks() copies 16 bytes");
 _Static_assert(HAL_TPU_RAMP_STEPS == L1_TXPWR_RAMP, "a ramp is 16 values");
 
-#define STEP_FRAMES 13u /* 2 dB every 60 ms (3GPP TS 45.008 4.7) */
-
 static struct l1_txpwr_cal cal;
 static uint8_t tx_copy[L1_TX_BLOCKS][EELITE_INLINE_MAX];
 static unsigned int battery_raw; /* the monitor's own state; the stock starts it at 0 */
@@ -89,36 +87,57 @@ static uint8_t tx_set(bool ant) {
 #endif
 }
 
-void l1_tx_param(uint8_t pcl) {
-	l1.dm_power = pcl & 0x1Fu;
-	if (!l1.dm) {
-		l1.tx_level = l1.dm_power;
-		l1.tx_stepping = false;
-	}
+/* A0B1ED18, shared by assignment and scheduled SACCH updates. */
+static void apply_advance(void) {
+	if (l1.ta_order != 0x7f)
+		l1.dm_ta = l1.ta_order > 63 ? 63 : l1.ta_order;
 }
 
 void l1_tx_dm_start(void) {
-	l1.tx_level = l1.dm_power;
-	l1.tx_stepping = false;
+	l1.tx_report = l1.tx_target = l1.tx_level = l1.dm_power;
+	apply_advance();
 }
 
-void l1_tx_frame(uint32_t fn) {
-	uint8_t band = l1.dm ? l1.dm_carrier.band : l1.cell.band;
+void l1_tx_param(uint8_t pcl, uint8_t ta) {
+	l1.dm_power = pcl & 0x1fu;
+	l1.ta_order = ta & 0x7fu;
+	if (!l1.dm)
+		l1_tx_dm_start();
+}
 
-	if (!l1.dm || l1_txpwr_pcl(band, l1.tx_level) == l1_txpwr_pcl(band, l1.dm_power)) {
-		l1.tx_stepping = false;
+void l1_tx_sacch_header(uint8_t block[GSM_L1_BLOCK_BYTES]) {
+	/* EL71 A0BAE506 and A0BAE592 use the pre-step power snapshot. */
+	block[0] = l1_txpwr_pcl(l1.dm_carrier.band, l1.tx_report);
+	block[1] = l1.dm_ta;
+}
+
+/* EL71 schedule handlers 201, 209 and 202 (doc/hw/gsm-l1.md).
+ * A second SACCH order cannot change a ramp already in progress. */
+void l1_tx_frame(uint32_t fn) {
+	if (!l1.dm)
 		return;
+	bool prepare, step;
+	if (l1.dm_tch) {
+		bool half = gsm_l1_half_rate(l1.dm_chan_nr);
+		bool second = half && (l1.dm_chan_nr & 8u);
+		unsigned phase = 13u * (half ? l1.dm_tn & 6u : l1.dm_tn);
+		unsigned f = (fn % 104u + 104u - phase) % 104u;
+		prepare = f == (second ? 12u : 103u);
+		step = half ? (!second && !f) || f % 26u == 13 || f % 26u == 25 : f % 13u == 0;
+	} else {
+		unsigned f = fn % 102u;
+		prepare = f == (l1.dm_sdcch8 ? 10u : 35u);
+		step = f == 26 || f == 50 || f == 77 || f == 101 ||
+		       (l1.dm_sdcch8 ? f == 11 || f == 38 || f == 65 || f == 89 :
+		                       f == 13 || f == 36 || f == 64 || f == 91);
 	}
-	if (!l1.tx_stepping) {
-		if (!l1_report_period_start(fn))
-			return;
-		l1.tx_stepping = true;
-		l1.tx_step_wait = 0;
+	if (prepare) {
+		l1.tx_report = l1.tx_level;
+		l1.tx_target = l1.dm_power;
+		apply_advance();
 	}
-	if (l1.tx_step_wait-- != 0)
-		return;
-	l1.tx_level = l1_txpwr_toward(band, l1.tx_level, l1.dm_power);
-	l1.tx_step_wait = STEP_FRAMES - 1u;
+	if (step)
+		l1.tx_level = l1_txpwr_toward(l1.dm_carrier.band, l1.tx_level, l1.tx_target);
 }
 
 bool l1_tx_window(struct gsm_l1_channel c) {

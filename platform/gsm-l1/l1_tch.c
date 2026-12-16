@@ -15,7 +15,6 @@
 #include <platform/dsp.h>
 
 #include "l1_internal.h"
-#include "l1_txpwr.h"
 
 #define MF         26u
 #define SACCH_MF   104u /* the SACCH multiframe: four traffic multiframes */
@@ -225,8 +224,10 @@ void l1_tch_downlink(void) {
 				hal_dsp_shared_set(L1_W_TCH_DL_SACCH, 3);
 			}
 			dl_ind(GSM_L1_LINK_SACCH, l1.fn, errors, result > 0 ? block : NULL);
-			if (result > 0)
+			if (result > 0) {
+				l1_tx_param(block[0], block[1]);
 				l1.tch_stat.sacch_rx++;
+			}
 			sacch = errors;
 		}
 	}
@@ -289,10 +290,7 @@ void uplink_tch(void) {
 	 * no new report queued at this preparation opportunity. */
 	l1.tch_sacch_started = true;
 	if (l1.tx_acch.pending && !l1.tx_acch.active) {
-		/* EL71 A0BAE506 inserts the applied level and TA just before
-		 * handing the block to the DSP. A queued report can be stale. */
-		l1.tx_acch.block[0] = l1_txpwr_pcl(l1.dm_carrier.band, l1.tx_level);
-		l1.tx_acch.block[1] = l1.dm_ta;
+		l1_tx_sacch_header(l1.tx_acch.block);
 		l1_dsp_tch_ul(l1.tx_acch.block, L1_W_TCH_UL_SACCH);
 		l1_block_started(&l1.tx_acch, next + BLOCK);
 		l1.tch_stat.sacch_tx++;

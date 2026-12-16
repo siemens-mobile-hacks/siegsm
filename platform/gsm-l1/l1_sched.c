@@ -98,7 +98,7 @@ static void to_idle(void) {
 	l1.dm = false;
 	l1.freq_pending = false;
 	l1_tch_off();
-	l1.dm_ta = 0;
+	l1.dm_ta = l1.ta_order = 0;
 	clear_dedicated_blocks();
 	l1_cancel_rach();
 	l1_pdch_reset();
@@ -302,17 +302,14 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			l1.dm = false;
 			l1_tch_release();
 			clear_dedicated_blocks();
-			l1.dm_ta = 0;
+			l1.dm_ta = l1.ta_order = 0;
 			l1.dm_cipher = 0;
 			break;
 		case GSM_L1_DATA_REQ:
 			l1_queue_data(m);
 			break;
 		case GSM_L1_PARAM_REQ:
-			/* EL71 A0B1ED44 leaves the applied advance alone for 0x7f. */
-			if (m->param.timing_advance != 0x7f)
-				l1.dm_ta = m->param.timing_advance > 63 ? 63 : m->param.timing_advance;
-			l1_tx_param(m->param.tx_power);
+			l1_tx_param(m->param.tx_power, m->param.timing_advance);
 			break;
 		case GSM_L1_CRYPTO_REQ:
 			l1.dm_cipher = m->crypto.algo;

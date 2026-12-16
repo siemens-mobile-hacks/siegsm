@@ -115,6 +115,9 @@ static void poll_dl_block(void) {
 		ind.data_ind.rx_level = l1.rxlev;
 		ind.data_ind.fire_crc = status & 0x02u ? GSM_L1_CRC_BAD : GSM_L1_CRC_OK; /* bit 1: the block's CRC */
 		const uint8_t *b = ind.data_ind.block;
+		if (l1.dm && l1.rx_chan_nr == l1.dm_chan_nr && (l1.rx_link_id & GSM_L1_LINK_SACCH) &&
+		    ind.data_ind.fire_crc == GSM_L1_CRC_OK)
+			l1_tx_param(b[0], b[1]);
 		if (l1.rx_chan_nr == GSM_L1_CHAN_BCCH && ind.data_ind.fire_crc == GSM_L1_CRC_OK &&
 		    b[1] == 6 && b[2] == 0x1b) {
 			bool valid = (b[0] & 3u) == 1 && (b[0] >> 2) >= 12 && (b[10] & 7u) <= 1;
@@ -330,6 +333,12 @@ static struct l1_tx_slot *block_start_slot(uint32_t fn) {
 	return NULL;
 }
 
+static void write_control_block(struct l1_tx_slot *slot) {
+	if (slot == &l1.tx_acch)
+		l1_tx_sacch_header(slot->block);
+	l1_dsp_ul_block(slot->block);
+}
+
 static void confirm_blocks(void) {
 	if (l1.tx_dcch.active && l1.fn >= l1.tx_dcch.last_fn) {
 		l1.tx_dcch.active = false;
@@ -367,13 +376,13 @@ void l1_camp_frame_tx(void) {
 	struct l1_tx_slot *slot = block_start_slot(l1.fn + 1u);
 
 	if (ahead && ahead->pending && !ahead->written) {
-		l1_dsp_ul_block(ahead->block);
+		write_control_block(ahead);
 		ahead->written = true;
 	}
 	if (!slot || !slot->pending)
 		return;
 	if (!slot->written)
-		l1_dsp_ul_block(slot->block);
+		write_control_block(slot);
 	(void)l1_dsp_cch_tx(l1.dm_tsc, l1.fn + 1u);
 	l1_block_started(slot, l1.fn + 1u + BLOCK);
 }
@@ -435,7 +444,7 @@ void l1_camp_frame_start(void) {
 	if (slot->active) {
 		l1.tx_kind = L1_TX_BLOCK; /* a later burst of the block */
 	} else if (slot->pending) {
-		l1_dsp_ul_block(slot->block);
+		write_control_block(slot);
 		(void)l1_dsp_cch_tx(l1.dm_tsc, next);
 		l1_block_started(slot, next + BLOCK);
 		l1.tx_kind = L1_TX_BLOCK;

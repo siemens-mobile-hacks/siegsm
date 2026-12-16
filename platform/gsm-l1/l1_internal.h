@@ -455,10 +455,8 @@ struct l1_sched_state {
 		uint8_t ta;
 	} tch_stat;
 	uint8_t dm_ta;
-	uint8_t dm_power; /* the power control level ordered last (PARAM_REQ) */
-	uint8_t tx_level; /* the one the bursts take (l1_txpower.c) */
-	bool tx_stepping; /* moving to dm_power: a step, then tx_step_wait frames to the next */
-	uint8_t tx_step_wait;
+	uint8_t dm_power, ta_order; /* last orders, held until the schedule applies them */
+	uint8_t tx_target, tx_level, tx_report; /* target, applied, saved for SACCH */
 	uint8_t dm_tsc;
 	uint8_t dm_cipher; /* 0: off, else the A5 algorithm number */
 	uint8_t dm_key[GSM_L1_KEY_BYTES];
@@ -658,9 +656,9 @@ void l1_find_blocks(const uint16_t *ids, unsigned int n, struct l1_agc_src *src,
 /*
  * The transmit power (l1_txpower.c, l1_txpwr.h). l1_tx_load() at the layer's start reads the
  * phone's transmit calibration and hands the AM loop's pairs to the RF telegrams. The level:
- * l1_tx_param() takes a PARAM_REQ's, at once outside a dedicated channel; on one it moves there
- * from the next reporting period on (l1_tx_frame() at every frame start, 2 dB every 13 frames,
- * 3GPP TS 45.008 4.7); l1_tx_dm_start() puts the channel at the level ordered last.
+ * l1_tx_param() records the network's orders. l1_tx_dm_start() applies the assignment.
+ * During a dedicated channel l1_tx_frame() applies the advance, snapshots the power
+ * and steps toward the new target on the channel's scheduled frames.
  * l1_tx_window() when a window transmits on c: false when the band can't (no calibration for it),
  * the window is then left without its transmit; the ramp goes to the TPU at the next frame start
  * (l1_tx_frame_ramp()), as the stock writes it. l1_tx_battery() takes a battery reading and
@@ -668,7 +666,8 @@ void l1_find_blocks(const uint16_t *ids, unsigned int n, struct l1_agc_src *src,
  */
 int l1_tx_check(unsigned int *bad_block_id); /* 0 or -errno with the block's id */
 void l1_tx_load(void);
-void l1_tx_param(uint8_t pcl);
+void l1_tx_param(uint8_t pcl, uint8_t ta);
+void l1_tx_sacch_header(uint8_t block[GSM_L1_BLOCK_BYTES]);
 void l1_tx_dm_start(void);
 void l1_tx_frame(uint32_t fn);
 bool l1_tx_window(struct gsm_l1_channel c);
