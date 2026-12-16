@@ -118,7 +118,12 @@ class PacketAccess(unittest.TestCase):
                'Slot Allocation decision for class 1\nAllocated: TBF ul_slots = 04\n'
                'Scheduled UL Assignment polling on PACCH (FN=4619, TS=7)\n'
                'FN=4619 Rx Packet Control Ack (reason=UL_ASS)\n')
-        log = 'gprs ul block cnf fn 4576 tn 7\ngprs uplink tbf tn 2 ul=04 dl=00\n'
+        log = ('rach fn 2481 ra 79\nrach fn 2554 ra 7c\npacket assignment fn 2556 tn 7 ref 790c2b\n'
+               'gprs ul block cnf fn 4576 tn 7\ngprs uplink tbf tn 2 ul=04 dl=00\n')
+        self.assertEqual(gsmnet_access.access_assignment(log, '7'), ('2481', '2556', '790c2b'))
+        for missing in ('790c2a', '790c2b\ngprs pdch released'):
+            self.assertIsNone(gsmnet_access.allocation(log.replace('790c2b', missing), pcu))
+        self.assertIsNone(gsmnet_access.access_assignment(log, '6'))
         self.assertIn('TN2 mask 04, ACK FN 4619', gsmnet_access.allocation(log, pcu))
         for lost in ('4618 Rx', '4619 Timeout', '4619 PKT RESOURCE REQ: FN=4619 Rx'):
             self.assertIsNone(gsmnet_access.allocation(log, pcu.replace('4619 Rx', lost)))

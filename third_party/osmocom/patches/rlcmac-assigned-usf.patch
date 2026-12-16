@@ -1,0 +1,19 @@
+rlcmac: distinguish a single-block allocation from an assigned USF 0
+
+The first phase of single-block access has no assigned USF. Expose
+that distinction in the configuration primitive, leaving the original
+allocation and the scheduling decision untouched.
+
+Against libosmo-gprs 47b03fe.
+
+--- a/src/rlcmac/tbf_ul.c
++++ b/src/rlcmac/tbf_ul.c
+@@ -143,5 +143,7 @@
+ 			continue;
+ 		rlcmac_prim->l1ctl.cfg_ul_tbf_req.ul_slotmask |= (1 << tn);
+-		rlcmac_prim->l1ctl.cfg_ul_tbf_req.ul_usf[tn] = ts->usf;
++		rlcmac_prim->l1ctl.cfg_ul_tbf_req.ul_usf[tn] =
++			ul_tbf->ul_ass_fsm.sba && alloc == &ul_tbf->ul_ass_fsm.phase1_alloc ?
++			0xff : ts->usf;
+ 	}
+ 

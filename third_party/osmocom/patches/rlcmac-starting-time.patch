@@ -1,0 +1,19 @@
+rlcmac: expand a future TBF starting time across RFN rollover
+
+EL71 A0E3D348 accepts a forward delay under 31824 frames modulo 42432.
+An elapsed reservation maps to the current frame for immediate handling.
+
+Against libosmo-gprs 47b03fe.
+
+--- a/src/rlcmac/rlcmac_dec.c
++++ b/src/rlcmac/rlcmac_dec.c
+@@ -438,5 +438,8 @@
+ 	const uint8_t t2 = tbf_start_time->N26;
+ 	const uint16_t rfn = 51 * OSMO_MOD_FLR((t3 - t2), 26) + t3 + 51 * 26 * t1p;
+-	const uint32_t fn = gsm_rfn2fn(rfn, curr_fn);
++	/* EL71 A0E3D348. A starting time can be in the next RFN period.
++	 * gsm_rfn2fn() reconstructs a previous access burst instead. */
++	const uint32_t delay = (rfn + GSM_RFN_MODULUS - gsm_fn2rfn(curr_fn)) % GSM_RFN_MODULUS;
++	const uint32_t fn = delay < GSM_RFN_MODULUS * 3 / 4 ? GSM_TDMA_FN_SUM(curr_fn, delay) : curr_fn;
+ 	LOGRLCMAC(LOGL_DEBUG, "curr_fn=%u + RFN=%u -> FN=%u\n", curr_fn, rfn, fn);
+ 	return fn;

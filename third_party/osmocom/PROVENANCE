@@ -40,6 +40,8 @@ tbf_ul_ass_fsm.c, tbf_dl_ass_fsm.c, include/osmocom/gprs/rlcmac/rlc.h, tbf_dl_as
 src/gmm/gmm_pdu.c:
   rlcmac-n3104-freed-tbf.patch     no T3180 on a TBF that N3104_MAX freed
   rlcmac-t3168-single-block.patch  Retry after a missed single block or T3168 expiry
+  rlcmac-assigned-usf.patch        Distinguish an unassigned slot from USF zero
+  rlcmac-starting-time.patch       Expand a future start across the reduced frame period
                                    (it waited for a block that had passed, for ever)
   rlcmac-final-ack-no-poll.patch   a final PACKET UPLINK ACK/NACK without a valid RRBP ends the
                                    TBF (it waited for T3180)

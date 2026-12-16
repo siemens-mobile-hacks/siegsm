@@ -76,6 +76,7 @@ static uint32_t dropped;
 static uint8_t dm_chan_nr; /* the dedicated channel, for the requests that don't name it */
 static struct gsm_l1_assignment packet_assignment;
 static uint8_t packet_tsc;
+static struct osmo_l1ctl_usf ul_usf;
 static uint8_t ul_slotmask, dl_slotmask, pdch_tn = GSM_L1_PDCH_NONE; /* the packet channel */
 static uint32_t pdch_blocks, ul_blocks, ul_confs;
 /* TS 44.060 uplink control message type 5. Keep every single-block
@@ -1216,10 +1217,15 @@ static int request(const uint8_t *msg, size_t len) {
 		if (n < sizeof(*req))
 			return -EINVAL;
 		uint8_t mask = req->slotmask;
-		if (h->msg_type == L1CTL_GPRS_UL_TBF_CFG_REQ)
+		if (h->msg_type == L1CTL_GPRS_UL_TBF_CFG_REQ) {
 			ul_slotmask = mask;
-		else
+			if (n == sizeof(*req) + sizeof(ul_usf))
+				memcpy(&ul_usf, p + sizeof(*req), sizeof(ul_usf));
+			else
+				memset(&ul_usf, 0xff, sizeof(ul_usf));
+		} else {
 			dl_slotmask = mask;
+		}
 		mask = (uint8_t)(ul_slotmask | dl_slotmask);
 		memset(&m, 0, sizeof(m));
 		m.type = GSM_L1_PDCH_REQ;
@@ -1241,6 +1247,10 @@ static int request(const uint8_t *msg, size_t len) {
 			slots = mask;
 		m.pdch_req.tn = gsm_l1_pdch_slot(slots, pdch_tn);
 		pdch_tn = m.pdch_req.tn;
+		if (pdch_tn < 8 && (ul_slotmask & (1u << pdch_tn)) && ul_usf.slot[pdch_tn] < 8) {
+			m.pdch_req.usf_assigned = true;
+			m.pdch_req.usf = ul_usf.slot[pdch_tn];
+		}
 		printf("telephony: gprs %s tbf tn %u ul=%02x dl=%02x start=%u\n",
 		       h->msg_type == L1CTL_GPRS_UL_TBF_CFG_REQ ? "uplink" : "downlink",
 		       mask == 0 ? 0u : m.pdch_req.tn, ul_slotmask, dl_slotmask, (unsigned)m.pdch_req.start_fn);

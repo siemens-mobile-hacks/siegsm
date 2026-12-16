@@ -17,6 +17,14 @@ typedef int (*osmo_l1ctl_sink_t)(void *data, const uint8_t *msg, size_t len);
 void osmo_l1ctl_inproc_set_bands(uint16_t mask);
 void osmo_l1ctl_inproc_set_sink(osmo_l1ctl_sink_t sink, void *data);
 
+/* Private UL_TBF_CFG extension after the standard request. */
+struct osmocom_ms;
+struct osmo_l1ctl_usf {
+	uint8_t slot[8]; /* 0xff for a single-block allocation */
+};
+int osmo_l1ctl_inproc_ul_tbf(struct osmocom_ms *ms, uint8_t ref, uint8_t mask,
+        uint32_t start_fn, const uint8_t usf[8]);
+
 /* Derived schedule only. A zero period withdraws permission to use an
  * unreserved CCCH block. The callback runs on the Layer23 thread. */
 struct osmo_l1ctl_paging {
