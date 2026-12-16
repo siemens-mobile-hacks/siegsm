@@ -57,6 +57,19 @@ int siegsm_cbch_subscribe(const struct siegsm_cbch_filter *filters, unsigned cou
 	return 0;
 }
 
+int siegsm_cbch_filters(struct siegsm_cbch_filter *filters, unsigned capacity) {
+	if (!filters)
+		return -EINVAL;
+	pthread_mutex_lock(&lock);
+	int rc = -ENOSPC;
+	if (subscribed <= capacity) {
+		memcpy(filters, subscriptions, subscribed * sizeof(*filters));
+		rc = subscribed;
+	}
+	pthread_mutex_unlock(&lock);
+	return rc;
+}
+
 /* The fixed SI4 fields occupy 13 octets including the pseudo-length.
  * Only the combined SDCCH/4 subchannel 2 on serving TN0 fits this window. */
 bool cbch_si4(const uint8_t b[23], uint16_t arfcn, uint8_t *tsc) {
