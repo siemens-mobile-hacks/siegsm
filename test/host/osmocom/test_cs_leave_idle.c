@@ -22,6 +22,7 @@
 #include <osmocom/core/fsm.h>
 #include <osmocom/gsm/gsm48.h>
 #include "gsm48_rr.c"
+#include "../l23_paging.h"
 
 /* The app's globals (its main.c), the list the cell selection's cell is on. */
 LLIST_HEAD(ms_list);
@@ -205,6 +206,34 @@ static void packet_access(void) {
 	talloc_free(ms);
 }
 
+/* S75 returned to an unreserved cell after paging and
+ * immediately failed the neighbour search. The serving SI is already
+ * selected again during FBSB, but the receiver is still searching. */
+static void idle_neighbour_failed(bool combined) {
+	camped();
+	ms->subscr.sim_valid = true;
+	strcpy(ms->subscr.imsi, "001010000001001");
+	ms->mmlayer.state = GSM48_MM_ST_MM_IDLE;
+	ms->mmlayer.substate = GSM48_MM_SST_NORMAL_SERVICE;
+	serving->ccch_conf = combined;
+	serving->pag_mf_periods = 9;
+	cs->sel_si = *serving;
+	searching_neighbour();
+	assert(!l23_paging(ms, false).period);
+	result(S_L1CTL_FBSB_ERR, NEIGH);
+	assert(cs->selected && cs->arfcn == SERV && cs->si == serving && !cs->neighbour);
+	assert(cs->sync_pending && cs->ccch_mode == (combined ? CCCH_MODE_COMBINED : CCCH_MODE_NON_COMBINED));
+	asked(SERV);
+	assert(!l23_paging(ms, false).period);
+	result(S_L1CTL_FBSB_RESP, SERV);
+	assert(!cs->sync_pending && !cs->neighbour && cs->ccch_state == GSM322_CCCH_ST_SYNC);
+	struct osmo_l1ctl_paging p = l23_paging(ms, false);
+	assert(p.period == 9 && p.arfcn == SERV && p.combined == combined);
+	assert(p.protected_mf == (combined ? 2 : 0));
+	msgb_queue_free(&ms->l2_wq.msg_queue);
+	talloc_free(ms);
+}
+
 int main(void) {
 	struct log_info log = {0};
 
@@ -213,6 +242,8 @@ int main(void) {
 	camped();
 	test_reselection(ms, nb);
 	talloc_free(ms);
+	idle_neighbour_failed(true);
+	idle_neighbour_failed(false);
 	incoming_page(false, false);
 	incoming_page(true, false);
 	incoming_page(false, true);

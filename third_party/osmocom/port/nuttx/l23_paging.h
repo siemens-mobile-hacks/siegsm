@@ -19,7 +19,7 @@ static inline struct osmo_l1ctl_paging l23_paging(const struct osmocom_ms *ms, b
 
 	if (continuous || !ms->subscr.sim_valid || ms->subscr.sim_pin_required ||
 	    ms->mmlayer.state != GSM48_MM_ST_MM_IDLE || ms->mmlayer.substate != GSM48_MM_SST_NORMAL_SERVICE ||
-	    !cs->selected || cs->neighbour || cs->state != GSM322_C3_CAMPED_NORMALLY ||
+	    !cs->selected || cs->neighbour || cs->sync_pending || cs->state != GSM322_C3_CAMPED_NORMALLY ||
 	    !si->si3 || si->ccch_conf > 1 || si->bs_ag_blks_res ||
 	    si->pag_mf_periods < 2 || si->pag_mf_periods > 9)
 		return p;
