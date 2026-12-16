@@ -17,6 +17,13 @@ if(TARGET osmo_gprs_rlcmac)
 endif()
 
 if(TARGET l23_common)
+	add_executable(test_cbch test_cbch.c ../../../src/cbch.c ../../../src/sms.c)
+	target_include_directories(test_cbch PRIVATE ../../../include ../../../src)
+	target_compile_options(test_cbch PRIVATE -Wall -Wextra -Wpedantic -Werror
+		-fsanitize=address,undefined -fno-sanitize-recover=all)
+	target_link_options(test_cbch PRIVATE -fsanitize=address,undefined)
+	target_link_libraries(test_cbch PRIVATE pthread)
+	add_test(NAME osmocom.cbch COMMAND test_cbch)
 	set(port "${CMAKE_CURRENT_LIST_DIR}/../../../third_party/osmocom/port/nuttx")
 	add_executable(test_packet_access test_packet_access.c)
 	target_include_directories(test_packet_access PRIVATE "${port}"

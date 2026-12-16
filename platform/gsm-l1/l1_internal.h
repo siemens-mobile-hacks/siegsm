@@ -130,6 +130,7 @@ enum l1_blk_class {
 	L1_BLK_BCCH = 1,  /* 7, 0, 1, 1 */
 	L1_BLK_PCH = 2,   /* 7, 0, 2, 3 */
 	L1_BLK_SACCH = 3, /* 7, 0, 3, 0 */
+	L1_BLK_CBCH = 4,  /* 7, 0, 4, 4, combined TN0 */
 };
 
 int l1_dsp_cch_rx(unsigned int tsc, enum l1_blk_class cls, uint32_t fn);
@@ -416,6 +417,8 @@ struct l1_sched_state {
 
 	/* camped */
 	uint8_t ccch_mode;
+	bool cbch_enabled;
+	uint8_t cbch_tsc;
 	uint8_t bsic;
 	uint8_t tsc; /* the serving cell's */
 	uint8_t rxlev; /* its level, RXLEV */
@@ -558,6 +561,12 @@ void l1_tx_conf(uint8_t link_id);
 void l1_read_burst_level(void);
 void l1_set_neighbours(const struct gsm_l1_msg *m);
 void l1_read_monitors(const struct l1_mon_hist *h); /* TS0's uplink is a RACH frame in this configuration */
+/* EL71 decoder selector 5, doc/hw/gsm-l1.md. For TN0 SDCCH/4
+ * the scheduler arms the next burst on T3=31, four times per 408 frames. */
+static inline bool l1_cbch_frame(uint32_t next) {
+	return next % 408u < 204u && next % 51u >= 32u && next % 51u < 36u;
+}
+
 void l1_sched_camp_frame(unsigned int bank);
 
 /* Applies a request from the thread side (scheduler context). */

@@ -398,11 +398,12 @@ static void l1_dsp_frame(uint32_t fn) {
 }
 
 int l1_dsp_cch_rx(unsigned int tsc, enum l1_blk_class cls, uint32_t fn) {
-	static const uint16_t UNK[4][4] = {
+	static const uint16_t UNK[][4] = {
 		{0, 0, 0, 0},
 		{7, 0, 1, 1},
 		{7, 0, 2, 3},
 		{7, 0, 3, 0},
+		{7, 0, 4, 4},
 	};
 	const uint16_t *u = UNK[cls];
 	uint16_t params[7];
