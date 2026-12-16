@@ -22,6 +22,11 @@ if(TARGET l23_common)
 	target_include_directories(test_l23_bands PRIVATE "${port}")
 	target_link_libraries(test_l23_bands PRIVATE l23_common osmo_flags)
 	add_test(NAME osmocom.bands COMMAND test_l23_bands)
+	add_executable(test_l23_detach test_l23_detach.c "${port}/l23_sim.c")
+	target_include_directories(test_l23_detach PRIVATE "${port}/api"
+		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include")
+	target_link_libraries(test_l23_detach PRIVATE osmo_flags pthread)
+	add_test(NAME osmocom.detach COMMAND test_l23_detach)
 	add_executable(test_l23_call test_l23_call.c "${port}/l23_call.c")
 	target_include_directories(test_l23_call PRIVATE "${port}/api"
 		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include")

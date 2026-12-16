@@ -57,6 +57,7 @@
 
 #include <l1ctl_proto.h>
 #include <osmo_l1ctl_inproc.h>
+#include <osmo_l23_sim.h>
 #include <platform/gsm_l1.h>
 
 #include <siegsm/l1.h>
@@ -1183,9 +1184,25 @@ static int request(const uint8_t *msg, size_t len) {
 
 static volatile bool stopping; /* l1_stop() seen by the worker */
 
+#define DETACH_MS 3000u
+
+static uint32_t radio_ms(void) {
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return (uint32_t)now.tv_sec * 1000u + now.tv_nsec / 1000000u;
+}
+
 static void radio_off(void) {
 	struct l1ctl_reset res = {.type = reset_type};
 
+	/* Keep the L1CTL transport running while MM establishes and releases RR.
+	 * Never wait indefinitely for a network that has disappeared. */
+	uint32_t start = radio_ms();
+	osmo_l23_sim_suspend();
+	while (!stopping && osmo_l23_sim_detaching() && radio_ms() - start < DETACH_MS)
+		gsm_l1_work(50);
+	if (osmo_l23_sim_detaching())
+		printf("telephony: detach deadline reached\n");
 	pthread_mutex_lock(&radio_lock);
 	gsm_l1_stop();
 	radio_up = false;
@@ -1218,8 +1235,10 @@ static void radio_on(void) {
 		(void)osmo_l1ctl_inproc_loss();
 	}
 	pthread_mutex_unlock(&radio_lock);
-	if (radio_up)
+	if (radio_up) {
+		osmo_l23_sim_resume();
 		siegsm_port_radio(true);
+	}
 	printf("telephony: radio on %d\n", ret);
 	fflush(stdout);
 }
@@ -1246,7 +1265,7 @@ static void *worker(void *arg) {
 				radio_off();
 			else
 				radio_on();
-			if (radio_up == was_up) /* the layer did not start again: wait for the next switch */
+			if (!was_up && !radio_up) /* failed start */
 				radio_wanted = radio_up;
 		} else if (radio_up) {
 			gsm_l1_work(WORK_MS);
@@ -1281,7 +1300,7 @@ int l1_radio(bool on) {
 	if (ret != 0)
 		return ret;
 	/* The worker sees it within a work turn (WORK_MS). */
-	for (unsigned int i = 0; i < 3u * WORK_MS / 50u && radio_up != on; i++)
+	for (unsigned int i = 0; i < (3u * WORK_MS + (on ? 0u : DETACH_MS)) / 50u && radio_up != on; i++)
 		usleep(50 * 1000);
 	return radio_up == on ? 0 : -EIO;
 }
