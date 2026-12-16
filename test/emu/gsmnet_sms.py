@@ -39,12 +39,13 @@ def verify(phone, peer, text, state, index=0):
 	raise Failure(f'{phone.name} expected {pattern}, see {phone.log}')
 
 
-def exchange(sender, receiver, text):
+def exchange(sender, receiver, text, parts):
 	before = delivered()
 	print(f'{sender.board} -> {receiver.board}: {text}', flush=True)
 	for phone in (sender, receiver):
 		phone.pos = phone.log.stat().st_size
-	check(emu, 'serial', sender.name, '--send', f'fw89 sms send {receiver.number} {text}\\r',
+	command = 'send2' if parts == 2 else 'send'
+	check(emu, 'serial', sender.name, '--send', f'fw89 sms {command} {receiver.number} {text}\\r',
 	      '--expect', 'sms: send 0 id=', '--timeout', '20')
 	verify(sender, receiver, text, 2)
 	verify(receiver, sender, text, 0)
@@ -52,7 +53,7 @@ def exchange(sender, receiver, text):
 		phone.await_line(r'RR_REL_IND.*sapi 3')
 		phone.await_line(r'new state wait for network command -> MM IDLE, normal service|'
 		                 r'telephony: registered 001-01 signal [1-9]')
-	if delivered() <= before:
+	if delivered() - before < parts:
 		raise Failure('MSC did not confirm mobile-terminated SMS delivery')
 
 
@@ -71,22 +72,27 @@ def reboot(phone, peer, incoming, outgoing, latest):
 
 def main():
 	parser = pair_parser(__doc__, 'gsmnet-sms')
+	parser.add_argument('--multipart', action='store_true', help='send two segments per text')
 	args = parser.parse_args()
+	parts = 2 if args.multipart else 1
+	# Leave one septet before the boundary so the escape pair must move together.
+	latin = ('A' * 146 if args.multipart else '') + 'Hello^[]{}~'
+	cyrillic = 'Привет' * (12 if args.multipart else 1)
 	saved = []
 
 	def scenario(phones, folder):
 		for phone in phones:
 			phone.await_line(r'telephony: registered 001-01 signal [1-9]', timeout=420)
 			phone.await_line('telephony: summary 30 ', timeout=150)
-		exchange(phones[0], phones[1], 'Hello^[]{}~')
-		exchange(phones[1], phones[0], 'Привет')
+		exchange(phones[0], phones[1], latin, parts)
+		exchange(phones[1], phones[0], cyrillic, parts)
 		saved.extend(phones)
 
 	result = run_pair(parser, args, scenario, persist=True)
 	if result:
 		return result
-	reboot(saved[0], saved[1], 'Привет', 'Hello^[]{}~', 0)
-	reboot(saved[1], saved[0], 'Hello^[]{}~', 'Привет', 1)
+	reboot(saved[0], saved[1], cyrillic, latin, 0)
+	reboot(saved[1], saved[0], latin, cyrillic, 1)
 	print('PASS EL71 and S75 exchanged GSM-7 and UCS-2, confirmed by MSC and both stores')
 	return 0
 

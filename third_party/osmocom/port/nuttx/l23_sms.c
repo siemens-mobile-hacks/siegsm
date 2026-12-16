@@ -12,6 +12,7 @@
 #include <osmocom/bb/mobile/gsm411_sms.h>
 #include <osmocom/core/linuxlist.h>
 #include <osmocom/core/select.h>
+#include <osmocom/core/timer.h>
 #include <osmocom/gsm/protocol/gsm_04_11.h>
 #include <siegsm/sms.h>
 #include "osmo_l23_sms.h"
@@ -25,11 +26,17 @@ static struct siegsm_sms_data payload;
 static struct gsm_sms *active;
 static l23_sms_receive_fn receive_fn;
 static l23_sms_result_fn result_fn;
+static l23_sms_allowed_fn allowed_fn;
+static struct osmo_timer_list release_timer;
+static unsigned waits;
+static uint8_t next_ref = 1;
 
-void osmo_l23_sms_callbacks(l23_sms_receive_fn receive, l23_sms_result_fn result) {
+void osmo_l23_sms_callbacks(l23_sms_receive_fn receive, l23_sms_result_fn result,
+        l23_sms_allowed_fn allowed) {
 	pthread_mutex_lock(&lock);
 	receive_fn = receive;
 	result_fn = result;
+	allowed_fn = allowed;
 	pthread_mutex_unlock(&lock);
 }
 
@@ -57,33 +64,46 @@ static void finish(int result) {
 }
 
 void osmo_l23_sms_report(struct gsm_sms *sms, uint8_t cause) {
-	if (sms == active)
+	if (sms && sms == active)
 		finish(cause);
 }
 
-static int submit(struct osmo_fd *ofd, unsigned what) {
-	eventfd_t count;
-	(void)what;
-	if (eventfd_read(ofd->fd, &count) != 0)
-		return 0;
+static void dispatch(void *unused) {
+	(void)unused;
+	pthread_mutex_lock(&lock);
+	l23_sms_allowed_fn allowed = allowed_fn;
+	pthread_mutex_unlock(&lock);
+	if (!allowed || !allowed()) {
+		finish(-EPERM);
+		return;
+	}
 	if (llist_empty(&ms_list)) {
 		finish(-ENOTCONN);
-		return 0;
+		return;
 	}
 	struct osmocom_ms *ms = llist_first_entry(&ms_list, struct osmocom_ms, entity);
+	/* Layer23 rejects MMSMS_EST_REQ during WAIT_NETWORK_CMD. Allow
+	 * T3240 (10 seconds) to finish. Never retry a submitted TPDU. */
+	if (ms->mmlayer.state == GSM48_MM_ST_WAIT_NETWORK_CMD) {
+		if (++waits > 120)
+			finish(-ETIMEDOUT);
+		else
+			osmo_timer_schedule(&release_timer, 0, 100000);
+		return;
+	}
 	const char *sca = ms->subscr.sms_sca[0] ? ms->subscr.sms_sca : ms->settings.sms_sca;
 	if (!sca[0]) {
 		finish(-EDESTADDRREQ);
-		return 0;
+		return;
 	}
 	struct gsm_sms *sms = sms_alloc();
 	if (!sms) {
 		finish(-ENOMEM);
-		return 0;
+		return;
 	}
 	pthread_mutex_lock(&lock);
 	memcpy(sms->address, address, sizeof(address));
-	sms->msg_ref = (uint8_t)(pending + (payload.udhi ? payload.data[6] - 1 : 0));
+	sms->msg_ref = next_ref++;
 	sms->ud_hdr_ind = payload.udhi;
 	sms->data_coding_scheme = payload.dcs;
 	sms->user_data_len = payload.udl;
@@ -93,6 +113,15 @@ static int submit(struct osmo_fd *ofd, unsigned what) {
 	int rc = gsm411_tx_sms_submit(ms, sca, sms);
 	if (rc < 0 && active)
 		finish(rc);
+}
+
+static int submit(struct osmo_fd *ofd, unsigned what) {
+	eventfd_t count;
+	(void)what;
+	if (eventfd_read(ofd->fd, &count) == 0) {
+		waits = 0;
+		dispatch(NULL);
+	}
 	return 0;
 }
 
@@ -101,6 +130,7 @@ void osmo_l23_sms_init(void) {
 	if (wake_fd < 0) {
 		int fd = eventfd(0, EFD_NONBLOCK);
 		if (fd >= 0) {
+			osmo_timer_setup(&release_timer, dispatch, NULL);
 			osmo_fd_setup(&wake, fd, OSMO_FD_READ, submit, NULL, 0);
 			if (osmo_fd_register(&wake) == 0)
 				wake_fd = fd;

@@ -36,6 +36,12 @@ if(TARGET l23_common)
 		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include")
 	target_link_libraries(test_l23_call PRIVATE osmo_flags pthread)
 	add_test(NAME osmocom.call_control COMMAND test_l23_call)
+	add_executable(test_l23_sms test_l23_sms.c "${port}/l23_sms.c")
+	target_include_directories(test_l23_sms PRIVATE "${port}/api"
+		"${CMAKE_CURRENT_LIST_DIR}/../../../include"
+		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include")
+	target_link_libraries(test_l23_sms PRIVATE osmo_flags pthread)
+	add_test(NAME osmocom.sms_release COMMAND test_l23_sms)
 endif()
 
 enable_language(C)

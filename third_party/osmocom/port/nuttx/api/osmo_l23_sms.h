@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -12,8 +13,11 @@ typedef int (*l23_sms_receive_fn)(const uint8_t *sca, size_t sca_len,
         const uint8_t *tpdu, size_t bytes);
 typedef void (*l23_sms_result_fn)(uint32_t id, int result);
 
+typedef bool (*l23_sms_allowed_fn)(void);
+
 void osmo_l23_sms_init(void);
-void osmo_l23_sms_callbacks(l23_sms_receive_fn receive, l23_sms_result_fn result);
+void osmo_l23_sms_callbacks(l23_sms_receive_fn receive, l23_sms_result_fn result,
+        l23_sms_allowed_fn allowed);
 int osmo_l23_sms_send(uint32_t id, const char *number, const struct siegsm_sms_data *data);
 
 /* Adapter hooks for gsm411_sms.c. */
