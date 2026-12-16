@@ -25,6 +25,7 @@ else:
     emu = None
 import gsmnet  # noqa: E402
 import gsmnet_audio  # noqa: E402
+import gsmnet_cbch  # noqa: E402
 import gsmnet_access  # noqa: E402
 import gsmnet_mncc as mncc  # noqa: E402
 import gsmtap  # noqa: E402
@@ -419,6 +420,18 @@ class Render(unittest.TestCase):
             _, cfg = self.render(cbch_tn=tn)
             self.assertEqual(cfg['bsc'].count('+CBCH'), 2)
             self.assertEqual(cfg['bsc'].count(f'timeslot {tn}\n    phys_chan_config SDCCH8+CBCH'), 2)
+
+    def test_unreserved_cbch(self):
+        for enabled in (False, True):
+            _, cfg = self.render(cbch_unreserved=enabled)
+            for setting in ('bs-ag-blks-res 0', 'bs-pa-mfrms 9'):
+                self.assertEqual(cfg['bsc'].count('  channel-description ' + setting + '\n'),
+                                 2 if enabled else 0)
+        for suffix, phase in (('000', 0), ('001', 1), ('025', 0)):
+            log = f"telephony: cbch fn {51 * phase + 8} crc 2 header ff"
+            with self.assertRaises(gsmnet_cbch.Failure):
+                gsmnet_cbch.check_paging(log, suffix)
+            gsmnet_cbch.check_paging("telephony: cbch fn 110 crc 0 header 20", suffix)
 
     def test_combined_cbch(self):
         for combined in (True, False):

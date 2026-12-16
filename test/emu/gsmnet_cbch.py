@@ -31,7 +31,22 @@ def complete_block_set(log, first=32):
 	           for i, h in enumerate(("20", "21", "22", "33"))) for fn, _ in blocks)
 
 
-def scenario(phones, folder, first=32):
+def check_paging(log, imsi):
+	# One combined CCCH, no reserved blocks. Both positions in the
+	# nine-multiframe period must be free of even failed CBCH attempts.
+	group = int(imsi[-3:]) % 27
+	blocked = {g // 3 for g in (group, (group + 2) % 27) if g % 3 == 0}
+	for fn in map(int, re.findall(r"telephony: cbch fn (\d+) crc ", log)):
+		if (fn % 2715648) // 51 % 9 in blocked:
+			raise Failure(f"CBCH overlaps protected paging multiframe at {fn}")
+
+
+def scenario(phones, folder, first=32, unreserved=False):
+	if unreserved:
+		config = vty("bsc", "show running-config")
+		for setting in ("bs-ag-blks-res 0", "bs-pa-mfrms 9"):
+			if config.count("channel-description " + setting) != len(phones):
+				raise Failure(f"BSC did not apply {setting} on every cell")
 	for phone in phones:
 		command(phone, "subscribe 50", "subscribe 0")
 	cells = set(range(len(phones)))
@@ -46,7 +61,7 @@ def scenario(phones, folder, first=32):
 		response = vty("bsc", f"bts {cell} smscb-command default 4 {page(serial, text).hex()}")
 		if response.strip() not in ("", "OsmoBSC#"):
 			raise Failure(f"BSC response {response}")
-		deadline = time.monotonic() + 90
+		deadline = time.monotonic() + (180 if unreserved else 90)
 		while time.monotonic() < deadline:
 			pos = phone.log.stat().st_size
 			command(phone, "read 1", r"(?:read -2|id=.*\r?\n)")
@@ -54,6 +69,8 @@ def scenario(phones, folder, first=32):
 			if re.search(rf"cbch: id=50 serial={serial} page=1/1 text={text}\r?\n", answer):
 				if not complete_block_set(read(phone.log), first):
 					raise Failure(f"{phone.board} missing four clean CBCH blocks in {phone.log}")
+				if unreserved:
+					check_paging(read(phone.log), phone.imsi)
 				print(f"{phone.board} received serial {serial} on topic 50", flush=True)
 				break
 			if "cbch: read -2" not in answer:
@@ -68,10 +85,14 @@ if __name__ == "__main__":
 	parser = pair_parser(__doc__, "gsmnet-cbch")
 	parser.add_argument("--sdcch8", nargs="?", const=1, type=int, choices=range(1, 4),
 	                    help="use SDCCH/8 on this timeslot (default TN1)")
+	parser.add_argument("--unreserved", action="store_true",
+	                    help="exercise block zero paging conflicts (requires --sdcch8)")
 	args = parser.parse_args()
+	if args.unreserved and not args.sdcch8:
+		parser.error("--unreserved requires --sdcch8")
 	args.cbch_combined = not args.sdcch8
 	try:
-		result = run_pair(parser, args, lambda phones, folder: scenario(phones, folder, 8 if args.sdcch8 else 32))
+		result = run_pair(parser, args, lambda phones, folder: scenario(phones, folder, 8 if args.sdcch8 else 32, args.unreserved))
 	except Failure as error:
 		print(f"FAIL {error}")
 		sys.exit(1)
