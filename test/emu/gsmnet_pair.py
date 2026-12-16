@@ -85,6 +85,8 @@ class Phone:
 				raise Failure(f"{self.board}: missing or ungated far-end microphone tone")
 
 	def check_audio(self):
+		if re.search(r"audio: error -?\d+ source=5 where=3\b", read(self.log, self.pos)):
+			raise Failure(f"{self.name}: audio output failed during call release, see {self.log}")
 		# FW89's independent interpreter of the script in the disposable flash.
 		# Keep its state across calls as on the phone.
 		if not self.oracle:
