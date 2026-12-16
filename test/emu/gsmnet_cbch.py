@@ -13,10 +13,10 @@ sys.path.insert(0, str(SIEGSM / "tools/gsmnet"))
 from gsmnet import vty  # noqa: E402
 
 
-def page(serial, text):
+def page(serial, text, topic=50, index=1, total=1):
 	# Uppercase letters, digits, space and carriage return have identical GSM-7 codes.
 	bits = sum(ord(c) << (7 * i) for i, c in enumerate(text.ljust(93, "\r")))
-	return serial.to_bytes(2, "big") + bytes([0, 50, 1, 0x11]) + bits.to_bytes(82, "little")
+	return serial.to_bytes(2, "big") + bytes([0, topic, 1, index << 4 | total]) + bits.to_bytes(82, "little")
 
 
 def command(phone, request, expected):
@@ -41,7 +41,51 @@ def check_paging(log, imsi):
 			raise Failure(f"CBCH overlaps protected paging multiframe at {fn}")
 
 
-def scenario(phones, folder, first=32, unreserved=False):
+def broadcast(cell, mode, data):
+	response = vty("bsc", f"bts {cell} smscb-command {mode} 4 {data.hex()}")
+	if response.strip() not in ("", "OsmoBSC#"):
+		raise Failure(f"BSC response {response}")
+
+
+def skipped_page(log, first):
+	"""One rejected header, one silent page and two full pages in the next slots."""
+	blocks = [(int(fn), int(crc), header) for fn, crc, header in
+	          re.findall(r"telephony: cbch fn (\d+) crc (\d+) header ([0-9a-f]{2})", log)]
+	for start, (fn, crc, header) in enumerate(blocks):
+		if fn % 408 != first or crc or header != "20":
+			continue
+		expected = [(fn + n * 408 + i * 51, 0, h)
+		            for n in (2, 3) for i, h in enumerate(("20", "21", "22", "33"))]
+		if blocks[start + 1:start + 9] == expected:
+			return fn
+	return None
+
+
+def multipage(phone, cell, first, serial):
+	# A complete single page has already verified the receiver and its
+	# subscription. Queue two one-shot pages on an unrelated topic and
+	# a subscribed pair, with its last page replacing the repeating default.
+	pos = phone.log.stat().st_size
+	texts = (phone.board.upper() + " FIRST " + "0123456789" * 6,
+	         phone.board.upper() + " SECOND " + "9876543210" * 6)
+	for index in (1, 2):
+		broadcast(cell, "normal", page(serial + 1, "UNSUBSCRIBED", 51, index, 2))
+	broadcast(cell, "normal", page(serial, texts[0], 50, 1, 2))
+	broadcast(cell, "default", page(serial, texts[1], 50, 2, 2))
+	deadline = time.monotonic() + 90
+	while time.monotonic() < deadline:
+		fn = skipped_page(read(phone.log, pos), first)
+		if fn is not None:
+			break
+		time.sleep(1)
+	else:
+		raise Failure(f"{phone.board} missing rejected header, skipped page or resumed blocks in {phone.log}")
+	for index, text in enumerate(texts, 1):
+		command(phone, f"read {index}", rf"id=50 serial={serial} page={index}/2 text={text}\r?\n")
+	print(f"{phone.board} rejected FN {fn}, skipped {fn + 408}, received both pages from {fn + 816}", flush=True)
+
+
+def scenario(phones, folder, first=32, unreserved=False, check_multi=False):
 	if unreserved:
 		config = vty("bsc", "show running-config")
 		for setting in ("bs-ag-blks-res 0", "bs-pa-mfrms 9"):
@@ -58,9 +102,7 @@ def scenario(phones, folder, first=32, unreserved=False):
 		cells.remove(cell)
 		serial = 0x4011 + cell
 		text = phone.board.upper() + " CELL BROADCAST " + "0123456789" * 6
-		response = vty("bsc", f"bts {cell} smscb-command default 4 {page(serial, text).hex()}")
-		if response.strip() not in ("", "OsmoBSC#"):
-			raise Failure(f"BSC response {response}")
+		broadcast(cell, "default", page(serial, text))
 		deadline = time.monotonic() + (180 if unreserved else 90)
 		while time.monotonic() < deadline:
 			pos = phone.log.stat().st_size
@@ -78,6 +120,8 @@ def scenario(phones, folder, first=32, unreserved=False):
 			time.sleep(2)
 		else:
 			raise Failure(f"{phone.board} missing broadcast in {phone.log}")
+		if check_multi:
+			multipage(phone, cell, first, serial + 16)
 		command(phone, "off", "off 0")
 
 
@@ -85,14 +129,18 @@ if __name__ == "__main__":
 	parser = pair_parser(__doc__, "gsmnet-cbch")
 	parser.add_argument("--sdcch8", nargs="?", const=1, type=int, choices=range(1, 4),
 	                    help="use SDCCH/8 on this timeslot (default TN1)")
-	parser.add_argument("--unreserved", action="store_true",
+	mode = parser.add_mutually_exclusive_group()
+	mode.add_argument("--multipage", action="store_true",
+	                  help="verify whole-page skip and two-page reception at consecutive opportunities")
+	mode.add_argument("--unreserved", action="store_true",
 	                    help="exercise block zero paging conflicts (requires --sdcch8)")
 	args = parser.parse_args()
 	if args.unreserved and not args.sdcch8:
 		parser.error("--unreserved requires --sdcch8")
 	args.cbch_combined = not args.sdcch8
 	try:
-		result = run_pair(parser, args, lambda phones, folder: scenario(phones, folder, 8 if args.sdcch8 else 32, args.unreserved))
+		result = run_pair(parser, args, lambda phones, folder: scenario(
+			phones, folder, 8 if args.sdcch8 else 32, args.unreserved, args.multipage))
 	except Failure as error:
 		print(f"FAIL {error}")
 		sys.exit(1)
