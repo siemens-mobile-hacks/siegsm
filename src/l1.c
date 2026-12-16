@@ -1030,29 +1030,20 @@ static int request(const uint8_t *msg, size_t len) {
 	}
 	case L1CTL_NEIGH_PM_REQ: {
 		const struct l1ctl_neigh_pm_req *req = (const struct l1ctl_neigh_pm_req *)p;
-		unsigned int at = 0;
 
-		if (n < sizeof(*req))
+		if (n < sizeof(*req) || req->n > GSM_L1_NEIGH_LIST)
 			return -EINVAL;
-		/* The layer takes a dozen cells at a time; each part is answered by itself. */
-		while (at < req->n) {
-			struct gsm_l1_msg part;
+		/* The list replaces the old one, including when empty. */
+		m.type = GSM_L1_NEIGH_PM_REQ;
+		for (unsigned int i = 0; i < req->n; i++) {
+			struct gsm_l1_channel c;
 
-			memset(&part, 0, sizeof(part));
-			part.type = GSM_L1_NEIGH_PM_REQ;
-			for (; part.neigh_pm_req.n < GSM_L1_NEIGH_MAX && at < req->n; at++) {
-				struct gsm_l1_channel c;
-
-				if (!channel_of(ntohs(req->band_arfcn[at]), &c))
-					continue;
-				part.neigh_pm_req.n_cells[part.neigh_pm_req.n].c = c;
-				part.neigh_pm_req.n_cells[part.neigh_pm_req.n].tn = req->tn[at];
-				part.neigh_pm_req.n++;
-			}
-			if (part.neigh_pm_req.n > 0)
-				queue(&part);
+			if (req->tn[i] > 7)
+				return -EINVAL;
+			if (channel_of(ntohs(req->band_arfcn[i]), &c))
+				m.neigh_pm_req.slots[m.neigh_pm_req.n++] = gsm_l1_neigh_slot(c, req->tn[i]);
 		}
-		return 0;
+		return queue(&m);
 	}
 	case L1CTL_SIM_REQ: {
 		uint8_t resp[MSG_MAX];

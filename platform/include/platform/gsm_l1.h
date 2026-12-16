@@ -31,7 +31,8 @@ static inline int gsm_l1_pdch_coding(size_t len) {
 }
 
 #define GSM_L1_PM_MAX      12u /* measurements in one PM_IND */
-#define GSM_L1_NEIGH_MAX   12u /* neighbour cells in one NEIGH_PM_REQ */
+#define GSM_L1_NEIGH_MAX   12u /* results in one NEIGH_PM_IND */
+#define GSM_L1_NEIGH_LIST  64u /* one complete L1CTL measurement list */
 #define GSM_L1_KEY_BYTES   16u
 #define GSM_L1_QUEUE_DEPTH 16u /* requests waiting for the scheduler */
 
@@ -123,6 +124,12 @@ struct gsm_l1_channel {
 	uint8_t band; /* enum gsm_l1_band */
 	uint16_t arfcn;
 };
+
+/* Internal queue representation. A full list fits beside a hopping assignment
+ * without enlarging every interrupt message. */
+static inline uint16_t gsm_l1_neigh_slot(struct gsm_l1_channel c, uint8_t tn) {
+	return (uint16_t)((c.arfcn & 1023u) | ((c.band & 3u) << 10) | ((tn & 7u) << 12));
+}
 
 struct gsm_l1_meas {
 	struct gsm_l1_channel c;
@@ -265,7 +272,7 @@ struct gsm_l1_msg {
 		} crypto;
 		struct {
 			uint8_t n;
-			struct gsm_l1_neigh n_cells[GSM_L1_NEIGH_MAX];
+			uint16_t slots[GSM_L1_NEIGH_LIST];
 		} neigh_pm_req;
 		struct {
 			uint8_t n;

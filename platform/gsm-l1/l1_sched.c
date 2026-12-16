@@ -293,16 +293,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 				l1_pdch_apply(m);
 			break;
 		case GSM_L1_NEIGH_PM_REQ:
-			if (m->neigh_pm_req.n > L1_NB_MAX)
-				break;
-			l1.nb_n = m->neigh_pm_req.n;
-			for (unsigned int i = 0; i < l1.nb_n; i++) {
-				l1.nb[i].c = m->neigh_pm_req.n_cells[i].c;
-				l1.nb[i].tn = m->neigh_pm_req.n_cells[i].tn;
-				l1.nb[i].sum = 0;
-				l1.nb[i].count = 0;
-			}
-			l1.nb_at = 0;
+			l1_set_neighbours(m);
 			break;
 		default:
 			break;

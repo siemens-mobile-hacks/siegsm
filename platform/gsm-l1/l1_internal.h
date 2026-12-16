@@ -17,7 +17,7 @@
 #define L1_FBSB_TRIES   12u /* FCCH searches one FBSB may take */
 
 /* Neighbour measurements: three monitors a frame, up to twelve cells. */
-#define L1_NB_MAX       12u
+#define L1_NB_MAX       GSM_L1_NEIGH_LIST
 #define L1_NB_PER_FRAME 3u
 
 /* ---- DSP pipe 0 (gsm-l1-dsp.md) ---- */
@@ -549,6 +549,7 @@ bool l1_rach_frame_ok(uint32_t fn);
 void l1_cancel_rach(void);
 void l1_tx_conf(uint8_t link_id);
 void l1_read_burst_level(void);
+void l1_set_neighbours(const struct gsm_l1_msg *m);
 void l1_read_monitors(const struct l1_mon_hist *h); /* TS0's uplink is a RACH frame in this configuration */
 void l1_sched_camp_frame(unsigned int bank);
 

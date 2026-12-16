@@ -200,9 +200,8 @@ static void fill_neigh(struct gsm_l1_msg *m) {
 
 	m->neigh_pm_req.n = 3;
 	for (unsigned int i = 0; i < 3; i++) {
-		m->neigh_pm_req.n_cells[i].c.band = GSM_L1_BAND_GSM900;
-		m->neigh_pm_req.n_cells[i].c.arfcn = arfcns[i];
-		m->neigh_pm_req.n_cells[i].tn = 0;
+		struct gsm_l1_channel c = {.band = GSM_L1_BAND_GSM900, .arfcn = arfcns[i]};
+		m->neigh_pm_req.slots[i] = gsm_l1_neigh_slot(c, 0);
 	}
 }
 

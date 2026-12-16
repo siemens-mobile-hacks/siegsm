@@ -133,6 +133,26 @@ static void poll_dl_block(void) {
 
 #define NEIGH_SAMPLES 8u /* averaged into one NEIGH_PM_IND per cell */
 
+void l1_set_neighbours(const struct gsm_l1_msg *m) {
+	if (m->neigh_pm_req.n > L1_NB_MAX)
+		return;
+	/* A previous window can still refer to the same index on a different
+	 * frequency. Leave serving and power scan history alone. */
+	for (unsigned int i = 0; i < sizeof(l1.hist) / sizeof(l1.hist[0]); i++)
+		l1.hist[i].neighbours = false;
+	l1.nb_n = m->neigh_pm_req.n;
+	l1.nb_at = 0;
+	for (unsigned int i = 0; i < l1.nb_n; i++) {
+		uint16_t slot = m->neigh_pm_req.slots[i];
+
+		l1.nb[i].c.arfcn = slot & 1023u;
+		l1.nb[i].c.band = (slot >> 10) & 3u;
+		l1.nb[i].tn = (slot >> 12) & 7u;
+		l1.nb[i].sum = 0;
+		l1.nb[i].count = 0;
+	}
+}
+
 void l1_read_monitors(const struct l1_mon_hist *h) {
 	if (h->serving) {
 		/* at R2 0x2D and uncalibrated, as before the AGC (l1_windows.c) */

@@ -106,8 +106,35 @@ static int check_rach_slots(void) {
 	return errors;
 }
 
+static int check_neighbours(void) {
+	struct gsm_l1_msg m = {.type = GSM_L1_NEIGH_PM_REQ, .neigh_pm_req.n = 64};
+	l1 = (struct l1_sched_state){.nb_n = 1, .nb_at = 9};
+	l1.nb[0].count = 2;
+	l1.hist[0].serving = true;
+	l1.hist[1].neighbours = l1.hist[2].neighbours = true;
+	for (unsigned int i = 0; i < 64; i++) {
+		struct gsm_l1_channel c = {.band = i % 4, .arfcn = 1023 - i};
+		m.neigh_pm_req.slots[i] = gsm_l1_neigh_slot(c, i % 8);
+	}
+	l1_set_neighbours(&m);
+	if (l1.nb_n != 64 || l1.nb_at || l1.nb[0].count || !l1.hist[0].serving ||
+	    l1.hist[1].neighbours || l1.hist[2].neighbours)
+		return 1;
+	for (unsigned int i = 0; i < 64; i++)
+		if (l1.nb[i].c.band != i % 4 || l1.nb[i].c.arfcn != 1023 - i || l1.nb[i].tn != i % 8)
+			return 1;
+	m.neigh_pm_req.n = 65;
+	l1_set_neighbours(&m);
+	if (l1.nb_n != 64)
+		return 1;
+	m.neigh_pm_req.n = 0;
+	l1_set_neighbours(&m);
+	return l1.nb_n != 0;
+}
+
 int main(void) {
 	int errors = check_burst(false) + check_burst(true) + check_facch() + check_sync_rules();
+	errors += check_neighbours();
 	errors += check_rach_slots();
 	for (int traffic = 0; traffic < 2; traffic++) {
 		l1 = (struct l1_sched_state){
