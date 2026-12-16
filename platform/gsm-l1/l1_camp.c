@@ -118,7 +118,7 @@ static void poll_dl_block(void) {
 		if (l1.rx_chan_nr == GSM_L1_CHAN_BCCH && ind.data_ind.fire_crc == GSM_L1_CRC_OK &&
 		    b[1] == 6 && b[2] == 0x1b)
 			l1.cbch_reserved = (b[0] & 3u) == 1 && (b[0] >> 2) >= 12 &&
-			                   (b[10] & 7u) <= 1 && (b[10] & 0x38u) != 0;
+			                   (b[10] & 7u) <= 1 ? (b[10] >> 3) & 7u : 0;
 		(void)l1_ring_put(&l1.ind, &ind);
 		l1.rx_bursts = 0;
 		l1.pdch_stat.cell_read++;

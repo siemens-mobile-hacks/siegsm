@@ -94,7 +94,8 @@ static void to_idle(void) {
 	l1.tx_acch.pending = l1.tx_acch.queued = false;
 	l1_cancel_rach();
 	l1_pdch_reset();
-	l1.cbch_enabled = l1.cbch_reserved = l1.cbch_selected = false;
+	l1.cbch_enabled = l1.cbch_selected = false;
+	l1.cbch_reserved = 0;
 	l1.grant_wait = 0;
 	l1.mode = L1_MODE_IDLE;
 }
@@ -173,7 +174,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 					break;
 				}
 				l1.cbch_skip_fn = 0;
-				l1.cbch_enabled = m->cbch.enabled && m->cbch.tsc < 8 && m->cbch.tn < 4;
+				l1.cbch_enabled = m->cbch.enabled && m->cbch.tsc < 8 && m->cbch.tn < 8;
 				l1.cbch_tn = m->cbch.tn;
 				l1.cbch_selected = false;
 				l1.cbch_tsc = m->cbch.tsc;
@@ -424,9 +425,16 @@ void l1_sched_frame(void) {
 			break;
 		case L1_MODE_CAMP:
 			if (l1.cbch_shift && l1.fn == l1.rx_fn + 3u) {
-				/* EL71 A0A6F39E. End the fourth burst's frame on TN0. */
-				hal_tpu_frame_ticks(HAL_TPU_FRAME_TICKS - l1.cbch_shift);
-				hal_tpu_mid_irq_tick(9000u - l1.cbch_shift);
+				if (l1.cbch_shift >= HAL_TPU_FRAME_TICKS / 2u) {
+					/* EL71 A0A6F3C8 writes 19998 - offset and skips T3=12. */
+					hal_tpu_frame_ticks(2u * HAL_TPU_FRAME_TICKS - 1u - l1.cbch_shift);
+					hal_tpu_mid_irq_tick(L1_MID_FRAME_TICKS);
+					l1.fn++;
+				} else {
+					/* EL71 A0A6F39E. End the fourth burst's frame on TN0. */
+					hal_tpu_frame_ticks(HAL_TPU_FRAME_TICKS - l1.cbch_shift);
+					hal_tpu_mid_irq_tick(9000u - l1.cbch_shift);
+				}
 				l1.cbch_shift = 0;
 			} else {
 				hal_tpu_mid_irq_tick(L1_MID_FRAME_TICKS);

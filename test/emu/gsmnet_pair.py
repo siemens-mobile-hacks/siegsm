@@ -319,6 +319,8 @@ def run_pair(parser, args, scenario, *, trace_audio=False, microphones=False, pe
 		start_args += ["--a5", args.a5]
 	if getattr(args, "cbch_combined", False):
 		start_args.append("--cbch-combined")
+	elif getattr(args, "sdcch8", None):
+		start_args += ["--cbch-tn", str(args.sdcch8)]
 	if subslot == 1:
 		start_args.append("--fixed-hr")
 	if controller:

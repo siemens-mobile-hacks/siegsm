@@ -145,7 +145,8 @@ TEMPLATES = {
                         '   timeslot 0\n    phys_chan_config CCCH+SDCCH4\n'
                         '   timeslot 1\n    phys_chan_config SDCCH8+CBCH\n'
                         '   timeslot 2\n    phys_chan_config DYNAMIC/OSMOCOM\n'
-                        '   timeslot 3\n    phys_chan_config DYNAMIC/OSMOCOM\n',
+                        '   timeslot 3\n    phys_chan_config DYNAMIC/OSMOCOM\n'
+                        '   timeslot 4\n    phys_chan_config PDCH\n',
     'osmo-bsc.cfg': 'network\n network country code @OPERATOR_MCC@\n@BTS@\nmsc 0\n codec-list fr1\n',
     'osmo-msc.cfg': 'network\n authentication optional\n encryption a5 0\nsmsc\n',
     'osmo-sgsn.cfg': 'sgsn\n@AUTH@\n',
@@ -283,6 +284,13 @@ class Render(unittest.TestCase):
             self.assertEqual(cfg['bsc'].count('phys_chan_config TCH/H'), 2 if fixed else 0)
             self.assertEqual(cfg['bsc'].count('phys_chan_config DYNAMIC/OSMOCOM'), 2 if fixed else 4)
             self.assertIn('codec-list hr1', cfg['bsc'])
+
+    def test_cbch_timeslot(self):
+        for tn in range(1, 5):
+            _, cfg = self.render(cbch_tn=tn)
+            self.assertEqual(cfg['bsc'].count('+CBCH'), 2)
+            self.assertEqual(cfg['bsc'].count(f'timeslot {tn}\n    phys_chan_config SDCCH8+CBCH'), 2)
+            self.assertEqual(cfg['bsc'].count('channel-description bs-ag-blks-res 2'), 2 if tn == 4 else 0)
 
     def test_combined_cbch(self):
         for combined in (True, False):

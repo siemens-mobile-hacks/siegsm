@@ -133,6 +133,15 @@ def render(opts, run):
             block = replace_line(block, r'phys_chan_config SDCCH8\+CBCH', 'phys_chan_config SDCCH8')
             block = replace_line(block, r'phys_chan_config CCCH\+SDCCH4',
                                  'phys_chan_config CCCH+SDCCH4+CBCH')
+        elif opts.get('cbch_tn', 1) > 1:
+            tn = opts['cbch_tn']
+            block = replace_line(block, r'phys_chan_config SDCCH8\+CBCH', 'phys_chan_config SDCCH8')
+            block, hits = re.subn(rf'(?m)^(\s*timeslot {tn}\n[ \t]+phys_chan_config )(DYNAMIC/OSMOCOM|PDCH)$',
+                                  r'\g<1>SDCCH8+CBCH', block)
+            if hits != 1:
+                raise NetError(f'expected a free timeslot {tn} per cell')
+            if tn >= 4:
+                block = replace_line(block, 'trx 0', 'channel-description bs-ag-blks-res 2\n  trx 0')
         if opts['egprs']:
             block = replace_line(block, r'gprs mode gprs', 'gprs mode egprs')
         blocks += block
@@ -448,7 +457,10 @@ def main():
                    help='speech codecs in preference order (the BSC takes the first one the call '
                         'allows), from fr,efr,amr,hr,amr-hr')
     p.add_argument('--fixed-hr', action='store_true', help='reserve timeslot 2 for TCH/H')
-    p.add_argument('--cbch-combined', action='store_true',
+    cbch = p.add_mutually_exclusive_group()
+    cbch.add_argument('--cbch-tn', type=int, choices=range(1, 8), default=1,
+                      help='SDCCH/8 timeslot carrying CBCH')
+    cbch.add_argument('--cbch-combined', action='store_true',
                    help='place CBCH on the combined CCCH/SDCCH4 timeslot')
     p.add_argument('--mncc', action='store_true',
                    help='use an external call controller on the local test socket')
@@ -483,7 +495,7 @@ def main():
                 raise NetError(f'bad --codecs {a.codecs!r}: choose from {",".join(CODECS)}')
             start({'cells': a.cells, 'a5': a.a5, 'codecs': codecs, 'egprs': a.egprs,
                    'fixed_hr': a.fixed_hr,
-                   'cbch_combined': a.cbch_combined, 'mncc': a.mncc, 'trace_meas': a.trace_meas,
+                   'cbch_combined': a.cbch_combined, 'cbch_tn': a.cbch_tn, 'mncc': a.mncc, 'trace_meas': a.trace_meas,
                    'two_phase': a.two_phase, 'trace_pcu': a.trace_pcu,
                    'gprs_ciphering': not a.no_gprs_ciphering,
                    'auth_required': a.auth_required or a.a5 != '0',
