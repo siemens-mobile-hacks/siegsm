@@ -35,7 +35,6 @@
 #define BLOCK 4u
 #define RTS_LEAD 9u /* frames between an RTS_IND's step and the block it names */
 #define TX_SLOTS L1_PDCH_TX_SLOTS
-#define USF_FREE 7u
 #define DL_LAG   4u /* frames from a block's first to the frame start its record is read at */
 #define UL_LEAD  2u /* frames from the frame start an uplink record is written at to its block */
 #define RELEASE_MAX_FRAMES 30u
@@ -60,7 +59,7 @@ static bool moved; /* the TPU frame runs on the timeslot */
 static struct {
 	bool on; /* a channel asked for while the frame goes back: it starts after */
 	struct gsm_l1_assignment assignment;
-	uint8_t tn, tsc, ul, usf;
+	uint8_t tn, tsc, ul, usf, ul_ref;
 	uint32_t start_fn;
 } again;
 
@@ -106,7 +105,7 @@ void l1_pdch_reset(void) {
 	l1.pdch_candidate = 0;
 	l1.pdch_rts_fn = 0;
 	l1.pdch_usf = L1_PDCH_NO_USF;
-	memset(l1.pdch_rts_usf, L1_PDCH_NO_USF, sizeof(l1.pdch_rts_usf));
+	l1.pdch_ul_ref = 0;
 	l1.pdch_release_frames = 0;
 	for (unsigned int i = 0; i < TX_SLOTS; i++) {
 		l1.pdch_tx[i].slot.pending = false;
@@ -345,7 +344,7 @@ static bool uplink_busy(void) {
 
 /*
  * The frame start: the DSP's mode started (BB_OFF first, as the stock leaves the camp's receive
- * for it, then PDCH; again with the TBF's USF once learnt), the downlink record read, the uplink
+ * for it, then PDCH; again when the assigned USF changes), the downlink record read, the uplink
  * record written, the blocks sent confirmed; released, the uplink still going out ends (a control
  * block still waiting goes: the final PACKET DOWNLINK ACK/NACK, asked for just before the upper
  * layers let the channel go), then BB_OFF.
@@ -382,14 +381,14 @@ void l1_pdch_frame_start(void) {
 		downlink();
 		confirm();
 		if (l1.pdch_new_usf != l1.pdch_dsp_usf && l1_pdch_block_start(l1.fn + 1u)) {
-			/* The command again with the TBF's USF, between two blocks: the block whose record
-			 * is set for the next one waits for a later one. */
+			/* Restart between blocks. Preserve a polled control response,
+			 * but never retry data from the superseded allocation. */
 			for (unsigned int i = 0; i < TX_SLOTS; i++) {
 				struct l1_pdch_slot *slot = &l1.pdch_tx[i].slot;
 
 				if (slot->active && l1.pdch_tx[i].fn == l1.fn + 1u) {
 					slot->active = false;
-					slot->pending = true;
+					slot->pending = is_control(slot->block);
 				}
 			}
 			l1_dsp_pdch_ul(NULL, 0, false);
@@ -417,6 +416,7 @@ void l1_pdch_frame_start(void) {
 			l1.pdch_tsc = again.tsc;
 			l1.pdch_ul = again.ul != 0;
 			l1.pdch_new_usf = again.usf;
+			l1.pdch_ul_ref = again.ul_ref;
 			l1.pdch_phase = PHASE_STOP;
 		}
 		break;
@@ -441,7 +441,6 @@ static void request_to_transmit(uint32_t fn) {
 	rts.pdch_rts.tn = l1.pdch_tn;
 	rts.pdch_rts.fn = fn % GSM_L1_HYPERFRAME;
 	rts.pdch_rts.usf = l1.pdch_usf;
-	l1.pdch_rts_usf[(fn / BLOCK) % 4u] = l1.pdch_usf;
 	l1.pdch_stat.rts++;
 	(void)l1_ring_put(&l1.ind, &rts);
 }
@@ -496,12 +495,15 @@ void l1_pdch_window(unsigned int bank) {
 	l1_publish(bank, w);
 }
 
-/* The USF a data block answers: the one its RTS_IND carried. */
-static void learn_usf(uint32_t fn) {
-	uint8_t usf = l1.pdch_rts_usf[(fn / BLOCK) % 4u];
+/* A withheld data block belongs to its uplink allocation. Keep
+ * polled control responses and confirmations already on the air. */
+static void retire_data(void) {
+	for (unsigned i = 0; i < TX_SLOTS; i++) {
+		struct l1_pdch_slot *slot = &l1.pdch_tx[i].slot;
 
-	if (usf < USF_FREE)
-		l1.pdch_new_usf = usf;
+		if (!is_control(slot->block))
+			slot->pending = false;
+	}
 }
 
 /* A packet access's CHANNEL REQUEST (TS 44.018 table 9.1.8.1: 0111xxxx) still waiting for its
@@ -521,11 +523,7 @@ void l1_pdch_apply(const struct gsm_l1_msg *m) {
 		if (m->pdch_req.tn == GSM_L1_PDCH_NONE) {
 			again.on = false;
 			if (l1.pdch_phase == PHASE_ON) {
-				/* Data blocks waiting are dropped; a control block still goes. */
-				for (unsigned int i = 0; i < TX_SLOTS; i++) {
-					if (!is_control(l1.pdch_tx[i].slot.block))
-						l1.pdch_tx[i].slot.pending = false;
-				}
+				retire_data();
 				l1.pdch_release_frames = 0;
 				l1.pdch_phase = PHASE_RELEASE;
 				l1.pdch_ul = false;
@@ -553,6 +551,7 @@ void l1_pdch_apply(const struct gsm_l1_msg *m) {
 			again.tsc = m->pdch_req.tsc;
 			again.ul = m->pdch_req.uplink;
 			again.usf = usf;
+			again.ul_ref = m->pdch_req.ul_ref;
 			break;
 		}
 		again.on = false;
@@ -567,7 +566,10 @@ void l1_pdch_apply(const struct gsm_l1_msg *m) {
 		l1.pdch_tn = m->pdch_req.tn & 7u;
 		l1.pdch_tsc = m->pdch_req.tsc;
 		l1.pdch_ul = m->pdch_req.uplink != 0;
+		if (usf != l1.pdch_new_usf || m->pdch_req.ul_ref != l1.pdch_ul_ref)
+			retire_data();
 		l1.pdch_new_usf = usf;
+		l1.pdch_ul_ref = m->pdch_req.ul_ref;
 		break;
 	}
 	case GSM_L1_PDCH_UL_REQ: {
@@ -586,8 +588,11 @@ void l1_pdch_apply(const struct gsm_l1_msg *m) {
 			l1.pdch_stat.tx_dummy++; /* the upper layers' filler on a grant: the network skips it */
 			break;
 		}
-		if (l1.pdch_new_usf == L1_PDCH_NO_USF && !is_control(m->pdch_ul.block))
-			learn_usf(local_fn);
+		if (l1.pdch_new_usf == L1_PDCH_NO_USF && !is_control(m->pdch_ul.block)) {
+			/* A late reply to an RTS cannot reinstate a withdrawn allocation. */
+			l1.pdch_stat.tx_late++;
+			break;
+		}
 		for (unsigned int i = 0; i < TX_SLOTS; i++) {
 			if (!l1.pdch_tx[i].slot.pending && !l1.pdch_tx[i].slot.active)
 				idx = i;

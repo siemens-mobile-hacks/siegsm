@@ -483,7 +483,7 @@ struct l1_sched_state {
 	uint32_t pdch_ul_fn;     /* the block whose uplink record is written (0: none) */
 	uint8_t pdch_usf;        /* the USF of the block received last */
 	uint32_t pdch_rts_fn;    /* the block of the RTS_IND sent last (0: none) */
-	uint8_t pdch_rts_usf[4]; /* the USF the RTS_IND of each of the last four blocks carried */
+	uint8_t pdch_ul_ref;     /* uplink TBF owning pending data */
 	uint8_t pdch_candidate; /* pending data index + 1 until the DSP selects it */
 	uint8_t pdch_rxlev;      /* its level, RXLEV */
 	uint8_t pdch_release_frames; /* the release asked for: frames since (0: none; thirty end it whatever came) */

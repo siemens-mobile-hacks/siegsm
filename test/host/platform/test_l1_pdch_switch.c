@@ -50,7 +50,7 @@ void l1_dsp_pdch_ul(const uint8_t *block, uint8_t len, bool control) {
 		return;
 	if (!control) {
 		assert(len == 23 && l1.pdch_tn == 2 && block[1] == 0x19);
-		assert(l1.fn == 3222 || l1.fn == 3226 || l1.fn == 3230);
+		assert(l1.fn == 3222 || l1.fn == 3226 || l1.fn == 3230 || l1.fn == 3239);
 		staged++;
 		return;
 	}
@@ -75,6 +75,13 @@ bool l1_ring_put(struct l1_ring *ring, const struct gsm_l1_msg *m) {
 		confirms++;
 	}
 	return true;
+}
+
+static bool pending_data(void) {
+	for (unsigned i = 0; i < L1_PDCH_TX_SLOTS; i++)
+		if (l1.pdch_tx[i].slot.pending && !(l1.pdch_tx[i].slot.block[0] & 0xc0))
+			return true;
+	return false;
 }
 
 int main(void) {
@@ -124,11 +131,41 @@ int main(void) {
 	}
 	assert(staged == 3 && l1.pdch_stat.tx_staged == staged && committed == 1 && l1.pdch_stat.tx == 2);
 	assert(starts == 2);
+	/* Denied data belongs to this allocation only. Preserve it when
+	 * the same configuration is repeated, drop it on replacement. */
+	data.pdch_ul.fn = 3241;
+	granted = false;
+	l1_pdch_apply(&data);
+	for (; l1.fn <= 3239; l1.fn++) {
+		l1_pdch_frame_start();
+		l1_pdch_frame_step(l1.fn + 1);
+	}
+	assert(staged == 4 && committed == 1);
+	l1_pdch_apply(&cfg);
+	assert(pending_data());
 	cfg.pdch_req.usf = 5;
 	l1_pdch_apply(&cfg);
+	assert(!pending_data());
 	for (; l1.fn < 3243; l1.fn++)
 		l1_pdch_frame_start();
 	assert(starts == 3 && l1.pdch_dsp_usf == 5);
+
+	/* A replacement can reuse both the USF and the slot. A downlink
+	 * allocation outliving the uplink still accepts its control replies. */
+	data.pdch_ul.fn = 3250;
+	l1_pdch_apply(&data);
+	assert(pending_data());
+	cfg.pdch_req.ul_ref++;
+	l1_pdch_apply(&cfg);
+	assert(!pending_data());
+	l1_pdch_apply(&data);
+	assert(pending_data());
+	cfg.pdch_req.usf_assigned = false;
+	l1_pdch_apply(&cfg);
+	assert(!pending_data());
+	l1_pdch_apply(&data);
+	assert(!pending_data() && l1.pdch_stat.tx_late == 1);
+	cfg.pdch_req.usf_assigned = true;
 
 	/* A release before the starting frame cancels the queued slot. */
 	cfg.pdch_req.tn = 4;
@@ -152,12 +189,17 @@ int main(void) {
 	for (; l1.fn < wrap + 9; l1.fn++) {
 		if (l1.fn == wrap - 7) {
 			assert(polls == 2);
+			/* A control block already requested survives withdrawal. */
+			cfg.pdch_req.usf_assigned = true;
+			l1_pdch_apply(&cfg);
 			l1_pdch_apply(&ack);
+			cfg.pdch_req.usf_assigned = false;
+			l1_pdch_apply(&cfg);
 		}
 		l1_pdch_frame_start();
 		l1_pdch_frame_step(l1.fn + 1);
 	}
-	assert(writes == 2 && confirms == 2 && !l1.pdch_stat.tx_late);
+	assert(writes == 2 && confirms == 2 && l1.pdch_stat.tx_late == 1);
 	assert(l1_pdch_local_fn(wrap + 4, wrap - 5) == wrap - 5);
 	return 0;
 }

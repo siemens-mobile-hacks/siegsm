@@ -77,7 +77,7 @@ static uint8_t dm_chan_nr; /* the dedicated channel, for the requests that don't
 static struct gsm_l1_assignment packet_assignment;
 static uint8_t packet_tsc;
 static struct osmo_l1ctl_usf ul_usf;
-static uint8_t ul_slotmask, dl_slotmask, pdch_tn = GSM_L1_PDCH_NONE; /* the packet channel */
+static uint8_t ul_ref, ul_slotmask, dl_slotmask, pdch_tn = GSM_L1_PDCH_NONE; /* the packet channel */
 static uint32_t pdch_blocks, ul_blocks, ul_confs;
 /* TS 44.060 uplink control message type 5. Keep every single-block
  * resource request visible, even after the initial access failed. */
@@ -1220,6 +1220,7 @@ static int request(const uint8_t *msg, size_t len) {
 		uint8_t mask = req->slotmask;
 		if (h->msg_type == L1CTL_GPRS_UL_TBF_CFG_REQ) {
 			ul_slotmask = mask;
+			ul_ref = req->tbf_ref;
 			if (n == sizeof(*req) + sizeof(ul_usf))
 				memcpy(&ul_usf, p + sizeof(*req), sizeof(ul_usf));
 			else
@@ -1250,6 +1251,7 @@ static int request(const uint8_t *msg, size_t len) {
 		pdch_tn = m.pdch_req.tn;
 		if (pdch_tn < 8 && (ul_slotmask & (1u << pdch_tn)) && ul_usf.slot[pdch_tn] < 8) {
 			m.pdch_req.usf_assigned = true;
+			m.pdch_req.ul_ref = ul_ref;
 			m.pdch_req.usf = ul_usf.slot[pdch_tn];
 		}
 		printf("telephony: gprs %s tbf tn %u ul=%02x dl=%02x start=%u\n",

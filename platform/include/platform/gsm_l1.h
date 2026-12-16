@@ -322,6 +322,7 @@ struct gsm_l1_msg {
 			uint8_t tn;
 			uint8_t tsc;
 			uint8_t uplink;
+			uint8_t ul_ref; /* L1CTL uplink TBF reference, independent of downlink TBFs */
 			bool usf_assigned; /* false for single-block access or downlink only */
 			uint8_t usf;
 			uint32_t start_fn; /* absolute TBF starting time, UINT32_MAX if immediate */
