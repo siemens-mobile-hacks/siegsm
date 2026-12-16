@@ -1,0 +1,21 @@
+Forward circuit paging on PACCH to mobile RR.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
+@@ -3155,4 +3155,16 @@
+ }
+ 
++/* A matching RR page decoded on PACCH, after the TBF releases. */
++int osmo_l23_rr_packet_page(struct osmocom_ms *ms, uint8_t need, uint8_t type);
++int osmo_l23_rr_packet_page(struct osmocom_ms *ms, uint8_t need, uint8_t type)
++{
++	if (need > 3 || (type != GSM_MI_TYPE_IMSI && type != GSM_MI_TYPE_TMSI))
++		return -EINVAL;
++	if (ms->rrlayer.state != GSM48_RR_ST_IDLE || !ms->cellsel.selected ||
++	    ms->cellsel.state != GSM322_C3_CAMPED_NORMALLY || ms->cellsel.neighbour)
++		return -EBUSY;
++	return gsm48_rr_chan_req(ms, gsm48_rr_chan2cause[need], 1, type);
++}
++
+ /* 9.1.22 PAGING REQUEST 1 message received */
+ static int gsm48_rr_rx_pag_req_1(struct osmocom_ms *ms, struct msgb *msg)

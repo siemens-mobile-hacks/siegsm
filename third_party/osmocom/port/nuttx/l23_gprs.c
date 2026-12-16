@@ -28,6 +28,7 @@
  * read.
  */
 #include <errno.h>
+#include <time.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -64,7 +65,11 @@
 #include <osmocom/vty/command.h>
 #include <osmocom/vty/vty.h>
 
+#include "l23_packet_page.h"
+
 int osmo_l23_gprs_pdch_release(struct osmocom_ms *ms);
+int osmo_l23_rr_packet_page(struct osmocom_ms *ms, uint8_t need, uint8_t type);
+void osmo_l23_packet_page(const Packet_Paging_Request_t *req);
 
 /* The APN node comes after the mobile app's last one (MODEM_APN_NODE, third_party/osmocom/
  * CMakeLists.txt): both apps' own first node is layer23's last plus one. */
@@ -73,6 +78,7 @@ osmo_static_assert(APN_NODE == VBS_NODE + 1, apn_node_after_the_mobile_app_s);
 int osmo_send_l1(struct osmocom_ms *ms, struct msgb *msg);
 
 static struct osmocom_ms *gprs_ms;
+static struct l23_packet_page circuit_page;
 static lapdm_cb_t rr_rcv[2]; /* the mobile RR's L3 callback, by LAPDm entity */
 /* ---- the SIM's signals: upstream's modem_l23_subscr_signal_cb ---- */
 
@@ -103,6 +109,7 @@ static int subscr_signal(unsigned int subsys, unsigned int signal, void *handler
 	case S_L23_SUBSCR_SIM_ATTACHED:
 		return modem_gprs_attach_if_needed(ms);
 	case S_L23_SUBSCR_SIM_DETACHED:
+		circuit_page.pending = false;
 		return modem_gmm_gmmreg_detach_req(ms);
 	case S_L23_SUBSCR_SIM_AUTH_RESP:
 		if (!gmm_authenticating(ms))
@@ -129,6 +136,18 @@ static bool grr_access(const struct osmocom_ms *ms) {
 
 static bool grr_transfer(const struct osmocom_ms *ms) {
 	return ms->grr_fi->state == GRR_ST_PACKET_TRANSFER;
+}
+
+static uint32_t page_time_ms(void) {
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return (uint32_t)now.tv_sec * 1000u + now.tv_nsec / 1000000u;
+}
+
+void osmo_l23_packet_page(const Packet_Paging_Request_t *req) {
+	if (gprs_ms && grr_transfer(gprs_ms) && gprs_ms->rrlayer.state == GSM48_RR_ST_IDLE &&
+	    page_record(&circuit_page, gprs_ms, req, page_time_ms()))
+		LOGP(DRR, LOGL_INFO, "PACCH circuit page pending\n");
 }
 
 /* A copy of an RSLms message to the packet FSM's callback (modem_grr_rslms_cb), which frees it. */
@@ -171,7 +190,17 @@ static int rsl_tap(struct msgb *msg, struct lapdm_entity *le, void *ctx) {
 	}
 	if (cell_block)
 		to_grr(ms, msg, le);
-	return rr_rcv[entity](msg, le, ctx);
+	int rc = rr_rcv[entity](msg, le, ctx);
+	/* The first serving block after PDCH also may carry a normal page.
+	 * Process that first, then answer the saved page only if still idle. */
+	if (ms->rrlayer.state != GSM48_RR_ST_IDLE)
+		circuit_page.pending = false;
+	if (cell_block && circuit_page.pending && !grr_access(ms) && !grr_transfer(ms) &&
+	    page_take(&circuit_page, ms, page_time_ms())) {
+		LOGP(DRR, LOGL_NOTICE, "Answering PACCH circuit page after PDCH release\n");
+		osmo_l23_rr_packet_page(ms, circuit_page.need, circuit_page.mi.type);
+	}
+	return rc;
 }
 
 /* In place of the app's modem_sync_to_cell() in grr.c: the layer stays where the cell selection

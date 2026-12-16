@@ -18,6 +18,12 @@ endif()
 
 if(TARGET l23_common)
 	set(port "${CMAKE_CURRENT_LIST_DIR}/../../../third_party/osmocom/port/nuttx")
+	add_executable(test_packet_page test_packet_page.c)
+	target_include_directories(test_packet_page PRIVATE "${port}"
+		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include")
+	target_link_libraries(test_packet_page PRIVATE osmo_gprs_rlcmac osmo_flags)
+	target_compile_options(test_packet_page PRIVATE -UNDEBUG)
+	add_test(NAME osmocom.packet_page COMMAND test_packet_page)
 	add_executable(test_rxqual test_rxqual.c)
 	target_include_directories(test_rxqual PRIVATE "${port}/api")
 	target_compile_options(test_rxqual PRIVATE -UNDEBUG)
