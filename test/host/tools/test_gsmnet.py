@@ -56,6 +56,15 @@ def rlc_ul_block(bsn, data, lis=(), countdown=15):
 
 
 class PacketAccess(unittest.TestCase):
+    def test_pacch_preconditions(self):
+        traffic = 'gprs pdch tn 2\ngprs downlink tbf tn 2 ul=04 dl=04\n'
+        registered = 'telephony: registered 001-01\n' + traffic
+        self.assertTrue(gsmnet_access.pageable(registered))
+        for tail in ('telephony: unregistered 001-01', 'gprs pdch released',
+                     'gprs uplink tbf tn 2 ul=04 dl=00'):
+            self.assertFalse(gsmnet_access.pageable(registered + tail))
+        self.assertFalse(gsmnet_access.pageable(traffic))
+
     def test_pacch_response(self):
         answer = 'Answering PACCH circuit page after PDCH release\ntelephony: rach fn 123 ra 01'
         self.assertEqual(gsmnet_access.paging_count('paging_resp:accepted:    17 (0/s)'), 17)

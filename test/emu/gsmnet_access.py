@@ -97,6 +97,15 @@ def answered_page(log, before, after):
 	return bool(re.search(r"Answering PACCH circuit page after PDCH release.*?telephony: rach fn \d+ ra [0-9a-f]{2}", window, re.S))
 
 
+def pageable(log):
+	states = re.findall(r"telephony: ((?:un)?registered)\b", log)
+	if not states or states[-1] != "registered":
+		return False
+	active = log.rsplit("gprs pdch released", 1)[-1]
+	masks = re.findall(r"gprs (?:downlink|uplink) tbf tn [0-7] ul=.. dl=([0-9a-f]{2})", active)
+	return bool("gprs pdch tn " in active and masks and int(masks[-1], 16))
+
+
 def page_during_transfer(phones, board):
 	from gsmnet import vty
 	phone = next(p for p in phones if p.board == board)
@@ -104,8 +113,7 @@ def page_during_transfer(phones, board):
 	deadline = time.monotonic() + 130
 	while time.monotonic() < deadline:
 		log = read(phone.log)
-		active = log.rsplit("gprs pdch released", 1)[-1]
-		if "gprs pdch tn " in active and "gprs downlink tbf tn " in active:
+		if pageable(log):
 			break
 		time.sleep(0.1)
 	else:
