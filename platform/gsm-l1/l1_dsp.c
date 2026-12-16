@@ -445,7 +445,7 @@ void l1_dsp_tch_facch_go(void) {
 	hal_dsp_shared_set(L1_W_TCH_UL_GO, 1);
 }
 
-int l1_dsp_tch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], bool facch, uint8_t *errors) {
+int l1_dsp_tch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], bool facch, uint16_t *errors) {
 	unsigned int status = facch ? L1_W_TCH_DL_FACCH : L1_W_TCH_DL_SACCH;
 	uint16_t words[12];
 
@@ -453,13 +453,13 @@ int l1_dsp_tch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], bool facch, uint8_t *errors
 		return 0;
 	uint16_t result = hal_dsp_shared_get(status);
 	if (facch && result == 2) {
-		*errors = block_errors(status);
+		*errors = hal_dsp_shared_get(status - 1u);
 		hal_dsp_shared_set(status, 3);
 		return -EBADMSG;
 	}
 	if (result > 1)
 		return 0;
-	*errors = block_errors(status);
+	*errors = hal_dsp_shared_get(status - 1u);
 	hal_dsp_shared_read(status + 1, words, 12);
 	for (unsigned int i = 0; i < GSM_L1_BLOCK_BYTES; i++)
 		block[i] = (uint8_t)(words[i / 2] >> (8u * (i & 1u)));

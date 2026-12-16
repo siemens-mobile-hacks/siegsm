@@ -262,7 +262,10 @@ void gsm_l1_tch_trace(struct gsm_l1_tch_trace *out) {
 	*out = (struct gsm_l1_tch_trace){.facch_tx = l1.tch_stat.facch_tx, .facch_rx = l1.tch_stat.facch_rx,
 	                                 .sacch_tx = l1.tch_stat.sacch_tx, .sacch_rx = l1.tch_stat.sacch_rx,
 	                                 .bad = l1.tch_stat.bad, .fn = l1.tch_stat.fn, .tn = l1.dm_tn,
-	                                 .ta = l1.tch_stat.ta};
+	                                 .first_bad = l1.tch_stat.first_bad,
+	                                 .last_bad = l1.tch_stat.last_bad,
+	                                 .first_errors = l1.tch_stat.first_errors,
+	                                 .periods = l1.tch_stat.periods, .ta = l1.tch_stat.ta};
 }
 
 /* The SIM commands that only read (receive only, gsm_l1.h). */

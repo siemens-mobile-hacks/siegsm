@@ -35,6 +35,65 @@ static bool xram_claimed;
 /* A reassignment updates dm_tn before the previous frame offset is undone. */
 static uint8_t frame_tn;
 
+/* One aligned word publishes both fields from the frame IRQ to layer23. */
+static volatile int quality = -1;
+static struct {
+	unsigned int errors, subset, blocks;
+	bool sacch, sid;
+} period;
+
+static void reset_quality(void) {
+	quality = -1;
+	memset(&period, 0, sizeof(period));
+}
+
+int gsm_l1_tch_quality(void) {
+	return quality;
+}
+
+static unsigned int rxqual(unsigned int errors, unsigned int bits) {
+	unsigned int q = 0;
+	while (q < 7 && errors * 500u >= bits) {
+		q++;
+		bits *= 2;
+	}
+	return q;
+}
+
+/* TS 45.008 sections 8.3-8.4 and gsm-l1-dsp.md fact 58. A negative
+ * control count denotes no result. The DSP exposes one speech count
+ * per four traffic bursts, including the 52..59 SID block at FN 59. */
+void l1_tch_measure(uint32_t fn, int facch, uint16_t speech, int sacch) {
+	unsigned int frame = fn % MF;
+	if (fn % SACCH_MF == 13u * l1.dm_tn) {
+		if (period.blocks == 24 && period.sacch && period.sid) {
+			unsigned int full = rxqual(period.errors, 24 * 378 + 456);
+			unsigned int sub = rxqual(period.subset, 378 + 456);
+			quality = (int)(full | (sub << 4));
+			l1.tch_stat.periods++;
+		} else {
+			quality = -1;
+		}
+		memset(&period, 0, sizeof(period));
+	}
+	if (sacch >= 0 && !period.sacch) {
+		period.errors += sacch;
+		period.subset += sacch;
+		period.sacch = true;
+	}
+	if (frame != 3 && frame != 7 && frame != 11 && frame != 16 && frame != 20 && frame != 24)
+		return;
+	if (facch < 0 && speech > 378)
+		return;
+	unsigned int e = facch < 0 ? speech : facch - (facch >> 3) - (facch >> 4);
+	period.errors += e;
+	period.blocks++;
+	if (fn % SACCH_MF == 59) {
+		period.subset += e;
+		period.sid = true;
+	}
+}
+
 static void tch_xram(bool claim) {
 	if (claim == xram_claimed)
 		return;
@@ -46,10 +105,11 @@ static void tch_xram(bool claim) {
 }
 
 void l1_tch_xram_release(void) {
+	reset_quality();
 	tch_xram(false);
 }
 
-static void dl_ind(uint8_t link_id, uint32_t fn, uint8_t errors,
+static void dl_ind(uint8_t link_id, uint32_t fn, uint16_t errors,
                    const uint8_t block[GSM_L1_BLOCK_BYTES]) {
 	struct gsm_l1_msg ind;
 
@@ -59,7 +119,7 @@ static void dl_ind(uint8_t link_id, uint32_t fn, uint8_t errors,
 	ind.data_ind.chan_nr = l1.dm_chan_nr;
 	ind.data_ind.link_id = link_id;
 	ind.data_ind.fn = fn;
-	ind.data_ind.num_biterr = errors;
+	ind.data_ind.num_biterr = errors > UINT8_MAX ? UINT8_MAX : (uint8_t)errors;
 	l1_read_burst_level();
 	ind.data_ind.rx_level = l1.rxlev;
 	ind.data_ind.fire_crc = GSM_L1_CRC_OK;
@@ -70,11 +130,18 @@ static void dl_ind(uint8_t link_id, uint32_t fn, uint8_t errors,
 static void downlink(uint32_t next) {
 	uint8_t block[GSM_L1_BLOCK_BYTES];
 
-	uint8_t errors;
+	uint16_t errors;
 	int result = l1_dsp_tch_dl(block, true, &errors);
-	if (result < 0)
+	int facch = result ? errors : -1;
+	int sacch = -1;
+	if (result < 0) {
+		if (!l1.tch_stat.bad) {
+			l1.tch_stat.first_bad = l1.fn;
+			l1.tch_stat.first_errors = errors;
+		}
+		l1.tch_stat.last_bad = l1.fn;
 		l1.tch_stat.bad++;
-	else if (result > 0) {
+	} else if (result > 0) {
 		dl_ind(0, l1.fn, errors, block);
 		l1.tch_stat.facch_rx++;
 		l1.block_read = true; /* the DSP is between blocks here (gsm-l1-dsp.md fact 30) */
@@ -85,7 +152,9 @@ static void downlink(uint32_t next) {
 	    l1_dsp_tch_dl(block, false, &errors) > 0) {
 		dl_ind(GSM_L1_LINK_SACCH, next - age, errors, block);
 		l1.tch_stat.sacch_rx++;
+		sacch = errors;
 	}
+	l1_tch_measure(l1.fn, facch, hal_dsp_shared_get(L1_W_SPEECH_ERRORS), sacch);
 }
 
 void uplink_tch(void) {
@@ -120,11 +189,13 @@ void l1_tch_frame_start(void) {
 		if (!l1.dsp_ready || l1_dsp_pending() ||
 		    l1_dsp_tch26(l1.dm_tn, l1.dm_tsc, l1.fn + 1u, l1.tch_type) != 0)
 			return;
+		reset_quality();
 		l1.tch_restart = false;
 	} else if (l1.tch_phase == 1u) {
 		if (!l1.dsp_ready || l1_dsp_pending() ||
 		    l1_dsp_tch26(l1.dm_tn, l1.dm_tsc, l1.fn + 1u, l1.tch_type) != 0)
 			return;
+		reset_quality();
 		l1.tch_phase = 2;
 		l1.tch_stat.fn = l1.fn + 1u;
 		l1.tx_dcch.active = l1.tx_acch.active = false;
@@ -186,6 +257,7 @@ bool l1_tch_frame_step(unsigned int bank) {
  * (T-EL71-TCH 87.9793 s); the frame goes back on timeslot 0 at the next frame start (87.9840 s),
  * l1_tch_frame_start(). */
 void l1_tch_release(void) {
+	reset_quality();
 	l1.tch_again = l1.tch_restart = false;
 	if (l1.tch_phase == 1u) {
 		l1.dm_tch = false;
@@ -199,6 +271,7 @@ void l1_tch_release(void) {
 /* The channel left at once, with the scheduler leaving the camp: IDLE, and the frame back on
  * timeslot 0 in the frame that starts now, whose successor is the frame after the next. */
 void l1_tch_off(void) {
+	reset_quality();
 	l1.tch_again = l1.tch_restart = false;
 	tch_xram(false);
 	if (!l1.dm_tch)

@@ -480,9 +480,14 @@ void gsm_l1_pdch_trace(struct gsm_l1_pdch_trace *out);
  * received ones the DSP flagged, the first frame of the last channel and its timing advance. */
 struct gsm_l1_tch_trace {
 	uint32_t facch_tx, facch_rx, sacch_tx, sacch_rx, bad;
+	uint32_t first_bad, last_bad, periods;
+	uint16_t first_errors;
 	uint32_t fn;
 	uint8_t tn, ta;
 };
+/* Latest complete TCH/F period, full quality in bits 3:0 and subset in 7:4.
+ * Returns -1 until a period completes or after release. */
+int gsm_l1_tch_quality(void);
 void gsm_l1_tch_trace(struct gsm_l1_tch_trace *out);
 
 /*

@@ -16,7 +16,7 @@
 
 #define L1_FBSB_TRIES   12u /* FCCH searches one FBSB may take */
 
-/* Neighbour measurements: three monitors a frame, up to twelve cells. */
+/* Neighbour measurements: three monitors a frame, one complete L1CTL list. */
 #define L1_NB_MAX       GSM_L1_NEIGH_LIST
 #define L1_NB_PER_FRAME 3u
 
@@ -55,6 +55,7 @@
 #define L1_W_TCH_FACCH_PRESENT 0x141u
 #define L1_W_TCH_DL_FACCH      0x143u
 #define L1_W_TCH_DL_SACCH      0x151u
+#define L1_W_SPEECH_ERRORS     0x188u
 
 /* The DSP's block status word after a receive: bits 15:4 are the UNK5 class of the block, the
  * low nibble 0 says a new block is in L1_W_UL_BLOCK.., 3 that the ARM took it and 6 that the
@@ -139,7 +140,7 @@ int l1_dsp_tch26(unsigned int tn, unsigned int tsc, uint32_t fn, uint8_t type);
 void l1_dsp_tch_ul(const uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int base);
 void l1_dsp_tch_facch_go(void);
 /* 1 for a block, 0 if absent, -EBADMSG for failed FACCH (gsm-l1-dsp.md fact 52). */
-int l1_dsp_tch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], bool facch, uint8_t *errors);
+int l1_dsp_tch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], bool facch, uint16_t *errors);
 
 /* ---- the packet channel's mode (gsm-l1-dsp.md facts 38-43) ---- */
 
@@ -436,6 +437,8 @@ struct l1_sched_state {
 	struct {
 		uint32_t facch_tx, facch_rx, sacch_tx, sacch_rx, bad; /* bad: a block the DSP flagged */
 		uint32_t fn; /* the frame the channel started on */
+		uint32_t first_bad, last_bad, periods;
+		uint16_t first_errors;
 		uint8_t ta;
 	} tch_stat;
 	uint8_t dm_ta;
@@ -532,6 +535,7 @@ void l1_flush_scan(void); /* the PM_IND being filled, as the last */
 /* l1_tch.c: the traffic channel. l1_tch_frame_start() at the frame start, l1_tch_frame_step()
  * at the mid-frame interrupt (the downlink blocks, the uplink ones, the next frame's window);
  * true once the step published the window. l1_tch_off() leaves it at once. */
+void l1_tch_measure(uint32_t fn, int facch, uint16_t speech, int sacch);
 unsigned int l1_sacch_age(uint32_t fn, unsigned int tn);
 void l1_tch_frame_start(void);
 bool l1_tch_frame_step(unsigned int bank);

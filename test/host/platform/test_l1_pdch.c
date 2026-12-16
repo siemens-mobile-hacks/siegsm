@@ -79,29 +79,30 @@ int main(void) {
 			assert(!l1_dsp_pdch_dl(rx, &len, &good, &data));
 		}
 	}
-	uint8_t errors;
+	uint16_t count;
 	/* FACCH has a separate presence word. Both status words accept 0 and 1. */
 	for (unsigned int facch = 0; facch < 2; facch++) {
 		unsigned int word = facch ? 0x143 : 0x151;
 		for (unsigned int value = 0; value <= 2; value++) {
-			errors = 99;
-			ram[word - 1] = 7 + facch;
+			count = 99;
+			ram[word - 1] = 300 + facch;
 			ram[word] = value;
 			ram[word + 1] = 0x3210;
 			ram[0x141] = 0;
 			if (facch)
-				assert(!l1_dsp_tch_dl(rx, true, &errors));
-			assert(errors == 99);
+				assert(!l1_dsp_tch_dl(rx, true, &count));
+			assert(count == 99);
 			ram[0x141] = 1;
 			int expected = value < 2 ? 1 : facch ? -EBADMSG : 0;
-			assert(l1_dsp_tch_dl(rx, facch, &errors) == expected);
-			assert(errors == (expected ? 7 + facch : 99));
+			assert(l1_dsp_tch_dl(rx, facch, &count) == expected);
+			assert(count == (expected ? 300 + facch : 99));
 			assert(ram[0x141] == 1 && ram[word] == (expected ? 3 : value));
 			if (value < 2)
 				assert(rx[0] == 0x10 && rx[1] == 0x32);
-			assert(!l1_dsp_tch_dl(rx, facch, &errors));
+			assert(!l1_dsp_tch_dl(rx, facch, &count));
 		}
 	}
+	uint8_t errors;
 	unsigned int status;
 	errors = 42;
 	ram[0xd9] = 456;

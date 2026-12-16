@@ -38,7 +38,29 @@ int l1_dsp_tch26(unsigned int tn, unsigned int tsc, uint32_t fn, uint8_t type) {
 	return 0;
 }
 
+static void check_quality(void) {
+	for (unsigned tn = 0; tn < 8; tn++) {
+		l1.dm_tn = tn;
+		uint32_t start = tn * 13;
+		for (unsigned run = 0; run < 5; run++) {
+			for (unsigned n = 0; n < 104; n++) {
+				uint32_t fn = start + n;
+				bool sid = fn % 104 == 59;
+				int facch = run == 3 && sid ? 32 : -1;
+				unsigned speech = run == 1 && sid ? 20 : run == 2 && !sid ? 2 :
+				        run == 4 && sid ? 0xffff : 0;
+				l1_tch_measure(fn, facch, speech, n == 95 ? 0 : -1);
+			}
+			l1_tch_measure(start + 104, -1, 0, -1);
+			static const int expected[] = {0, 0x41, 2, 0x41, -1};
+			assert(gsm_l1_tch_quality() == expected[run]);
+			start += 104;
+		}
+	}
+}
+
 int main(void) {
+	check_quality();
 	static const unsigned int last[] = {90, 103, 12, 25, 38, 51, 64, 77};
 	static const unsigned int first[] = {12, 25, 38, 51, 64, 77, 90, 103};
 	for (unsigned int tn = 0; tn < 8; tn++) {

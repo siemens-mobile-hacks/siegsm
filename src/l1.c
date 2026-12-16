@@ -979,6 +979,9 @@ static int request(const uint8_t *msg, size_t len) {
 			struct gsm_l1_tch_trace t;
 
 			gsm_l1_tch_trace(&t);
+			printf("telephony: tch periods=%lu quality=%d first_bad=%lu errors=%u last_bad=%lu\n",
+			       (unsigned long)t.periods, gsm_l1_tch_quality(), (unsigned long)t.first_bad,
+			       t.first_errors, (unsigned long)t.last_bad);
 			printf("telephony: tch end facch=%lu/%lu sacch=%lu/%lu bad=%lu ta=%u fn=%lu\n",
 			       (unsigned long)t.facch_tx, (unsigned long)t.facch_rx, (unsigned long)t.sacch_tx,
 			       (unsigned long)t.sacch_rx, (unsigned long)t.bad, t.ta, (unsigned long)t.fn);

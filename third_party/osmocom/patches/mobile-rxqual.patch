@@ -4,15 +4,20 @@ Against osmocom-bb 168b8c5.
 
 --- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
 +++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
-@@ -105,2 +105,3 @@
+@@ -105,2 +105,4 @@
  #include <stdint.h>
 +#include "l23_rxqual.h"
++#include <platform/gsm_l1.h>
  #include <errno.h>
-@@ -3776,3 +3777,6 @@
+@@ -3776,3 +3778,10 @@
  			(meas->rxlev + (meas->frames / 2)) / meas->frames;
 -		serv_rxqual_full = serv_rxqual_sub = 0; // FIXME
-+		/* Control blocks delivered over L1CTL. Speech and DTX subsets
-+		 * are not yet available to this estimator. */
-+		serv_rxqual_full = serv_rxqual_sub =
-+			l23_control_rxqual(meas->berr, meas->frames);
++		int quality = gsm_l1_tch_quality();
++		if (quality >= 0) {
++			serv_rxqual_full = quality & 7;
++			serv_rxqual_sub = (quality >> 4) & 7;
++		} else {
++			serv_rxqual_full = serv_rxqual_sub =
++				l23_control_rxqual(meas->berr, meas->frames);
++		}
  	}
