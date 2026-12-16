@@ -22,6 +22,8 @@ enum l23_call_state {
 	L23_CALL_WAITING,      /* a second caller while the first call is active */
 	L23_CALL_WAITING_HELD, /* a second caller while the first call is held */
 	L23_CALL_TWO,          /* active call with another party held */
+	L23_CALL_JOINING,      /* waiting for a BuildMPTY result */
+	L23_CALL_CONFERENCE,   /* network confirmed both legs joined */
 };
 
 struct l23_call {
@@ -58,3 +60,4 @@ int osmo_l23_call_clear(void);
 int osmo_l23_call_dtmf(const char *digits);
 int osmo_l23_call_hold(void);
 int osmo_l23_call_retrieve(void);
+int osmo_l23_call_join(void);

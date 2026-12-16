@@ -23,7 +23,24 @@ static struct osmocom_ms phone;
 static struct osmo_fd *wake;
 static int errors, answers, hangups, rejects, notifications;
 static int dials, holds, retrieves, disconnects;
-static unsigned last_ref;
+static unsigned last_ref, invoke, legs;
+static void (*join_deadline)(void *);
+static struct gsm_call peer;
+
+struct gsm_call *get_call_ref(uint32_t ref) {
+	return ref == peer.callref ? &peer : NULL;
+}
+
+void osmo_timer_setup(struct osmo_timer_list *timer, void (*cb)(void *), void *data) {
+	join_deadline = cb;
+}
+
+void osmo_timer_schedule(struct osmo_timer_list *timer, int seconds, int usec) {
+}
+
+void osmo_timer_del(struct osmo_timer_list *timer) {
+	join_deadline = NULL;
+}
 static char digits[32];
 
 #define CHECK(expr) do { if (!(expr)) { \
@@ -76,6 +93,14 @@ void mncc_set_cause(struct gsm_mncc *m, int loc, int value) {
 int mncc_tx_to_cc(void *ms, int type, void *arg) {
 	struct gsm_mncc *m = arg;
 	last_ref = m->callref;
+	if (type == MNCC_FACILITY_REQ) {
+		uint8_t *f = (uint8_t *)m->facility.info;
+		CHECK(m->callref == 8 && (m->fields & MNCC_F_FACILITY));
+		CHECK(m->facility.len == 8 && f[4] != 0);
+		CHECK(!memcmp(f, (uint8_t[]){0xa1, 6, 2, 1, f[4], 2, 1, 0x7c}, 8));
+		invoke = f[4];
+		return 0;
+	}
 	if (type == MNCC_HOLD_REQ || type == MNCC_RETRIEVE_REQ || type == MNCC_DISC_REQ) {
 		CHECK(m->callref == 7 || m->callref == 8);
 		if (type == MNCC_HOLD_REQ)
@@ -85,6 +110,7 @@ int mncc_tx_to_cc(void *ms, int type, void *arg) {
 		else {
 			CHECK(m->cause.value == GSM48_CC_CAUSE_NORM_CALL_CLEAR);
 			disconnects++;
+			legs |= 1u << m->callref;
 		}
 		return 0;
 	}
@@ -110,6 +136,54 @@ static int state(void) {
 	struct l23_call c;
 	CHECK(osmo_l23_call_status(&c) == 0);
 	return c.state;
+}
+
+static void join_reply(uint32_t ref, uint8_t component, uint8_t id) {
+	struct gsm_mncc m = {.callref = ref};
+	const uint8_t result[] = {component, 3, 2, 1, id};
+	memcpy(m.facility.info, result, sizeof(result));
+	m.facility.len = sizeof(result);
+	CHECK(phone.mncc_entity.mncc_recv(&phone, MNCC_FACILITY_IND, &m) == 0);
+}
+
+static void conference(void) {
+	CHECK(osmo_l23_call_join() == -EINVAL);
+	notify(MNCC_SETUP_IND, 8);
+	CHECK(osmo_l23_call_answer() == 0);
+	dispatch();
+	notify(MNCC_HOLD_CNF, 7);
+	notify(MNCC_SETUP_COMPL_IND, 8);
+	peer.callref = 7;
+	peer.hold = true;
+	CHECK(state() == L23_CALL_TWO && osmo_l23_call_join() == 0);
+	dispatch();
+	CHECK(state() == L23_CALL_JOINING && invoke != 0 && join_deadline);
+	CHECK(osmo_l23_call_join() == -EBUSY);
+	CHECK(osmo_l23_call_hold() == -EBUSY);
+	join_reply(7, 0xa2, invoke);
+	join_reply(8, 0xa2, invoke + 1);
+	CHECK(state() == L23_CALL_JOINING && peer.hold);
+	join_reply(8, 0xa3, invoke);
+	CHECK(state() == L23_CALL_TWO && peer.hold && !join_deadline);
+	CHECK(osmo_l23_call_join() == 0);
+	dispatch();
+	if (join_deadline)
+		join_deadline(NULL);
+	CHECK(state() == L23_CALL_TWO);
+	uint8_t stale = invoke;
+	CHECK(osmo_l23_call_join() == 0);
+	dispatch();
+	join_reply(8, 0xa2, stale);
+	CHECK(state() == L23_CALL_JOINING);
+	join_reply(8, 0xa2, invoke);
+	CHECK(state() == L23_CALL_CONFERENCE && !peer.hold && !join_deadline);
+	CHECK(osmo_l23_call_hold() == -EINVAL);
+	CHECK(osmo_l23_call_hangup() == 0);
+	dispatch();
+	CHECK(disconnects == 2 && legs == ((1u << 7) | (1u << 8)));
+	notify(MNCC_DISC_IND, 8);
+	notify(MNCC_REL_CNF, 8);
+	CHECK(state() == L23_CALL_ACTIVE);
 }
 
 static void waiting_calls(void) {
@@ -208,11 +282,12 @@ int main(void) {
 	notify(MNCC_RETRIEVE_CNF, 7);
 	CHECK(state() == L23_CALL_ACTIVE);
 	waiting_calls();
+	conference();
 	CHECK(state() == L23_CALL_ACTIVE);
 	notify(MNCC_HOLD_CNF, 7);
 	CHECK(osmo_l23_call_hangup() == 0);
 	dispatch();
-	CHECK(disconnects == 1 && hangups == 0);
+	CHECK(disconnects == 3 && hangups == 0);
 	notify(MNCC_REL_IND, 7);
 	CHECK(state() == L23_CALL_ENDED);
 	CHECK(osmo_l23_call_clear() == 0);
