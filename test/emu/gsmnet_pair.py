@@ -179,6 +179,17 @@ def call(caller, receiver, folder, seconds, *, centre=False, dtmf=False, connect
 		phone.await_line(r"audiod: handset call on 0", timeout=15)
 		phone.await_line(rf"telephony: tch tn [0-7] tsc [0-7] tch_mode {phone.speech_mode}\b", timeout=15)
 		phone.shot(folder, f"active-{caller.number}")
+	if caller.half_rate:
+		channels = net("vty", "bsc", "show lchan")
+		if channels.returncode:
+			raise Failure("cannot read the BSC channels")
+		for phone in phones:
+			match = phone.await_line(r"telephony: tch/h tn ([0-7]) sub ([01])")
+			tn, sub = match.groups()
+			if not any(f"Timeslot {tn}, Lchan {sub}: Type TCH_H" in item and
+			           "State: ESTABLISHED" in item and f"IMSI: {phone.imsi}" in item
+			           for item in re.split(r"(?m)^BTS ", channels.stdout)):
+				raise Failure(f"{phone.board}: missing BSC TCH/H TN{tn} subchannel {sub}")
 	if connected:
 		connected(caller, receiver)
 	if dtmf:
@@ -244,7 +255,7 @@ def pair_parser(description, name):
 	parser.add_argument("--no-build", action="store_true", help="use existing EL71 and S75 debug builds")
 	parser.add_argument("--trace-meas", action="store_true", help="log BSC measurement reports")
 	parser.add_argument("--trace-pcu", action="store_true", help="log PCU allocation decisions")
-	parser.add_argument("--codecs", choices=("fr", "efr,fr"), default="fr")
+	parser.add_argument("--codecs", choices=("fr", "efr,fr", "hr"), default="fr")
 	parser.add_argument("--a5", choices=("0", "1", "3"), default="0",
 	                    help="the network's A5 algorithms (1 or 3: the MSC then requires authentication)")
 	return parser
@@ -277,6 +288,7 @@ def run_pair(parser, args, scenario, *, trace_audio=False, microphones=False, pe
 	# from the loop below, before any phone starts (doc/research/emulator-gsm.md §1.2).
 	codecs = getattr(args, "codecs", "fr")
 	for phone in phones:
+		phone.half_rate = codecs == "hr"
 		phone.speech_mode = 33 if codecs == "efr,fr" else 1
 	start_args = ["start", "--cells", "2", "--codecs", codecs]
 	if getattr(args, "a5", "0") != "0":
@@ -308,7 +320,7 @@ def run_pair(parser, args, scenario, *, trace_audio=False, microphones=False, pe
 		for phone in phones:
 			phone.wake()
 		scenario(phones, folder)
-		if re.search(r"Assignment failed|TCH_F\) CONNECTION FAIL", read(folder / "bsc.log")):
+		if re.search(r"Assignment failed|TCH_[FH]\) CONNECTION FAIL", read(folder / "bsc.log")):
 			raise Failure("the BSC reported a traffic-channel failure")
 	finally:
 		for phone in started:

@@ -281,10 +281,28 @@ static int check_dedicated_monitor(void) {
 	return l1_dedicated_monitor(false).arfcn != 99;
 }
 
+static int check_half_facch(void) {
+	for (unsigned int sub = 0; sub < 2; sub++) {
+		for (unsigned int fn = 1; fn <= 26; fn++) {
+			uint8_t nr = GSM_L1_CHAN_TCHH(sub);
+			l1 = (struct l1_sched_state){.dm = true, .dm_tch = true, .dm_chan_nr = nr, .fn = fn - 1};
+			l1.tx_dcch.pending = true;
+			uplink_tch();
+			unsigned int n = 0;
+			for (unsigned int f = fn; f < l1.tx_dcch.last_fn; f++)
+				n += f % 13 != 12 && l1_tch_burst(f, nr);
+			if (n != 6 || l1.tx_dcch.last_fn > fn + 13)
+				return 1;
+		}
+	}
+	return 0;
+}
+
 int main(void) {
 	int errors = check_burst(false) + check_burst(true) + check_facch() + check_sync_rules();
 	errors += check_sacch_signalling();
 	errors += check_neighbours();
+	errors += check_half_facch();
 	errors += check_dedicated_monitor();
 	for (unsigned fn = 0; fn < 816; fn++) {
 		unsigned t = fn % 408;

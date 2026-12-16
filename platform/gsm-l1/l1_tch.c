@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * The traffic channel: a full-rate channel on one timeslot of the serving cell (doc/hw/gsm-l1.md
+ * The traffic channel: a full- or half-rate channel on one timeslot of the serving cell (doc/hw/gsm-l1.md
  * fact 23, gsm-l1-dsp.md facts 34-37). As the stock runs it, the DSP carries the channel from one
  * TCH_26 command and the TPU frame is moved onto the timeslot (the frame that starts the channel
  * is made longer by it), so that the windows keep the positions they have on timeslot 0: the
- * receive, the transmit and the serving cell's monitor in every frame. Layer 1 moves the blocks
+ * receive and transmit on scheduled bursts, with one monitor per frame. Layer 1 moves the blocks
  * of the fast and slow associated control channels between the upper layers and the DSP's
  * buffers. The speech frames are the DSP's own: no audio path is on them yet.
  */
@@ -33,6 +33,11 @@ unsigned int l1_sacch_age(uint32_t fn, unsigned int tn) {
 /* The channel's DSP work uses XRAM that FW89's DSP decoders use too (doc/hw/dsp-memory-map.md
  * fact 26): claimed while dm_tch, from before its TCH_26. Not in l1, which the start clears. */
 static bool xram_claimed;
+
+static unsigned int traffic_phase(void) {
+	return gsm_l1_tch_phase(l1.dm_chan_nr, l1.dm_tn);
+}
+
 /* A reassignment updates dm_tn before the previous frame offset is undone. */
 static uint8_t frame_tn;
 
@@ -41,6 +46,8 @@ static volatile int quality = -1;
 static struct {
 	unsigned int errors, subset, blocks;
 	bool sacch, sid;
+	unsigned int previous, subset_bits;
+	bool previous_sid;
 } period;
 
 static void reset_quality(void) {
@@ -62,14 +69,60 @@ static unsigned int rxqual(unsigned int errors, unsigned int bits) {
 }
 
 /* TS 45.008 sections 8.3-8.4 and gsm-l1-dsp.md fact 58. A negative
- * control count denotes no result. The DSP exposes one speech count
- * per four traffic bursts, including the 52..59 SID block at FN 59. */
+ * control count denotes no result. The full-rate SID block is at FN 59. Half-rate
+ * SUB uses the two speech blocks for the assigned subchannel. */
+/* TCH/H carries twelve traffic bursts and one SACCH burst in 26 frames.
+ * The traffic parity changes after the first SACCH position. */
+bool l1_tch_burst(uint32_t fn, uint8_t nr) {
+	if (!gsm_l1_half_rate(nr))
+		return true;
+	unsigned int f = fn % MF;
+	return ((f & 1u) ^ (f > 12u && f < 25u)) == ((nr >> 3) & 1u);
+}
+
+/* FACCH/H replaces a pair of speech results. The stock retains the
+ * preceding count (A0BB1832) and removes it at A0BB189A. */
+static void half_measure(uint32_t fn, int facch, uint16_t speech) {
+	unsigned int f = fn % MF;
+	bool second = f == 7 || f == 16 || f == 24;
+	if (second && facch >= 0) {
+		period.errors -= period.previous;
+		period.errors += facch;
+		if (period.previous_sid) {
+			period.subset -= period.previous;
+			period.subset_bits -= 211;
+		}
+		period.blocks++;
+		return;
+	}
+	if (!second) {
+		period.previous = 0;
+		period.previous_sid = false;
+	}
+	if (speech > 211)
+		return;
+	period.errors += speech;
+	period.blocks++;
+	/* Subchannel 0 ends at 6/58, subchannel 1 at 20/72. The paired
+	 * DSP result for the first subchannel arrives at 7/59. */
+	bool sid = fn % 52u == ((traffic_phase() & 1u) ? 20u : 7u);
+	if (sid) {
+		period.subset += speech;
+		period.subset_bits += 211;
+	}
+	if (!second) {
+		period.previous = speech;
+		period.previous_sid = sid;
+	}
+}
+
 void l1_tch_measure(uint32_t fn, int facch, uint16_t speech, int sacch) {
+	bool half = gsm_l1_half_rate(l1.dm_chan_nr);
 	unsigned int frame = fn % MF;
-	if (fn % SACCH_MF == 13u * l1.dm_tn) {
-		if (period.blocks == 24 && period.sacch && period.sid) {
-			unsigned int full = rxqual(period.errors, 24 * 378 + 456);
-			unsigned int sub = rxqual(period.subset, 378 + 456);
+	if (fn % SACCH_MF == 13u * traffic_phase()) {
+		if (period.blocks == 24 && period.sacch && (half || period.sid)) {
+			unsigned int full = rxqual(period.errors, 24 * (half ? 211 : 378) + 456);
+			unsigned int sub = rxqual(period.subset, (half ? period.subset_bits : 378) + 456);
 			quality = (int)(full | (sub << 4));
 			l1.tch_stat.periods++;
 			l1.tch_stat.last_quality = (uint8_t)quality;
@@ -85,6 +138,10 @@ void l1_tch_measure(uint32_t fn, int facch, uint16_t speech, int sacch) {
 	}
 	if (frame != 3 && frame != 7 && frame != 11 && frame != 16 && frame != 20 && frame != 24)
 		return;
+	if (half) {
+		half_measure(fn, facch, speech);
+		return;
+	}
 	if (facch < 0 && speech > 378)
 		return;
 	unsigned int e = facch < 0 ? speech : facch - (facch >> 3) - (facch >> 4);
@@ -134,7 +191,9 @@ static void downlink(uint32_t next) {
 	uint8_t block[GSM_L1_BLOCK_BYTES];
 
 	uint16_t errors;
-	int result = l1_dsp_tch_dl(block, true, &errors);
+	unsigned int f = l1.fn % MF;
+	bool check = !gsm_l1_half_rate(l1.dm_chan_nr) || f == 7 || f == 16 || f == 24;
+	int result = check ? l1_dsp_tch_dl(block, true, &errors) : 0;
 	int facch = result ? errors : -1;
 	int sacch = -1;
 	if (result < 0) {
@@ -150,7 +209,7 @@ static void downlink(uint32_t next) {
 		l1.block_read = true; /* the DSP is between blocks here (gsm-l1-dsp.md fact 30) */
 	}
 	/* The block is read in the frames after its fourth burst; the stock reads it once a period. */
-	unsigned int age = l1_sacch_age(next, l1.dm_tn);
+	unsigned int age = l1_sacch_age(next, traffic_phase());
 	if (age >= BLOCK && age < 4u * BLOCK && next >= age) {
 		/* Count a failed decode for link supervision and RXQUAL, but
 		 * never pass its header or payload (gsm-l1-dsp.md fact 60). */
@@ -165,6 +224,19 @@ static void downlink(uint32_t next) {
 	l1_tch_measure(l1.fn, facch, hal_dsp_shared_get(L1_W_SPEECH_ERRORS), sacch);
 }
 
+/* TS 45.003, FACCH/H mapping. The six traffic bursts can straddle
+ * the SACCH and idle positions, neither of which carries FACCH. */
+static uint32_t facch_end(uint32_t next) {
+	if (!gsm_l1_half_rate(l1.dm_chan_nr))
+		return next + FACCH_FRAMES;
+	for (unsigned bursts = 0; bursts < 6; next++) {
+		unsigned int f = next % MF;
+		if (f != 12 && f != 25 && l1_tch_burst(next, l1.dm_chan_nr))
+			bursts++;
+	}
+	return next;
+}
+
 void uplink_tch(void) {
 	uint32_t next = l1.fn + 1u;
 
@@ -172,12 +244,12 @@ void uplink_tch(void) {
 	if (l1.tx_dcch.pending && !l1.tx_dcch.active) {
 		l1_dsp_tch_ul(l1.tx_dcch.block, L1_W_TCH_UL_FACCH);
 		l1_dsp_tch_facch_go();
-		l1_block_started(&l1.tx_dcch, next + FACCH_FRAMES);
+		l1_block_started(&l1.tx_dcch, facch_end(next));
 		l1.tch_stat.facch_tx++;
 	}
 	/* The SACCH block goes to its buffer in the frame before its first burst; one asked for later
 	 * waits for the next period. */
-	if (l1.tx_acch.pending && !l1.tx_acch.active && l1_sacch_age(next, l1.dm_tn) == MF - 1u) {
+	if (l1.tx_acch.pending && !l1.tx_acch.active && l1_sacch_age(next, traffic_phase()) == MF - 1u) {
 		/* EL71 A0BAE506 inserts the applied level and TA just before
 		 * handing the block to the DSP. A queued report can be stale. */
 		l1.tx_acch.block[0] = l1_txpwr_pcl(l1.dm_carrier.band, l1.tx_level);
@@ -194,18 +266,19 @@ void uplink_tch(void) {
  * end of a release, which moves it back.
  */
 void l1_tch_frame_start(void) {
+	uint8_t sub = gsm_l1_half_rate(l1.dm_chan_nr) ? (l1.dm_chan_nr >> 3) & 1u : 0;
 	tch_xram(l1.dm_tch);
 	if (!l1.dm_tch)
 		return;
 	if (l1.tch_restart) {
 		if (!l1.dsp_ready || l1_dsp_pending() ||
-		    l1_dsp_tch26(l1.dm_tn, l1.dm_tsc, l1.fn + 1u, l1.tch_type) != 0)
+		    l1_dsp_tch26(l1.dm_tn, l1.dm_tsc, l1.fn + 1u, l1.tch_type, sub) != 0)
 			return;
 		reset_quality();
 		l1.tch_restart = false;
 	} else if (l1.tch_phase == 1u) {
 		if (!l1.dsp_ready || l1_dsp_pending() ||
-		    l1_dsp_tch26(l1.dm_tn, l1.dm_tsc, l1.fn + 1u, l1.tch_type) != 0)
+		    l1_dsp_tch26(l1.dm_tn, l1.dm_tsc, l1.fn + 1u, l1.tch_type, sub) != 0)
 			return;
 		reset_quality();
 		l1.tch_phase = 2;
@@ -244,16 +317,18 @@ bool l1_tch_frame_step(unsigned int bank) {
 	l1_read_monitors(hist);
 	memset(hist, 0, sizeof(*hist));
 	l1_win_frame(w);
-	if (on) {
+	if (on && l1_tch_burst(next, l1.dm_chan_nr)) {
 		/* Retain the carrier of the frame reported to layer 23 across a retune. */
 		l1.tch_rx = l1.dm_carrier;
-		if (l1_sacch_age(next, l1.dm_tn) == 0)
+		if (l1_sacch_age(next, traffic_phase()) == 0)
 			l1.sacch_rx = l1.dm_carrier;
 		l1_slots_receive(bank, l1.dm_carrier, l1_agc_gain(l1.dm_carrier));
 		l1_win_rx(w);
 		l1_slots_transmit(bank, l1.dm_carrier);
 		if (l1_tx_window(l1.dm_carrier))
 			l1_win_tx(w, l1.dm_carrier.band == GSM_L1_BAND_DCS1800, l1.dm_ta, true);
+	}
+	if (on) {
 		l1_slots_monitor(bank, l1_dedicated_monitor(false));
 		l1_win_monitor(w);
 		l1.tch_stat.ta = l1.dm_ta;

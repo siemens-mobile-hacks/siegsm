@@ -197,11 +197,10 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 
 			if (l1.mode != L1_MODE_CAMP || !l1.have_fn)
 				break;
-			/* A full-rate channel on timeslot nr & 7; other channel numbers than the SDCCHs' and
-			 * the TCH/F's are not run. One asked for again while it runs (a channel mode modify)
+			/* A speech channel on timeslot nr & 7. One asked for again while it runs (a channel mode modify)
 			 * takes the command once more; on another timeslot (a reassignment) the frame goes
 			 * back first and the new channel starts from there (l1_tch_frame_start). */
-			bool tch = (nr & 0xF8u) == GSM_L1_CHAN_TCHF;
+			bool tch = gsm_l1_traffic(nr);
 			uint8_t tn = nr & 7u;
 			bool again = tch && l1.dm_tch && l1.tch_phase == 2u;
 
@@ -216,7 +215,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			}
 			l1.tch_restart = again && tn == l1.dm_tn;
 			l1.dm_tch = tch;
-			l1.tch_type = gsm_l1_tch_type(m->dm_est.tch_mode);
+			l1.tch_type = gsm_l1_channel_type(nr, m->dm_est.tch_mode);
 			l1.dm_tn = tn;
 			/* TS 48.058 channel number: bits 0..2 are the timeslot. */
 			l1.dm_sdcch8 = (nr & 0xC0u) == 0x40u;
@@ -244,8 +243,8 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			break;
 		}
 		case GSM_L1_TCH_MODE_REQ: {
-			uint8_t type = gsm_l1_tch_type(m->tch_mode);
-			if (l1.dm && l1.dm_tch && l1.tch_type != type) {
+			uint8_t type = gsm_l1_channel_type(l1.dm_chan_nr, m->tch_mode);
+			if (type && l1.dm && l1.dm_tch && l1.tch_type != type) {
 				l1.tch_type = type;
 				if (l1.tch_phase == 2u)
 					l1.tch_restart = true;

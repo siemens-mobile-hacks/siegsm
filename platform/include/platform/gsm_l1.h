@@ -62,6 +62,7 @@ enum gsm_l1_ccch_mode {
 #define GSM_L1_CHAN_CBCH4   0xc8u /* Osmocom CBCH over SDCCH/4 */
 #define GSM_L1_CHAN_SDCCH4(s) (0x20u | ((s) << 3))
 #define GSM_L1_CHAN_SDCCH8(s) (0x40u | ((s) << 3))
+#define GSM_L1_CHAN_TCHH(s)   (0x10u | ((s) << 3))
 #define GSM_L1_CHAN_TCHF      0x08u /* | tn: full rate, signalled as speech; its FACCH and SACCH
                                     * carry the blocks, the speech frames stay in the DSP */
 #define GSM_L1_LINK_SACCH   0x40u /* link_id bit: the slow associated control channel */
@@ -172,6 +173,26 @@ static inline unsigned int gsm_l1_tch_type(uint8_t mode) {
 	default:
 		return 0;
 	}
+}
+
+static inline bool gsm_l1_half_rate(uint8_t nr) {
+	return (nr & 0xf0u) == GSM_L1_CHAN_TCHH(0);
+}
+
+static inline bool gsm_l1_traffic(uint8_t nr) {
+	return (nr & 0xf8u) == GSM_L1_CHAN_TCHF || gsm_l1_half_rate(nr);
+}
+
+/* GSM 08.58 encodes the TCH/H subchannel in bit 3. The EL71 scheduler
+ * uses it in place of the low TN bit for the SACCH phase. */
+static inline unsigned int gsm_l1_tch_phase(uint8_t nr, unsigned int tn) {
+	return gsm_l1_half_rate(nr) ? (tn & 6u) | ((nr >> 3) & 1u) : tn;
+}
+
+static inline unsigned int gsm_l1_channel_type(uint8_t nr, uint8_t mode) {
+	if (gsm_l1_half_rate(nr))
+		return mode <= 1u ? 9u : 0u;
+	return gsm_l1_tch_type(mode);
 }
 
 struct gsm_l1_msg {

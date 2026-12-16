@@ -96,8 +96,9 @@ def main():
     a5 = {int(k): int(v) for k, v in re.findall(r'sup->a5_(\d) = (\d);', support)}
     expect('circuit-switched A5/1-3', [a5.get(i) for i in (1, 2, 3)], [1, 0, 0])
     flags = dict(re.findall(r'sup->(\w+) = (\d);', support))
-    for name in ('r_gsm', 'er_gsm', 'half_v1'):
+    for name in ('r_gsm', 'er_gsm', 'half_v3', 'full_v3'):
         expect(name, flags.get(name), '0')
+    expect('GSM HR', flags.get('half_v1'), '1')
     expect('E-GSM', flags.get('e_gsm'), '1')
 
     for f in failures:
