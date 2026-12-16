@@ -11,7 +11,36 @@ Against osmocom-bb 168b8c5.
 +#include <platform/gsm_l1.h>
  #include <errno.h>
  #include <stdio.h>
-@@ -3775,5 +3777,12 @@
+@@ -2676,8 +2678,14 @@
+ 	/* update list of measurements, if BA(SACCH) is complete and new */
+ 	if (s
+ 	 && (type == GSM48_MT_RR_SYSINFO_5
+ 	  || type == GSM48_MT_RR_SYSINFO_5bis
+-	  || type == GSM48_MT_RR_SYSINFO_5ter)
+-	 && s->si5
+-	 && (!s->nb_ext_ind_si5 || s->si5bis)) {
++	  || type == GSM48_MT_RR_SYSINFO_5ter)) {
++		if (!s->si5 || (s->nb_ext_ind_si5 && (!s->si5bis ||
++		    s->nb_ba_ind_si5bis != s->nb_ba_ind_si5)) ||
++		    (s->si5ter && s->nb_ba_ind_si5ter != s->nb_ba_ind_si5)) {
++			ms->rrlayer.meas.nc_num = 0;
++			if (ms->rrlayer.dm_est)
++				l1ctl_tx_neigh_pm_req(ms, 0, NULL);
++			goto sysinfo_event;
++		}
+ 		struct gsm48_rr_meas *rrmeas = &ms->rrlayer.meas;
+@@ -2706,7 +2714,10 @@
+ 		rrmeas->nc_num = i;
++		if (ms->rrlayer.dm_est)
++			l1ctl_tx_neigh_pm_req(ms, i, rrmeas->nc_arfcn);
+ 		if (i == 32 && arfcn_from_freq_index(s, i) >= 0)
+ 			LOGP(DRR, LOGL_NOTICE, "SI5/SI5bis/SI5ter define more than 32 channels.\n");
+ 	}
+ 
++sysinfo_event:
+ 	/* send sysinfo event to other layers */
+ 	nmsg = gsm322_msgb_alloc(GSM322_EVENT_SYSINFO);
+@@ -3775,5 +3786,12 @@
  		serv_rxlev_full = serv_rxlev_sub =
  			(meas->rxlev + (meas->frames / 2)) / meas->frames;
 -		serv_rxqual_full = serv_rxqual_sub = 0; // FIXME
@@ -25,7 +54,7 @@ Against osmocom-bb 168b8c5.
 +		}
  	}
  
-@@ -3782,44 +3791,15 @@
+@@ -3782,44 +3800,15 @@
  	memset(&bcch_f_nc, 0, sizeof(bcch_f_nc));
  	if (rep_valid) {
 -		int8_t strongest, current;

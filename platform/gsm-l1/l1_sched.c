@@ -85,6 +85,8 @@ static void afc_start(void) {
 static void to_idle(void) {
 	if (l1.mode == L1_MODE_SCAN)
 		l1_flush_scan();
+	if (l1.dm)
+		l1_clear_neighbours();
 	l1.dm = false;
 	l1.freq_pending = false;
 	l1_tch_off();
@@ -137,8 +139,8 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			l1.scan_pass = 0;
 			memset(l1.hist, 0, sizeof(l1.hist));
 			for (unsigned int h = 0; h < 3; h++)
-				for (unsigned int m = 0; m < L1_NB_PER_FRAME; m++)
-					l1.hist[h].scan_req[m] = UINT16_MAX;
+				for (unsigned int slot = 0; slot < L1_NB_PER_FRAME; slot++)
+					l1.hist[h].scan_req[slot] = UINT16_MAX;
 			hal_dsp_shared_fill(L1_W_MON_VALUES, UINT16_MAX, 8);
 			l1.scan_ind.type = GSM_L1_PM_IND;
 			l1.scan_ind.flags = 0;
@@ -232,6 +234,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 				l1_cipher_key(l1.dm_cipher, l1.dm_key, m->dm_est.key_len);
 			l1.tx_dcch.pending = l1.dcch_queued = false;
 			l1.tx_acch.pending = false;
+			l1_clear_neighbours();
 			l1.dm = true;
 			l1_tx_dm_start();
 			/* The receive of the cell's common channels ends here, as the stock's does once it
@@ -265,6 +268,8 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			 * in l1_tch_release() instead (gsm-l1-dsp.md facts 44, 46). */
 			if (l1.dm && !l1.dm_tch)
 				(void)l1_dsp_send(L1_CMD_BB_OFF, NULL, 0);
+			if (l1.dm)
+				l1_clear_neighbours();
 			l1.dm = false;
 			l1_tch_release();
 			l1.tx_dcch.pending = l1.dcch_queued = false;
@@ -410,6 +415,7 @@ void l1_sched_frame(void) {
 			break;
 		case L1_MODE_CAMP:
 			hal_tpu_mid_irq_tick(L1_MID_FRAME_TICKS);
+			l1_collect_monitor();
 			l1_dsp_frame_ack();
 			l1_tx_frame_ramp(); /* the frame's transmit, published the frame before */
 			if (l1.dm)

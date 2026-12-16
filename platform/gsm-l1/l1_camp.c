@@ -130,15 +130,21 @@ static void poll_dl_block(void) {
 
 #define NEIGH_SAMPLES 8u /* averaged into one NEIGH_PM_IND per cell */
 
-void l1_set_neighbours(const struct gsm_l1_msg *m) {
-	if (m->neigh_pm_req.n > L1_NB_MAX)
-		return;
+void l1_clear_neighbours(void) {
+	l1.nb_n = 0;
+	l1.nb_at = 0;
+	memset(l1.monitor, 0, sizeof(l1.monitor));
 	/* A previous window can still refer to the same index on a different
 	 * frequency. Leave serving and power scan history alone. */
 	for (unsigned int i = 0; i < sizeof(l1.hist) / sizeof(l1.hist[0]); i++)
 		l1.hist[i].neighbours = false;
+}
+
+void l1_set_neighbours(const struct gsm_l1_msg *m) {
+	if (m->neigh_pm_req.n > L1_NB_MAX)
+		return;
+	l1_clear_neighbours();
 	l1.nb_n = m->neigh_pm_req.n;
-	l1.nb_at = 0;
 	for (unsigned int i = 0; i < l1.nb_n; i++) {
 		uint16_t slot = m->neigh_pm_req.slots[i];
 
@@ -148,6 +154,66 @@ void l1_set_neighbours(const struct gsm_l1_msg *m) {
 		l1.nb[i].sum = 0;
 		l1.nb[i].count = 0;
 	}
+}
+
+/* EL71 A0BADC94 and A0B1DDD4. The monitor window being prepared runs
+ * next frame. Its result is consumed at the following frame start. */
+struct gsm_l1_channel l1_dedicated_monitor(bool transmitting) {
+	if (!l1.dm || !l1.nb_n || transmitting)
+		return l1.dm_carrier;
+	if (l1.dm_tch) {
+		unsigned int pos = (l1.fn % 26u + 26u - 13u * (l1.dm_tn & 1u)) % 26u;
+		if (pos == 23u || pos == 24u)
+			return l1.dm_carrier;
+	} else {
+		unsigned int half = l1.dm_sdcch8 ? 4u : 2u;
+		unsigned int shift = 4u * (l1.dm_sub % half) + MF * (l1.dm_sub / half);
+		unsigned int pos = (l1.fn % SACCH_MF + SACCH_MF - shift) % SACCH_MF;
+		if (l1.dm_sdcch8 ? (pos >= 86u && pos <= 100u) : (pos >= 1u && pos <= 15u))
+			return l1.dm_carrier;
+	}
+	uint32_t due = l1.frames + 2u;
+	unsigned int i = l1.nb_at;
+	l1.nb_at = (i + 1u) % l1.nb_n;
+	l1.monitor[due & 3u] = (struct l1_due_monitor){.due = due, .slot = i, .valid = true};
+	return l1.nb[i].c;
+}
+
+static void report_neighbours(void) {
+	struct gsm_l1_msg ind = {.type = GSM_L1_NEIGH_PM_IND};
+
+	for (unsigned int i = 0; i < l1.nb_n; i++) {
+		if (!l1.nb[i].count)
+			continue;
+		struct gsm_l1_neigh *cell = &ind.neigh_pm_ind.cells[ind.neigh_pm_ind.n++];
+		cell->c = l1.nb[i].c;
+		cell->tn = l1.nb[i].tn;
+		cell->rxlev = l1.nb[i].sum / l1.nb[i].count;
+		l1.nb[i].sum = l1.nb[i].count = 0;
+		if (ind.neigh_pm_ind.n == GSM_L1_NEIGH_MAX) {
+			(void)l1_ring_put(&l1.ind, &ind);
+			ind.neigh_pm_ind.n = 0;
+		}
+	}
+	if (ind.neigh_pm_ind.n)
+		(void)l1_ring_put(&l1.ind, &ind);
+}
+
+void l1_collect_monitor(void) {
+	struct l1_due_monitor *h = &l1.monitor[l1.frames & 3u];
+
+	if (!l1.dm || !l1.nb_n)
+		return;
+	if (h->valid && h->due == l1.frames && h->slot < l1.nb_n) {
+		int16_t level = l1_dsp_camp_level(0);
+		if (level > 0) {
+			l1.nb[h->slot].sum += l1_rxlev_of(level);
+			l1.nb[h->slot].count++;
+		}
+	}
+	h->valid = false;
+	if (l1_report_period_start(l1.fn))
+		report_neighbours();
 }
 
 void l1_read_monitors(const struct l1_mon_hist *h) {
@@ -459,9 +525,9 @@ void l1_sched_camp_frame(unsigned int bank) {
 	if ((tx || rach) && l1_tx_window(carrier))
 		l1_win_tx(w, carrier.band == GSM_L1_BAND_DCS1800, rach ? 0u : l1.dm_ta, !rach);
 	if (l1.dm || pdch || (!rx && !tx && !rach && l1.nb_n == 0)) {
-		l1_slots_monitor(bank, carrier);
+		l1_slots_monitor(bank, l1.dm ? l1_dedicated_monitor(tx || rach || pdch) : carrier);
 		l1_win_monitor(w);
-		hist->serving = true;
+		hist->serving = !l1.dm;
 	} else if (!rx && !tx && !rach) {
 		for (unsigned int k = 0; k < L1_NB_PER_FRAME; k++) {
 			unsigned int i = l1.nb_at % l1.nb_n;
@@ -480,7 +546,7 @@ void l1_sched_camp_frame(unsigned int bank) {
 	 * holds a dedicated channel (T-EL71-IDLE: word 0xBF is 0xffff through its SDCCH), so the
 	 * serving cell's level is not read from the monitor words there; the packet channel does the
 	 * same (l1_pdch_window(): its level is read from its blocks). */
-	if (hist->serving || hist->neighbours)
+	if (l1.dm || hist->serving || hist->neighbours)
 		l1_dsp_mon_index((l1.dm || pdch) ? UINT16_MAX : L1_MON_REGION);
 
 	/* ---- the DSP's receive, before the block's first burst ---- */

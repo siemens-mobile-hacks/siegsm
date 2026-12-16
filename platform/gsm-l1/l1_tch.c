@@ -249,9 +249,8 @@ bool l1_tch_frame_step(unsigned int bank) {
 		l1_slots_transmit(bank, l1.dm_carrier);
 		if (l1_tx_window(l1.dm_carrier))
 			l1_win_tx(w, l1.dm_carrier.band == GSM_L1_BAND_DCS1800, l1.dm_ta, true);
-		l1_slots_monitor(bank, l1.dm_carrier);
+		l1_slots_monitor(bank, l1_dedicated_monitor(false));
 		l1_win_monitor(w);
-		hist->serving = true;
 		l1.tch_stat.ta = l1.dm_ta;
 	}
 	l1_win_close(w);

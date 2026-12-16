@@ -507,6 +507,11 @@ struct l1_sched_state {
 		uint8_t count;
 	} nb[L1_NB_MAX];
 	unsigned int nb_at;
+	struct l1_due_monitor {
+		uint32_t due;
+		uint8_t slot;
+		bool valid;
+	} monitor[4];
 
 	struct l1_ring req; /* thread -> scheduler */
 	struct l1_ring ind; /* scheduler -> thread */
@@ -559,6 +564,9 @@ bool l1_rach_frame_ok(uint32_t fn);
 void l1_cancel_rach(void);
 void l1_tx_conf(uint8_t link_id);
 void l1_read_burst_level(void);
+void l1_clear_neighbours(void);
+struct gsm_l1_channel l1_dedicated_monitor(bool transmitting);
+void l1_collect_monitor(void);
 void l1_set_neighbours(const struct gsm_l1_msg *m);
 void l1_read_monitors(const struct l1_mon_hist *h); /* TS0's uplink is a RACH frame in this configuration */
 /* EL71 decoder selector 5, doc/hw/gsm-l1.md. For TN0 SDCCH/4

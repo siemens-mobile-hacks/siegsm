@@ -16,8 +16,28 @@ int l1_dsp_cch_tx(unsigned int tsc, uint32_t fn) {
 	commands++;
 	return 0;
 }
+static unsigned int indications, cells, reads;
+static int16_t sample;
+static uint8_t reported[64];
+
+int16_t l1_dsp_camp_level(unsigned int region) {
+	reads++;
+	return region ? L1_LEVEL_NONE : sample;
+}
+uint8_t l1_rxlev_of(int16_t level) {
+	return (uint8_t)level;
+}
+
 static int drops;
 bool l1_ring_put(struct l1_ring *r, const struct gsm_l1_msg *m) {
+	if (r == &l1.ind && m->type == GSM_L1_NEIGH_PM_IND) {
+		indications++;
+		for (unsigned int i = 0; i < m->neigh_pm_ind.n; i++) {
+			const struct gsm_l1_neigh *n = &m->neigh_pm_ind.cells[i];
+			reported[n->c.arfcn - 512u] = n->rxlev;
+			cells++;
+		}
+	}
 	if (r == &l1.ind && m->type == GSM_L1_RACH_CONF && m->flags == GSM_L1_F_DROPPED &&
 	    m->rach_conf.fn == 123)
 		drops++;
@@ -150,9 +170,71 @@ static int check_power_period(bool traffic, bool eight, unsigned sub) {
 	return l1.tx_level != 6 || l1.tx_stepping;
 }
 
+static int check_dedicated_monitor(void) {
+	struct gsm_l1_msg m = {.type = GSM_L1_NEIGH_PM_REQ, .neigh_pm_req.n = 32};
+	l1 = (struct l1_sched_state){.dm = true, .dm_carrier.arfcn = 99};
+	for (unsigned i = 0; i < 32; i++)
+		m.neigh_pm_req.slots[i] = 512 + i;
+	for (unsigned mode = 0; mode < 3; mode++) {
+		l1.dm_tch = mode == 2;
+		l1.dm_sdcch8 = mode == 1;
+		for (unsigned sub = 0; sub < (mode ? 8u : 4u); sub++) {
+			l1.dm_tn = l1.dm_sub = sub;
+			l1_set_neighbours(&m);
+			unsigned scheduled = 0;
+			for (l1.fn = 0; l1.fn < (mode == 2 ? 104u : 102u); l1.fn++) {
+				if (l1_dedicated_monitor(true).arfcn != 99)
+					return 1;
+				if (l1_dedicated_monitor(false).arfcn != 99)
+					scheduled++;
+			}
+			if (scheduled != (mode == 2 ? 96u : 87u))
+				return 1;
+		}
+	}
+	l1.dm_tn = 0;
+	l1_set_neighbours(&m);
+	l1.frames = UINT32_MAX - 1u;
+	l1.fn = 0;
+	if (l1_dedicated_monitor(false).arfcn != 512)
+		return 1;
+	l1.frames++;
+	l1_collect_monitor();
+	if (reads)
+		return 1;
+	l1.frames++;
+	sample = 42;
+	l1_collect_monitor();
+	l1_collect_monitor();
+	if (reads != 1 || reported[0] != 42 || cells != 1)
+		return 1;
+	l1_dedicated_monitor(false);
+	l1_set_neighbours(&m);
+	l1.frames += 2;
+	l1_collect_monitor();
+	if (reads != 1)
+		return 1;
+	indications = cells = 0;
+	for (l1.fn = 1; l1.fn <= 104; l1.fn++) {
+		l1.frames++;
+		sample = l1.fn == 3 ? L1_LEVEL_NONE : 35;
+		l1_collect_monitor();
+		if (l1.fn < 103)
+			l1_dedicated_monitor(false);
+	}
+	if (indications != 3 || cells != 32)
+		return 1;
+	for (unsigned i = 0; i < 32; i++)
+		if (reported[i] != 35 || l1.nb[i].count)
+			return 1;
+	l1_clear_neighbours();
+	return l1_dedicated_monitor(false).arfcn != 99;
+}
+
 int main(void) {
 	int errors = check_burst(false) + check_burst(true) + check_facch() + check_sync_rules();
 	errors += check_neighbours();
+	errors += check_dedicated_monitor();
 	for (unsigned fn = 0; fn < 816; fn++) {
 		unsigned t = fn % 408;
 		bool expected = (t >= 32 && t <= 35) || (t >= 83 && t <= 86) ||
