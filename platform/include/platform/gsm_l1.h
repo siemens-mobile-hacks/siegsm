@@ -503,6 +503,7 @@ struct gsm_l1_pdch_trace {
 	                            * block) or with the channel off, or with no free slot: dropped */
 	uint32_t tx_preempted;     /* data blocks put back for a control block (repeated on the nack) */
 	uint32_t tx_control;       /* control blocks sent */
+	uint32_t tx_staged;        /* data records submitted for DSP selection, retries included */
 	uint32_t tx_dummy;         /* Packet Uplink Dummy Control Blocks not taken (the network skips them) */
 	uint32_t tx_busy_fn;       /* unused (the CCH_TX scheme's) */
 	uint32_t tx_busy, tx_fail; /* unused (the CCH_TX scheme's) */

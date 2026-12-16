@@ -103,6 +103,7 @@ void l1_pdch_reset(void) {
 	l1.pdch_dsp_usf = L1_PDCH_NO_USF;
 	l1.pdch_new_usf = L1_PDCH_NO_USF;
 	l1.pdch_ul_fn = 0;
+	l1.pdch_candidate = 0;
 	l1.pdch_rts_fn = 0;
 	l1.pdch_usf = L1_PDCH_NO_USF;
 	memset(l1.pdch_rts_usf, L1_PDCH_NO_USF, sizeof(l1.pdch_rts_usf));
@@ -286,6 +287,24 @@ static void confirm(void) {
 	}
 }
 
+static void activate(unsigned i, uint32_t u) {
+	l1.pdch_tx[i].slot.pending = false;
+	l1.pdch_tx[i].slot.active = true;
+	l1.pdch_tx[i].fn = u;
+	l1.pdch_ul_fn = u;
+	l1.pdch_stat.tx++;
+}
+
+/* EL71 A0BAFACC and A0BAFDF2. A staged data record stays at the
+ * head of the queue until the DSP enables its uplink channel. */
+static void select_candidate(void) {
+	if (!l1.pdch_candidate)
+		return;
+	if (l1_dsp_pdch_ul_selected())
+		activate(l1.pdch_candidate - 1u, l1.fn + UL_LEAD);
+	l1.pdch_candidate = 0;
+}
+
 /* The uplink record of the block UL_LEAD frames on, at every block start: set or cleared. */
 static void uplink(bool release) {
 	uint32_t u = l1.fn + UL_LEAD;
@@ -294,7 +313,7 @@ static void uplink(bool release) {
 	if (!l1_pdch_block_start(u) || u < l1.pdch_on_fn)
 		return;
 	i = pick(u);
-	if (i >= 0 && release && !is_control(l1.pdch_tx[i].slot.block))
+	if (i >= 0 && (release || l1.pdch_dsp_usf == L1_PDCH_NO_USF) && !is_control(l1.pdch_tx[i].slot.block))
 		i = -1;
 	if (i < 0) {
 		l1_dsp_pdch_ul(NULL, 0, false);
@@ -303,13 +322,15 @@ static void uplink(bool release) {
 	struct l1_pdch_slot *slot = &l1.pdch_tx[i].slot;
 
 	l1_dsp_pdch_ul(slot->block, slot->len, is_control(slot->block));
-	slot->pending = false;
-	slot->active = true;
-	l1.pdch_tx[i].fn = u;
-	l1.pdch_ul_fn = u;
-	l1.pdch_stat.tx++;
-	if (is_control(slot->block))
+	if (is_control(slot->block)) {
+		activate(i, u);
 		l1.pdch_stat.tx_control++;
+	} else {
+		l1.pdch_stat.tx_staged++;
+		l1.pdch_candidate = i + 1;
+		if (u % L1_PDCH_PERIOD == 0)
+			select_candidate(); /* A0BAFD58 after the idle frame */
+	}
 }
 
 static bool uplink_busy(void) {
@@ -335,6 +356,8 @@ void l1_pdch_frame_any(void) {
 }
 
 void l1_pdch_frame_start(void) {
+	/* A missed mid-frame interrupt must leave the candidate pending. */
+	l1.pdch_candidate = 0;
 	if (l1.pdch_phase == PHASE_OFF)
 		return;
 	if (!command_done())
@@ -428,6 +451,7 @@ void l1_pdch_frame_step(uint32_t next) {
 	uint32_t from = l1.fn + RTS_LEAD;
 
 	(void)next;
+	select_candidate(); /* A0BAFCC0 schedules the mask read at tick 8000 */
 	if (l1.pdch_phase != PHASE_ON || !l1.pdch_ul)
 		return;
 	if (l1_pdch_block_start(from) && from > l1.pdch_rts_fn && from >= l1.pdch_on_fn)

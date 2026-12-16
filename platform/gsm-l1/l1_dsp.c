@@ -513,6 +513,11 @@ int l1_dsp_pdch(unsigned int tsc, unsigned int usf, uint32_t fn) {
 	return ret;
 }
 
+/* EL71 A0B1FF84. The DSP selects a dynamic data channel from the USF. */
+bool l1_dsp_pdch_ul_selected(void) {
+	return hal_dsp_shared_get(W_PDCH_UL_ON) != 0xFFFFu;
+}
+
 void l1_dsp_pdch_ul(const uint8_t *block, uint8_t len, bool control) {
 	for (unsigned int n = 0; n < PDCH_CHANNELS; n++)
 		hal_dsp_shared_set(W_PDCH_UL + 0x52u * n, 0xFFFFu);
@@ -526,7 +531,8 @@ void l1_dsp_pdch_ul(const uint8_t *block, uint8_t len, bool control) {
 		}
 	}
 	for (unsigned int n = 0; n < PDCH_CHANNELS; n++) {
-		hal_dsp_shared_set(W_PDCH_UL_ON + n, n == 0 && block ? 0u : 0xFFFFu);
+		if (n || !block || control)
+			hal_dsp_shared_set(W_PDCH_UL_ON + n, n == 0 && block ? 0u : 0xFFFFu);
 		hal_dsp_shared_set(W_PDCH_RX + n, n == 0 ? 0u : 0xFFFFu);
 	}
 }

@@ -152,6 +152,7 @@ int l1_dsp_tch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], bool facch, uint16_t *error
 int l1_dsp_pdch(unsigned int tsc, unsigned int usf, uint32_t fn);
 /* The uplink of the next block: a block (CS-1 through CS-4 data or CS-1 control) or none
  * (block NULL), written two frames before the block's first. */
+bool l1_dsp_pdch_ul_selected(void);
 void l1_dsp_pdch_ul(const uint8_t *block, uint8_t len, bool control);
 /* The downlink block the DSP decoded last, once: true when there was a new one; *good: its CRC
  * held; *data: a block of the channel's (not the DSP's own filler). */
@@ -483,6 +484,7 @@ struct l1_sched_state {
 	uint8_t pdch_usf;        /* the USF of the block received last */
 	uint32_t pdch_rts_fn;    /* the block of the RTS_IND sent last (0: none) */
 	uint8_t pdch_rts_usf[4]; /* the USF the RTS_IND of each of the last four blocks carried */
+	uint8_t pdch_candidate; /* pending data index + 1 until the DSP selects it */
 	uint8_t pdch_rxlev;      /* its level, RXLEV */
 	uint8_t pdch_release_frames; /* the release asked for: frames since (0: none; thirty end it whatever came) */
 	struct {

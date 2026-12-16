@@ -6,7 +6,10 @@
 #include "l1_internal.h"
 
 struct l1_sched_state l1;
-static unsigned polls, writes, confirms, starts;
+static unsigned polls, writes, confirms, starts, staged, committed;
+static bool granted;
+
+bool l1_dsp_pdch_ul_selected(void) { return granted; }
 static uint32_t ticks, expected = 3193, write_at = 3191;
 
 void dsp_staging_claim(void) {}
@@ -45,7 +48,13 @@ bool l1_dsp_pdch_dl(uint8_t block[GSM_L1_PDCH_MAX], uint8_t *len, bool *good, bo
 void l1_dsp_pdch_ul(const uint8_t *block, uint8_t len, bool control) {
 	if (!block)
 		return;
-	assert(control && len == 23 && l1.pdch_tn == 7 && l1.fn == write_at);
+	if (!control) {
+		assert(len == 23 && l1.pdch_tn == 2 && block[1] == 0x19);
+		assert(l1.fn == 3222 || l1.fn == 3226 || l1.fn == 3230);
+		staged++;
+		return;
+	}
+	assert(len == 23 && l1.pdch_tn == 7 && l1.fn == write_at);
 	writes++;
 }
 
@@ -56,6 +65,12 @@ bool l1_ring_put(struct l1_ring *ring, const struct gsm_l1_msg *m) {
 		polls++;
 	}
 	if (m->type == GSM_L1_PDCH_UL_CONF) {
+		if (m->pdch_conf.tn == 2) {
+			assert(m->pdch_conf.fn == 3224 && m->pdch_conf.block[1] == 0x19);
+			assert(l1.fn == 3237 && granted);
+			committed++;
+			return true;
+		}
 		assert(m->pdch_conf.tn == 7 && m->pdch_conf.fn == expected);
 		confirms++;
 	}
@@ -95,18 +110,29 @@ int main(void) {
 	 * USF takes effect before the first data request on this slot. */
 	cfg.pdch_req.start_fn = UINT32_MAX;
 	l1_pdch_apply(&cfg);
-	for (; l1.fn < 3227; l1.fn++)
+	/* The DSP declines the first two candidates, including a block after
+	 * the idle frame. Retain the data and confirm only its granted retry. */
+	struct gsm_l1_msg data = {.type = GSM_L1_PDCH_UL_REQ,
+	        .pdch_ul = {.tn = 2, .fn = 3224, .len = 23, .block = {0, 0x19}}};
+	l1_pdch_apply(&data);
+	for (; l1.fn < 3238; l1.fn++) {
+		granted = l1.fn >= 3230;
 		l1_pdch_frame_start();
+		l1_pdch_frame_step(l1.fn + 1);
+		if (!granted)
+			assert(l1.pdch_stat.tx == 1 && !committed);
+	}
+	assert(staged == 3 && l1.pdch_stat.tx_staged == staged && committed == 1 && l1.pdch_stat.tx == 2);
 	assert(starts == 2);
 	cfg.pdch_req.usf = 5;
 	l1_pdch_apply(&cfg);
-	for (; l1.fn < 3234; l1.fn++)
+	for (; l1.fn < 3243; l1.fn++)
 		l1_pdch_frame_start();
 	assert(starts == 3 && l1.pdch_dsp_usf == 5);
 
 	/* A release before the starting frame cancels the queued slot. */
 	cfg.pdch_req.tn = 4;
-	cfg.pdch_req.start_fn = 3250;
+	cfg.pdch_req.start_fn = 3263;
 	l1_pdch_apply(&cfg);
 	cfg.pdch_req.tn = GSM_L1_PDCH_NONE;
 	l1_pdch_apply(&cfg);

@@ -450,12 +450,13 @@ static void pdch_end_report(void) {
 	gsm_l1_pdch_trace(&t);
 	printf("telephony: pdch end armed=%lu read=%lu lost=%lu rts=%lu ul_req=%lu tx=%lu control=%lu "
 	       "tx_late=%lu tx_full=%lu refused=%lu/%lu/%lu rejected=%lu tx_busy=%lu tx_fail=%lu "
-	       "last fn=%lu+%lu status=%04x\n", (unsigned long)t.armed, (unsigned long)t.read,
+	       "last fn=%lu+%lu status=%04x selected=%lu/%lu\n", (unsigned long)t.armed, (unsigned long)t.read,
 	       (unsigned long)t.lost, (unsigned long)t.rts, (unsigned long)t.ul_req, (unsigned long)t.tx,
 	       (unsigned long)t.tx_control, (unsigned long)t.tx_late, (unsigned long)t.tx_full,
 	       (unsigned long)t.arm_busy, (unsigned long)t.arm_setup, (unsigned long)t.arm_refused,
 	       (unsigned long)t.rejected, (unsigned long)t.tx_busy, (unsigned long)t.tx_fail,
-	       (unsigned long)t.last_fn, (unsigned long)t.read_offset, t.last_status);
+	       (unsigned long)t.last_fn, (unsigned long)t.read_offset, t.last_status,
+	       (unsigned long)(t.tx - t.tx_control), (unsigned long)t.tx_staged);
 }
 
 static int queue(const struct gsm_l1_msg *req);

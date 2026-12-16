@@ -91,6 +91,10 @@ int main(void) {
 	for (unsigned int cs = 0; cs < 4; cs++) {
 		memset(ram, 0xff, sizeof(ram));
 		l1_dsp_pdch_ul(tx, bytes[cs], false);
+		assert(!l1_dsp_pdch_ul_selected());
+		ram[0x56a] = 0;
+		l1_dsp_pdch_ul(tx, bytes[cs], false);
+		assert(l1_dsp_pdch_ul_selected());
 		assert(ram[UL] == cs && ram[UL + 1] == 0x0201);
 		unsigned int words = (bytes[cs] + 1) / 2;
 		assert(ram[UL + words + 1] == 0xffff);
@@ -157,8 +161,8 @@ int main(void) {
 	assert(l1_dsp_dl_block(rx, &status, &errors) && status == 0x40 && rx[0] == 0x34 && rx[1] == 0x12);
 	assert(errors == 12);
 	l1_dsp_pdch_ul(tx, 23, true);
-	assert(ram[UL] == 6);
+	assert(ram[UL] == 6 && l1_dsp_pdch_ul_selected());
 	l1_dsp_pdch_ul(NULL, 0, false);
-	assert(ram[UL] == 0xffff);
+	assert(ram[UL] == 0xffff && !l1_dsp_pdch_ul_selected());
 	return 0;
 }
