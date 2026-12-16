@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include <assert.h>
+#include <errno.h>
 #include <string.h>
 
 #include <hal/dsp.h>
@@ -76,6 +77,24 @@ int main(void) {
 			assert(len == bytes[cs] && data && !memcmp(tx, rx, len));
 			assert(good == (status == 0 || (cs == 0 && status == 1) || (cs == 3 && status == 2)));
 			assert(!l1_dsp_pdch_dl(rx, &len, &good, &data));
+		}
+	}
+	/* FACCH has a separate presence word. Both status words accept 0 and 1. */
+	for (unsigned int facch = 0; facch < 2; facch++) {
+		unsigned int word = facch ? 0x143 : 0x151;
+		for (unsigned int value = 0; value <= 2; value++) {
+			ram[word] = value;
+			ram[word + 1] = 0x3210;
+			ram[0x141] = 0;
+			if (facch)
+				assert(!l1_dsp_tch_dl(rx, true));
+			ram[0x141] = 1;
+			int expected = value < 2 ? 1 : facch ? -EBADMSG : 0;
+			assert(l1_dsp_tch_dl(rx, facch) == expected);
+			assert(ram[0x141] == 1 && ram[word] == (expected ? 3 : value));
+			if (value < 2)
+				assert(rx[0] == 0x10 && rx[1] == 0x32);
+			assert(!l1_dsp_tch_dl(rx, facch));
 		}
 	}
 	unsigned int status;

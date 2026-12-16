@@ -435,15 +435,24 @@ void l1_dsp_tch_facch_go(void) {
 	hal_dsp_shared_set(L1_W_TCH_UL_GO, 1);
 }
 
-void l1_dsp_tch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int base) {
+int l1_dsp_tch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], bool facch) {
+	unsigned int status = facch ? L1_W_TCH_DL_FACCH : L1_W_TCH_DL_SACCH;
 	uint16_t words[12];
 
-	hal_dsp_shared_read(base, words, 12);
-	for (unsigned int i = 0; i < 12; i++) {
-		block[2 * i] = (uint8_t)words[i];
-		if (2 * i + 1 < 23)
-			block[2 * i + 1] = (uint8_t)(words[i] >> 8);
+	if (facch && !hal_dsp_shared_get(L1_W_TCH_FACCH_PRESENT))
+		return 0;
+	uint16_t result = hal_dsp_shared_get(status);
+	if (facch && result == 2) {
+		hal_dsp_shared_set(status, 3);
+		return -EBADMSG;
 	}
+	if (result > 1)
+		return 0;
+	hal_dsp_shared_read(status + 1, words, 12);
+	for (unsigned int i = 0; i < GSM_L1_BLOCK_BYTES; i++)
+		block[i] = (uint8_t)(words[i / 2] >> (8u * (i & 1u)));
+	hal_dsp_shared_set(status, 3);
+	return 1;
 }
 
 /* ---- the packet channel (gsm-l1-dsp.md facts 38-43): channel 0 of the DSP's four ---- */

@@ -52,9 +52,9 @@
                                   * by L1_W_TCH_UL_GO */
 #define L1_W_TCH_UL_GO    0x11Cu /* 1: send the block in L1_W_TCH_UL_FACCH */
 #define L1_W_TCH_UL_SACCH  0x129u /* the uplink SACCH block: its two header bytes, then 21, in 12 words */
-#define L1_W_TCH_DL_FACCH  0x141u /* status: 1 a block is in the 12 words from 0x143; the ARM writes 3 */
-#define L1_W_TCH_DL_SACCH  0x151u /* status: 0 a block (header and 21 bytes) is in the words from 0x152;
-                                  * the ARM writes 3 */
+#define L1_W_TCH_FACCH_PRESENT 0x141u
+#define L1_W_TCH_DL_FACCH      0x143u
+#define L1_W_TCH_DL_SACCH      0x151u
 
 /* The DSP's block status word after a receive: bits 15:4 are the UNK5 class of the block, the
  * low nibble 0 says a new block is in L1_W_UL_BLOCK.., 3 that the ARM took it and 6 that the
@@ -137,8 +137,8 @@ int l1_dsp_tch26(unsigned int tsc, uint32_t fn, uint8_t type);
 /* The uplink block of the traffic channel, written from its last word as the stock does. */
 void l1_dsp_tch_ul(const uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int base);
 void l1_dsp_tch_facch_go(void);
-/* The downlink block at base, 23 bytes. */
-void l1_dsp_tch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int base);
+/* 1 for a block, 0 if absent, -EBADMSG for failed FACCH (gsm-l1-dsp.md fact 52). */
+int l1_dsp_tch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], bool facch);
 
 /* ---- the packet channel's mode (gsm-l1-dsp.md facts 38-43) ---- */
 

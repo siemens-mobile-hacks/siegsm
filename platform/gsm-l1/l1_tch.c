@@ -44,7 +44,7 @@ void l1_tch_xram_release(void) {
 	tch_xram(false);
 }
 
-static void dl_ind(uint8_t link_id, uint32_t fn, const uint8_t block[GSM_L1_BLOCK_BYTES], bool bad) {
+static void dl_ind(uint8_t link_id, uint32_t fn, const uint8_t block[GSM_L1_BLOCK_BYTES]) {
 	struct gsm_l1_msg ind;
 
 	memset(&ind, 0, sizeof(ind));
@@ -55,41 +55,27 @@ static void dl_ind(uint8_t link_id, uint32_t fn, const uint8_t block[GSM_L1_BLOC
 	ind.data_ind.fn = fn;
 	l1_read_burst_level();
 	ind.data_ind.rx_level = l1.rxlev;
-	ind.data_ind.fire_crc = bad ? GSM_L1_CRC_BAD : GSM_L1_CRC_OK;
+	ind.data_ind.fire_crc = GSM_L1_CRC_OK;
 	memcpy(ind.data_ind.block, block, GSM_L1_BLOCK_BYTES);
 	(void)l1_ring_put(&l1.ind, &ind);
 }
 
-/* A downlink block of the DSP's two (gsm-l1-dsp.md fact 36): its status says whether one is
- * there; it is taken with the value 3. */
-static bool dl_block(unsigned int status_word, unsigned int base, unsigned int type, uint8_t block[GSM_L1_BLOCK_BYTES],
-                     bool *bad) {
-	uint16_t status = hal_dsp_shared_get(status_word);
-
-	if ((status & 0x0Fu) != type)
-		return false;
-	l1_dsp_tch_dl(block, base);
-	hal_dsp_shared_set(status_word, 3);
-	*bad = (status & 0x02u) != 0;
-	return true;
-}
-
 static void downlink(uint32_t next) {
 	uint8_t block[GSM_L1_BLOCK_BYTES];
-	bool bad;
 
-	if (dl_block(L1_W_TCH_DL_FACCH, 0x144u, 1u, block, &bad)) {
-		dl_ind(0, l1.fn, block, bad);
+	int result = l1_dsp_tch_dl(block, true);
+	if (result < 0)
+		l1.tch_stat.bad++;
+	else if (result > 0) {
+		dl_ind(0, l1.fn, block);
 		l1.tch_stat.facch_rx++;
-		l1.tch_stat.bad += bad;
 		l1.block_read = true; /* the DSP is between blocks here (gsm-l1-dsp.md fact 30) */
 	}
 	/* The block is read in the frames after its fourth burst; the stock reads it once a period. */
 	if (next % SACCH_MF >= SACCH_DL + BLOCK && next % SACCH_MF < SACCH_DL + 4u * BLOCK &&
-	    dl_block(L1_W_TCH_DL_SACCH, 0x152u, 0u, block, &bad)) {
-		dl_ind(GSM_L1_LINK_SACCH, next - next % SACCH_MF + SACCH_DL, block, bad);
+	    l1_dsp_tch_dl(block, false) > 0) {
+		dl_ind(GSM_L1_LINK_SACCH, next - next % SACCH_MF + SACCH_DL, block);
 		l1.tch_stat.sacch_rx++;
-		l1.tch_stat.bad += bad;
 	}
 }
 
