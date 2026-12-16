@@ -848,6 +848,20 @@ static uint16_t pm_from, pm_to; /* the stack's last scan */
 
 static int request(const uint8_t *msg, size_t len);
 
+static int paging_from_l23(const struct osmo_l1ctl_paging *p) {
+	struct gsm_l1_msg m = {.type = GSM_L1_CBCH_REQ};
+	if (!channel_of(p->arfcn, &m.cbch.cell))
+		return -EINVAL;
+	m.cbch.paging_update = true;
+	m.cbch.period = p->period;
+	m.cbch.combined = p->combined;
+	m.cbch.protected_mf = p->protected_mf;
+	pthread_mutex_lock(&radio_lock);
+	int rc = queue(&m);
+	pthread_mutex_unlock(&radio_lock);
+	return rc;
+}
+
 static int from_l23(void *data, const uint8_t *msg, size_t len) {
 	int ret;
 
@@ -1421,6 +1435,7 @@ int l1_start(void) {
 
 	osmo_l1ctl_inproc_set_bands(gsm_l1_band_mask());
 	osmo_l1ctl_inproc_set_sink(from_l23, NULL);
+	osmo_l1ctl_inproc_set_paging_sink(paging_from_l23);
 	/* The worker carries layer 1's requests to the stack as they come: the stack answers them
 	 * within ten frames, so the worker must not wait behind an app (traced: the browser's TLS
 	 * handshake starved it, and every uplink block came late). */

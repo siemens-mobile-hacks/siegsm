@@ -231,6 +231,9 @@ struct gsm_l1_msg {
 			struct gsm_l1_channel cell;
 			uint8_t tsc, tn;
 			bool enabled;
+			bool paging_update;
+			uint8_t period, combined;
+			uint16_t protected_mf;
 			uint8_t skip_pages;
 			uint32_t skip_fn; /* nonzero: end this page early, keeping the configuration */
 		} cbch;

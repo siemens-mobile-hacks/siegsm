@@ -144,6 +144,30 @@ static bool grr_transfer(const struct osmocom_ms *ms) {
 	return ms->grr_fi->state == GRR_ST_PACKET_TRANSFER;
 }
 
+/* The attach requests no split CCCH and a zero non-DRX timer. Still
+ * protect continuous reception throughout access, transfer, GMM
+ * procedures and READY, and while a circuit page awaits release. */
+bool osmo_l23_gprs_full_ccch(const struct osmocom_ms *ms) {
+	if (ms->grr_fi && (grr_access(ms) || grr_transfer(ms) || circuit_page.pending))
+		return true;
+	if (!g_gmm_ctx)
+		return false;
+	const struct gprs_gmm_entity *g;
+	llist_for_each_entry(g, &g_gmm_ctx->gmme_list, list) {
+		if (gprs_gmm_gmme_ready_timer_running(g) || !g->ms_fsm.fi)
+			return true;
+		switch (g->ms_fsm.fi->state) {
+		case GPRS_GMM_MS_ST_NULL:
+		case GPRS_GMM_MS_ST_DEREGISTERED:
+		case GPRS_GMM_MS_ST_REGISTERED:
+			break;
+		default:
+			return true;
+		}
+	}
+	return false;
+}
+
 static uint32_t page_time_ms(void) {
 	struct timespec now;
 	clock_gettime(CLOCK_MONOTONIC, &now);

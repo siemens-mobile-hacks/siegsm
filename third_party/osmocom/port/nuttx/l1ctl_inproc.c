@@ -30,6 +30,7 @@
 #include <osmocom/core/signal.h>
 
 #include "l23_bands.h"
+#include "l23_paging.h"
 #include "osmo_l1ctl_inproc.h"
 #include "osmo_l23_call.h"
 #include "osmo_l23_sms.h"
@@ -51,6 +52,28 @@ static struct osmo_l1ctl_inproc_stats stats;
 static bool loss_pending;
 
 __attribute__((weak)) void osmo_l23_gprs_start(struct osmocom_ms *ms);
+
+__attribute__((weak)) bool osmo_l23_gprs_full_ccch(const struct osmocom_ms *ms);
+
+static osmo_l1ctl_paging_sink_t paging_sink;
+static struct osmo_l1ctl_paging last_paging;
+
+void osmo_l1ctl_inproc_set_paging_sink(osmo_l1ctl_paging_sink_t callback) {
+	paging_sink = callback;
+}
+
+static void update_paging(void) {
+	if (!paging_sink)
+		return;
+	bool continuous = osmo_l23_gprs_full_ccch && osmo_l23_gprs_full_ccch(rx_ms);
+	struct osmo_l1ctl_paging p = l23_paging(rx_ms, continuous);
+	if (!memcmp(&p, &last_paging, sizeof(p)))
+		return;
+	if (!p.period)
+		p.arfcn = last_paging.arfcn;
+	if (!paging_sink(&p))
+		last_paging = p.period ? p : (struct osmo_l1ctl_paging){0};
+}
 
 static void ring_put(const uint8_t *p, size_t n) {
 	for (size_t i = 0; i < n; i++) {
@@ -150,6 +173,7 @@ static int efd_cb(struct osmo_fd *ofd, unsigned int what) {
 	/* The SIM reader's jobs go out from layer23's own thread (common/sim.c): the mobile app
 	 * pumps them from its select loop, the modem app has no such pump, so the transport does. */
 	gsm_sim_job_dequeue(rx_ms);
+	update_paging();
 	return 0;
 }
 
@@ -178,6 +202,7 @@ int layer2_open(struct osmocom_ms *ms, const char *socket_path) {
 		return -EIO;
 	}
 	rx_ms = ms;
+	last_paging = (struct osmo_l1ctl_paging){0};
 	osmo_l23_sim_init();
 	osmo_l23_call_init();
 	osmo_l23_sms_init();
@@ -202,6 +227,9 @@ int osmo_send_l1(struct osmocom_ms *ms, struct msgb *msg) {
 	int rc = 0;
 
 	(void)ms;
+	if (msg->len >= sizeof(struct l1ctl_hdr) &&
+	    (msg->data[0] == L1CTL_FBSB_REQ || msg->data[0] == L1CTL_RESET_REQ))
+		last_paging = (struct osmo_l1ctl_paging){0};
 	DEBUGP(DL1C, "Sending: '%s'\n", osmo_hexdump(msg->data, msg->len));
 	if (sink) {
 		stats.tx++;
