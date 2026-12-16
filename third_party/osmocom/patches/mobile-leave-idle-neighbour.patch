@@ -42,16 +42,50 @@ Against osmocom-bb 168b8c5. Applies after mobile-plmn-sim-insert.patch.
 
 --- a/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
 +++ b/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
-@@ -23,6 +23,8 @@
- #include <limits.h>
+@@ -24,4 +24,6 @@
  #include <time.h>
  
 +#include <osmocom/core/fsm.h>
 +#include <osmocom/bb/modem/grr.h>
  #include <osmocom/core/msgb.h>
  #include <osmocom/core/talloc.h>
- #include <osmocom/core/utils.h>
-@@ -3607,4 +3609,17 @@
+@@ -3021,10 +3023,29 @@
+ 		ni = signal_data;
+ 		ms = ni->ms;
+-#ifdef COMMING_LATE_R
+-		/* in dedicated mode */
+-		if (ms->rrlayer.dm_est)
+-			gsm48_rr_meas_ind(ms, ni->band_arfcn, ni->rx_lev);
+-		else
+-#endif
++		if (ms->rrlayer.dm_est) {
++			struct gsm322_cellsel *sel = &ms->cellsel;
++			struct gsm48_rr_meas *r = &ms->rrlayer.meas;
++			struct gsm322_neighbour *cell;
++			time_t now = time(NULL);
++
++			if (ni->rx_lev > 63 || ni->band_arfcn == sel->sel_arfcn)
++				break;
++			llist_for_each_entry(cell, &sel->nb_list, entry) {
++				if (cell->arfcn != ni->band_arfcn || cell->state != GSM322_NB_SYSINFO ||
++				    !cell->when || now < cell->when || now - cell->when >= GSM58_TRY_AGAIN)
++					continue;
++				struct gsm48_sysinfo *si = sel->list[arfcn2index(cell->arfcn)].sysinfo;
++				if (!si || si->bsic > 63)
++					break;
++				for (unsigned i = 0; i < r->nc_num; i++) {
++					if (r->nc_arfcn[i] != cell->arfcn)
++						continue;
++					r->nc_bsic[i] = si->bsic;
++					r->nc_rxlev_dbm[i] = ni->rx_lev - 110;
++				}
++				break;
++			}
++			break;
++		}
+ 		/* in camping mode */
+ 		if ((ms->cellsel.state == GSM322_C3_CAMPED_NORMALLY
+@@ -3607,4 +3628,17 @@
  
  /* go connected mode */
 +/* Return to the serving cell even when a pending sync prevents a fresh request. */
@@ -69,20 +103,19 @@ Against osmocom-bb 168b8c5. Applies after mobile-plmn-sim-insert.patch.
 +
  static int gsm322_c_conn_mode_1(struct osmocom_ms *ms, struct msgb *msg)
  {
-@@ -3633,4 +3648,5 @@
+@@ -3633,4 +3667,5 @@
  	}
  	cs->sync_retries = SYNC_RETRIES;
 +	cancel_pending_neighbour(cs);
  	gsm322_sync_to_cell(cs, NULL, 1);
  
-@@ -3663,4 +3679,5 @@
+@@ -3663,4 +3698,5 @@
  	}
  	cs->sync_retries = SYNC_RETRIES;
 +	cancel_pending_neighbour(cs);
  	gsm322_sync_to_cell(cs, NULL, 1);
  
-@@ -4504,6 +4521,11 @@
- 	int i = 0;
+@@ -4510,4 +4546,9 @@
  	time_t now;
  
 +	/* Packet RR shares the serving cell with us. Retry on the next measurement set. */
@@ -92,4 +125,3 @@ Against osmocom-bb 168b8c5. Applies after mobile-plmn-sim-insert.patch.
 +		return 0;
  	time(&now);
  
- 	/* check the list for reading neighbour cell's BCCH */

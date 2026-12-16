@@ -4,12 +4,15 @@ Against osmocom-bb 168b8c5.
 
 --- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
 +++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
-@@ -105,2 +105,4 @@
+@@ -104,4 +104,6 @@
+ 
  #include <stdint.h>
 +#include "l23_rxqual.h"
 +#include <platform/gsm_l1.h>
  #include <errno.h>
-@@ -3776,3 +3778,10 @@
+ #include <stdio.h>
+@@ -3775,5 +3777,12 @@
+ 		serv_rxlev_full = serv_rxlev_sub =
  			(meas->rxlev + (meas->frames / 2)) / meas->frames;
 -		serv_rxqual_full = serv_rxqual_sub = 0; // FIXME
 +		int quality = gsm_l1_tch_quality();
@@ -21,3 +24,60 @@ Against osmocom-bb 168b8c5.
 +				l23_control_rxqual(meas->berr, meas->frames);
 +		}
  	}
+ 
+@@ -3782,44 +3791,15 @@
+ 	memset(&bcch_f_nc, 0, sizeof(bcch_f_nc));
+ 	if (rep_valid) {
+-		int8_t strongest, current;
+-		uint8_t ncc;
+-		int i, index, strongest_i;
+-
+-#if 0
+-		/* FIXME: multi-band reporting, if not: 0 = normal reporting */
+-		uint8_t multi_rep = s->si5ter ?
+-			s->nb_multi_rep_si5ter : 0;
+-#endif
+-
+-		/* get 6 strongest measurements */
+-		strongest = 127; /* infinite */
+-		strongest_i = -1; /* make gcc happy */
+-		for (n = 0; n < 6; n++) {
+-			current = -128; /* -infinite */
+-			index = 0;
+-			for (i = 0; i < rrmeas->nc_num; i++) {
+-				/* Skip stronger cells that have been added to measurement report so far. */
+-				if (rrmeas->nc_rxlev_dbm[i] > strongest)
+-					continue;
+-				/* Skip cells with equal strength that have been added so far. */
+-				if (rrmeas->nc_rxlev_dbm[i] == strongest && i <= strongest_i)
+-					continue;
+-				/* only check if NCC is permitted */
+-				ncc = rrmeas->nc_bsic[i] >> 3;
+-				if ((s->nb_ncc_permitted_si6 & (1 << ncc))
+-				 && rrmeas->nc_rxlev_dbm[i] > current) {
+-					current = rrmeas->nc_rxlev_dbm[i];
+-					strongest = current;
+-					index = i;
+-					strongest_i = i;
+-				}
+-			}
+-			if (current == -128) /* no more found */
+-				break;
+-			rxlev_nc[n] = rrmeas->nc_rxlev_dbm[index] + 110;
+-			bsic_nc[n] = rrmeas->nc_bsic[index];
+-			bcch_f_nc[n] = index;
+-		}
+-	}
++		n = l23_rank_neighbours(rrmeas->nc_num, rrmeas->nc_rxlev_dbm, rrmeas->nc_bsic,
++		                        s->nb_ncc_permitted_si6, bcch_f_nc);
++		for (unsigned i = 0; i < n; i++) {
++			unsigned index = bcch_f_nc[i];
++			rxlev_nc[i] = rrmeas->nc_rxlev_dbm[index] + 110;
++			bsic_nc[i] = rrmeas->nc_bsic[index];
++		}
++	}
++	/* Never reuse a reading in the next reporting period. */
++	for (unsigned i = 0; i < rrmeas->nc_num; i++)
++		rrmeas->nc_rxlev_dbm[i] = -128;
+ 
+ 	nmsg = gsm48_l3_msgb_alloc();

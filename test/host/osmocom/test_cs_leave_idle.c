@@ -166,6 +166,26 @@ int main(void) {
 	osmo_init_logging2(NULL, &log);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
 	packet_access();
+	camped();
+	ms->rrlayer.dm_est = 1;
+	struct gsm48_rr_meas *r = &ms->rrlayer.meas;
+	r->nc_num = 2;
+	r->nc_arfcn[0] = SERV;
+	r->nc_arfcn[1] = NEIGH;
+	r->nc_rxlev_dbm[0] = r->nc_rxlev_dbm[1] = -128;
+	measure_neighbour();
+	assert(r->nc_rxlev_dbm[1] == -128);
+	nb->state = GSM322_NB_SYSINFO;
+	nb->when = time(NULL);
+	cs->list[arfcn2index(NEIGH)].sysinfo->bsic = 23;
+	measure_neighbour();
+	assert(r->nc_rxlev_dbm[0] == -128);
+	assert(r->nc_rxlev_dbm[1] == -55 && r->nc_bsic[1] == 23);
+	r->nc_rxlev_dbm[1] = -128;
+	nb->when -= 31;
+	measure_neighbour();
+	assert(r->nc_rxlev_dbm[1] == -128);
+	talloc_free(ms);
 
 	for (int ok = 0; ok <= 1; ok++) {
 		camped();
