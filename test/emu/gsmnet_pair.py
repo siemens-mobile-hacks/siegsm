@@ -278,6 +278,8 @@ def run_pair(parser, args, scenario, *, trace_audio=False, microphones=False, pe
 	start_args = ["start", "--cells", "2", "--codecs", codecs]
 	if getattr(args, "a5", "0") != "0":
 		start_args += ["--a5", args.a5]
+	if getattr(args, "cbch_combined", False):
+		start_args.append("--cbch-combined")
 	if two_phase:
 		start_args.append("--two-phase")
 	if two_phase or args.trace_pcu:

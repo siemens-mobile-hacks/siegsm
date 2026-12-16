@@ -124,6 +124,10 @@ def render(opts, run):
     blocks = ''
     for cell in range(opts['cells']):
         block = template('osmo-bsc-bts.cfg', cell_values(cell))
+        if opts.get('cbch_combined'):
+            block = replace_line(block, r'phys_chan_config SDCCH8\+CBCH', 'phys_chan_config SDCCH8')
+            block = replace_line(block, r'phys_chan_config CCCH\+SDCCH4',
+                                 'phys_chan_config CCCH+SDCCH4+CBCH')
         if opts['egprs']:
             block = replace_line(block, r'gprs mode gprs', 'gprs mode egprs')
         blocks += block
@@ -433,6 +437,8 @@ def main():
     p.add_argument('--codecs', default='fr',
                    help='speech codecs in preference order (the BSC takes the first one the call '
                         'allows), from fr,efr,amr,hr,amr-hr')
+    p.add_argument('--cbch-combined', action='store_true',
+                   help='place CBCH on the combined CCCH/SDCCH4 timeslot')
     p.add_argument('--two-phase', action='store_true',
                    help='grant a single block for a Packet Resource Request on each PCU')
     p.add_argument('--trace-pcu', action='store_true',
@@ -461,6 +467,7 @@ def main():
             if bad or not codecs:
                 raise NetError(f'bad --codecs {a.codecs!r}: choose from {",".join(CODECS)}')
             start({'cells': a.cells, 'a5': a.a5, 'codecs': codecs, 'egprs': a.egprs,
+                   'cbch_combined': a.cbch_combined,
                    'two_phase': a.two_phase, 'trace_pcu': a.trace_pcu,
                    'gprs_ciphering': not a.no_gprs_ciphering,
                    'auth_required': a.auth_required or a.a5 != '0',

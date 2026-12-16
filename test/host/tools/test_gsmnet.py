@@ -136,7 +136,9 @@ class Gsmtap(unittest.TestCase):
 
 
 TEMPLATES = {
-    'osmo-bsc-bts.cfg': ' bts @CELL@\n  gprs mode gprs\n  trx 0\n   arfcn @ARFCN@\n',
+    'osmo-bsc-bts.cfg': ' bts @CELL@\n  gprs mode gprs\n  trx 0\n   arfcn @ARFCN@\n'
+                        '   timeslot 0\n    phys_chan_config CCCH+SDCCH4\n'
+                        '   timeslot 1\n    phys_chan_config SDCCH8+CBCH\n',
     'osmo-bsc.cfg': 'network\n network country code @OPERATOR_MCC@\n@BTS@\nmsc 0\n codec-list fr1\n',
     'osmo-msc.cfg': 'network\n authentication optional\n encryption a5 0\nsmsc\n',
     'osmo-sgsn.cfg': 'sgsn\n@AUTH@\n',
@@ -181,6 +183,13 @@ class Render(unittest.TestCase):
         self.assertIn('base-port local 6709', cfg['bts1'])
         self.assertEqual(gsmnet.element_order(argv)[:3], ['stp', 'hlr', 'mgw'])
         self.assertIn('--cells', argv['trxmux'])
+
+    def test_combined_cbch(self):
+        for combined in (True, False):
+            _, cfg = self.render(cbch_combined=combined)
+            self.assertEqual(cfg['bsc'].count('+CBCH'), 2)
+            expected = 'CCCH+SDCCH4+CBCH' if combined else 'SDCCH8+CBCH'
+            self.assertEqual(cfg['bsc'].count('phys_chan_config ' + expected + '\n'), 2)
 
     def test_packet_access(self):
         for two_phase in (False, True):
