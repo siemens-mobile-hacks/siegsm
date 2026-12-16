@@ -1,0 +1,26 @@
+modem: keep automatic packet attachment idle on a receive-only phone
+
+The integrated mobile app can have an APN even when calibration
+or the user setting prohibits transmit. Check both the session's
+radio gate and its mobile configuration before requesting attach.
+
+Against osmocom-bb 168b8c5.
+
+--- a/osmocom-bb/src/host/layer23/src/modem/app_modem.c
++++ b/osmocom-bb/src/host/layer23/src/modem/app_modem.c
+@@ -58,4 +58,5 @@
+ 
+ #include <l1ctl_proto.h>
++#include <platform/gsm_l1.h>
+ 
+ #include "config.h"
+@@ -66,4 +67,9 @@
+ {
+ 	int rc;
++
++	/* The SIM and GRR can both request attachment while camping
++	 * receive-only. Leave GMM idle and avoid issuing a packet RACH. */
++	if (ms->settings.no_lupd || !gsm_l1_transmit_on())
++		return 0;
+ 
+ 	if (app_data.modem_state != MODEM_ST_IDLE)

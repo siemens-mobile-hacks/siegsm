@@ -441,7 +441,9 @@ if(OSMO_PORT STREQUAL "nuttx")
 			apply -p2 "${gprs_patch}"
 		DEPENDS "${l23}/src/modem/grr.c" "${l23}/src/modem/vty.c"
 			"${l23}/include/osmocom/bb/modem/vty.h" "${gprs_patch}" VERBATIM)
-	osmo_lib(l23_gprs "${l23}/src/modem" app_modem.c gmm.c llc.c rlcmac.c sm.c sndcp.c)
+	osmo_lib(l23_gprs "${l23}/src/modem" gmm.c llc.c rlcmac.c sm.c sndcp.c)
+	osmo_l23_patch(l23_gprs modem packet-attach app_modem.c)
+	target_include_directories(l23_gprs PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../platform/include")
 	target_sources(l23_gprs PRIVATE "${modem}/grr.c" "${modem}/vty.c" "${port}/l23_gprs.c")
 	# The patched header comes first.
 	target_include_directories(l23_gprs BEFORE PRIVATE "${patched}/src/host/layer23/include")
@@ -450,7 +452,7 @@ if(OSMO_PORT STREQUAL "nuttx")
 	# The APN node's number: after the mobile app's five nodes, which start where the modem
 	# app's own APN node does (l23_gprs.c checks the two against each other).
 	target_compile_definitions(l23_gprs PRIVATE "MODEM_APN_NODE=(_LAST_L23VTY_NODE + 6)")
-	set_source_files_properties("${l23}/src/modem/app_modem.c" PROPERTIES COMPILE_DEFINITIONS
+	set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/gen/patched-packet-attach/src/host/layer23/src/modem/app_modem.c" PROPERTIES COMPILE_DEFINITIONS
 		"l23_app_init=modem_app_init;layer3_app_reset=modem_layer3_app_reset;l23_app_info=modem_app_info")
 	# The app re-syncs the layer 1 to the cell after the packet channel's release (for the
 	# CalypSo layer 1's sake); here the mobile app's cell selection owns the sync, so the FSM's

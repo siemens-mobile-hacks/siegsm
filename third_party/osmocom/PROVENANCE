@@ -26,9 +26,10 @@ Licences (from the file headers; full inventory in doc/spikes/S8.3-osmocom.md):
   talloc        LGPL-3.0-or-later
 A firmware built with telephony is AGPL-3.0 as a whole (D30).
 
-Local changes: none to the fetched tree. The "both" build applies one patch to its copies of
-osmocom-bb (patches/modem-gprs-in-mobile.patch, git apply in CMakeLists.txt), as the host build
+Local changes: none to the fetched tree. The "both" build patches its copies of osmocom-bb
+(patches/modem-gprs-in-mobile.patch and patches/modem-packet-attach.patch), as the host build
 does with patches/virtphy-ul-block-cnf.patch:
+  modem/app_modem.c  suppress automatic packet attach when transmit or location updating is off
   modem/grr.c    the packet access keeps its own request reference and state (it used the
                  circuit-switched RR's ms->rrlayer, which the mobile app owns); SI13 goes to
                  RLC/MAC (the RR decoded it into the shared sel_si first, so it never did)

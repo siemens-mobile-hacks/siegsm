@@ -155,6 +155,8 @@ def receive_only(log):
 	said = TRANSMIT.findall(log.encode())
 	if len(said) != 1:
 		failures.append(f"'telephony: transmit ...' printed {len(said)} times, not once")
+	if "telephony: l1 receive only: request 4 refused" in log:  # GSM_L1_RACH_REQ
+		failures.append("RACH attempted in receive-only mode")
 	if not CAMPED.search(log.encode()):
 		failures.append("no cell camped on ('telephony: unregistered <operator> signal <n>')")
 	if re.search(r"Updating LOCI|LOCATION UPDATING ACCEPT|telephony: (registered|roaming) ", log):
