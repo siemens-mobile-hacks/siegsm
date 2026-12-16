@@ -30,6 +30,10 @@ static void config(void) {
 	assert(siegsm_cbch_subscribe(NULL, 1) == -EINVAL);
 	assert(siegsm_cbch_subscribe(filters, 9) == -EINVAL);
 	assert(!siegsm_cbch_subscribe(filters, 2));
+	struct siegsm_cbch_filter active[2];
+	assert(siegsm_cbch_filters(active, 1) == -ENOSPC);
+	assert(siegsm_cbch_filters(active, 2) == 2);
+	assert(active[0].last == 59 && active[1].first == 61 && active[1].languages == 2);
 	assert(!cbch_si4(si4, 513, &tsc));
 	si4[0] = 0x31;
 	assert(!cbch_si4(si4, 512, &tsc));

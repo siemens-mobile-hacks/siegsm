@@ -22,5 +22,7 @@ struct siegsm_cbch_page {
 
 /* Replace all subscriptions. A count of zero disables reception. */
 int siegsm_cbch_subscribe(const struct siegsm_cbch_filter *filters, unsigned count);
+/* Copy the current list. Return its length or -ENOSPC. */
+int siegsm_cbch_filters(struct siegsm_cbch_filter *filters, unsigned capacity);
 /* Read one page (one-based) of the latest complete message. */
 int siegsm_cbch_read(unsigned page, struct siegsm_cbch_page *out);
