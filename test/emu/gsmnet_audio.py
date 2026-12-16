@@ -31,7 +31,7 @@ def amplitude(samples, frequency):
 	return 4 * math.sqrt(peak) / len(samples)
 
 
-def levels(path, start, end, source):
+def left_channel(path, start, end):
 	# QEMU may leave lengths at zero until exit. Read only data written while connected.
 	with path.open("rb") as stream:
 		header = stream.read(HEADER)
@@ -43,7 +43,11 @@ def levels(path, start, end, source):
 		data = array("h", stream.read(end - start))
 	if byteorder == "big":
 		data.byteswap()
-	left = data[::2]
+	return data[::2]
+
+
+def levels(path, start, end, source):
+	left = left_channel(path, start, end)
 	if len(left) < 5 * RATE:
 		raise ValueError(f"{path}: need five seconds of connected audio")
 	n = RATE // 4
@@ -56,3 +60,24 @@ def levels(path, start, end, source):
 		values.append(amplitude(samples, TONES[source]))
 	values.sort()
 	return values[len(values) // 4], values[3 * len(values) // 4]
+
+
+def dtmf(path, start, end):
+	"""Recognize the two test keys in 40 ms windows with 20 ms overlap."""
+	left = left_channel(path, start, end)
+	n = RATE // 25
+	window = [0.5 - 0.5 * math.cos(2 * math.pi * i / n) for i in range(n)]
+	digits = ''
+	for pos in range(0, len(left) - n + 1, n // 2):
+		chunk = left[pos:pos + n]
+		if max(chunk) - min(chunk) < 400:
+			continue
+		samples = [sample * weight for sample, weight in zip(chunk, window)]
+		row, other, c1, c2, c3 = [amplitude(samples, f) for f in (697, 770, 1209, 1336, 1477)]
+		col = max(c1, c2)
+		if (row > max(150, 2 * other) and col > max(150, 2 * min(c1, c2), 2 * c3)
+		        and 0.3 < row / col < 3):
+			digit = '1' if c1 > c2 else '2'
+			if not digits.endswith(digit):
+				digits += digit
+	return digits

@@ -117,6 +117,17 @@ tone amplitude must reach eight PCM counts and exceed the lower quartile by
 at least 20 dB. This measures digital audio transport only. The default runner
 without `--microphones` also supports QEMU builds without microphone input.
 
+Run `test/emu/gsmnet_services.py --no-build` for a local FR call with
+OsmoMSC MNCC v8 and the host GSM FR encoder (`libgsm.so.1`, Debian
+`libgsm1`, TU-Berlin-2.0). The paired test selects `--mncc` for this
+network instance. The controller uses a Unix socket under `build/gsmnet`
+and loopback media sockets. It mutes the stream during hold and encodes
+two DTMF tones in the peer's stream between START and STOP. The test
+requires the expected keypad state transitions, both acknowledgements
+per digit, sustained traffic, normal clearing, zero bad FACCH blocks
+and both tone pairs in the receiving handset's recording. The default
+MSC handler remains available for `gsmnet_pair.py --dtmf reject`.
+
 Use `test/emu/gsmnet_release.py --no-build` to check refusal, cancellation and
 redial on the same pair. All three paired tests also accept
 `--el71 /path/to/el71.bin --s75 /path/to/s75.bin` in place of `--no-build`.

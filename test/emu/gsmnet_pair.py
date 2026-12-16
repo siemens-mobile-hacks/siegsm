@@ -52,12 +52,12 @@ class Phone:
 		self.microphone = None
 		self.recordings = []
 
-	def start(self, trace_audio, persist=False):
+	def start(self, trace_audio, persist=False, record=False):
 		if trace_audio:
 			sys.path.insert(0, str(ROOT / "test/emu"))
 			import audio_route_test
 			self.oracle = audio_route_test.Oracle(self.flash)
-		trace = ["--trace-io", "DSP,PMIC", "--trace-time", "--wav"] if trace_audio else []
+		trace = ["--trace-io", "DSP,PMIC", "--trace-time", "--wav"] if trace_audio else ["--wav"] if record else []
 		if persist:
 			trace.append("--rw")
 		old_input = os.environ.get("PMB887X_MIC_FILE")
@@ -282,7 +282,7 @@ def pair_parser(description, name):
 	return parser
 
 
-def run_pair(parser, args, scenario, *, trace_audio=False, microphones=False, persist=False, two_phase=False):
+def run_pair(parser, args, scenario, *, trace_audio=False, microphones=False, persist=False, two_phase=False, controller=None):
 	if (args.el71 or args.s75) and (args.no_build or not args.el71 or not args.s75):
 		parser.error("use --no-build or supply both --el71 and --s75")
 	if not args.no_build and not args.el71:
@@ -321,6 +321,8 @@ def run_pair(parser, args, scenario, *, trace_audio=False, microphones=False, pe
 		start_args.append("--cbch-combined")
 	if subslot == 1:
 		start_args.append("--fixed-hr")
+	if controller:
+		start_args.append("--mncc")
 	if args.trace_meas:
 		start_args.append("--trace-meas")
 	if two_phase:
@@ -328,14 +330,18 @@ def run_pair(parser, args, scenario, *, trace_audio=False, microphones=False, pe
 	if two_phase or args.trace_pcu:
 		start_args.append("--trace-pcu")
 	check(net, *start_args)
+	controlled = False
 	try:
 		folder = ROOT / "build/gsmnet/logs"
+		if controller:
+			controller.start(folder.parent)
+			controlled = True
 		for phone in phones:
 			check(net, "subscriber", phone.imsi)
 		for phone in phones:
 			if microphones:
 				phone.microphone = folder / f"{phone.board}-mic.pcm"
-			phone.start(trace_audio, persist=persist)
+			phone.start(trace_audio, persist=persist, record=controlled)
 			started.append(phone)
 		for phone in phones:
 			phone.wake()
@@ -345,7 +351,11 @@ def run_pair(parser, args, scenario, *, trace_audio=False, microphones=False, pe
 	finally:
 		for phone in started:
 			emu("stop", phone.name)
-		net("stop")
+		try:
+			if controlled:
+				controller.close()
+		finally:
+			net("stop")
 	if microphones:
 		for phone, peer in zip(phones, reversed(phones)):
 			phone.check_microphone(peer.board)

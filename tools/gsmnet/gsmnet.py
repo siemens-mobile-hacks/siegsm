@@ -150,6 +150,8 @@ def render(opts, run):
     msc = replace_line(msc, r'encryption a5 \d', f'encryption a5 {a5}')
     if opts['auth_required']:
         msc = replace_line(msc, r'authentication optional', 'authentication required')
+    if opts.get('mncc'):
+        msc += f'\nmsc\n mncc external {run / "mncc.sock"}\n'
     configs['msc'] = msc
 
     auth = (' auth-policy remote\n gsup remote-ip 127.0.0.1\n gsup remote-port 4222\n'
@@ -448,6 +450,8 @@ def main():
     p.add_argument('--fixed-hr', action='store_true', help='reserve timeslot 2 for TCH/H')
     p.add_argument('--cbch-combined', action='store_true',
                    help='place CBCH on the combined CCCH/SDCCH4 timeslot')
+    p.add_argument('--mncc', action='store_true',
+                   help='use an external call controller on the local test socket')
     p.add_argument('--two-phase', action='store_true',
                    help='grant a single block for a Packet Resource Request on each PCU')
     p.add_argument('--trace-meas', action='store_true',
@@ -479,7 +483,7 @@ def main():
                 raise NetError(f'bad --codecs {a.codecs!r}: choose from {",".join(CODECS)}')
             start({'cells': a.cells, 'a5': a.a5, 'codecs': codecs, 'egprs': a.egprs,
                    'fixed_hr': a.fixed_hr,
-                   'cbch_combined': a.cbch_combined, 'trace_meas': a.trace_meas,
+                   'cbch_combined': a.cbch_combined, 'mncc': a.mncc, 'trace_meas': a.trace_meas,
                    'two_phase': a.two_phase, 'trace_pcu': a.trace_pcu,
                    'gprs_ciphering': not a.no_gprs_ciphering,
                    'auth_required': a.auth_required or a.a5 != '0',
