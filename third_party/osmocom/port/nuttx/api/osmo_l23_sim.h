@@ -35,3 +35,9 @@ int osmo_l23_sim_sms_start(unsigned record, uint32_t *ticket);
 int osmo_l23_sim_sms_poll(uint32_t ticket, uint8_t record[L23_SIM_SMS_SIZE], unsigned *count);
 /* SELECT response on the Layer 23 thread. */
 void osmo_l23_sim_sms_size(uint32_t handle, unsigned bytes, unsigned stride);
+
+/* Append one occupied EF-SMS record. Poll returns the one-based slot
+ * only after reading back the complete record. Never retry a failed update. */
+int osmo_l23_sim_sms_append(const uint8_t data[L23_SIM_SMS_SIZE], uint32_t *ticket);
+int osmo_l23_sim_sms_result(uint32_t ticket);
+int osmo_l23_sim_sms_updating(uint32_t handle, unsigned record);

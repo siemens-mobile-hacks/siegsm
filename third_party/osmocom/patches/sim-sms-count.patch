@@ -12,3 +12,9 @@ to the length of one record. Only the active EF-SMS request consumes it.
 +			if (sh->job_type == SIM_JOB_READ_RECORD && sh->file == 0x6f3c)
 +				osmo_l23_sim_sms_size(sh->handle, ef_len, data[14]);
  			ef_len = data[14];
+@@ -1121,2 +1124,5 @@
+ 			}
++			if (sh->file == 0x6f3c && (!ms->subscr.sim_valid ||
++			    !osmo_l23_sim_sms_updating(sh->handle, sh->rec_no)))
++				goto request_error;
+ 			gsm1111_tx_update_record(ms, sh->rec_no, sh->rec_mode,

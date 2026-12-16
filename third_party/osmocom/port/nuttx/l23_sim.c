@@ -36,7 +36,8 @@ static bool removed; /* layer23 thread only */
  * One active job at a time, including while the caller stops polling. */
 static struct {
 	uint32_t ticket, handle;
-	unsigned pending, count;
+	unsigned pending, count, index, capacity;
+	enum { SMS_READ, SMS_FIND, SMS_WRITE, SMS_VERIFY } phase;
 	struct timespec deadline;
 	int result;
 	uint8_t data[L23_SIM_SMS_SIZE];
@@ -58,7 +59,7 @@ static void sms_expire(struct timespec now) {
 		sms_cancel(-ETIMEDOUT);
 }
 
-int osmo_l23_sim_sms_start(unsigned record, uint32_t *ticket) {
+static int sms_start(unsigned record, const uint8_t *copy, uint32_t *ticket) {
 	if (!ticket || !record || record > 254)
 		return -EINVAL;
 	pthread_mutex_lock(&pin_mutex);
@@ -77,14 +78,53 @@ int osmo_l23_sim_sms_start(unsigned record, uint32_t *ticket) {
 			sms.ticket++;
 		*ticket = sms.ticket;
 		sms.pending = record;
-		sms.count = 0;
+		sms.capacity = 0;
+		sms.phase = copy ? SMS_FIND : SMS_READ;
 		sms.deadline = now;
 		sms.deadline.tv_sec += 5;
 		sms.result = -EAGAIN;
-		memset(sms.data, 0, sizeof(sms.data));
+		if (copy)
+			memcpy(sms.data, copy, sizeof(sms.data));
+		else
+			memset(sms.data, 0, sizeof(sms.data));
 	}
 	pthread_mutex_unlock(&pin_mutex);
 	return rc;
+}
+
+int osmo_l23_sim_sms_start(unsigned record, uint32_t *ticket) {
+	return sms_start(record, NULL, ticket);
+}
+
+int osmo_l23_sim_sms_append(const uint8_t data[L23_SIM_SMS_SIZE], uint32_t *ticket) {
+	if (!data || (data[0] != 1 && data[0] != 3 && data[0] != 5 && data[0] != 7))
+		return -EINVAL;
+	return sms_start(1, data, ticket);
+}
+
+int osmo_l23_sim_sms_result(uint32_t ticket) {
+	pthread_mutex_lock(&pin_mutex);
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	sms_expire(now);
+	int rc = ticket && ticket == sms.ticket && sms.phase != SMS_READ ? sms.result : -ECANCELED;
+	if (!rc) {
+		rc = sms.index;
+		sms_cancel(-ECANCELED);
+	}
+	pthread_mutex_unlock(&pin_mutex);
+	return rc;
+}
+
+int osmo_l23_sim_sms_updating(uint32_t handle, unsigned record) {
+	pthread_mutex_lock(&pin_mutex);
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	sms_expire(now);
+	int valid = handle && sms.handle == handle && sms.phase == SMS_WRITE &&
+	        sms.index == record && sms.result == -EAGAIN && !suspended;
+	pthread_mutex_unlock(&pin_mutex);
+	return valid;
 }
 
 void osmo_l23_sim_sms_size(uint32_t handle, unsigned bytes, unsigned stride) {
@@ -103,7 +143,7 @@ int osmo_l23_sim_sms_poll(uint32_t ticket, uint8_t record[L23_SIM_SMS_SIZE], uns
 	struct timespec now;
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	sms_expire(now);
-	int rc = ticket == sms.ticket ? sms.result : -ECANCELED;
+	int rc = ticket == sms.ticket && sms.phase == SMS_READ ? sms.result : -ECANCELED;
 	if (!rc) {
 		if (count)
 			*count = sms.count;
@@ -115,20 +155,50 @@ int osmo_l23_sim_sms_poll(uint32_t ticket, uint8_t record[L23_SIM_SMS_SIZE], uns
 	return rc;
 }
 
+static void sms_dispatch(struct osmocom_ms *ms);
+
+static int sms_advance(struct osmocom_ms *ms, const struct msgb *msg) {
+	const struct sim_hdr *sh = (const struct sim_hdr *)msg->data;
+	const uint8_t *raw = (const uint8_t *)(sh + 1);
+	if (!ms->subscr.sim_valid || sh->job_type != SIM_JOB_OK)
+		return -EIO;
+	if (sms.phase == SMS_WRITE) {
+		sms.phase = SMS_VERIFY;
+	} else {
+		if (msg->len != sizeof(*sh) + sizeof(sms.data))
+			return -EIO;
+		if (sms.phase == SMS_READ) {
+			memcpy(sms.data, raw, sizeof(sms.data));
+			return 0;
+		}
+		if (sms.count < sms.index || (sms.capacity && sms.capacity != sms.count))
+			return -EIO;
+		if (sms.phase == SMS_VERIFY)
+			return memcmp(sms.data, raw, sizeof(sms.data)) ? -EIO : 0;
+		sms.capacity = sms.count;
+		if (!raw[0])
+			sms.phase = SMS_WRITE;
+		else if (sms.index == sms.count)
+			return -ENOSPC;
+		else
+			sms.index++;
+	}
+	sms.pending = sms.index;
+	sms_dispatch(ms);
+	return sms.result;
+}
+
 static void sms_reply(struct osmocom_ms *ms, struct msgb *msg) {
 	struct sim_hdr *sh = (struct sim_hdr *)msg->data;
 	sim_close(ms, sh->handle);
 	pthread_mutex_lock(&pin_mutex);
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	sms_expire(now);
 	if (sms.handle == (uint32_t)sh->handle) {
 		sms.handle = 0;
-		if (sms.result == -EAGAIN) {
-			sms.result = -EIO;
-			if (ms->subscr.sim_valid && sh->job_type == SIM_JOB_OK &&
-			        msg->len == sizeof(*sh) + sizeof(sms.data)) {
-				memcpy(sms.data, sh + 1, sizeof(sms.data));
-				sms.result = 0;
-			}
-		}
+		if (sms.result == -EAGAIN)
+			sms.result = sms_advance(ms, msg);
 	}
 	pthread_mutex_unlock(&pin_mutex);
 	msgb_free(msg);
@@ -145,7 +215,8 @@ static void sms_dispatch(struct osmocom_ms *ms) {
 		return;
 	}
 	uint32_t handle = sim_open(ms, sms_reply);
-	struct msgb *msg = handle ? gsm_sim_msgb_alloc(handle, SIM_JOB_READ_RECORD) : NULL;
+	unsigned job = sms.phase == SMS_WRITE ? SIM_JOB_UPDATE_RECORD : SIM_JOB_READ_RECORD;
+	struct msgb *msg = handle ? gsm_sim_msgb_alloc(handle, job) : NULL;
 	if (!msg) {
 		if (handle)
 			sim_close(ms, handle);
@@ -158,7 +229,11 @@ static void sms_dispatch(struct osmocom_ms *ms) {
 	sh->file = 0x6f3c;
 	sh->rec_no = record;
 	sh->rec_mode = 4; /* absolute */
+	if (sms.phase == SMS_WRITE)
+		memcpy(msgb_put(msg, sizeof(sms.data)), sms.data, sizeof(sms.data));
 	sms.handle = handle;
+	sms.index = record;
+	sms.count = 0;
 	sim_job(ms, msg);
 }
 
