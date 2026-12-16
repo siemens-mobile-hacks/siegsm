@@ -60,6 +60,17 @@ endif()
 if(TARGET l23_common)
 	include("${sms_root}/third_party/osmocom/mobile-patch.cmake")
 	set(l23 "${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23")
+	# Include the generated code so the test can drive its private call list and timers.
+	add_executable(test_dtmf test_dtmf.c)
+	osmo_mobile_patch(test_dtmf dtmf mnccms.c)
+	set(dtmf_dir "${CMAKE_CURRENT_BINARY_DIR}/gen/patched-dtmf/src/host/layer23/src/mobile")
+	set_source_files_properties("${dtmf_dir}/mnccms.c" PROPERTIES HEADER_FILE_ONLY ON)
+	target_include_directories(test_dtmf PRIVATE "${dtmf_dir}" "${l23}/include")
+	target_compile_options(test_dtmf PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
+	target_link_options(test_dtmf PRIVATE -Wl,--gc-sections)
+	target_link_libraries(test_dtmf PRIVATE osmo_core osmo_flags)
+	add_test(NAME osmocom.dtmf COMMAND test_dtmf)
+
 	add_executable(test_ussd test_ussd.c "${port}/l23_ussd.c" "${sms_root}/src/sms.c"
 		"${l23}/src/mobile/transaction.c")
 	osmo_mobile_patch(test_ussd ussd gsm480_ss.c)

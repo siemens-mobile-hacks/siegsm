@@ -4,11 +4,26 @@ Against osmocom-bb 168b8c5.
 
 --- a/osmocom-bb/src/host/layer23/src/mobile/mnccms.c
 +++ b/osmocom-bb/src/host/layer23/src/mobile/mnccms.c
-@@ -1071,2 +1071,3 @@
+@@ -1065,9 +1065,15 @@
+ 		dtmf.keypad = call->dtmf[call->dtmf_index++];
+ 		call->dtmf_state = DTMF_ST_START;
+-		LOGP(DMNCC, LOGL_INFO, "start DTMF (keypad %c)\n",
+-			dtmf.keypad);
++		LOGP(DMNCC, LOGL_INFO, "start DTMF\n");
+ 		return mncc_tx_to_cc(ms, MNCC_START_DTMF_REQ, &dtmf);
+ 	case DTMF_ST_START:
  		if (mncc->msg_type != MNCC_START_DTMF_RSP) {
-+			call->dtmf_state = DTMF_ST_IDLE;
++			/* The rejected key has already advanced dtmf_index. */
++			if (call->dtmf[call->dtmf_index]) {
++				start_dtmf_timer(call, 120);
++				call->dtmf_state = DTMF_ST_SPACE;
++			} else {
++				call->dtmf_state = DTMF_ST_IDLE;
++			}
  			LOGP(DMNCC, LOGL_INFO, "DTMF was rejected\n");
-@@ -1120,5 +1121,16 @@
+ 			return -ENOTSUP;
+@@ -1119,7 +1125,18 @@
+ 
  	if (call->dtmf_state != DTMF_ST_IDLE) {
 -		LOGP(DMNCC, LOGL_INFO, "sending DTMF already\n");
 +		/* Keep unsent keys through START, MARK, STOP and SPACE. */
@@ -27,3 +42,4 @@ Against osmocom-bb 168b8c5.
  		return -EINVAL;
 -	}
  
+ 	call->dtmf_index = 0;
