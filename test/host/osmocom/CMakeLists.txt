@@ -104,7 +104,13 @@ if(TARGET l23_common)
 	add_executable(test_cs_leave_idle test_cs_leave_idle.c)
 	osmo_mobile_patch(test_cs_leave_idle plmn-sim-insert gsm322.c
 		"${sms_root}/third_party/osmocom/patches/mobile-leave-idle-neighbour.patch")
-	target_include_directories(test_cs_leave_idle PRIVATE "${l23}/include"
+	add_custom_target(test_rr_source DEPENDS "${rr_dir}/gsm48_rr.c")
+	add_dependencies(test_l23_bands test_rr_source)
+	add_dependencies(test_cs_leave_idle test_rr_source)
+	target_compile_options(test_cs_leave_idle PRIVATE -ffunction-sections -fdata-sections)
+	target_link_options(test_cs_leave_idle PRIVATE -Wl,--gc-sections)
+	target_include_directories(test_cs_leave_idle PRIVATE "${rr_dir}" "${port}/api"
+		"${sms_root}/platform/include" "${l23}/include"
 		"${FW89_OSMOCOM_SRC}/osmocom-bb/include")
 	target_link_libraries(test_cs_leave_idle PRIVATE l23_common osmo_flags pthread m)
 	add_test(NAME osmocom.cs_leave_idle COMMAND test_cs_leave_idle)

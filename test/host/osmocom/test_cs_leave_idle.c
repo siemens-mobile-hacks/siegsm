@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* The cell selection process leaving idle while it searches a neighbour cell: the patched
- * gsm322.c (patches/mobile-leave-idle-neighbour.patch). The mobile app's other layers and the
- * layer 1 are not built: layer 1 is the stack's write queue, read here. */
+/* Drive the patched cell selection and RR paging paths on either side
+ * of neighbour search. Inspect the stack's write queue in place of L1. */
 #undef NDEBUG
 #include <assert.h>
 #include <string.h>
@@ -22,6 +21,7 @@
 #include <osmocom/bb/modem/grr.h>
 #include <osmocom/core/fsm.h>
 #include <osmocom/gsm/gsm48.h>
+#include "gsm48_rr.c"
 
 /* The app's globals (its main.c), the list the cell selection's cell is on. */
 LLIST_HEAD(ms_list);
@@ -32,7 +32,7 @@ char *config_dir = "";
 void mobile_exit(struct osmocom_ms *ms, int force) { assert(0); }
 struct msgb *gsm48_mmevent_msgb_alloc(int msg_type) { assert(0); }
 int gsm48_mmevent_msg(struct osmocom_ms *ms, struct msgb *msg) { assert(0); }
-int gsm48_rr_los(struct osmocom_ms *ms) { assert(0); }
+int gsm_l1_tch_quality(void) { assert(0); }
 
 #define SERV 517 /* DCS 1800: no band flag */
 #define NEIGH 512
@@ -139,6 +139,51 @@ static void measure_neighbour(void) {
 		assert(gsm322_l1_signal(SS_L1CTL, S_L1CTL_NEIGH_PM_IND, NULL, &ind) == 0);
 }
 
+/* A page arrives one measurement before neighbour search. The same
+ * four indications must trigger that search when the page is unrelated. */
+static void incoming_page(bool ours, bool limited) {
+	camped();
+	if (limited)
+		cs->state = GSM322_C7_CAMPED_ANY_CELL;
+	ms->settings.min_rxlev_dbm = -100;
+	ms->rrlayer.ms = ms;
+	ms->subscr.tmsi = 0x12345678;
+	cs->arfcn = SERV;
+	cs->arfci = arfcn2index(SERV);
+	cs->si = serving;
+	cs->ccch_state = GSM322_CCCH_ST_DATA;
+	struct osmobb_neigh_pm_ind ind = {.ms = ms, .band_arfcn = NEIGH, .rx_lev = 55};
+	for (unsigned i = 0; i < 3; i++)
+		assert(!gsm322_l1_signal(SS_L1CTL, S_L1CTL_NEIGH_PM_IND, NULL, &ind));
+	assert(!cs->neighbour && !cs->sync_pending && nb->rxlev_count == 3);
+
+	struct msgb *msg = msgb_alloc(32, "page");
+	assert(msg);
+	msg->l3h = msgb_put(msg, sizeof(struct gsm48_paging1));
+	memset(msg->l3h, 0, sizeof(struct gsm48_paging1));
+	uint8_t mi[] = {5, 0xf4, 0x12, 0x34, 0x56, ours ? 0x78 : 0x79};
+	memcpy(msgb_put(msg, sizeof(mi)), mi, sizeof(mi));
+	assert(!gsm48_rr_rx_pag_req_1(ms, msg));
+	msgb_free(msg);
+	assert(!gsm322_l1_signal(SS_L1CTL, S_L1CTL_NEIGH_PM_IND, NULL, &ind));
+	if (ours) {
+		assert(ms->rrlayer.state == GSM48_RR_ST_CONN_PEND);
+		assert(ms->rrlayer.paging_mi_type == GSM_MI_TYPE_TMSI);
+		int connected = limited ? GSM322_CONNECTED_MODE_2 : GSM322_CONNECTED_MODE_1;
+		assert(cs->state == connected && cs->sync_pending && !cs->neighbour);
+		asked(SERV);
+		result(S_L1CTL_FBSB_RESP, SERV);
+		assert(!cs->sync_pending && cs->ccch_state == GSM322_CCCH_ST_SYNC);
+		assert(cs->state == connected && !cs->neighbour && cs->selected);
+		assert(cs->arfcn == SERV && cs->si == serving && llist_empty(&ms->l2_wq.msg_queue));
+	} else {
+		assert(ms->rrlayer.state == GSM48_RR_ST_IDLE);
+		assert(cs->neighbour == nb && cs->sync_pending);
+		asked(NEIGH);
+	}
+	talloc_free(ms);
+}
+
 static void packet_access(void) {
 	struct osmo_fsm_inst grr = {.state = GRR_ST_PACKET_ACCESS};
 	camped();
@@ -165,6 +210,10 @@ int main(void) {
 
 	osmo_init_logging2(NULL, &log);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
+	incoming_page(false, false);
+	incoming_page(true, false);
+	incoming_page(false, true);
+	incoming_page(true, true);
 	packet_access();
 	camped();
 	ms->rrlayer.dm_est = 1;
