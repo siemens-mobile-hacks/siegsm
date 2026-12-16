@@ -136,25 +136,29 @@ static void finish_page(void) {
 	}
 }
 
-static void receive(uint32_t fn, bool good, const uint8_t *b) {
+static int receive(uint32_t fn, bool good, const uint8_t *b) {
 	unsigned seq = b[0] & 15;
 	uint8_t expected = partial.next;
 	partial.next = 0;
 	if (!enabled || !good || (b[0] & 0x60) != 0x20 || seq > 3 || seq != (fn / 51 % 8))
-		return;
+		return 0;
 	if (!seq) {
 		const uint8_t *h = b + 1;
 		unsigned page = h[5] >> 4;
-		if (!page || page > (h[5] & 15) || alphabet(h[4]) < 0 ||
-		    !accepts(h[2] << 8 | h[3], h[4]) || matches(&latest, h))
-			return;
+		unsigned pages = h[5] & 15;
+		if (!page || page > pages)
+			return 0;
+		if (!accepts(h[2] << 8 | h[3], h[4]) || matches(&latest, h))
+			return pages - page;
+		if (alphabet(h[4]) < 0)
+			return 0;
 		memcpy(partial.header, h, 6);
 		partial.index = page - 1;
 		partial.page.len = 16;
 		memcpy(partial.page.data, b + 7, 16);
 	} else {
 		if (seq != expected || fn != partial.next_fn)
-			return;
+			return 0;
 		memcpy(partial.page.data + partial.page.len, b + 1, 22);
 		partial.page.len += 22;
 	}
@@ -163,15 +167,16 @@ static void receive(uint32_t fn, bool good, const uint8_t *b) {
 	else if (seq < 3) {
 		partial.next = seq + 1;
 		partial.next_fn = fn + 51;
+		return CBCH_MORE;
 	}
+	return 0;
 }
 
-bool cbch_block(uint32_t fn, bool good, const uint8_t block[23]) {
+int cbch_block(uint32_t fn, bool good, const uint8_t block[23]) {
 	pthread_mutex_lock(&lock);
-	receive(fn, good, block);
-	bool more = partial.next != 0;
+	int skip = receive(fn, good, block);
 	pthread_mutex_unlock(&lock);
-	return more;
+	return skip;
 }
 
 int siegsm_cbch_read(unsigned page, struct siegsm_cbch_page *out) {

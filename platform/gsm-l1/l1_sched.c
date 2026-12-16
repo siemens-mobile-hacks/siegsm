@@ -168,8 +168,11 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			if (l1.mode == L1_MODE_CAMP && l1.cell.arfcn == m->cbch.cell.arfcn &&
 			    l1.cell.band == m->cbch.cell.band) {
 				if (m->cbch.skip_fn) {
-					if (l1.cbch_tn == m->cbch.tn && l1.cbch_tsc == m->cbch.tsc)
+					if (l1.cbch_tn == m->cbch.tn && l1.cbch_tsc == m->cbch.tsc &&
+					    m->cbch.skip_pages < 15) {
 						l1.cbch_skip_fn = m->cbch.skip_fn;
+						l1.cbch_skip_pages = m->cbch.skip_pages;
+					}
 					break;
 				}
 				l1.cbch_skip_fn = 0;

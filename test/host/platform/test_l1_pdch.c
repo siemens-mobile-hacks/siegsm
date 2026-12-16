@@ -42,6 +42,14 @@ static void check_monitors(void) {
 
 int main(void) {
 	check_monitors();
+	/* Assignment at TN7 polls frame 3193 before the next TBF on TN2. */
+	assert(l1_pdch_wait_slot(3193, 3206));
+	assert(l1_pdch_wait_slot(3205, 3206));
+	assert(!l1_pdch_wait_slot(3206, 3206));
+	assert(!l1_pdch_wait_slot(3207, 3206));
+	assert(!l1_pdch_wait_slot(3193, UINT32_MAX));
+	assert(l1_pdch_wait_slot(2715647, 0));
+	assert(!l1_pdch_wait_slot(2715649, 0));
 	static const unsigned int bytes[] = {23, 34, 40, 54};
 	uint8_t tx[54], rx[54], len;
 	bool good, data;

@@ -62,6 +62,22 @@ class PacketAccess(unittest.TestCase):
         self.assertEqual(gsmnet_access.serving_cell(log + sync.format(512, 0)), 0)
         self.assertIsNone(gsmnet_access.serving_cell(sync.format(517, 3)))
 
+    def test_downlink(self):
+        log = ('(one phase packet access)\nGot downlink MS class 1/0\n'
+               'TBF(DL:TFI-0-0-0:G:IMSI-1001:TLLI-123) Allocated: trx = 0, ul_slots = 10, dl_slots = 10\n')
+        phone = 'gprs downlink tbf tn 4 ul=10 dl=10'
+        self.assertIn('TN4 mask 10', gsmnet_access.downlink(log, '1001', phone))
+        self.assertIsNone(gsmnet_access.downlink(log, '1000', phone))
+        self.assertIsNone(gsmnet_access.downlink(log.replace('one phase', 'two phase'), '1001', phone))
+        self.assertIsNone(gsmnet_access.downlink(log, '1001', phone.replace('dl=10', 'dl=04')))
+        with self.assertRaises(gsmnet_access.Failure):
+            gsmnet_access.downlink(log.replace('1/0', '0/0'), '1001', phone)
+        with self.assertRaises(gsmnet_access.Failure):
+            gsmnet_access.downlink(log, '1001', phone.replace('tn 4', 'tn 5'))
+        wide = gsmnet_access.downlink(log.replace('dl_slots = 10', 'dl_slots = 3c'),
+                                      '1001', phone.replace('dl=10', 'dl=3c'))
+        self.assertIn('exceeds class 1', wide)
+
     def test_grant(self):
         pcu = ('Allocated a single block at SBFn=4576 TRX=0 TS=7\n'
                '(ts=7) FN=4576 PKT RESOURCE REQ: on SBA\n'

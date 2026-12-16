@@ -420,7 +420,7 @@ struct l1_sched_state {
 	/* camped */
 	uint8_t ccch_mode;
 	bool cbch_enabled;
-	uint8_t cbch_tsc, cbch_tn;
+	uint8_t cbch_tsc, cbch_tn, cbch_skip_pages;
 	bool cbch_reserved, cbch_selected;
 	uint16_t cbch_shift, grant_wait;
 	uint32_t cbch_skip_fn;
@@ -580,9 +580,9 @@ static inline bool l1_cbch_frame(uint32_t next, unsigned int first) {
 	return next % 408u < 204u && next % 51u - first < 4u;
 }
 
-/* An early page end never cancels the next first block (EL71 A098366C). */
-static inline bool l1_cbch_skipped(uint32_t next, uint32_t ended) {
-	return ended && next / 408u == ended / 408u && next / 51u > ended / 51u;
+/* EL71 A098366C. Count from the rejected header, including missed periods. */
+static inline bool l1_cbch_skipped(uint32_t next, uint32_t ended, unsigned pages) {
+	return ended && next / 51u > ended / 51u && next / 408u - ended / 408u <= pages;
 }
 
 static inline bool l1_cbch_can_preempt(const struct l1_sched_state *s) {
@@ -599,6 +599,15 @@ void l1_sched_apply(struct gsm_l1_msg *m);
 /* l1_pdch.c: the packet data channel. The blocks of the 52-frame multiframe: four frames from
  * every frame with fn % 13 in {0, 4, 8}; the frames with fn % 13 == 12 are idle. */
 #define L1_PDCH_PERIOD 13u
+/* Compare the next RTS opportunity to an absolute TBF Starting Time. */
+static inline bool l1_pdch_wait_slot(uint32_t rts, uint32_t start) {
+	const uint32_t hyperframe = 2715648u;
+	if (start >= hyperframe)
+		return false;
+	uint32_t left = (start + hyperframe - rts % hyperframe) % hyperframe;
+	return left && left < hyperframe / 2u;
+}
+
 bool l1_pdch_block_start(uint32_t fn);
 /* The mid-frame step (next: the frame published now): the RTS_IND of the block start RTS_LEAD
  * frames on. Packet records have already been read at frame start (DSP facts 41, 53). */

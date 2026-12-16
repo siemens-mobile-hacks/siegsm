@@ -231,6 +231,7 @@ struct gsm_l1_msg {
 			struct gsm_l1_channel cell;
 			uint8_t tsc, tn;
 			bool enabled;
+			uint8_t skip_pages;
 			uint32_t skip_fn; /* nonzero: end this page early, keeping the configuration */
 		} cbch;
 		/* RACH_REQ: an access burst with ra in the frame now + offset (L1CTL's convention:
@@ -317,6 +318,7 @@ struct gsm_l1_msg {
 			uint8_t tn;
 			uint8_t tsc;
 			uint8_t uplink;
+			uint32_t start_fn; /* absolute TBF starting time, UINT32_MAX if immediate */
 		} pdch_req;
 		/* PDCH_UL_REQ: a block for the one that starts at fn, one of the RTS_IND's. */
 		struct {

@@ -6,5 +6,6 @@
 
 void cbch_reset(void);
 bool cbch_si4(const uint8_t block[23], uint16_t arfcn, uint8_t *tsc);
-/* True if more blocks are needed for the current page. */
-bool cbch_block(uint32_t fn, bool good, const uint8_t block[23]);
+/* Continue this page or skip its tail and the returned number of later pages. */
+#define CBCH_MORE (-1)
+int cbch_block(uint32_t fn, bool good, const uint8_t block[23]);
