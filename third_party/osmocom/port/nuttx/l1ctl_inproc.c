@@ -10,6 +10,7 @@
  * bytes into a ring under a mutex and signals an eventfd; layer23's osmo_select_main() loop reads
  * the eventfd, and the msgbs are allocated in its thread and passed to l1ctl_recv().
  */
+#include <arpa/inet.h>
 #include <errno.h>
 #include <pthread.h>
 #include <stdbool.h>
@@ -239,6 +240,26 @@ int osmo_send_l1(struct osmocom_ms *ms, struct msgb *msg) {
 	}
 	msgb_free(msg);
 	return rc;
+}
+
+/* The socket protocol has no USFs. Keep the extension on the local
+ * transport, in the same message as the slot mask and starting time. */
+int osmo_l1ctl_inproc_ul_tbf(struct osmocom_ms *ms, uint8_t ref, uint8_t mask,
+        uint32_t start_fn, const uint8_t usf[8]) {
+	struct l1ctl_hdr *hdr;
+	struct l1ctl_gprs_ul_tbf_cfg_req *req;
+	struct osmo_l1ctl_usf *assigned;
+	struct msgb *msg = msgb_alloc(sizeof(*hdr) + sizeof(*req) + sizeof(*assigned), "UL TBF");
+	if (!msg)
+		return -ENOMEM;
+	hdr = (void *)msgb_put(msg, sizeof(*hdr));
+	*hdr = (struct l1ctl_hdr){.msg_type = L1CTL_GPRS_UL_TBF_CFG_REQ};
+	req = (void *)msgb_put(msg, sizeof(*req));
+	*req = (struct l1ctl_gprs_ul_tbf_cfg_req){.tbf_ref = ref, .slotmask = mask,
+	        .start_fn = htonl(start_fn)};
+	assigned = (void *)msgb_put(msg, sizeof(*assigned));
+	memcpy(assigned->slot, usf, sizeof(assigned->slot));
+	return osmo_send_l1(ms, msg);
 }
 
 void osmo_l1ctl_inproc_set_sink(osmo_l1ctl_sink_t s, void *data) {

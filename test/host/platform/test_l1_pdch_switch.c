@@ -27,7 +27,9 @@ int l1_dsp_send(uint16_t id, const uint16_t *params, size_t n) {
 }
 
 int l1_dsp_pdch(unsigned int tsc, unsigned int usf, uint32_t fn) {
-	assert(!tsc && usf == L1_PDCH_NO_USF && l1_pdch_block_start(fn));
+	static const unsigned int expected_usf[] = {L1_PDCH_NO_USF, 0, 5, L1_PDCH_NO_USF};
+	assert(starts < sizeof(expected_usf) / sizeof(expected_usf[0]));
+	assert(!tsc && usf == expected_usf[starts] && l1_pdch_block_start(fn));
 	starts++;
 	return 0;
 }
@@ -71,6 +73,8 @@ int main(void) {
 	for (l1.fn = 3160; l1.fn < 3220; l1.fn++) {
 		if (l1.fn == 3183) {
 			cfg.pdch_req.tn = 2;
+			cfg.pdch_req.usf_assigned = true;
+			cfg.pdch_req.usf = 0;
 			cfg.pdch_req.start_fn = 3202;
 			l1_pdch_apply(&cfg);
 		}
@@ -87,6 +91,19 @@ int main(void) {
 	assert(l1.pdch_tn == 2 && ticks == HAL_TPU_FRAME_TICKS + 2500);
 	assert(l1.pdch_stat.tx_late == 0);
 
+	/* An unchanged assignment does not restart the channel. A new
+	 * USF takes effect before the first data request on this slot. */
+	cfg.pdch_req.start_fn = UINT32_MAX;
+	l1_pdch_apply(&cfg);
+	for (; l1.fn < 3227; l1.fn++)
+		l1_pdch_frame_start();
+	assert(starts == 2);
+	cfg.pdch_req.usf = 5;
+	l1_pdch_apply(&cfg);
+	for (; l1.fn < 3234; l1.fn++)
+		l1_pdch_frame_start();
+	assert(starts == 3 && l1.pdch_dsp_usf == 5);
+
 	/* A release before the starting frame cancels the queued slot. */
 	cfg.pdch_req.tn = 4;
 	cfg.pdch_req.start_fn = 3250;
@@ -95,13 +112,14 @@ int main(void) {
 	l1_pdch_apply(&cfg);
 	for (; l1.fn < 3270; l1.fn++)
 		l1_pdch_frame_start();
-	assert(starts == 2 && l1.pdch_tn == GSM_L1_PDCH_NONE);
+	assert(starts == 3 && l1.pdch_tn == GSM_L1_PDCH_NONE);
 
 	/* Layer 23 requests FN 0 while the TPU is still in the preceding hyperframe. */
 	const uint32_t wrap = GSM_L1_HYPERFRAME;
 	expected = ack.pdch_ul.fn = 0;
 	write_at = wrap - 2;
 	cfg.pdch_req.tn = 7;
+	cfg.pdch_req.usf_assigned = false;
 	cfg.pdch_req.start_fn = UINT32_MAX;
 	l1.fn = wrap - 32;
 	l1_pdch_apply(&cfg);

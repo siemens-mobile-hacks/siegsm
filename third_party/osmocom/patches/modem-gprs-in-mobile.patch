@@ -30,9 +30,10 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
 
 --- a/osmocom-bb/src/host/layer23/src/modem/grr.c
 +++ b/osmocom-bb/src/host/layer23/src/modem/grr.c
-@@ -52,6 +52,17 @@
+@@ -52,6 +52,18 @@
  
  #include <l1ctl_proto.h>
++#include "osmo_l1ctl_inproc.h"
  
 +/* The random access of the packet transfer keeps its own state: the request reference history
 + * and the "connection pending" flag. The radio resource layer's (ms->rrlayer) belongs to the
@@ -221,6 +222,18 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
  static void grr_st_packet_transfer_action(struct osmo_fsm_inst *fi,
  					  uint32_t event, void *data)
  {
+@@ -740,8 +734,7 @@
+ 	{
+ 		const struct osmo_gprs_rlcmac_l1ctl_prim *lp = data;
+-		l1ctl_tx_gprs_ul_tbf_cfg_req(ms,
+-					     lp->cfg_ul_tbf_req.ul_tbf_nr,
+-					     lp->cfg_ul_tbf_req.ul_slotmask,
+-					     lp->cfg_ul_tbf_req.start_fn);
++		osmo_l1ctl_inproc_ul_tbf(ms, lp->cfg_ul_tbf_req.ul_tbf_nr,
++					  lp->cfg_ul_tbf_req.ul_slotmask, lp->cfg_ul_tbf_req.start_fn,
++					  lp->cfg_ul_tbf_req.ul_usf);
+ 		break;
+ 	}
 @@ -839,8 +832,6 @@
  				| S(GRR_EV_PDCH_RTS_IND)
  				| S(GRR_EV_PDCH_RELEASE_REQ),

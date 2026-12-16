@@ -213,6 +213,7 @@ target_link_libraries(osmo_gprs_rlcmac PUBLIC osmo_gprs_csn1 osmo_gsm)
 #   rlcmac-n3104-freed-tbf.patch      no T3180 on a TBF that N3104_MAX freed
 #   rlcmac-t3168-single-block.patch   Retry after a missed single block or T3168 expiry
 #   rlcmac-starting-time.patch        Expand a future start across the reduced frame period
+#   rlcmac-assigned-usf.patch         Distinguish an unassigned slot from USF zero
 #   rlcmac-final-ack-no-poll.patch    a final PACKET UPLINK ACK/NACK without a poll ends the TBF
 #   gmm-ms-capabilities.patch         the MS network and radio access capability of what FW89 does
 #   rlcmac-dl-ass-no-copy.patch       no unread 123,700-byte message copy in every RLC/MAC entity
@@ -233,7 +234,7 @@ set(rlcmac_patched_files "${rlcmac_patched}/src/rlcmac/gre.c"
 set(gmm_patched_files "${rlcmac_patched}/src/gmm/gmm_pdu.c")
 set(rlcmac_patch_cmds)
 set(rlcmac_patches)
-foreach(p rlcmac-n3104-freed-tbf rlcmac-t3168-single-block rlcmac-starting-time rlcmac-final-ack-no-poll gmm-ms-capabilities
+foreach(p rlcmac-n3104-freed-tbf rlcmac-t3168-single-block rlcmac-starting-time rlcmac-assigned-usf rlcmac-final-ack-no-poll gmm-ms-capabilities
 		rlcmac-dl-ass-no-copy rlcmac-gprs-sns rlcmac-dl-ass-aborts-access rlcmac-packet-page
 		rlcmac-packet-access)
 	set(patch "${CMAKE_CURRENT_LIST_DIR}/patches/${p}.patch")

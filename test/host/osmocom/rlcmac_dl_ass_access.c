@@ -57,6 +57,7 @@ static int dl_tfi = -1;
 static uint8_t ul_block[23];
 static bool ul_block_seen;
 static uint32_t sba_fn = 6391;
+static bool no_usf;
 
 static int up_cb(struct osmo_gprs_rlcmac_prim *prim, void *user_data) {
 	(void)prim;
@@ -77,6 +78,10 @@ static int down_cb(struct osmo_gprs_rlcmac_prim *prim, void *user_data) {
 			break;
 		case OSMO_PRIM(OSMO_GPRS_RLCMAC_L1CTL_PDCH_ESTABLISH, PRIM_OP_REQUEST):
 			pdch_ests++;
+			break;
+		case OSMO_PRIM(OSMO_GPRS_RLCMAC_L1CTL_CFG_UL_TBF, PRIM_OP_REQUEST):
+			if (prim->l1ctl.cfg_ul_tbf_req.ul_slotmask == (1u << TS))
+				no_usf = prim->l1ctl.cfg_ul_tbf_req.ul_usf[TS] == 0xff;
 			break;
 		case OSMO_PRIM(OSMO_GPRS_RLCMAC_L1CTL_CFG_DL_TBF, PRIM_OP_REQUEST):
 			if (prim->l1ctl.cfg_dl_tbf_req.dl_slotmask)
@@ -143,6 +148,7 @@ static void single_block(const char *mode) {
 	OSMO_ASSERT(pdch_ests == 1);
 	/* No TBF is configured if the reservation was already unusable on CCCH. */
 	if (rollover || received < sba_fn) {
+		OSMO_ASSERT(no_usf);
 		uint32_t previous = rollover ? (sba_fn + 2715648 - 5) % 2715648 : 6387;
 		prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_rts_ind(TS, previous, 7);
 		OSMO_ASSERT(osmo_gprs_rlcmac_prim_lower_up(prim) == 0);

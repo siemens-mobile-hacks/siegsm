@@ -21,9 +21,8 @@
  *   U+5     the frame start: the block is confirmed
  * The upper layers name the block with the USF of the last block received; they answer with a
  * data block when that USF is theirs, and with a control block whenever the network polled for
- * one there. The DSP is started without a USF (8: it sends any data block) and again with the
- * TBF's once a data block names it, between two blocks (the stock starts it again when the
- * assignment changes: fact 39).
+ * one there. The DSP gets the assigned USF at configuration (8 for single-block or downlink
+ * only), and again between two blocks when that assignment changes (fact 39).
  */
 #include <string.h>
 
@@ -61,7 +60,7 @@ static bool moved; /* the TPU frame runs on the timeslot */
 static struct {
 	bool on; /* a channel asked for while the frame goes back: it starts after */
 	struct gsm_l1_assignment assignment;
-	uint8_t tn, tsc, ul;
+	uint8_t tn, tsc, ul, usf;
 	uint32_t start_fn;
 } again;
 
@@ -394,6 +393,7 @@ void l1_pdch_frame_start(void) {
 			l1.pdch_tn = again.tn;
 			l1.pdch_tsc = again.tsc;
 			l1.pdch_ul = again.ul != 0;
+			l1.pdch_new_usf = again.usf;
 			l1.pdch_phase = PHASE_STOP;
 		}
 		break;
@@ -492,7 +492,8 @@ static void drop_packet_access(void) {
 /* l1_sched.c: PDCH_REQ and PDCH_UL_REQ. */
 void l1_pdch_apply(const struct gsm_l1_msg *m) {
 	switch (m->type) {
-	case GSM_L1_PDCH_REQ:
+	case GSM_L1_PDCH_REQ: {
+		uint8_t usf = m->pdch_req.usf_assigned ? m->pdch_req.usf : L1_PDCH_NO_USF;
 		if (m->pdch_req.tn == GSM_L1_PDCH_NONE) {
 			again.on = false;
 			if (l1.pdch_phase == PHASE_ON) {
@@ -527,12 +528,12 @@ void l1_pdch_apply(const struct gsm_l1_msg *m) {
 			again.tn = m->pdch_req.tn & 7u;
 			again.tsc = m->pdch_req.tsc;
 			again.ul = m->pdch_req.uplink;
+			again.usf = usf;
 			break;
 		}
 		again.on = false;
 		if (l1.pdch_phase == PHASE_OFF) {
 			l1.pdch_phase = PHASE_STOP;
-			l1.pdch_new_usf = L1_PDCH_NO_USF;
 		} else if (l1.pdch_phase == PHASE_RELEASE) {
 			l1.pdch_phase = PHASE_ON; /* the channel again before it ended: it goes on */
 		} else if (m->pdch_req.tsc != l1.pdch_tsc && moved) {
@@ -542,7 +543,9 @@ void l1_pdch_apply(const struct gsm_l1_msg *m) {
 		l1.pdch_tn = m->pdch_req.tn & 7u;
 		l1.pdch_tsc = m->pdch_req.tsc;
 		l1.pdch_ul = m->pdch_req.uplink != 0;
+		l1.pdch_new_usf = usf;
 		break;
+	}
 	case GSM_L1_PDCH_UL_REQ: {
 		unsigned int idx = TX_SLOTS;
 		uint32_t local_fn = l1_pdch_local_fn(l1.fn, m->pdch_ul.fn);
@@ -559,7 +562,7 @@ void l1_pdch_apply(const struct gsm_l1_msg *m) {
 			l1.pdch_stat.tx_dummy++; /* the upper layers' filler on a grant: the network skips it */
 			break;
 		}
-		if (!is_control(m->pdch_ul.block))
+		if (l1.pdch_new_usf == L1_PDCH_NO_USF && !is_control(m->pdch_ul.block))
 			learn_usf(local_fn);
 		for (unsigned int i = 0; i < TX_SLOTS; i++) {
 			if (!l1.pdch_tx[i].slot.pending && !l1.pdch_tx[i].slot.active)

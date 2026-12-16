@@ -477,7 +477,7 @@ struct l1_sched_state {
 	uint8_t pdch_phase;      /* enum l1_pdch_phase (l1_pdch.c) */
 	uint8_t pdch_cmd_frames; /* frame starts since the last command went out (0: none in flight) */
 	uint8_t pdch_dsp_usf;    /* the USF the DSP's mode was started with (L1_PDCH_NO_USF: none) */
-	uint8_t pdch_new_usf;    /* the one the upper layers' data blocks answer (L1_PDCH_NO_USF: none yet) */
+	uint8_t pdch_new_usf;    /* assigned USF for the next PDCH command (L1_PDCH_NO_USF: none) */
 	uint32_t pdch_on_fn;     /* the first block of the mode */
 	uint32_t pdch_ul_fn;     /* the block whose uplink record is written (0: none) */
 	uint8_t pdch_usf;        /* the USF of the block received last */
