@@ -62,6 +62,7 @@ static struct {
 	bool on; /* a channel asked for while the frame goes back: it starts after */
 	struct gsm_l1_assignment assignment;
 	uint8_t tn, tsc, ul;
+	uint32_t start_fn;
 } again;
 
 static void pdch_staging(bool claim) {
@@ -95,6 +96,7 @@ void l1_pdch_reset(void) {
 		l1.fn++;
 		moved = false;
 	}
+	again.on = false;
 	l1.pdch_tn = GSM_L1_PDCH_NONE;
 	l1.pdch_ul = false;
 	l1.pdch_phase = PHASE_OFF;
@@ -338,6 +340,14 @@ void l1_pdch_frame_start(void) {
 		return;
 	if (!command_done())
 		return;
+	/* The assignment poll is acknowledged on the original PACCH. Drain
+	 * that control block before retiming the TPU for the allocated slot. */
+	if (l1.pdch_phase == PHASE_ON && again.on &&
+	    !l1_pdch_wait_slot(l1.fn + RTS_LEAD, again.start_fn)) {
+		l1.pdch_phase = PHASE_RELEASE;
+		l1.pdch_release_frames = 0;
+		l1.pdch_ul = false;
+	}
 	switch (l1.pdch_phase) {
 	case PHASE_STOP:
 		if (l1.rx_bursts == 0 && send(L1_CMD_BB_OFF))
@@ -374,12 +384,12 @@ void l1_pdch_frame_start(void) {
 			break;
 		l1.pdch_phase = PHASE_BACK;
 		break;
-	case PHASE_BACK:
+	case PHASE_BACK: {
 		/* The frame runs on to timeslot 0 of the frame after the next, which the next interrupt
 		 * starts: that frame is the one skipped (l1_pdch_reset). */
+		bool resume = again.on;
 		l1_pdch_reset();
-		if (again.on) {
-			again.on = false;
+		if (resume) {
 			l1.packet = again.assignment;
 			l1.pdch_tn = again.tn;
 			l1.pdch_tsc = again.tsc;
@@ -387,6 +397,7 @@ void l1_pdch_frame_start(void) {
 			l1.pdch_phase = PHASE_STOP;
 		}
 		break;
+	}
 	default:
 		break;
 	}
@@ -503,12 +514,15 @@ void l1_pdch_apply(const struct gsm_l1_msg *m) {
 		 * Otherwise both the receive window and the eventual correction use
 		 * a slot number that does not match the hardware frame. */
 		if (l1.pdch_phase == PHASE_BACK || (moved && (m->pdch_req.tn & 7u) != l1.pdch_tn)) {
-			if (l1.pdch_phase != PHASE_BACK && l1.pdch_phase != PHASE_RELEASE) {
+			bool wait = l1.pdch_phase == PHASE_ON && l1.pdch_ul &&
+			            l1_pdch_wait_slot(l1.fn + RTS_LEAD, m->pdch_req.start_fn);
+			if (!wait && l1.pdch_phase != PHASE_BACK && l1.pdch_phase != PHASE_RELEASE) {
 				l1.pdch_phase = PHASE_RELEASE;
 				l1.pdch_release_frames = 0;
 				l1.pdch_ul = false;
 			}
 			again.on = true;
+			again.start_fn = m->pdch_req.start_fn;
 			again.assignment = m->pdch_req.assignment;
 			again.tn = m->pdch_req.tn & 7u;
 			again.tsc = m->pdch_req.tsc;

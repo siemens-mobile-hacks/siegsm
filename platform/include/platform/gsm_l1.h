@@ -318,6 +318,7 @@ struct gsm_l1_msg {
 			uint8_t tn;
 			uint8_t tsc;
 			uint8_t uplink;
+			uint32_t start_fn; /* absolute TBF starting time, UINT32_MAX if immediate */
 		} pdch_req;
 		/* PDCH_UL_REQ: a block for the one that starts at fn, one of the RTS_IND's. */
 		struct {

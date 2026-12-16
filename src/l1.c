@@ -1021,6 +1021,7 @@ static int request(const uint8_t *msg, size_t len) {
 			memset(&m, 0, sizeof(m));
 			m.type = GSM_L1_PDCH_REQ;
 			m.pdch_req.tn = chan_nr & 7u;
+			m.pdch_req.start_fn = UINT32_MAX;
 			m.pdch_req.assignment = packet_assignment = assignment;
 			m.pdch_req.tsc = packet_tsc = req->tsc & 7u;
 			m.pdch_req.uplink = (ul_slotmask | dl_slotmask) != 0;
@@ -1200,15 +1201,16 @@ static int request(const uint8_t *msg, size_t len) {
 		/* The requests to transmit go while any TBF runs: a downlink one is acknowledged by
 		 * control blocks the upper layers send on them. */
 		m.pdch_req.uplink = mask != 0;
+		m.pdch_req.start_fn = ntohl(req->start_fn);
 		/* Keep the current slot when possible, preferring a slot carrying both TBFs. */
 		uint8_t slots = ul_slotmask & dl_slotmask;
 		if (!slots)
 			slots = mask;
 		m.pdch_req.tn = gsm_l1_pdch_slot(slots, pdch_tn);
 		pdch_tn = m.pdch_req.tn;
-		printf("telephony: gprs %s tbf tn %u ul=%02x dl=%02x\n",
+		printf("telephony: gprs %s tbf tn %u ul=%02x dl=%02x start=%u\n",
 		       h->msg_type == L1CTL_GPRS_UL_TBF_CFG_REQ ? "uplink" : "downlink",
-		       mask == 0 ? 0u : m.pdch_req.tn, ul_slotmask, dl_slotmask);
+		       mask == 0 ? 0u : m.pdch_req.tn, ul_slotmask, dl_slotmask, (unsigned)m.pdch_req.start_fn);
 		if (mask == 0 && pdch_tn == GSM_L1_PDCH_NONE) {
 			pdch_end_report();
 #ifdef FW89_DEBUG
@@ -1224,7 +1226,8 @@ static int request(const uint8_t *msg, size_t len) {
 			return -EINVAL;
 		memset(&m, 0, sizeof(m));
 		m.type = GSM_L1_PDCH_UL_REQ;
-		m.pdch_ul.tn = pdch_tn;
+		/* A poll can still be due on the old control slot. */
+		m.pdch_ul.tn = req->hdr.tn;
 		m.pdch_ul.fn = ntohl(req->hdr.fn);
 		m.pdch_ul.len = (uint8_t)(n - sizeof(*req));
 		memcpy(m.pdch_ul.block, req->data, m.pdch_ul.len);
