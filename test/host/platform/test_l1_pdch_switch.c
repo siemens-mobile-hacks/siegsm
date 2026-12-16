@@ -7,7 +7,7 @@
 
 struct l1_sched_state l1;
 static unsigned polls, writes, confirms, starts;
-static uint32_t ticks;
+static uint32_t ticks, expected = 3193, write_at = 3191;
 
 void dsp_staging_claim(void) {}
 void dsp_staging_release(void) {}
@@ -43,18 +43,18 @@ bool l1_dsp_pdch_dl(uint8_t block[GSM_L1_PDCH_MAX], uint8_t *len, bool *good, bo
 void l1_dsp_pdch_ul(const uint8_t *block, uint8_t len, bool control) {
 	if (!block)
 		return;
-	assert(control && len == 23 && l1.pdch_tn == 7 && l1.fn == 3191);
+	assert(control && len == 23 && l1.pdch_tn == 7 && l1.fn == write_at);
 	writes++;
 }
 
 bool l1_ring_put(struct l1_ring *ring, const struct gsm_l1_msg *m) {
 	assert(ring == &l1.ind);
-	if (m->type == GSM_L1_PDCH_RTS_IND && m->pdch_rts.fn == 3193) {
+	if (m->type == GSM_L1_PDCH_RTS_IND && m->pdch_rts.fn == expected) {
 		assert(m->pdch_rts.tn == 7);
 		polls++;
 	}
 	if (m->type == GSM_L1_PDCH_UL_CONF) {
-		assert(m->pdch_conf.tn == 7 && m->pdch_conf.fn == 3193);
+		assert(m->pdch_conf.tn == 7 && m->pdch_conf.fn == expected);
 		confirms++;
 	}
 	return true;
@@ -96,5 +96,24 @@ int main(void) {
 	for (; l1.fn < 3270; l1.fn++)
 		l1_pdch_frame_start();
 	assert(starts == 2 && l1.pdch_tn == GSM_L1_PDCH_NONE);
+
+	/* Layer 23 requests FN 0 while the TPU is still in the preceding hyperframe. */
+	const uint32_t wrap = GSM_L1_HYPERFRAME;
+	expected = ack.pdch_ul.fn = 0;
+	write_at = wrap - 2;
+	cfg.pdch_req.tn = 7;
+	cfg.pdch_req.start_fn = UINT32_MAX;
+	l1.fn = wrap - 32;
+	l1_pdch_apply(&cfg);
+	for (; l1.fn < wrap + 9; l1.fn++) {
+		if (l1.fn == wrap - 7) {
+			assert(polls == 2);
+			l1_pdch_apply(&ack);
+		}
+		l1_pdch_frame_start();
+		l1_pdch_frame_step(l1.fn + 1);
+	}
+	assert(writes == 2 && confirms == 2 && !l1.pdch_stat.tx_late);
+	assert(l1_pdch_local_fn(wrap + 4, wrap - 5) == wrap - 5);
 	return 0;
 }

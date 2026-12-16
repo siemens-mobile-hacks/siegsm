@@ -220,7 +220,7 @@ static void send_dl(uint8_t type, const struct gsm_l1_msg *ind) {
 	m.dl.link_id = ind->data_ind.link_id;
 	m.dl.band_arfcn = htons(ind->data_ind.cell.arfcn |
 	                        (ind->data_ind.cell.band == GSM_L1_BAND_PCS1900 ? ARFCN_PCS : 0));
-	m.dl.frame_nr = htonl(ind->data_ind.fn);
+	m.dl.frame_nr = htonl(ind->data_ind.fn % GSM_L1_HYPERFRAME);
 	m.dl.rx_level = ind->data_ind.rx_level;
 	m.dl.snr = ind->data_ind.snr;
 	m.dl.num_biterr = ind->data_ind.num_biterr;
@@ -422,7 +422,7 @@ static void send_fbsb_conf(const struct gsm_l1_channel *cell, uint8_t bsic, uint
 
 	memset(&m, 0, sizeof(m));
 	m.dl.band_arfcn = htons(band_arfcn_of(cell->band, cell->arfcn));
-	m.dl.frame_nr = htonl(fn);
+	m.dl.frame_nr = htonl(fn % GSM_L1_HYPERFRAME);
 	/* Hz / 10 from the layer, Hz to layer23, clamped to what the field carries */
 	m.sb.initial_freq_err = htons(freq_err > 3200 ? 3200 : freq_err < -3200 ? -3200 : freq_err * 10);
 	m.sb.result = result == GSM_L1_FBSB_OK ? 0 : result == GSM_L1_FBSB_NOT_FOUND ? 1 : 2;
@@ -566,7 +566,7 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 		printf("telephony: rach fn %u ra %02x\n", (unsigned)ind->rach_conf.fn, ind->rach_conf.ra);
 #endif
 		memset(&dl, 0, sizeof(dl));
-		dl.frame_nr = htonl(ind->rach_conf.fn);
+		dl.frame_nr = htonl(ind->rach_conf.fn % GSM_L1_HYPERFRAME);
 		bool packet = (ind->rach_conf.ra & 0xF0u) == 0x70u;
 		send_l23(L1CTL_RACH_CONF, packet ? INPROC_PACKET_RACH : 0, &dl, sizeof(dl));
 		break;
