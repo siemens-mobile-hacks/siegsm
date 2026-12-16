@@ -240,13 +240,14 @@ def pair_parser(description, name):
 	parser.add_argument("--name", default=name)
 	parser.add_argument("--board", choices=["el71"], help="check.sh runs the pair once under EL71")
 	parser.add_argument("--no-build", action="store_true", help="use existing EL71 and S75 debug builds")
+	parser.add_argument("--trace-pcu", action="store_true", help="log PCU allocation decisions")
 	parser.add_argument("--codecs", choices=("fr", "efr,fr"), default="fr")
 	parser.add_argument("--a5", choices=("0", "1", "3"), default="0",
 	                    help="the network's A5 algorithms (1 or 3: the MSC then requires authentication)")
 	return parser
 
 
-def run_pair(parser, args, scenario, *, trace_audio=False, microphones=False, persist=False):
+def run_pair(parser, args, scenario, *, trace_audio=False, microphones=False, persist=False, two_phase=False):
 	if (args.el71 or args.s75) and (args.no_build or not args.el71 or not args.s75):
 		parser.error("use --no-build or supply both --el71 and --s75")
 	if not args.no_build and not args.el71:
@@ -277,6 +278,10 @@ def run_pair(parser, args, scenario, *, trace_audio=False, microphones=False, pe
 	start_args = ["start", "--cells", "2", "--codecs", codecs]
 	if getattr(args, "a5", "0") != "0":
 		start_args += ["--a5", args.a5]
+	if two_phase:
+		start_args.append("--two-phase")
+	if two_phase or args.trace_pcu:
+		start_args.append("--trace-pcu")
 	check(net, *start_args)
 	try:
 		folder = ROOT / "build/gsmnet/logs"
