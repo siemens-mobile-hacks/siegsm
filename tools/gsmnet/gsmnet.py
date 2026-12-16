@@ -160,6 +160,11 @@ def render(opts, run):
 
     msc = template('osmo-msc.cfg', operator)
     msc = replace_line(msc, r'encryption a5 \d', f'encryption a5 {a5}')
+    # The local SMS tests read the MSC's per-message acknowledgement timestamps.
+    if re.search(r'(?m)^\s*database delete-delivered ', msc):
+        msc = replace_line(msc, r'database delete-delivered [01]', 'database delete-delivered 0')
+    else:
+        msc = replace_line(msc, r'smsc', 'smsc\n database delete-delivered 0')
     if opts['auth_required']:
         msc = replace_line(msc, r'authentication optional', 'authentication required')
     if opts.get('mncc'):

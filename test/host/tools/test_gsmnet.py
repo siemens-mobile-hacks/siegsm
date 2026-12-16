@@ -8,6 +8,8 @@ import random
 import io
 import struct
 import socket
+import sqlite3
+from unittest.mock import patch
 import sys
 import tempfile
 import unittest
@@ -24,6 +26,7 @@ if (ROOT / 'tools/emu/emu.py').is_file():
 else:
     emu = None
 import gsmnet  # noqa: E402
+import gsmnet_sms  # noqa: E402
 import gsmnet_audio  # noqa: E402
 import gsmnet_cbch  # noqa: E402
 import gsmnet_access  # noqa: E402
@@ -405,6 +408,36 @@ class CallMedia(unittest.TestCase):
         self.assertEqual((control.frames, control.muted, control.tones), (5, 1, 1))
 
 
+class SmsDelivery(unittest.TestCase):
+    def test_acknowledged(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(gsmnet_sms, 'SMS_DB', Path(d) / 'sms.db'):
+            conn = sqlite3.connect(gsmnet_sms.SMS_DB)
+            self.addCleanup(conn.close)
+            conn.execute('CREATE TABLE SMS(id INTEGER PRIMARY KEY, sent TEXT, status_rep_req, '
+                         'msg_ref, src_addr, dest_addr, is_report)')
+            insert = 'INSERT INTO SMS VALUES(NULL, ?, 1, ?, ?, ?, ?)'
+            conn.execute(insert, ('old', 7, 'FWTEST', '1001', 0))
+            conn.commit()
+            after = gsmnet_sms.watermark()
+            conn.executemany(insert, [('ok', 7, 'FWTEST', '1001', 0),
+                                      ('ok', 7, 'FWTEST', '1001', 1),
+                                      ('ok', 7, 'FWTEST', '1000', 0),
+                                      ('ok', 7, '1000', '1001', 0),
+                                      (None, 8, 'FWTEST', '1001', 0)])
+            conn.commit()
+
+            def check():
+                return gsmnet_sms.acknowledged(after, 'FWTEST', '1001', 2, timeout=0)
+
+            self.assertRaises(gsmnet_sms.Failure, check)
+            conn.execute("UPDATE SMS SET sent='ok' WHERE msg_ref=8")
+            conn.commit()
+            self.assertEqual([row[3] for row in check()], [7, 8])
+            conn.execute(insert, ('again', 8, 'FWTEST', '1001', 0))
+            conn.commit()
+            self.assertRaises(gsmnet_sms.Failure, check)
+
+
 class Render(unittest.TestCase):
     def render(self, **opts):
         base = {'cells': 2, 'a5': '0', 'codecs': ['fr'], 'egprs': False, 'gprs_ciphering': True,
@@ -426,6 +459,7 @@ class Render(unittest.TestCase):
 
     def test_defaults(self):
         argv, cfg = self.render()
+        self.assertIn('smsc\n database delete-delivered 0\n', cfg['msc'])
         self.assertIn('arfcn 512', cfg['bsc'])
         self.assertIn('arfcn 517', cfg['bsc'])
         self.assertIn('codec-list fr1', cfg['bsc'])

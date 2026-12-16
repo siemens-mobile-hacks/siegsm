@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Two FW89 phones exchange a GSM-7 and a Cyrillic text over the local Osmocom network."""
 
+from contextlib import closing
 import re
 import sqlite3
 import sys
@@ -22,6 +23,29 @@ def delivered():
 
 
 NAME = 'FWTEST'
+SMS_DB = ROOT / 'build/gsmnet/sms.db'
+
+
+def watermark():
+	with closing(sqlite3.connect(f'{SMS_DB.as_uri()}?mode=ro', uri=True)) as conn:
+		return conn.execute('SELECT COALESCE(MAX(id), 0) FROM SMS').fetchone()[0]
+
+
+def acknowledged(after, source, destination, parts, timeout=30):
+	# The MSC MT counter can advance on an attempted delivery. Require the
+	# original SMS rows to have reached the database's sent transition too.
+	deadline = time.monotonic() + timeout
+	with closing(sqlite3.connect(f'{SMS_DB.as_uri()}?mode=ro', uri=True)) as conn:
+		while True:
+			rows = conn.execute('SELECT id, sent, status_rep_req, msg_ref FROM SMS '
+			                    'WHERE id > ? AND src_addr=? AND dest_addr=? AND is_report=0 '
+			                    'ORDER BY id', (after, source, destination)).fetchall()
+			if len(rows) == parts and all(row[1] for row in rows):
+				return rows
+			if len(rows) > parts or time.monotonic() >= deadline:
+				raise Failure(f'MSC expected {parts} acknowledged SMS, got id/sent '
+				              f'{[(row[0], row[1]) for row in rows]}')
+			time.sleep(0.5)
 
 
 def named_exchange(phone, text):
@@ -30,6 +54,7 @@ def named_exchange(phone, text):
 	from osmocom import Smpp, SMPP_SUBMIT_SM, cstring
 
 	before = delivered()
+	after = watermark()
 	payload = text.encode('utf-16-be')
 	# SMPP source TON 5 (alphanumeric), destination international ISDN, DCS UCS-2.
 	body = (bytes([0, 5, 0]) + cstring(NAME) + bytes([1, 1]) + cstring(phone.number) +
@@ -40,6 +65,7 @@ def named_exchange(phone, text):
 	finally:
 		client.close()
 	verify(phone, NAME, text, 0)
+	acknowledged(after, NAME, phone.number, 1)
 	deadline = time.monotonic() + 30
 	while delivered() <= before:
 		if time.monotonic() >= deadline:
@@ -69,6 +95,7 @@ def verify(phone, peer, text, state, index=0):
 
 def exchange(sender, receiver, text, parts, *, in_call=False):
 	before = delivered()
+	after = watermark()
 	print(f'{sender.board} -> {receiver.board}: {text}', flush=True)
 	if not in_call:
 		for phone in (sender, receiver):
@@ -88,23 +115,22 @@ def exchange(sender, receiver, text, parts, *, in_call=False):
 			phone.await_line(r'RR_REL_IND.*sapi 3')
 			phone.await_line(r'new state wait for network command -> MM IDLE, normal service|'
 			                 r'telephony: registered 001-01 signal [1-9]')
+	acknowledged(after, sender.number, receiver.number, parts)
 	if delivered() - before < parts:
 		raise Failure('MSC did not confirm mobile-terminated SMS delivery')
 
 
 def report_exchange(sender, receiver, text):
 	before = delivered()
+	after = watermark()
 	check(emu, 'serial', sender.name, '--send', f'fw89 sms send-report {receiver.number} {text}\\r',
 	      '--expect', 'sms: send 0 id=', '--timeout', '20')
 	verify(receiver, sender, text, 0)
-	db = ROOT / 'build/gsmnet/sms.db'
-	with sqlite3.connect(f'{db.as_uri()}?mode=ro', uri=True) as conn:
-		row = conn.execute('SELECT status_rep_req, msg_ref FROM SMS WHERE dest_addr=? '
-		                   'AND is_report=0 ORDER BY id DESC LIMIT 1', (receiver.number,)).fetchone()
-	if not row or row[0] != 1:
+	_, _, requested, reference = acknowledged(after, sender.number, receiver.number, 1)[0]
+	if requested != 1:
 		raise Failure('MSC did not record the report request')
-	report = f'TP-MR {row[1]}  TP-ST 00'
-	print('MSC accepted report request', row[1], flush=True)
+	report = f'TP-MR {reference}  TP-ST 00'
+	print('MSC accepted report request', reference, flush=True)
 	verify(sender, receiver, report, 4)
 	verify(sender, receiver, text, 2, 1)
 	if delivered() <= before:
