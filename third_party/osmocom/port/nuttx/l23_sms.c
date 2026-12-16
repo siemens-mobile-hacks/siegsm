@@ -33,16 +33,13 @@ void osmo_l23_sms_callbacks(l23_sms_receive_fn receive, l23_sms_result_fn result
 	pthread_mutex_unlock(&lock);
 }
 
-int osmo_l23_sms_deliver(const struct gsm_sms *sms, const uint8_t *data, size_t bytes) {
+int osmo_l23_sms_deliver(const uint8_t *sca, size_t sca_len, const uint8_t *tpdu, size_t bytes) {
 	pthread_mutex_lock(&lock);
 	l23_sms_receive_fn receive = receive_fn;
 	pthread_mutex_unlock(&lock);
 	if (!receive)
 		return GSM411_RP_CAUSE_MT_MEM_EXCEEDED;
-	if (sms->ud_hdr_ind || sms->protocol_id != 0)
-		return GSM411_RP_CAUSE_SEMANT_INC_MSG;
-	int rc = receive(sms->address, sms->time > 0 ? (uint32_t)sms->time : 0,
-	        sms->data_coding_scheme, sms->user_data_len, data, bytes);
+	int rc = receive(sca, sca_len, tpdu, bytes);
 	if (rc == -ENOTSUP || rc == -EILSEQ || rc == -EINVAL)
 		return GSM411_RP_CAUSE_SEMANT_INC_MSG;
 	return rc ? GSM411_RP_CAUSE_MT_MEM_EXCEEDED : 0;

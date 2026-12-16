@@ -1,4 +1,4 @@
-mobile: deliver a single text TPDU to the phone store before RP-ACK and report send results
+mobile: deliver the service centre and original TPDU to the phone store before RP-ACK and report send results
 
 Against osmocom-bb 168b8c5. The desktop store and text conversion remain host-only.
 
@@ -17,35 +17,11 @@ Against osmocom-bb 168b8c5. The desktop store and text conversion remain host-on
 +	osmo_l23_sms_report(sms, cause);
  	mobile_prim_ntfy_sms_status(ms, sms, cause);
  	return 0;
-@@ -242,4 +245,10 @@
- 
- 	gsms = sms_alloc();
-+	if (!gsms)
-+		return GSM411_RP_CAUSE_MT_MEM_EXCEEDED;
-+	if (msg->tail - smsp < 2) {
-+		sms_free(gsms);
-+		return GSM411_RP_CAUSE_INV_MAND_INF;
-+	}
- 	gsms->msg_ref = msg_ref;
- 
-@@ -256,4 +265,9 @@
- 	if (oa_len_bytes > 12) {
- 		LOGP(DLSMS, LOGL_ERROR, "Originate Address > 12 bytes ?!?\n");
-+		rc = GSM411_RP_CAUSE_SEMANT_INC_MSG;
-+		goto out;
-+	}
-+	if (msg->tail - smsp < oa_len_bytes + 10 ||
-+	    sms_mti != GSM340_SMS_DELIVER_SC2MS || ((smsp[1] & 0x70) >> 4) == 5) {
- 		rc = GSM411_RP_CAUSE_SEMANT_INC_MSG;
- 		goto out;
-@@ -289,4 +303,6 @@
- 	/* user data */
- 	gsms->user_data_len = *smsp++;
-+	rc = osmo_l23_sms_deliver(gsms, smsp, msg->tail - smsp);
-+	goto out;
- 	if (gsms->user_data_len) {
- 		memcpy(gsms->user_data, smsp, gsms->user_data_len);
-@@ -405,13 +421,21 @@
+@@ -390,2 +393,2 @@
+-	rc = gsm340_rx_tpdu(trans, msg, rph->msg_ref);
++	rc = osmo_l23_sms_deliver(src, src_len, tpdu, tpdu_len);
+ 	if (rc == 0)
+@@ -405,13 +408,21 @@
  
  	/* in the MO case, this should always be zero length */
 +	if ((uint8_t *)msg->tail - rph->data < 3)
