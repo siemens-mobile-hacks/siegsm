@@ -56,7 +56,7 @@ uint16_t gsm_l1_band_mask(void) {
 	uint8_t copy[1][EELITE_INLINE_MAX];
 
 	l1_find_blocks(&id, 1, &src, copy);
-	return l1_band_mask(&src, fw89_board_is(FW89_PHONE_EL71));
+	return l1_band_mask(&src);
 }
 
 void l1_agc_load(void) {

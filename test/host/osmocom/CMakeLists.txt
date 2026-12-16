@@ -34,10 +34,6 @@ if(TARGET l23_common)
 	target_include_directories(test_rxqual PRIVATE "${port}/api")
 	target_compile_options(test_rxqual PRIVATE -UNDEBUG)
 	add_test(NAME osmocom.rxqual COMMAND test_rxqual)
-	add_executable(test_l23_bands test_l23_bands.c)
-	target_include_directories(test_l23_bands PRIVATE "${port}")
-	target_link_libraries(test_l23_bands PRIVATE l23_common osmo_flags)
-	add_test(NAME osmocom.bands COMMAND test_l23_bands)
 	add_executable(test_l23_detach test_l23_detach.c "${port}/l23_sim.c")
 	target_include_directories(test_l23_detach PRIVATE "${port}/api"
 		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include")
@@ -72,6 +68,19 @@ endif()
 if(TARGET l23_common)
 	include("${sms_root}/third_party/osmocom/mobile-patch.cmake")
 	set(l23 "${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23")
+	add_executable(test_l23_bands test_l23_bands.c "${l23}/src/mobile/gsm48_mm.c")
+	# Drive the private classmark encoder with the same patches as the phone.
+	osmo_mobile_patch(test_l23_bands rxqual gsm48_rr.c
+		"${sms_root}/third_party/osmocom/patches/mobile-packet-page.patch")
+	set(rr_dir "${CMAKE_CURRENT_BINARY_DIR}/gen/patched-rxqual/src/host/layer23/src/mobile")
+	set_source_files_properties("${rr_dir}/gsm48_rr.c" PROPERTIES HEADER_FILE_ONLY ON)
+	target_include_directories(test_l23_bands PRIVATE "${port}" "${port}/api" "${rr_dir}"
+		"${sms_root}/platform/include" "${FW89_OSMOCOM_SRC}/osmocom-bb/include")
+	target_compile_options(test_l23_bands PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
+	target_link_options(test_l23_bands PRIVATE -Wl,--gc-sections)
+	target_link_libraries(test_l23_bands PRIVATE l23_common osmo_flags)
+	add_test(NAME osmocom.bands COMMAND test_l23_bands)
+
 	# Include the generated code so the test can drive its private call list and timers.
 	add_executable(test_dtmf test_dtmf.c)
 	osmo_mobile_patch(test_dtmf dtmf mnccms.c)

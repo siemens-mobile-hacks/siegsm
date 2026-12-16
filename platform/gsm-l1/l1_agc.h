@@ -31,11 +31,11 @@ struct l1_agc_src {
 	bool found;
 };
 
-/* EELITE 299. Only the EL71 fallback is verified. Preserve the other
- * boards' supported bands when no usable record is present. */
-static inline uint16_t l1_band_mask(const struct l1_agc_src *src, bool el71) {
+/* EELITE 299. All four stock loaders default to P/E-GSM, DCS and PCS.
+ * See doc/hw/gsm-l1-calibration.md. GSM 850 requires an explicit bit. */
+static inline uint16_t l1_band_mask(const struct l1_agc_src *src) {
 	if (!src->found || src->size < 2)
-		return el71 ? 0x1Bu : 0x3Bu;
+		return 0x1Bu;
 	return src->data[0] | (uint16_t)src->data[1] << 8;
 }
 
