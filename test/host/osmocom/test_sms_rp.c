@@ -28,6 +28,8 @@ static uint8_t cause;
 static uint32_t ref = 42;
 static uint8_t ti = 8;
 static bool submitting;
+static unsigned unrelated;
+static int interrupted;
 static const uint8_t deliver[] = {
 	0x09, 1, 23, 1, 0xfe, 2, 0x91, 0x21, 0, 16,
 	4, 4, 0x91, 0x01, 0x10, 0, 0, 0x62, 0x21, 0x61, 0, 0, 0, 0, 1, 'A'
@@ -74,6 +76,18 @@ int gsm48_mmxx_downmsg(struct osmocom_ms *ms, struct msgb *msg) {
 			assert(h->msg_type == GSM48_MMSMS_DATA_REQ);
 			const uint8_t *p = msg->l3h;
 			assert(p[0] == ((ti << 4) | 9));
+			if (unrelated) {
+				assert(events == 2);
+				if (unrelated == 1) {
+					const uint8_t error[] = {1, 4, 4, 22, 1, 0x51};
+					assert(msgb_l3len(msg) == 7 && !memcmp(p + 1, error, sizeof(error)));
+				} else {
+					assert(msgb_l3len(msg) == 2 && p[1] == 4);
+				}
+				unrelated--;
+				msgb_free(msg);
+				return 0;
+			}
 			if (events == 1) {
 				assert(msgb_l3len(msg) == 21 && p[1] == 1 && p[2] == 18);
 				assert(p[3] == 0 && p[4] == 23 && p[10] == 10);
@@ -123,13 +137,14 @@ static void receive(int rc, uint8_t expected) {
 static bool allowed(void) { return true; }
 
 static void done(uint32_t id, int rc) {
-	assert(id == 17 && events++ == 3 && rc == cause);
+	assert(id == 17 && events++ == (interrupted ? 2 : 3) && rc == cause);
 }
 
-static void submit(uint8_t expected) {
+static void submit(uint8_t expected, int failure) {
 	const struct siegsm_sms_data part = {.reference = 23, .request_report = true, .udl = 1, .data = {'A'}};
 	events = 0;
 	submitting = true;
+	interrupted = failure;
 	cause = expected;
 	assert(!osmo_l23_sms_send(17, "+1001", &part));
 	osmo_select_main(1);
@@ -139,6 +154,36 @@ static void submit(uint8_t expected) {
 	uint8_t pd = 0x89 | (ti << 4);
 	feed(GSM48_MMSMS_DATA_IND, (uint8_t[]){pd, 4}, 2);
 	assert(events == 2);
+	struct gsm_trans *trans = llist_first_entry(&phone->trans_list, struct gsm_trans, entry);
+	struct gsm411_smr_inst *relay = &trans->sms.smr_inst;
+	assert(relay->rp_state == GSM411_RPS_WAIT_FOR_RP_ACK && osmo_timer_pending(&relay->rp_timer));
+	struct timeval expiry = relay->rp_timer.timeout;
+	/* CP acknowledges all three unrelated messages. DATA and ACK
+	 * elicit an RP error. None can complete reference 23. */
+	unrelated = 3;
+	feed(GSM48_MMSMS_DATA_IND, (uint8_t[]){pd, 1, 4, 5, 22, 1, 21}, 7);
+	assert(events == 2 && unrelated == 2);
+	feed(GSM48_MMSMS_DATA_IND, (uint8_t[]){pd, 1, 2, 3, 22}, 5);
+	assert(events == 2 && unrelated == 0);
+	feed(GSM48_MMSMS_DATA_IND, (uint8_t[]){pd, 4}, 2);
+	assert(events == 2 && !llist_empty(&phone->trans_list));
+	uint8_t data[sizeof(deliver)];
+	memcpy(data, deliver, sizeof(data));
+	data[0] = pd;
+	data[4] = 22;
+	unrelated = 2;
+	feed(GSM48_MMSMS_DATA_IND, data, sizeof(data));
+	assert(events == 2 && unrelated == 0);
+	feed(GSM48_MMSMS_DATA_IND, (uint8_t[]){pd, 4}, 2);
+	assert(events == 2 && !llist_empty(&phone->trans_list));
+	assert(relay->rp_state == GSM411_RPS_WAIT_FOR_RP_ACK && osmo_timer_pending(&relay->rp_timer));
+	assert(expiry.tv_sec == relay->rp_timer.timeout.tv_sec &&
+	        expiry.tv_usec == relay->rp_timer.timeout.tv_usec);
+	if (failure) {
+		feed(failure, NULL, 0);
+		assert(events == 3 && llist_empty(&phone->trans_list));
+		return;
+	}
 	if (cause)
 		feed(GSM48_MMSMS_DATA_IND, (uint8_t[]){pd, 1, 4, 5, 23, 1, cause}, 7);
 	else
@@ -161,7 +206,9 @@ int main(void) {
 	receive(0, 0);
 	receive(-ENOSPC, GSM411_RP_CAUSE_MT_MEM_EXCEEDED);
 	receive(-ENOTSUP, GSM411_RP_CAUSE_SEMANT_INC_MSG);
-	submit(0);
-	submit(GSM411_RP_CAUSE_MO_TEMP_FAIL);
+	submit(GSM411_RP_CAUSE_MO_SMS_REJECTED, GSM48_MMSMS_ERR_IND);
+	submit(GSM411_RP_CAUSE_MO_SMS_REJECTED, GSM48_MMSMS_REL_IND);
+	submit(GSM411_RP_CAUSE_MO_TEMP_FAIL, 0);
+	submit(0, 0);
 	return 0;
 }
