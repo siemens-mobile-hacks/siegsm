@@ -17,14 +17,42 @@ assignment requested on a PACKET DOWNLINK ACK/NACK: the data still
 queued starts a new packet access on the CCCH (or on the DL TBF's next
 PACKET DOWNLINK ACK/NACK).
 
-If the first RTS comes too late even to send the request, T3168 never
+If the CCCH block itself is already late, release before waiting for an
+RTS that was never requested. If the first RTS comes too late even to send the request, T3168 never
 starts. Release that TBF before selecting candidates on the next RTS.
 
 Against libosmo-gprs 47b03fe.
 
 --- a/src/rlcmac/tbf_ul_ass_fsm.c
 +++ b/src/rlcmac/tbf_ul_ass_fsm.c
-@@ -610,6 +610,18 @@
+@@ -325,9 +325,18 @@
+-		if (ctx->ass_type == GPRS_RLCMAC_TBF_UL_ASS_TYPE_1PHASE)
+-			tbf_ul_ass_fsm_state_chg(fi, GPRS_RLCMAC_TBF_UL_ASS_ST_COMPL);
+-		else
+-			tbf_ul_ass_fsm_state_chg(fi, GPRS_RLCMAC_TBF_UL_ASS_ST_SCHED_PKT_RES_REQ);
+-		break;
+-	default:
+-		OSMO_ASSERT(0);
+-	}
++		/* CCCH delivery on or after the only block leaves nothing to
++		 * schedule. No configure request means there will be no RTS. */
++		if (ctx->sba) {
++			LOGPFSML(ctx->fi, LOGL_NOTICE,
++				 "Expired single block FN=%u on CCCH at FN=%u\n",
++				 ctx->tbf_starting_time, ev_rx_ccch_imm_ass_ctx->fn);
++			gprs_rlcmac_ul_tbf_free(ctx->ul_tbf);
++			return;
++		}
++		if (ctx->ass_type == GPRS_RLCMAC_TBF_UL_ASS_TYPE_1PHASE)
++			tbf_ul_ass_fsm_state_chg(fi, GPRS_RLCMAC_TBF_UL_ASS_ST_COMPL);
++		else
++			tbf_ul_ass_fsm_state_chg(fi, GPRS_RLCMAC_TBF_UL_ASS_ST_SCHED_PKT_RES_REQ);
++		break;
++	default:
++		OSMO_ASSERT(0);
++	}
+ }
+@@ -610,6 +619,18 @@
  			gprs_rlcmac_ul_tbf_free(ctx->ul_tbf);
  			return 0;
  		}
