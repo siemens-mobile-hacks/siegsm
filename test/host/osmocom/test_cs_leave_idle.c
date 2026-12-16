@@ -1,0 +1,175 @@
+/* SPDX-License-Identifier: MIT */
+/* The cell selection process leaving idle while it searches a neighbour cell: the patched
+ * gsm322.c (patches/mobile-leave-idle-neighbour.patch). The mobile app's other layers and the
+ * layer 1 are not built: layer 1 is the stack's write queue, read here. */
+#undef NDEBUG
+#include <assert.h>
+#include <string.h>
+
+#include <arpa/inet.h>
+
+#include <l1ctl_proto.h>
+#include <osmocom/bb/common/l23_app.h>
+#include <osmocom/bb/common/ms.h>
+#include <osmocom/bb/common/osmocom_data.h>
+#include <osmocom/bb/common/sysinfo.h>
+#include <osmocom/core/application.h>
+#include <osmocom/core/logging.h>
+#include <osmocom/core/msgb.h>
+#include <osmocom/core/talloc.h>
+#include <osmocom/core/utils.h>
+#include <osmocom/bb/mobile/gsm322.h>
+#include <osmocom/gsm/gsm48.h>
+
+/* The app's globals (its main.c), the list the cell selection's cell is on. */
+LLIST_HEAD(ms_list);
+struct l23_global_config l23_cfg;
+void *l23_ctx;
+const struct l23_app_info l23_app_info;
+char *config_dir = "";
+void mobile_exit(struct osmocom_ms *ms, int force) { assert(0); }
+struct msgb *gsm48_mmevent_msgb_alloc(int msg_type) { assert(0); }
+int gsm48_mmevent_msg(struct osmocom_ms *ms, struct msgb *msg) { assert(0); }
+int gsm48_rr_los(struct osmocom_ms *ms) { assert(0); }
+
+#define SERV 517 /* DCS 1800: no band flag */
+#define NEIGH 512
+
+static struct osmocom_ms *ms;
+static struct gsm322_cellsel *cs;
+static struct gsm322_neighbour *nb;
+static struct gsm48_sysinfo *serving;
+
+/* Camped on the serving cell, the layer 1 searching the neighbour cell (gsm322_nb_trigger_event()
+ * has set cs->arfcn, cs->si and cs->neighbour to the neighbour's). */
+static void camped(void) {
+	ms = talloc_zero(NULL, struct osmocom_ms);
+	ms->name = "test";
+	cs = &ms->cellsel;
+	cs->ms = ms;
+	INIT_LLIST_HEAD(&cs->nb_list);
+	INIT_LLIST_HEAD(&ms->l2_wq.msg_queue);
+	ms->l2_wq.max_length = 16;
+	cs->state = GSM322_C3_CAMPED_NORMALLY;
+	cs->selected = 1;
+	cs->sel_arfcn = SERV;
+	serving = talloc_zero(ms, struct gsm48_sysinfo);
+	serving->si3 = 1;
+	serving->ccch_conf = 1; /* combined CCCH */
+	cs->list[arfcn2index(SERV)].sysinfo = serving;
+	memcpy(&cs->sel_si, serving, sizeof(cs->sel_si));
+	nb = talloc_zero(ms, struct gsm322_neighbour);
+	nb->cs = cs;
+	nb->arfcn = NEIGH;
+	nb->state = GSM322_NB_RLA_C;
+	llist_add(&nb->entry, &cs->nb_list);
+	cs->list[arfcn2index(NEIGH)].sysinfo = talloc_zero(ms, struct gsm48_sysinfo);
+}
+
+static void searching_neighbour(void) {
+	cs->arfcn = NEIGH;
+	cs->arfci = arfcn2index(NEIGH);
+	cs->si = cs->list[cs->arfci].sysinfo;
+	cs->neighbour = nb;
+	cs->sync_pending = 1;
+	cs->ccch_state = GSM322_CCCH_ST_INIT;
+}
+
+static void searching_serving(void) {
+	cs->arfcn = SERV;
+	cs->arfci = arfcn2index(SERV);
+	cs->si = serving;
+	cs->sync_pending = 1;
+	cs->ccch_state = GSM322_CCCH_ST_INIT;
+}
+
+static void leave_idle(void) {
+	struct msgb *msg = gsm322_msgb_alloc(GSM322_EVENT_LEAVE_IDLE);
+
+	((struct gsm322_msg *)msg->data)->same_cell = 1;
+	assert(gsm322_c_event(ms, msg) == 0);
+	msgb_free(msg);
+	assert(cs->state == GSM322_CONNECTED_MODE_1);
+	assert(cs->arfcn == SERV && cs->arfci == arfcn2index(SERV));
+	assert(cs->si == serving);
+	assert(cs->sync_pending == 1); /* nothing was asked of the layer 1 */
+}
+
+static void result(int signal, uint16_t arfcn) {
+	struct osmobb_fbsb_res res = {.ms = ms, .band_arfcn = arfcn, .bsic = 0};
+
+	assert(gsm322_l1_signal(SS_L1CTL, signal, NULL, &res) == 0);
+}
+
+/* What the layer 1 was asked: a reset, and a search for a cell or nothing. */
+static void asked(uint16_t search) {
+	struct msgb *msg;
+
+	assert(!llist_empty(&ms->l2_wq.msg_queue));
+	msg = msgb_dequeue(&ms->l2_wq.msg_queue);
+	assert(msg->l1h == msg->data + 2 && ((struct l1ctl_hdr *)msg->l1h)->msg_type == L1CTL_RESET_REQ);
+	msgb_free(msg);
+	if (!search) {
+		assert(llist_empty(&ms->l2_wq.msg_queue));
+		return;
+	}
+	assert(!llist_empty(&ms->l2_wq.msg_queue));
+	msg = msgb_dequeue(&ms->l2_wq.msg_queue);
+	assert(((struct l1ctl_hdr *)msg->l1h)->msg_type == L1CTL_FBSB_REQ);
+	assert(ntohs(((struct l1ctl_fbsb_req *)((struct l1ctl_hdr *)msg->l1h)->data)->band_arfcn) ==
+	       search);
+	msgb_free(msg);
+	assert(llist_empty(&ms->l2_wq.msg_queue));
+}
+
+/* The serving cell is the one selected, as RR requires of an immediate assignment
+ * (gsm48_rr_rx_imm_ass()). */
+static void on_serving_cell(void) {
+	assert(cs->selected && cs->sel_arfcn == SERV && !cs->neighbour && cs->si == serving);
+	assert(cs->state == GSM322_CONNECTED_MODE_1);
+}
+
+int main(void) {
+	struct log_info log = {0};
+
+	osmo_init_logging2(NULL, &log);
+	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
+
+	/* The neighbour's search fails: the retry is the serving cell's search, not a second
+	 * one on the neighbour, and no neighbour is left selected when it succeeds. */
+	camped();
+	searching_neighbour();
+	leave_idle();
+	assert(cs->neighbour == NULL && nb->state == GSM322_NB_NO_SYNC && nb->when);
+	result(S_L1CTL_FBSB_ERR, NEIGH);
+	assert(cs->neighbour == NULL && cs->selected && cs->sync_pending == 1);
+	asked(SERV);
+	result(S_L1CTL_FBSB_RESP, SERV);
+	assert(cs->ccch_state == GSM322_CCCH_ST_SYNC && cs->sync_pending == 0);
+	on_serving_cell();
+	talloc_free(ms);
+
+	/* The neighbour's search succeeds: the layer 1 returns to the serving cell. */
+	camped();
+	searching_neighbour();
+	leave_idle();
+	result(S_L1CTL_FBSB_RESP, NEIGH);
+	assert(cs->sync_pending == 1);
+	asked(SERV);
+	result(S_L1CTL_FBSB_RESP, SERV);
+	assert(cs->ccch_state == GSM322_CCCH_ST_SYNC && cs->sync_pending == 0);
+	on_serving_cell();
+	talloc_free(ms);
+
+	/* A search of the serving cell itself pending: left alone. */
+	camped();
+	searching_serving();
+	leave_idle();
+	assert(cs->neighbour == NULL && nb->state == GSM322_NB_RLA_C);
+	result(S_L1CTL_FBSB_RESP, SERV);
+	assert(cs->ccch_state == GSM322_CCCH_ST_SYNC && cs->sync_pending == 0);
+	assert(llist_empty(&ms->l2_wq.msg_queue));
+	on_serving_cell();
+	talloc_free(ms);
+	return 0;
+}

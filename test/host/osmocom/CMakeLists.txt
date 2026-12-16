@@ -47,4 +47,14 @@ if(TARGET l23_common)
 	target_include_directories(test_ussd PRIVATE "${port}/api" "${sms_root}/include" "${l23}/include")
 	target_link_libraries(test_ussd PRIVATE osmo_flags osmo_gsm pthread)
 	add_test(NAME osmocom.ussd COMMAND test_ussd)
+
+	# The cell selection leaving idle during a neighbour cell's search
+	# (patches/mobile-leave-idle-neighbour.patch, which the phone's build applies too).
+	add_executable(test_cs_leave_idle test_cs_leave_idle.c)
+	osmo_mobile_patch(test_cs_leave_idle plmn-sim-insert gsm322.c
+		"${sms_root}/third_party/osmocom/patches/mobile-leave-idle-neighbour.patch")
+	target_include_directories(test_cs_leave_idle PRIVATE "${l23}/include"
+		"${FW89_OSMOCOM_SRC}/osmocom-bb/include")
+	target_link_libraries(test_cs_leave_idle PRIVATE l23_common osmo_flags pthread m)
+	add_test(NAME osmocom.cs_leave_idle COMMAND test_cs_leave_idle)
 endif()
