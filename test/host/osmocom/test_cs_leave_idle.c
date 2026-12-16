@@ -86,12 +86,14 @@ static void searching_serving(void) {
 }
 
 static void leave_idle(void) {
+	int connected = cs->state == GSM322_C7_CAMPED_ANY_CELL ?
+	        GSM322_CONNECTED_MODE_2 : GSM322_CONNECTED_MODE_1;
 	struct msgb *msg = gsm322_msgb_alloc(GSM322_EVENT_LEAVE_IDLE);
 
 	((struct gsm322_msg *)msg->data)->same_cell = 1;
 	assert(gsm322_c_event(ms, msg) == 0);
 	msgb_free(msg);
-	assert(cs->state == GSM322_CONNECTED_MODE_1);
+	assert(cs->state == connected);
 	assert(cs->arfcn == SERV && cs->arfci == arfcn2index(SERV));
 	assert(cs->si == serving);
 	assert(cs->sync_pending == 1); /* nothing was asked of the layer 1 */
@@ -164,6 +166,21 @@ int main(void) {
 	osmo_init_logging2(NULL, &log);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
 	packet_access();
+
+	for (int ok = 0; ok <= 1; ok++) {
+		camped();
+		cs->state = GSM322_C7_CAMPED_ANY_CELL;
+		searching_neighbour();
+		leave_idle();
+		assert(!cs->neighbour && nb->state == GSM322_NB_NO_SYNC && nb->when);
+		result(ok ? S_L1CTL_FBSB_RESP : S_L1CTL_FBSB_ERR, NEIGH);
+		assert(cs->sync_pending);
+		asked(SERV);
+		result(S_L1CTL_FBSB_RESP, SERV);
+		assert(!cs->sync_pending && cs->ccch_state == GSM322_CCCH_ST_SYNC);
+		assert(!cs->neighbour && cs->selected && cs->arfcn == SERV);
+		talloc_free(ms);
+	}
 
 	/* The neighbour's search fails: the retry is the serving cell's search, not a second
 	 * one on the neighbour, and no neighbour is left selected when it succeeds. */

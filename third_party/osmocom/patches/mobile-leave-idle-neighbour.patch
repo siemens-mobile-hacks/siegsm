@@ -3,7 +3,7 @@ layer23: leaving idle while a neighbour cell is being synced returns to the serv
 The cell selection process syncs to a neighbour cell a moment after it
 has selected a cell (gsm322_nb_start()). When RR's request for a
 connection (EVENT_LEAVE_IDLE) comes while that search is in flight,
-gsm322_c_conn_mode_1() sets cs->arfcn back to the serving cell, but its
+either connection-mode handler sets cs->arfcn back to the serving cell, but its
 gsm322_sync_to_cell() returns at once: a sync is already pending. The
 pending search is the neighbour's, and its result is then handled as if
 it were for cs->arfcn:
@@ -51,32 +51,37 @@ Against osmocom-bb 168b8c5. Applies after mobile-plmn-sim-insert.patch.
  #include <osmocom/core/msgb.h>
  #include <osmocom/core/talloc.h>
  #include <osmocom/core/utils.h>
-@@ -3627,6 +3627,24 @@
- 		exit(0L);
+@@ -3607,4 +3609,17 @@
+ 
+ /* go connected mode */
++/* Return to the serving cell even when a pending sync prevents a fresh request. */
++static void cancel_pending_neighbour(struct gsm322_cellsel *cs)
++{
++	time_t now;
++
++	if (!cs->sync_pending || !cs->neighbour)
++		return;
++	cs->neighbour->state = GSM322_NB_NO_SYNC;
++	time(&now);
++	cs->neighbour->when = now;
++	cs->neighbour = NULL;
++}
++
+ static int gsm322_c_conn_mode_1(struct osmocom_ms *ms, struct msgb *msg)
+ {
+@@ -3633,4 +3648,5 @@
  	}
  	cs->sync_retries = SYNC_RETRIES;
-+	if (cs->sync_pending && cs->neighbour) {
-+		/* A neighbour cell's search is in flight: the layer 1 is on that cell and
-+		 * gsm322_sync_to_cell() below does nothing. From here the result is treated as
-+		 * the serving cell's, as cs->arfcn is the serving cell's again: a failed search
-+		 * is retried on the serving cell, a found one is the wrong ARFCN and returns
-+		 * to it. The neighbour is no longer the one being read: left in cs->neighbour,
-+		 * nothing cleared it in connected mode, and RR ignored every immediate
-+		 * assignment of the connection as one for "not proper selected the serving
-+		 * cell". */
-+		time_t now;
-+
-+		LOGP(DCS, LOGL_INFO, "Leaving idle during a sync to neighbour cell %s.\n",
-+			gsm_print_arfcn(cs->neighbour->arfcn));
-+		cs->neighbour->state = GSM322_NB_NO_SYNC;
-+		time(&now);
-+		cs->neighbour->when = now;
-+		cs->neighbour = NULL;
-+	}
++	cancel_pending_neighbour(cs);
  	gsm322_sync_to_cell(cs, NULL, 1);
  
- 	return 0;
-@@ -4504,6 +4524,11 @@
+@@ -3663,4 +3679,5 @@
+ 	}
+ 	cs->sync_retries = SYNC_RETRIES;
++	cancel_pending_neighbour(cs);
+ 	gsm322_sync_to_cell(cs, NULL, 1);
+ 
+@@ -4504,6 +4521,11 @@
  	int i = 0;
  	time_t now;
  
