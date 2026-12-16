@@ -2,8 +2,11 @@
 """GSM tooling: emu.py's network and SIM options, gsmtap.py's parsers on synthetic frames, and
 gsmnet.py's config rendering on synthetic templates (the bts project's own are not in FW89)."""
 import contextlib
+import ctypes.util
+import math
 import io
 import struct
+import socket
 import sys
 import tempfile
 import unittest
@@ -21,6 +24,7 @@ else:
     emu = None
 import gsmnet  # noqa: E402
 import gsmnet_audio  # noqa: E402
+import gsmnet_mncc as mncc  # noqa: E402
 import gsmtap  # noqa: E402
 import stock_check  # noqa: E402
 
@@ -151,6 +155,87 @@ TEMPLATES = {
 }
 
 
+class CallMedia(unittest.TestCase):
+    def test_dtmf_detector(self):
+        # Include a lone row tone, which must not be recognized as a key.
+        header = struct.pack('<4sI8sIHHIIHH4sI', b'RIFF', 0, b'WAVEfmt ', 16,
+                             1, 2, 48000, 192000, 4, 16, b'data', 0)
+
+        def sound(*frequencies):
+            buf = bytearray()
+            for i in range(4800):
+                x = round(4000 * sum(math.sin(2 * math.pi * f * i / 48000) for f in frequencies))
+                buf += struct.pack('<hh', x, x)
+            return buf + bytes(19200)
+
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'tones.wav'
+            prefix = header + sound(697)
+            path.write_bytes(prefix + sound(697, 1209) + sound(697, 1336))
+            self.assertEqual(gsmnet_audio.dtmf(path, 44, len(prefix)), '')
+            self.assertEqual(gsmnet_audio.dtmf(path, 44, path.stat().st_size), '12')
+
+    @unittest.skipUnless(ctypes.util.find_library('gsm'), 'requires the GSM FR encoder')
+    def test_connected_media(self):
+        control = mncc.Controller()
+        control.other = {1: 2, 2: 1}
+        sent = []
+        control.send = lambda *args: sent.append(args)
+        control.encoder = mncc.Encoder()
+        self.addCleanup(control.encoder.close)
+        self.addCleanup(control.reset)
+        endpoints = []
+        packet = bytearray(mncc.HELLO[2])
+        for ref in (1, 2):
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.addCleanup(sock.close)
+            sock.settimeout(1)
+            sock.bind(('127.0.0.1', 0))
+            endpoints.append(sock)
+            struct.pack_into('=IIH', packet, 0, mncc.RTP_CREATE, ref, socket.AF_INET)
+            struct.pack_into('!H', packet, 10, sock.getsockname()[1])
+            packet[12:16] = socket.inet_aton('192.0.2.1')
+            with self.assertRaises(ValueError):
+                control.message(packet)
+            packet[12:16] = socket.inet_aton('127.0.0.1')
+            packet[144:155] = b'm=audio 123'
+            control.message(packet)
+            kind, leg, reply = sent.pop()
+            self.assertEqual((kind, leg), (mncc.RTP_CONNECT, ref))
+            port, = struct.unpack_from('!H', reply, 10)
+            self.assertEqual(reply[144:].split(b'\0')[0], b'm=audio %d' % port)
+            sock.connect(('127.0.0.1', port))
+
+        data = bytes([0x80, 3]) + bytes(10) + bytes([0xd4]) + bytes(32)
+
+        def relay():
+            endpoints[0].send(data)
+            control.relay(next(iter(control.media)))
+            return endpoints[1].recv(2048)
+
+        def command(kind, expected, key=0):
+            msg = bytearray(mncc.HELLO[2])
+            struct.pack_into('=II', msg, 0, kind, 1)
+            struct.pack_into('=I', msg, 800, key)
+            control.message(msg)
+            self.assertEqual(sent.pop()[:2], (expected, 1))
+
+        self.assertEqual(relay(), data)
+        command(mncc.HOLD_IND, mncc.HOLD_CNF)
+        silence = relay()
+        self.assertNotEqual(silence, data)
+        command(mncc.RETRIEVE_IND, mncc.RETRIEVE_CNF)
+        self.assertEqual(relay(), data)
+        command(mncc.START_IND, mncc.START_RSP, ord('1'))
+        mark = relay()
+        self.assertEqual(len(mark), 45)
+        self.assertEqual(mark[:12], data[:12])
+        self.assertNotIn(mark, [data, silence])
+        command(mncc.STOP_IND, mncc.STOP_RSP)
+        self.assertEqual(relay(), data)
+        self.assertEqual((control.frames, control.muted, control.tones), (5, 1, 1))
+
+
 class Render(unittest.TestCase):
     def render(self, **opts):
         base = {'cells': 2, 'a5': '0', 'codecs': ['fr'], 'egprs': False, 'gprs_ciphering': True,
@@ -191,9 +276,10 @@ class Render(unittest.TestCase):
             expected = 'CCCH+SDCCH4+CBCH' if combined else 'SDCCH8+CBCH'
             self.assertEqual(cfg['bsc'].count('phys_chan_config ' + expected + '\n'), 2)
 
-    def test_measurement_logging(self):
+    def test_call_options(self):
         for enabled in (False, True):
-            _, cfg = self.render(trace_meas=enabled)
+            _, cfg = self.render(mncc=enabled, trace_meas=enabled)
+            self.assertEqual('msc\n mncc external RUN/mncc.sock\n' in cfg['msc'], enabled)
             self.assertEqual('logging level meas debug' in cfg['bsc'], enabled)
 
     def test_packet_access(self):
