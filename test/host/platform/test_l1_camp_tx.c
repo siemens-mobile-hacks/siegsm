@@ -309,8 +309,11 @@ int main(void) {
 	l1.cbch_period = l1.si3_period = 3;
 	l1.cbch_combined = l1.si3_combined = 1;
 	l1.cbch_protected_mf = 2;
-	for (unsigned frame = 6; frame < 51 * 18; frame += 51)
-		errors += l1_cbch_can_preempt(&l1, frame) != ((frame / 51) % 3 != 1);
+	for (unsigned frame = 6; frame < 51 * 18; frame += 51) {
+		bool available = (frame / 51) % 3 != 1;
+		errors += l1_cbch_can_preempt(&l1, frame) != available;
+		errors += l1_cbch_can_preempt(&l1, GSM_L1_HYPERFRAME + frame) != available;
+	}
 	l1.si3_period = 4;
 	errors += l1_cbch_can_preempt(&l1, 6);
 	l1.si3_period = 3;

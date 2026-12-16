@@ -592,7 +592,7 @@ static inline bool l1_cbch_can_preempt(const struct l1_sched_state *s, uint32_t 
 	if (!available && s->cbch_period >= 2 && s->cbch_period <= 9 &&
 	    s->cbch_period == s->si3_period && s->cbch_combined == s->si3_combined &&
 	    s->ccch_mode == (s->cbch_combined ? GSM_L1_CCCH_COMBINED : GSM_L1_CCCH_NON_COMBINED)) {
-		unsigned mf = (fn / 51u) % s->cbch_period;
+		unsigned mf = ((fn % GSM_L1_HYPERFRAME) / 51u) % s->cbch_period;
 		available = !(s->cbch_protected_mf & (1u << mf));
 	}
 	return s->cbch_enabled && s->cbch_tn && available &&
