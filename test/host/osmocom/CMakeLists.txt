@@ -46,6 +46,12 @@ if(TARGET l23_common)
 		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include")
 	target_link_libraries(test_l23_detach PRIVATE osmo_flags pthread)
 	add_test(NAME osmocom.detach COMMAND test_l23_detach)
+	add_executable(test_l23_status test_l23_status.c "${port}/l23_status.c")
+	target_include_directories(test_l23_status PRIVATE "${port}/api"
+		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include")
+	target_compile_options(test_l23_status PRIVATE -UNDEBUG)
+	target_link_libraries(test_l23_status PRIVATE osmo_flags osmo_gsm)
+	add_test(NAME osmocom.registration COMMAND test_l23_status)
 	add_executable(test_l23_call test_l23_call.c "${port}/l23_call.c")
 	target_include_directories(test_l23_call PRIVATE "${port}/api"
 		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include")
