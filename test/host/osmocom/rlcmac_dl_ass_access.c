@@ -25,6 +25,7 @@
 #include <osmocom/core/timer.h>
 #include <osmocom/gprs/rlcmac/csn1_defs.h>
 #include <osmocom/gprs/rlcmac/rlcmac.h>
+#include <osmocom/gprs/rlcmac/rlcmac_dec.h>
 #include <osmocom/gprs/rlcmac/rlcmac_prim.h>
 #include <osmocom/gprs/rlcmac/types.h>
 
@@ -55,6 +56,7 @@ bool osmo_l23_packet_access_blocked(void) {
 static int dl_tfi = -1;
 static uint8_t ul_block[23];
 static bool ul_block_seen;
+static uint32_t sba_fn = 6391;
 
 static int up_cb(struct osmo_gprs_rlcmac_prim *prim, void *user_data) {
 	(void)prim;
@@ -81,7 +83,7 @@ static int down_cb(struct osmo_gprs_rlcmac_prim *prim, void *user_data) {
 				dl_tfi = prim->l1ctl.cfg_dl_tbf_req.dl_tfi;
 			break;
 		case OSMO_PRIM(OSMO_GPRS_RLCMAC_L1CTL_PDCH_DATA, PRIM_OP_REQUEST):
-			if ((prim->l1ctl.pdch_data_req.fn == POLL_FN || prim->l1ctl.pdch_data_req.fn == 6391) &&
+			if ((prim->l1ctl.pdch_data_req.fn == POLL_FN || prim->l1ctl.pdch_data_req.fn == sba_fn) &&
 			        prim->l1ctl.pdch_data_req.data_len >= sizeof(ul_block)) {
 				memcpy(ul_block, prim->l1ctl.pdch_data_req.data, sizeof(ul_block));
 				ul_block_seen = true;
@@ -110,28 +112,47 @@ static const struct log_info_cat cats[] = {
 };
 static const struct log_info log_info = {.cat = cats, .num_cat = ARRAY_SIZE(cats)};
 
+static void boundary(void) {
+	StartingTime_t target = {0};
+	OSMO_ASSERT(TBF_StartingTime_to_fn(&target, 10608) == 10608);
+	OSMO_ASSERT(TBF_StartingTime_to_fn(&target, 10609) == 42432);
+	OSMO_ASSERT(TBF_StartingTime_to_fn(&target, 42432) == 42432);
+	OSMO_ASSERT(TBF_StartingTime_to_fn(&target, 42433) == 42433);
+}
+
 /* Two-phase CCCH assignment from the S75 emulator, TN7, start FN 6391. */
 static void single_block(const char *mode) {
-	bool late = strcmp(mode, "exact") != 0;
+	bool rollover = !strcmp(mode, "cycle") || !strcmp(mode, "wrap");
+	bool late = !rollover && strcmp(mode, "exact") != 0;
 	uint32_t received = !strcmp(mode, "same") ? 6391 : !strcmp(mode, "past") ? 6392 : 6381;
 	uint8_t ia[23] = {0x2d, 0x06, 0x3f, 0x10, 0x0f, 0x02, 0x00, 0x78, 0x25, 0xa0,
 	        0x00, 0x00, 0xc0, 0x09, 0x10, 0xab, 0x2b, 0x2b, 0x2b, 0x2b, 0x2b, 0x2b, 0x2b};
 	struct osmo_gprs_rlcmac_prim *prim;
+	if (rollover) {
+		/* Replace the 16-bit absolute start (bit 13 in the rest octets)
+		 * with zero. Receive one CCCH block before the RFN/FN rollover. */
+		ia[13] &= 0xf8;
+		ia[14] = 0;
+		ia[15] &= 7;
+		received = !strcmp(mode, "cycle") ? 42432 - 35 : 2715648 - 35;
+		sba_fn = !strcmp(mode, "cycle") ? 42432 : 0;
+	}
 	osmo_gettimeofday_override = true;
 	prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_ccch_data_ind(received, ia);
 	OSMO_ASSERT(osmo_gprs_rlcmac_prim_lower_up(prim) == 0);
 	OSMO_ASSERT(pdch_ests == 1);
 	/* No TBF is configured if the reservation was already unusable on CCCH. */
-	if (received < 6391) {
-		prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_rts_ind(TS, 6387, 7);
+	if (rollover || received < sba_fn) {
+		uint32_t previous = rollover ? (sba_fn + 2715648 - 5) % 2715648 : 6387;
+		prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_rts_ind(TS, previous, 7);
 		OSMO_ASSERT(osmo_gprs_rlcmac_prim_lower_up(prim) == 0);
 		OSMO_ASSERT(!ul_block_seen);
 		if (!late) {
-			prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_rts_ind(TS, 6391, 7);
+			prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_rts_ind(TS, sba_fn, 7);
 			OSMO_ASSERT(osmo_gprs_rlcmac_prim_lower_up(prim) == 0);
 			OSMO_ASSERT(ul_block_seen);
 		}
-		prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_rts_ind(TS, 6400, 7);
+		prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_rts_ind(TS, rollover ? sba_fn + 8 : 6400, 7);
 		OSMO_ASSERT(osmo_gprs_rlcmac_prim_lower_up(prim) == 0);
 	}
 	osmo_gettimeofday_override_add(0, 100000);
@@ -172,6 +193,10 @@ int main(int argc, char **argv) {
 		return 1;
 	}
 
+	if (argc == 2 && !strcmp(argv[1], "boundary")) {
+		boundary();
+		return 0;
+	}
 	bool drain = argc == 2 && (!strcmp(argv[1], "poll") || !strcmp(argv[1], "watchdog"));
 	if (argc == 2 && !drain && strcmp(argv[1], "page")) {
 		single_block(argv[1]);
