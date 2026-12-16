@@ -23,6 +23,7 @@ int osmo_l23_status(struct l23_status *out) {
 	const struct gsm322_cellsel *cs;
 	const struct gsm48_mmlayer *mm;
 	const char *name;
+	const struct osmo_plmn_id *plmn;
 
 	/* Before the app's main() the list is all zero, not yet its own head. */
 	if (!ms_list.next || llist_empty(&ms_list))
@@ -32,6 +33,7 @@ int osmo_l23_status(struct l23_status *out) {
 		return -ENOTCONN;
 	cs = &ms->cellsel;
 	mm = &ms->mmlayer;
+	plmn = &cs->sel_cgi.lai.plmn;
 	memset(out, 0, sizeof(*out));
 	OSMO_STRLCPY_ARRAY(out->msisdn, ms->subscr.msisdn);
 	if (ms->subscr.sim_pin_required) {
@@ -39,14 +41,25 @@ int osmo_l23_status(struct l23_status *out) {
 	} else if (!ms->subscr.sim_valid) {
 		out->registration = L23_OFF;
 	} else {
-		switch (mm->substate) {
+		/* new_mm_state() clears the idle substate while connected.
+		 * Keep the last confirmed registration for additional MM services
+		 * (SMS during speech). A limited-service call cannot grant it. */
+		int service = mm->substate;
+		if ((mm->state == GSM48_MM_ST_MM_CONN_ACTIVE ||
+		     mm->state == GSM48_MM_ST_WAIT_ADD_OUT_MM_CON) &&
+		    mm->mr_substate == GSM48_MM_SST_NORMAL_SERVICE &&
+		    ms->subscr.ustate == GSM_SIM_U1_UPDATED && ms->subscr.lai.lac) {
+			/* Cell selection may clear sel_cgi after leaving idle. */
+			plmn = &ms->subscr.lai.plmn;
+			service = GSM48_MM_SST_NORMAL_SERVICE;
+		}
+		switch (service) {
 		case GSM48_MM_SST_NO_CELL_AVAIL:
 		case GSM48_MM_SST_PLMN_SEARCH:
 		case GSM48_MM_SST_PLMN_SEARCH_NORMAL:
 			out->registration = L23_SEARCHING;
 			break;
 		case GSM48_MM_SST_NORMAL_SERVICE: {
-			const struct osmo_plmn_id *plmn = &cs->sel_cgi.lai.plmn;
 			const char *imsi = ms->subscr.imsi;
 			size_t mnc = strlen(imsi) >= 6 && plmn->mnc_3_digits ? 3u : 2u;
 
@@ -71,7 +84,7 @@ int osmo_l23_status(struct l23_status *out) {
 		out->signal = dbm >= -75 ? 4 : dbm >= -85 ? 3 : dbm >= -95 ? 2 : dbm >= -105 ? 1 : 0;
 	}
 	name = mm->name_short[0] ? mm->name_short : mm->name_long[0] ? mm->name_long :
-	       cs->selected ? osmo_plmn_name(&cs->sel_cgi.lai.plmn) : "";
+	       (cs->selected || plmn == &ms->subscr.lai.plmn) ? osmo_plmn_name(plmn) : "";
 	OSMO_STRLCPY_ARRAY(out->operator, name);
 	return 0;
 }
