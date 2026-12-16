@@ -57,6 +57,7 @@ class Controller:
         self.media = {}
         self.other = {}
         self.remote = 0x41000000
+        self.released = threading.Event()
         self.reset()
 
     def disconnect(self):
@@ -69,6 +70,9 @@ class Controller:
         self.disconnect()
         self.held = self.source = self.tone = 0
         self.frames = self.muted = self.tones = 0
+        self.setup = None
+        self.waiting = None
+        self.answered = False
 
     def start(self, folder):
         self.encoder = Encoder()
@@ -150,6 +154,23 @@ class Controller:
             self.tones += 1
         peer.send(packet)
 
+    def offer_waiting(self):
+        """Offer a local signalling-only call to the already connected receiver."""
+        if not self.other or self.waiting or self.setup is None:
+            raise ValueError('expected just the original pair')
+        data = bytearray(self.setup)
+        # MNCC v8 puts calling immediately after called (four ints and char[33],
+        # padded to 52 bytes). Reuse only the local receiver and bearer settings.
+        calling = HELLO[4] + 52
+        struct.pack_into('=4i33s', data, calling, 0, 1, 0, 0, b'1002')
+        fields, = struct.unpack_from('=I', data, 8)
+        struct.pack_into('=I', data, 8, fields | 0x04)  # MNCC_F_CALLING
+        self.remote += 1
+        self.released.clear()
+        self.answered = False
+        self.waiting = self.remote
+        self.send(SETUP_REQ, self.waiting, data)
+
     def message(self, packet):
         if len(packet) != HELLO[2]:
             raise ValueError(f'unexpected MNCC packet size {len(packet)}')
@@ -159,9 +180,22 @@ class Controller:
                 raise ValueError('expected paired subscriber')
             self.reset()
             self.remote += 1
+            self.setup = packet
             self.other = {ref: self.remote, self.remote: ref}
             self.send(PROCEEDING, ref)
             self.send(SETUP_REQ, self.remote, packet)
+            return
+        if ref == self.waiting:
+            if kind == SETUP_CNF:
+                if self.held not in self.other:
+                    raise ValueError('waiting call answered before hold')
+                self.answered = True
+                self.send(COMPLETE_REQ, ref)
+            elif kind == DISC_IND:
+                self.send(REL_REQ, ref, packet)
+            elif kind in (REL_IND, REL_CNF, REJ_IND):
+                self.waiting = None
+                self.released.set()
             return
         if ref not in self.other:
             return

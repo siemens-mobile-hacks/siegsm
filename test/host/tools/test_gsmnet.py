@@ -205,6 +205,55 @@ class CallMedia(unittest.TestCase):
                 self.assertEqual(gsmnet_audio.dtmf(path, 44, len(prefix)), '')
                 self.assertEqual(gsmnet_audio.dtmf(path, 44, path.stat().st_size), '12')
 
+    def test_waiting_offer(self):
+        control = mncc.Controller()
+        sent = []
+        control.send = lambda *args: sent.append(args)
+        with self.assertRaises(ValueError):
+            control.offer_waiting()
+
+        def message(kind, ref):
+            packet = bytearray(mncc.HELLO[2])
+            struct.pack_into('=II', packet, 0, kind, ref)
+            packet[120:125] = b'1000\0'
+            packet[172:177] = b'1001\0'
+            control.message(packet)
+
+        message(mncc.SETUP_IND, 1)
+        peer = control.other[1]
+        control.offer_waiting()
+        kind, first, packet = sent[-1]
+        self.assertEqual(kind, mncc.SETUP_REQ)
+        self.assertNotEqual(first, peer)
+        self.assertEqual(packet[120:125], b'1000\0')
+        self.assertEqual(packet[172:177], b'1002\0')
+        self.assertEqual(control.setup[172:177], b'1001\0')
+        self.assertEqual(packet[8] & 4, 4)
+        with self.assertRaises(ValueError):
+            control.offer_waiting()
+        message(mncc.REJ_IND, first)
+        self.assertTrue(control.released.is_set())
+        self.assertFalse(control.answered)
+        control.offer_waiting()
+        second = control.waiting
+        self.assertNotEqual(second, first)
+        self.assertFalse(control.released.is_set())
+        message(mncc.REL_IND, first)
+        self.assertEqual(control.waiting, second)
+        with self.assertRaises(ValueError):
+            message(mncc.SETUP_CNF, second)
+        message(mncc.HOLD_IND, peer)
+        message(mncc.SETUP_CNF, second)
+        self.assertTrue(control.answered)
+        self.assertEqual(sent[-1], (mncc.COMPLETE_REQ, second))
+        message(mncc.DISC_IND, second)
+        self.assertEqual(sent[-1][:2], (mncc.REL_REQ, second))
+        message(mncc.REL_CNF, second)
+        self.assertTrue(control.released.is_set())
+        message(mncc.RETRIEVE_IND, peer)
+        self.assertEqual(sent[-1], (mncc.RETRIEVE_CNF, peer))
+        self.assertEqual(control.other, {1: peer, peer: 1})
+
     @unittest.skipUnless(ctypes.util.find_library('gsm'), 'requires the GSM FR encoder')
     def test_connected_media(self):
         control = mncc.Controller()
