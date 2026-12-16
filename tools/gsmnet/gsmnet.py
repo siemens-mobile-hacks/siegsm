@@ -154,6 +154,11 @@ def render(opts, run):
         configs[f'bts{cell}'] = replace_line(bts, r'pcu-socket .*', f'pcu-socket {sock}')
         pcu = template('osmo-pcu.cfg', values)
         pcu = replace_line(pcu, r'pcu-socket .*', f'pcu-socket {sock}')
+        if opts.get('two_phase'):
+            pcu = replace_line(pcu, r'pcu', 'pcu\n two-phase-access')
+        if opts.get('trace_pcu'):
+            pcu = ('log stderr\n logging filter all 1\n logging color 0\n'
+                   ' logging level all debug\n' + pcu)
         configs[f'pcu{cell}'] = pcu
 
     programs = {'stp': 'osmo-stp', 'hlr': 'osmo-hlr', 'mgw': 'osmo-mgw', 'msc': 'osmo-msc',
@@ -428,6 +433,10 @@ def main():
     p.add_argument('--codecs', default='fr',
                    help='speech codecs in preference order (the BSC takes the first one the call '
                         'allows), from fr,efr,amr,hr,amr-hr')
+    p.add_argument('--two-phase', action='store_true',
+                   help='grant a single block for a Packet Resource Request on each PCU')
+    p.add_argument('--trace-pcu', action='store_true',
+                   help='include packet allocation decisions in the PCU debug logs')
     p.add_argument('--egprs', action='store_true', help='EDGE cell (BSC gprs mode egprs)')
     p.add_argument('--no-gprs-ciphering', action='store_true',
                    help='SGSN accepts everyone without authentication and GEA')
@@ -452,6 +461,7 @@ def main():
             if bad or not codecs:
                 raise NetError(f'bad --codecs {a.codecs!r}: choose from {",".join(CODECS)}')
             start({'cells': a.cells, 'a5': a.a5, 'codecs': codecs, 'egprs': a.egprs,
+                   'two_phase': a.two_phase, 'trace_pcu': a.trace_pcu,
                    'gprs_ciphering': not a.no_gprs_ciphering,
                    'auth_required': a.auth_required or a.a5 != '0',
                    'trxmux_port': a.trxmux_port,

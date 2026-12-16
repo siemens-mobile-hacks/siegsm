@@ -182,6 +182,16 @@ class Render(unittest.TestCase):
         self.assertEqual(gsmnet.element_order(argv)[:3], ['stp', 'hlr', 'mgw'])
         self.assertIn('--cells', argv['trxmux'])
 
+    def test_packet_access(self):
+        for two_phase in (False, True):
+            for trace in (False, True):
+                _, cfg = self.render(two_phase=two_phase, trace_pcu=trace)
+                for cell in range(2):
+                    pcu = cfg[f'pcu{cell}']
+                    self.assertEqual('pcu\n two-phase-access\n' in pcu, two_phase)
+                    self.assertEqual('logging level all debug' in pcu, trace)
+                    self.assertIn(f'pcu-socket RUN/pcu_bts_{cell}', pcu)
+
     def test_variations(self):
         _, cfg = self.render(a5='1', codecs=['fr', 'efr', 'amr'], egprs=True,
                              gprs_ciphering=False, auth_required=True)
