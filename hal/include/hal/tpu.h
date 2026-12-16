@@ -112,6 +112,21 @@ void hal_tpu_frame_ticks(uint32_t ticks);
 /* The counter, 0..ticks-1 within the current frame. */
 uint16_t hal_tpu_counter(void);
 
+/* Stock timing limits (gsm-l1-dsp.md fact 49). */
+static inline bool hal_tpu_frame_late(uint32_t tick) {
+	return tick > 2166u;
+}
+
+static inline bool hal_tpu_mid_late(uint32_t tick, uint32_t scheduled) {
+	return tick < scheduled || tick > scheduled + 900u;
+}
+
+static inline bool hal_tpu_commit_late(uint32_t tick, uint32_t overflow) {
+	return tick + 100u > overflow;
+}
+
+void hal_tpu_late_counts(uint32_t *frame, uint32_t *mid, uint32_t *commit);
+
 /*
  * The frame interrupt (INT0, at the start of every frame): the handler runs with the source
  * cleared, as the stock's does (fact 10). priority is a VIC priority (hal/vic.h).

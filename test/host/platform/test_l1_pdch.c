@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include <hal/dsp.h>
+#include <hal/tpu.h>
 #include "l1_internal.h"
 
 /* EL71 DSP shared RAM, gsm-l1-dsp.md facts 41, 42, 47 and 48. */
@@ -25,6 +26,14 @@ int main(void) {
 	static const unsigned int bytes[] = {23, 34, 40, 54};
 	uint8_t tx[54], rx[54], len;
 	bool good, data;
+	assert(!hal_tpu_frame_late(2166) && hal_tpu_frame_late(2167));
+	assert(hal_tpu_mid_late(20, 9000) && !hal_tpu_mid_late(9000, 9000));
+	assert(!hal_tpu_mid_late(9900, 9000) && hal_tpu_mid_late(9901, 9000));
+	assert(!hal_tpu_commit_late(9899, 9999) && hal_tpu_commit_late(9900, 9999));
+	assert(gsm_l1_pdch_slot(0, 4) == GSM_L1_PDCH_NONE);
+	assert(gsm_l1_pdch_slot(0x14, 4) == 4);
+	assert(gsm_l1_pdch_slot(0x04, 4) == 2);
+	assert(gsm_l1_pdch_slot(0x80, GSM_L1_PDCH_NONE) == 7);
 	for (unsigned int i = 0; i < sizeof(tx); i++)
 		tx[i] = (uint8_t)(i + 1);
 	for (unsigned int n = 0; n <= 255; n++) {

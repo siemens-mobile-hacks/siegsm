@@ -23,6 +23,7 @@ bool l1_radio_on(void);
 uint32_t l1_dropped(void);
 /* Prints the traffic with layer23 by message: "telephony: l1 requests ... | indications ...". */
 void l1_report(void);
+void l1_report_timing(void);
 /* The counters that tell a search from a camped stack, in one piece of a line:
  * "pm=<n> fbsb=<n> ccch_mode=<n> dm_est=<n> data_ind=<n>". */
 void l1_brief(char *buf, size_t size);

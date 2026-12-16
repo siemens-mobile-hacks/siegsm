@@ -64,6 +64,12 @@ enum gsm_l1_ccch_mode {
 /* A packet data channel (GPRS) on timeslot 0xFF: none. Data blocks use CS-1 through CS-4. */
 #define GSM_L1_PDCH_NONE 0xFFu
 
+static inline uint8_t gsm_l1_pdch_slot(uint8_t mask, uint8_t current) {
+	if (current < 8 && (mask & (1u << current)))
+		return current;
+	return mask ? (uint8_t)__builtin_ctz(mask) : GSM_L1_PDCH_NONE;
+}
+
 /* What a DATA_IND's fire_crc says: 0 the block passed, 1 the DSP flagged it. */
 #define GSM_L1_CRC_OK   0u
 #define GSM_L1_CRC_BAD  1u
@@ -390,6 +396,8 @@ enum gsm_l1_temp {
 };
 const char *gsm_l1_temp_name(uint8_t status);
 void gsm_l1_rx_info(struct gsm_l1_rx_info *out);
+/* Timing violations since the last radio start. Safe while the radio is off. */
+void gsm_l1_late_counts(uint32_t *frame, uint32_t *mid, uint32_t *commit);
 
 /*
  * The packet channel's counters, for diagnostics: blocks armed and read, late interrupts taken,

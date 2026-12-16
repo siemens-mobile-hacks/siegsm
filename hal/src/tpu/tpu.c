@@ -19,7 +19,16 @@
 #define EVENT_WORDS    3u
 #define SRC0_ACK (MOD_SRC_CLRR)
 
+static volatile uint32_t late_frame, late_mid, late_commit;
+
+void hal_tpu_late_counts(uint32_t *frame, uint32_t *mid, uint32_t *commit) {
+	*frame = late_frame;
+	*mid = late_mid;
+	*commit = late_commit;
+}
+
 void hal_tpu_init(uint32_t ticks) {
+	late_frame = late_mid = late_commit = 0;
 	TPU_CLC = 1u << MOD_CLC_RMC_SHIFT;
 	TPU_RFCON1 = TPU_RFCON1_STBSEL_ACTIVE_HIGH;
 	TPU_RFCON2 = 0;
@@ -61,6 +70,8 @@ void hal_tpu_publish(unsigned int bank, const struct hal_tpu_event *events, size
 		TPU_RAM(w + 1) = events[i].tick | (uint32_t)((trig >> 25) & 1u) << 15;
 		TPU_RAM(w + 2) = trig & 0xFFFFu;
 	}
+	if (hal_tpu_commit_late(TPU_COUNTER, TPU_OVERFLOW))
+		late_commit++;
 	TPU_EAPT = first + n * EVENT_WORDS;
 	TPU_EAPB = first;
 	TPU_TGER = groups;
@@ -111,6 +122,8 @@ static void on_frame(int irq, void *arg) {
 	TPU_SRC(0) = TPU_SRC(0) | SRC0_ACK;
 	if (frame_handler)
 		frame_handler(irq, frame_arg);
+	if (hal_tpu_frame_late(TPU_COUNTER))
+		late_frame++;
 }
 
 int hal_tpu_irq_attach(hal_irq_handler_t handler, void *arg, unsigned int priority) {
@@ -139,6 +152,8 @@ static void on_mid(int irq, void *arg) {
 	(void)irq;
 	(void)arg;
 	TPU_SRC(1) = TPU_SRC(1) | SRC0_ACK;
+	if (hal_tpu_mid_late(TPU_COUNTER, TPU_INT(1)))
+		late_mid++;
 	if (mid_handler)
 		mid_handler(irq, mid_arg);
 }

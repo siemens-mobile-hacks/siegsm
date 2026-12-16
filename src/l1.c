@@ -1061,10 +1061,9 @@ static int request(const uint8_t *msg, size_t len) {
 	case L1CTL_GPRS_UL_TBF_CFG_REQ:
 	case L1CTL_GPRS_DL_TBF_CFG_REQ: {
 		const struct l1ctl_gprs_dl_tbf_cfg_req *req = (const struct l1ctl_gprs_dl_tbf_cfg_req *)p;
-		uint8_t mask = req->slotmask;
-
 		if (n < sizeof(*req))
 			return -EINVAL;
+		uint8_t mask = req->slotmask;
 		if (h->msg_type == L1CTL_GPRS_UL_TBF_CFG_REQ)
 			ul_slotmask = mask;
 		else
@@ -1076,13 +1075,15 @@ static int request(const uint8_t *msg, size_t len) {
 		/* The requests to transmit go while any TBF runs: a downlink one is acknowledged by
 		 * control blocks the upper layers send on them. */
 		m.pdch_req.uplink = mask != 0;
-		/* One packet channel: the lowest timeslot of the masks. */
-		m.pdch_req.tn = mask == 0 ? GSM_L1_PDCH_NONE : (uint8_t)__builtin_ctz(mask);
+		/* Keep the current slot when possible, preferring a slot carrying both TBFs. */
+		uint8_t slots = ul_slotmask & dl_slotmask;
+		if (!slots)
+			slots = mask;
+		m.pdch_req.tn = gsm_l1_pdch_slot(slots, pdch_tn);
 		pdch_tn = m.pdch_req.tn;
-		printf("telephony: gprs %s tbf tn %u%s\n",
+		printf("telephony: gprs %s tbf tn %u ul=%02x dl=%02x\n",
 		       h->msg_type == L1CTL_GPRS_UL_TBF_CFG_REQ ? "uplink" : "downlink",
-		       mask == 0 ? 0u : m.pdch_req.tn,
-		       (mask & (mask - 1u)) ? " (more asked)" : "");
+		       mask == 0 ? 0u : m.pdch_req.tn, ul_slotmask, dl_slotmask);
 		if (mask == 0 && pdch_tn == GSM_L1_PDCH_NONE) {
 			pdch_end_report();
 #ifdef FW89_DEBUG
@@ -1285,6 +1286,13 @@ void l1_brief(char *buf, size_t size) {
 	         (unsigned long)reqs[GSM_L1_PM_REQ], (unsigned long)reqs[GSM_L1_FBSB_REQ],
 	         (unsigned long)reqs[GSM_L1_CCCH_MODE_REQ], (unsigned long)reqs[GSM_L1_DM_EST_REQ],
 	         (unsigned long)inds[GSM_L1_DATA_IND - GSM_L1_RESET_CONF]);
+}
+
+void l1_report_timing(void) {
+	uint32_t frame, mid, commit;
+	gsm_l1_late_counts(&frame, &mid, &commit);
+	printf("telephony: timing late_frame=%lu late_mid=%lu late_commit=%lu\n",
+	       (unsigned long)frame, (unsigned long)mid, (unsigned long)commit);
 }
 
 void l1_report(void) {

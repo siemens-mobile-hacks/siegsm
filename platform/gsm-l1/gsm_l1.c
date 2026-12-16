@@ -182,6 +182,10 @@ bool gsm_l1_transmit_on(void) {
 	return l1_tx_allowed;
 }
 
+void gsm_l1_late_counts(uint32_t *frame, uint32_t *mid, uint32_t *commit) {
+	hal_tpu_late_counts(frame, mid, commit);
+}
+
 void gsm_l1_rx_info(struct gsm_l1_rx_info *out) {
 	out->cal = l1_agc_status(&out->cal_block);
 	out->afc = l1.afc;

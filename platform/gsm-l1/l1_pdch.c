@@ -480,6 +480,7 @@ void l1_pdch_apply(const struct gsm_l1_msg *m) {
 	switch (m->type) {
 	case GSM_L1_PDCH_REQ:
 		if (m->pdch_req.tn == GSM_L1_PDCH_NONE) {
+			again.on = false;
 			if (l1.pdch_phase == PHASE_ON) {
 				/* Data blocks waiting are dropped; a control block still goes. */
 				for (unsigned int i = 0; i < TX_SLOTS; i++) {
@@ -489,21 +490,28 @@ void l1_pdch_apply(const struct gsm_l1_msg *m) {
 				l1.pdch_release_frames = 0;
 				l1.pdch_phase = PHASE_RELEASE;
 				l1.pdch_ul = false;
-			} else if (l1.pdch_phase == PHASE_BACK) {
-				again.on = false;
-			} else if (l1.pdch_phase != PHASE_RELEASE) {
+			} else if (l1.pdch_phase != PHASE_BACK && l1.pdch_phase != PHASE_RELEASE) {
 				l1_pdch_reset();
 			}
 			break;
 		}
 		drop_packet_access();
-		if (l1.pdch_phase == PHASE_BACK) {
+		/* Return the TPU frame from the old slot before adopting the new one.
+		 * Otherwise both the receive window and the eventual correction use
+		 * a slot number that does not match the hardware frame. */
+		if (l1.pdch_phase == PHASE_BACK || (moved && (m->pdch_req.tn & 7u) != l1.pdch_tn)) {
+			if (l1.pdch_phase != PHASE_BACK && l1.pdch_phase != PHASE_RELEASE) {
+				l1.pdch_phase = PHASE_RELEASE;
+				l1.pdch_release_frames = 0;
+				l1.pdch_ul = false;
+			}
 			again.on = true;
 			again.tn = m->pdch_req.tn & 7u;
 			again.tsc = m->pdch_req.tsc;
 			again.ul = m->pdch_req.uplink;
 			break;
 		}
+		again.on = false;
 		if (l1.pdch_phase == PHASE_OFF) {
 			l1.pdch_phase = PHASE_STOP;
 			l1.pdch_new_usf = L1_PDCH_NO_USF;
