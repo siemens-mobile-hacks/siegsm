@@ -85,6 +85,7 @@ endforeach()
 
 # A few sources include "../config.h" (src/config.h in autotools): it resolves through the
 # gen/osmocom include directory to gen/config.h.
+configure_file("${CMAKE_CURRENT_LIST_DIR}/port/siegsm_plmn.h" "${gen}/siegsm_plmn.h" COPYONLY)
 configure_file("${port}/config.h" "${gen}/config.h" COPYONLY)
 
 # --- common flags -----------------------------------------------------------------------------
@@ -275,14 +276,28 @@ osmo_lib(osmo_gprs_sm "${gprs}/src/sm" misc.c sm.c sm_ms_fsm.c sm_pdu.c sm_prim.
 target_link_libraries(osmo_gprs_sm PUBLIC osmo_gprs_common osmo_gsm)
 
 # --- layer23 (GPL-2.0-or-later; modem/ and a few files AGPL-3.0-or-later) ---------------------
-set(l23_common_src apn.c apn_fsm.c gps.c l1ctl_lapdm_glue.c logging.c ms.c networks.c
-	sap_fsm.c sap_proto.c sap_interface.c settings.c subscriber.c sysinfo.c
+set(l23_common_src apn.c apn_fsm.c gps.c l1ctl_lapdm_glue.c logging.c ms.c
+	sap_fsm.c sap_proto.c sap_interface.c settings.c sysinfo.c
 	utils.c vty.c)
 if(NOT OSMO_PORT STREQUAL "nuttx")
 	# On FW89 the in-process transport (port/nuttx/l1ctl_inproc.c) replaces the Unix socket.
 	list(APPEND l23_common_src l1l2_interface.c sim.c)
 endif()
 osmo_lib(l23_common "${l23}/src/common" ${l23_common_src})
+# Decode the SIM network lists in the patched subscriber. Keep the home
+# PLMN comparison in networks.c consistent with the same SIM records.
+set(plmn_patch "${CMAKE_CURRENT_LIST_DIR}/patches/mobile-plmn-records.patch")
+set(plmn_root "${gen}/patched-plmn-records")
+set(plmn_src "${plmn_root}/src/host/layer23/src/common")
+add_custom_command(OUTPUT "${plmn_src}/subscriber.c" "${plmn_src}/networks.c"
+	COMMAND ${CMAKE_COMMAND} -E make_directory "${plmn_src}"
+	COMMAND ${CMAKE_COMMAND} -E copy "${l23}/src/common/subscriber.c" "${l23}/src/common/networks.c" "${plmn_src}"
+	COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${gen}"
+		git -C "${plmn_root}" apply -p2 "${plmn_patch}"
+	DEPENDS "${l23}/src/common/subscriber.c" "${l23}/src/common/networks.c" "${plmn_patch}" VERBATIM)
+target_sources(l23_common PRIVATE "${plmn_src}/subscriber.c" "${plmn_src}/networks.c")
+set_property(TARGET l23_common PROPERTY PLMN_SRC "${plmn_src}")
+
 # support.c is built from a patched copy (patches/mobile-no-a5-2.patch: no A5/2 in the
 # classmark); the fetched tree is kept.
 set(support_patch "${CMAKE_CURRENT_LIST_DIR}/patches/mobile-no-a5-2.patch")

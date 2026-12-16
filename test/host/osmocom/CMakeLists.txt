@@ -50,7 +50,7 @@ if(TARGET l23_common)
 	target_include_directories(test_l23_status PRIVATE "${port}/api"
 		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include")
 	target_compile_options(test_l23_status PRIVATE -UNDEBUG)
-	target_link_libraries(test_l23_status PRIVATE osmo_flags osmo_gsm)
+	target_link_libraries(test_l23_status PRIVATE osmo_flags l23_common osmo_gsm)
 	add_test(NAME osmocom.registration COMMAND test_l23_status)
 	add_executable(test_l23_call test_l23_call.c "${port}/l23_call.c")
 	target_include_directories(test_l23_call PRIVATE "${port}/api"
@@ -81,6 +81,16 @@ endif()
 if(TARGET l23_common)
 	include("${sms_root}/third_party/osmocom/mobile-patch.cmake")
 	set(l23 "${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23")
+	# Include the patched reader to exercise the private SIM callbacks.
+	get_target_property(plmn_src l23_common PLMN_SRC)
+	add_executable(test_plmn test_plmn.c)
+	add_dependencies(test_plmn l23_common)
+	target_include_directories(test_plmn PRIVATE "${plmn_src}" "${l23}/include")
+	target_compile_options(test_plmn PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
+	target_link_options(test_plmn PRIVATE -Wl,--gc-sections)
+	target_link_libraries(test_plmn PRIVATE osmo_gsm osmo_flags pthread m)
+	add_test(NAME osmocom.sim_plmn COMMAND test_plmn)
+
 	add_executable(test_l23_bands test_l23_bands.c "${l23}/src/mobile/gsm48_mm.c")
 	# Drive the private classmark encoder with the same patches as the phone.
 	osmo_mobile_patch(test_l23_bands rxqual gsm48_rr.c

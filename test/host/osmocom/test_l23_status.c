@@ -30,6 +30,13 @@ int main(void) {
 	mm->state = GSM48_MM_ST_MM_IDLE;
 	mm->substate = GSM48_MM_SST_NORMAL_SERVICE;
 	assert(registration() == L23_REGISTERED);
+	phone.cellsel.sel_cgi.lai.plmn = (struct osmo_plmn_id){.mcc = 310, .mnc = 26};
+	strcpy(phone.subscr.imsi, "310261000000000");
+	assert(registration() == L23_ROAMING);
+	phone.subscr.imsi[5] = '0';
+	assert(registration() == L23_REGISTERED);
+	strcpy(phone.subscr.imsi, "001010000001000");
+	phone.cellsel.sel_cgi.lai.plmn = (struct osmo_plmn_id){.mcc = 1, .mnc = 1};
 	phone.subscr.lai = phone.cellsel.sel_cgi.lai;
 	phone.subscr.lai.lac = 1;
 	memset(&phone.cellsel.sel_cgi, 0, sizeof(phone.cellsel.sel_cgi));
