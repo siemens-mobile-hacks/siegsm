@@ -172,13 +172,14 @@ int main(int argc, char **argv) {
 		return 1;
 	}
 
-	if (argc == 2 && strcmp(argv[1], "page")) {
+	bool drain = argc == 2 && (!strcmp(argv[1], "poll") || !strcmp(argv[1], "watchdog"));
+	if (argc == 2 && !drain && strcmp(argv[1], "page")) {
 		single_block(argv[1]);
 		return 0;
 	}
 	prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_ccch_data_ind(0, (uint8_t *)ia_dl_tbf);
 	OSMO_ASSERT(osmo_gprs_rlcmac_prim_lower_up(prim) == 0);
-	if (argc == 2) {
+	if (argc == 2 && !drain) {
 		uint8_t wire[23] = {0x47, 0x88, 0x31, 0x47, 0xea, 0xcf, 0x78};
 		OSMO_ASSERT(pdch_ests == 1 && dl_tfi >= 0);
 		osmo_gettimeofday_override = true;
@@ -218,6 +219,27 @@ int main(int argc, char **argv) {
 	prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_data_ind(TS, DL_FN, 0, 0, 0, dl, sizeof(dl));
 	OSMO_ASSERT(osmo_gprs_rlcmac_prim_lower_up(prim) == 0);
 
+	if (drain) {
+		uint8_t wire[23] = {0x47, 0x88, 0x31, 0x47, 0xea, 0xcf, 0x78};
+		osmo_gettimeofday_override = true;
+		circuit_busy = true;
+		prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_data_ind(TS, 8, 0, 0, 0, wire, sizeof(wire));
+		OSMO_ASSERT(osmo_gprs_rlcmac_prim_lower_up(prim) == 0);
+		osmo_gettimeofday_override_add(0, 35000);
+		osmo_timers_update();
+		OSMO_ASSERT(pages == 1 && !releases);
+		if (!strcmp(argv[1], "watchdog")) {
+			osmo_gettimeofday_override_add(0, 426000);
+			osmo_timers_update();
+			OSMO_ASSERT(!releases);
+			osmo_gettimeofday_override_add(0, 1000);
+			osmo_timers_update();
+			osmo_gettimeofday_override_add(0, 30000);
+			osmo_timers_update();
+			OSMO_ASSERT(releases == 1);
+			return 0;
+		}
+	}
 	prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_rts_ind(TS, POLL_FN, 7);
 	OSMO_ASSERT(osmo_gprs_rlcmac_prim_lower_up(prim) == 0);
 
@@ -236,6 +258,13 @@ int main(int argc, char **argv) {
 	if (bits(ul_block, 14, 5) != (unsigned int)dl_tfi) {
 		printf("FAIL: the ACK/NACK names TFI %u, the TBF has %d\n", bits(ul_block, 14, 5), dl_tfi);
 		failures++;
+	}
+	if (drain) {
+		OSMO_ASSERT(!bit(ul_block, 91));
+		osmo_gettimeofday_override_add(0, 30000);
+		osmo_timers_update();
+		OSMO_ASSERT(releases == 1);
+		return failures;
 	}
 	if (!bit(ul_block, 91)) {
 		printf("FAIL: the ACK/NACK asks for no uplink TBF (no Channel Request Description): the "

@@ -2,36 +2,84 @@ Forward circuit paging on PACCH to mobile RR.
 
 --- a/src/rlcmac/gre.c
 +++ b/src/rlcmac/gre.c
-@@ -201,5 +201,10 @@
- int gprs_rlcmac_entity_start_ul_tbf_pkt_acc_proc_if_needed(struct gprs_rlcmac_entity *gre)
+@@ -194,4 +194,8 @@
+ bool gprs_rlcmac_entity_have_tx_data_queued(const struct gprs_rlcmac_entity *gre)
  {
--	enum osmo_gprs_rlcmac_llc_sapi tx_sapi;
--	enum gprs_rlcmac_tbf_ul_ass_type ul_ass_type;
 +	extern bool osmo_l23_packet_access_blocked(void) __attribute__((weak));
-+	enum osmo_gprs_rlcmac_llc_sapi tx_sapi;
-+	enum gprs_rlcmac_tbf_ul_ass_type ul_ass_type;
-+
-+	/* A page takes precedence over fresh packet data and CCCH_READY. */
++	/* Also suppress the Channel Request Description in a final DL ACK. */
 +	if (osmo_l23_packet_access_blocked && osmo_l23_packet_access_blocked())
-+		return 0;
-
++		return false;
+-	return gprs_rlcmac_llc_queue_size(gre->llc_queue) > 0;
++	return gprs_rlcmac_llc_queue_size(gre->llc_queue) > 0;
+ }
 --- a/src/rlcmac/rlcmac.c
 +++ b/src/rlcmac/rlcmac.c
-@@ -789,4 +789,17 @@
+@@ -58,4 +58,36 @@
++static struct osmo_timer_list cs_release_timer;
++
++static bool pending_polls(void)
++{
++	for (unsigned int i = 0; i < ARRAY_SIZE(g_rlcmac_ctx->sched.ulc); i++) {
++		if (rb_first(&g_rlcmac_ctx->sched.ulc[i]->tree_root))
++			return true;
++	}
++	return false;
++}
++
++/* TS 44.060 6.1.4. The last destructor defers PDCH release. Keep LLC
++ * queues intact. Layer 1 drains control blocks already handed to it. */
++static void release_for_page(void *unused)
++{
++	struct gprs_rlcmac_entity *gre;
++	(void)unused;
++	osmo_timer_del(&cs_release_timer);
++	llist_for_each_entry(gre, &g_rlcmac_ctx->gre_list, entry) {
++		gprs_rlcmac_dl_tbf_free(gre->dl_tbf);
++		gprs_rlcmac_ul_tbf_free(gre->ul_tbf);
++	}
++}
++
++void gprs_rlcmac_check_page_release(void);
++void gprs_rlcmac_check_page_release(void)
++{
++	if (osmo_timer_pending(&cs_release_timer) && !pending_polls())
++		release_for_page(NULL);
++}
++
+ static void gprs_rlcmac_ctx_free(void)
+ {
+-	struct gprs_rlcmac_entity *gre;
++	struct gprs_rlcmac_entity *gre;
++	osmo_timer_del(&cs_release_timer);
+
+@@ -789,4 +821,17 @@
  		rc = gprs_rlcmac_handle_pkt_ul_ass(dlbi);
  		break;
 +	case OSMO_GPRS_RLCMAC_DL_MSGT_PACKET_PAGING_REQUEST: {
 +		extern bool osmo_l23_packet_page(const Packet_Paging_Request_t *) __attribute__((weak));
-+		struct gprs_rlcmac_entity *gre;
 +		if (!osmo_l23_packet_page || !osmo_l23_packet_page(&dlbi->dl_block.u.Packet_Paging_Request))
 +			break;
-+		/* Class B, TS 44.060 6.1.4. The last destructor schedules PDCH
-+		 * release. Keep the entity and its queued LLC frames for later. */
-+		llist_for_each_entry(gre, &g_rlcmac_ctx->gre_list, entry) {
-+			gprs_rlcmac_dl_tbf_free(gre->dl_tbf);
-+			gprs_rlcmac_ul_tbf_free(gre->ul_tbf);
++		if (!pending_polls()) {
++			release_for_page(NULL);
++		} else if (!osmo_timer_pending(&cs_release_timer)) {
++			/* EL71 waits up to 100 TDMA frames. Repeats do not restart it. */
++			osmo_timer_setup(&cs_release_timer, release_for_page, NULL);
++			osmo_timer_schedule(&cs_release_timer, 0, 461539);
 +		}
 +		break;
 +	}
  	case OSMO_GPRS_RLCMAC_DL_MSGT_PACKET_DOWNLINK_DUMMY_CONTROL_BLOCK:
  		break; /* Ignore dummy blocks */
+--- a/src/rlcmac/sched.c
++++ b/src/rlcmac/sched.c
+@@ -339,4 +339,8 @@
+ ret_rc:
+-	gprs_rlcmac_pdch_ulc_expire_fn(g_rlcmac_ctx->sched.ulc[bi->ts], bi->fn);
+-	return rc;
++	gprs_rlcmac_pdch_ulc_expire_fn(g_rlcmac_ctx->sched.ulc[bi->ts], bi->fn);
++	{
++		extern void gprs_rlcmac_check_page_release(void);
++		gprs_rlcmac_check_page_release();
++	}
++	return rc;
+ }
