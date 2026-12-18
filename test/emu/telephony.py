@@ -260,7 +260,7 @@ LOADED = re.compile(rb"browser: (loaded|failed) [^\r\n]*\r?\n")
 def both_pass(board, name, args):
 	"""One boot: GSM service and GPRS data together (D64)."""
 	sys.path.insert(0, str(ROOT / "test/emu"))
-	from uidemo import Phone, close_low_battery, emu_ok
+	from uidemo import Phone, boot_screen_gone, emu_ok
 
 	inst = name
 	failures = []
@@ -307,10 +307,10 @@ def both_pass(board, name, args):
 		if not emu_ok("serial", inst, "--send", r"fw89 test-cfg hold=1\r", "--expect", r"test-cfg: OK",
 		              "--timeout", 20):
 			return ["no \"test-cfg: OK\""]
-		# The keys (the call's Done, END, *#06#) must not land on "Battery low" (the S75's and
-		# S68's emulated battery), which hold=1 keeps over every screen.
-		if not close_low_battery(inst, board, phone):
-			return ["\"Battery low\" stays up"]
+		# The keys (the call's Done, END, *#06#) must not land on the boot screen or on "Battery
+		# low", which hold=1 would keep over every screen.
+		if not boot_screen_gone(inst):
+			return ["the boot screen or \"Battery low\" stays up"]
 
 		def await_(pattern, what, timeout, start=0):
 			m = phone.wait(re.compile(pattern.encode()), start, timeout=timeout)
