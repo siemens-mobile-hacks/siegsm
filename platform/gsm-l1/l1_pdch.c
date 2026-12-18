@@ -26,9 +26,7 @@
  */
 #include <string.h>
 
-#include <hal/dsp.h>
-#include <hal/tpu.h>
-#include <platform/dsp.h>
+#include <siegsm/port/l1hw.h>
 
 #include "l1_internal.h"
 
@@ -49,8 +47,8 @@ enum l1_pdch_phase {
 	PHASE_BACK,    /* BB_OFF sent: the frame goes back onto timeslot 0 */
 };
 
-/* No XRAM claim: the packet mode leaves FW89's decoders' and MIDI's XRAM alone
- * (doc/hw/dsp-memory-map.md fact 27). Its records are in the shared words FW89's DSP code stages
+/* No XRAM claim: the packet mode leaves the host's other DSP users' XRAM alone
+ * (doc/hw/dsp-memory-map.md fact 27). Its records are in the shared words the host's DSP code stages
  * in, though (fact 28): those are claimed from before the PDCH command's words are written until
  * the DSP has taken the BB_OFF. Not in l1, which the start clears. */
 static bool staging_claimed;
@@ -69,9 +67,9 @@ static void pdch_staging(bool claim) {
 		return;
 	staging_claimed = claim;
 	if (claim)
-		dsp_staging_claim();
+		l1hw_dsp_staging_claim();
 	else
-		dsp_staging_release();
+		l1hw_dsp_staging_release();
 }
 
 void l1_pdch_staging_release(void) {
@@ -90,7 +88,7 @@ void l1_pdch_reset(void) {
 	else
 		pdch_staging(false);
 	if (moved) {
-		hal_tpu_frame_ticks(HAL_TPU_FRAME_TICKS + TS_TICKS * (8u - l1.pdch_tn));
+		l1hw_tpu_frame_ticks(L1HW_TPU_FRAME_TICKS + TS_TICKS * (8u - l1.pdch_tn));
 		l1.fn++;
 		moved = false;
 	}
@@ -145,7 +143,7 @@ static bool command_done(void) {
 	if (l1_dsp_pending()) {
 		if (++l1.pdch_cmd_frames < 4u)
 			return false;
-		hal_dsp_flags_clear(0x0001u);
+		l1hw_dsp_flags_clear(0x0001u);
 		l1.pdch_stat.rejected++;
 	} else if (l1_dsp_reply() != 0) {
 		l1.pdch_stat.rejected++;
@@ -178,7 +176,7 @@ static void start(void) {
 	}
 	/* A FLAC command sent before the claim may still write the words: the next block start. */
 	pdch_staging(true);
-	if (dsp_staging_busy()) {
+	if (l1hw_dsp_staging_busy()) {
 		l1.pdch_stat.arm_setup++;
 		return;
 	}
@@ -194,7 +192,7 @@ static void start(void) {
 		return;
 	/* The frame starting now runs to the end of its timeslot: the next interrupt is the
 	 * timeslot's frame, and the windows keep timeslot 0's places (as the stock's, fact 40). */
-	hal_tpu_frame_ticks(HAL_TPU_FRAME_TICKS + TS_TICKS * l1.pdch_tn);
+	l1hw_tpu_frame_ticks(L1HW_TPU_FRAME_TICKS + TS_TICKS * l1.pdch_tn);
 	moved = true;
 	l1.pdch_on_fn = first;
 }
@@ -229,7 +227,7 @@ static void downlink(void) {
 	if (l1_agc_on()) {
 		l1.pdch_rxlev = l1.rxlev; /* from the serving monitor of every packet frame */
 	} else {
-		level = (int16_t)hal_dsp_shared_get(0x8Au);
+		level = (int16_t)l1hw_dsp_shared_get(0x8Au);
 		if (level > 0)
 			l1.pdch_rxlev = l1_rxlev_of(level);
 	}

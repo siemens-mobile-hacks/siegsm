@@ -1,10 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include <assert.h>
-#include <hal/afc.h>
-#include <hal/dsp.h>
-#include <hal/rf.h>
-#include <hal/tpu.h>
-#include <platform/dsp.h>
+
+#include <siegsm/port/l1hw.h>
 #include "l1_internal.h"
 
 /* Link the production request dispatch without emulating unrelated hardware. */
@@ -24,15 +21,15 @@ void l1_cipher_key(uint8_t algo, const uint8_t key[GSM_L1_KEY_BYTES], uint8_t le
 }
 bool l1_rach_frame_ok(uint32_t fn) { (void)fn; assert(0); }
 uint16_t l1_afc_start(void) { assert(0); }
-void hal_afc_set(uint16_t value, bool enable) { (void)value; (void)enable; assert(0); }
-void hal_dsp_shared_fill(unsigned int word, uint16_t value, size_t n) {
+void l1hw_afc_set(uint16_t value, bool enable) { (void)value; (void)enable; assert(0); }
+void l1hw_dsp_shared_fill(unsigned int word, uint16_t value, size_t n) {
 	(void)word;
 	(void)value;
 	(void)n;
 	assert(0);
 }
-struct hal_rf_channel hal_rf_channel(unsigned int index) { (void)index; assert(0); }
-unsigned int hal_rf_index(uint8_t band, uint16_t arfcn) {
+struct l1hw_rf_channel l1hw_rf_channel(unsigned int index) { (void)index; assert(0); }
+unsigned int l1hw_rf_index(uint8_t band, uint16_t arfcn) {
 	(void)band;
 	(void)arfcn;
 	assert(0);
@@ -40,7 +37,7 @@ unsigned int hal_rf_index(uint8_t band, uint16_t arfcn) {
 
 static uint16_t facch_present;
 
-uint16_t hal_dsp_shared_get(unsigned int word) {
+uint16_t l1hw_dsp_shared_get(unsigned int word) {
 	assert(word == L1_W_TCH_FACCH_PRESENT);
 	return facch_present;
 }
@@ -55,17 +52,17 @@ void l1_dsp_tch_ul(const uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int base) {
 	primes++;
 }
 
-void dsp_xram_claim(void) {
+void l1hw_dsp_xram_claim(void) {
 	assert(claims == 0);
 	claims++;
 }
 
-void dsp_xram_release(void) {
+void l1hw_dsp_xram_release(void) {
 	assert(claims == 1);
 	claims--;
 }
 
-void hal_tpu_frame_ticks(uint32_t n) {
+void l1hw_tpu_frame_ticks(uint32_t n) {
 	ticks = n;
 }
 
@@ -163,7 +160,7 @@ static void check_reassignment(void) {
 	l1_sched_apply(&channel);
 	assert(l1.dm_ta == 17);
 	l1_tch_frame_start();
-	assert(l1.tch_phase == 2 && ticks == HAL_TPU_FRAME_TICKS + 5 * 1250);
+	assert(l1.tch_phase == 2 && ticks == L1HW_TPU_FRAME_TICKS + 5 * 1250);
 	param.param.timing_advance = 0x7f;
 	l1_sched_apply(&param);
 	assert(l1.dm_ta == 17);
@@ -186,7 +183,7 @@ static void check_reassignment(void) {
 	channel.dm_est.tch_mode = 0;
 	l1_sched_apply(&channel);
 	l1_tch_frame_start();
-	assert(ticks == HAL_TPU_FRAME_TICKS + 3 * 1250 && l1.fn == 1);
+	assert(ticks == L1HW_TPU_FRAME_TICKS + 3 * 1250 && l1.fn == 1);
 	assert(l1.dm && !l1.dm_tch && !l1.tch_phase && l1.dm_ta == 11 && !claims);
 	l1_sched_apply(&release);
 	assert(!l1.dm_ta);
@@ -210,7 +207,7 @@ int main(void) {
 	l1.tch_phase = 1;
 	l1.tch_type = 1;
 	l1_tch_frame_start();
-	assert(primes == 1 && starts == 1 && mode == 1 && ticks == HAL_TPU_FRAME_TICKS + 2 * 1250);
+	assert(primes == 1 && starts == 1 && mode == 1 && ticks == L1HW_TPU_FRAME_TICKS + 2 * 1250);
 	ticks = 0;
 	l1.tch_type = 2;
 	l1.tch_restart = true;
@@ -222,15 +219,15 @@ int main(void) {
 	l1.tch_again = true;
 	l1.dm_tn = 5;
 	l1_tch_frame_start();
-	assert(ticks == HAL_TPU_FRAME_TICKS + 6 * 1250 && l1.fn == 1);
+	assert(ticks == L1HW_TPU_FRAME_TICKS + 6 * 1250 && l1.fn == 1);
 	l1_tch_frame_start();
-	assert(primes == 2 && starts == 3 && ticks == HAL_TPU_FRAME_TICKS + 5 * 1250);
+	assert(primes == 2 && starts == 3 && ticks == L1HW_TPU_FRAME_TICKS + 5 * 1250);
 	l1_tch_release();
 	l1.tch_again = true;
 	l1.dm_tn = 1;
 	l1_tch_release();
 	l1_tch_frame_start();
-	assert(ticks == HAL_TPU_FRAME_TICKS + 3 * 1250 && !l1.dm_tch);
+	assert(ticks == L1HW_TPU_FRAME_TICKS + 3 * 1250 && !l1.dm_tch);
 	l1_tch_frame_start();
 	assert(!claims && starts == 3 && idles == 2);
 
@@ -244,7 +241,7 @@ int main(void) {
 	l1.dm_tn = 4;
 	l1.tch_again = true;
 	l1_tch_off();
-	assert(!claims && !l1.tch_again && ticks == HAL_TPU_FRAME_TICKS + 7 * 1250);
+	assert(!claims && !l1.tch_again && ticks == L1HW_TPU_FRAME_TICKS + 7 * 1250);
 	check_reassignment();
 	return 0;
 }

@@ -6,18 +6,15 @@
  */
 #include <string.h>
 
-#include <hal/afc.h>
-#include <hal/dsp.h>
-#include <hal/rf.h>
-#include <hal/tpu.h>
-#include <platform/cpu.h>
+#include <siegsm/port/l1hw.h>
+#include <siegsm/port/os.h>
 
 #include "l1_internal.h"
 
 struct l1_sched_state l1;
 
-_Static_assert((int)GSM_L1_BAND_GSM900 == HAL_RF_GSM900 && (int)GSM_L1_BAND_DCS1800 == HAL_RF_DCS1800 &&
-		       (int)GSM_L1_BAND_PCS1900 == HAL_RF_PCS1900 && (int)GSM_L1_BAND_GSM850 == HAL_RF_GSM850,
+_Static_assert((int)GSM_L1_BAND_GSM900 == L1HW_RF_GSM900 && (int)GSM_L1_BAND_DCS1800 == L1HW_RF_DCS1800 &&
+		       (int)GSM_L1_BAND_PCS1900 == L1HW_RF_PCS1900 && (int)GSM_L1_BAND_GSM850 == L1HW_RF_GSM850,
         "the bands are the RF scan table's");
 
 /* ---- rings ---- */
@@ -54,7 +51,7 @@ bool l1_ring_get(struct l1_ring *r, struct gsm_l1_msg *m) {
 /*
  * RXLEV of a monitor level, the DSP's quarter dB (gsm-l1-dsp.md fact 12). Provisional until the
  * calibration blocks are read (gsm-l1-calibration.md facts 3, 5): the emulator's only signal,
- * −60 dBm, reads hal_rf_level_ref at the start-up gain, and a quarter dB of signal moves the
+ * −60 dBm, reads l1hw_rf_level_ref at the start-up gain, and a quarter dB of signal moves the
  * level by one.
  */
 uint8_t l1_rxlev_of(int16_t level) {
@@ -62,7 +59,7 @@ uint8_t l1_rxlev_of(int16_t level) {
 
 	if (level <= 0)
 		return 0;
-	rxlev = 50 - (hal_rf_level_ref() - level) / 4;
+	rxlev = 50 - (l1hw_rf_level_ref() - level) / 4;
 	if (rxlev < 0)
 		return 0;
 	if (rxlev > 63)
@@ -76,7 +73,7 @@ uint8_t l1_rxlev_of(int16_t level) {
 static void afc_start(void) {
 	uint16_t v = l1_afc_start();
 
-	hal_afc_set(v, true);
+	l1hw_afc_set(v, true);
 	l1.afc = v | 0x8000u;
 }
 
@@ -133,19 +130,19 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			to_idle();
 			l1.scan_bands = m->pm_req.band == GSM_L1_BAND_ANY ? 0 : (uint8_t)(1u << m->pm_req.band);
 			if (l1.scan_bands) {
-				unsigned int i = hal_rf_index(m->pm_req.band, m->pm_req.from);
+				unsigned int i = l1hw_rf_index(m->pm_req.band, m->pm_req.from);
 				l1.scan_from = i;
 				l1.scan_to = i;
 				/* to the index of the last channel <= to */
-				for (unsigned int j = i; j < HAL_RF_CHANNELS; j++) {
-					struct hal_rf_channel c = hal_rf_channel(j);
+				for (unsigned int j = i; j < L1HW_RF_CHANNELS; j++) {
+					struct l1hw_rf_channel c = l1hw_rf_channel(j);
 					if (c.band != m->pm_req.band || c.arfcn > m->pm_req.to)
 						break;
 					l1.scan_to = j + 1;
 				}
 			} else {
 				l1.scan_from = 0;
-				l1.scan_to = HAL_RF_CHANNELS;
+				l1.scan_to = L1HW_RF_CHANNELS;
 			}
 			l1.scan_at = l1.scan_from;
 			l1.scan_tail = 0;
@@ -154,7 +151,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			for (unsigned int h = 0; h < 3; h++)
 				for (unsigned int slot = 0; slot < L1_NB_PER_FRAME; slot++)
 					l1.hist[h].scan_req[slot] = UINT16_MAX;
-			hal_dsp_shared_fill(L1_W_MON_VALUES, UINT16_MAX, 8);
+			l1hw_dsp_shared_fill(L1_W_MON_VALUES, UINT16_MAX, 8);
 			l1.scan_ind.type = GSM_L1_PM_IND;
 			l1.scan_ind.flags = 0;
 			l1.scan_ind.pm_ind.n = 0;
@@ -347,7 +344,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 /* ---- the frame interrupt ---- */
 
 static unsigned int boot_frames;
-static enum cpu_level cpu_held, cpu_lifted;
+static enum l1hw_cpu_level cpu_held, cpu_lifted;
 
 /* The scan, the synchronisation and a dedicated or packet channel keep the idle clock up (D70);
  * the camp's idle frames don't, as on the stock (doc/hw/clocks.md fact 18). A dedicated or packet
@@ -356,16 +353,16 @@ static enum cpu_level cpu_held, cpu_lifted;
 static void cpu_hold(void) {
 	bool channel = l1.mode == L1_MODE_CAMP && (l1.dm || l1.pdch_tn != GSM_L1_PDCH_NONE);
 	bool busy = l1.probe.phase > PROBE_QUEUED || l1.mode == L1_MODE_SCAN || l1.mode == L1_MODE_FBSB || channel;
-	enum cpu_level want = busy ? CPU_LEVEL_52M : CPU_LEVEL_6M5;
-	enum cpu_level lift = channel ? CPU_LEVEL_104M : CPU_LEVEL_6M5;
+	enum l1hw_cpu_level want = busy ? L1HW_CPU_52M : L1HW_CPU_LOW;
+	enum l1hw_cpu_level lift = channel ? L1HW_CPU_104M : L1HW_CPU_LOW;
 
 	if (want != cpu_held) {
 		cpu_held = want;
-		cpu_request(CPU_CLIENT_L1, want);
+		l1hw_cpu_request(L1HW_CPU_L1, want);
 	}
 	if (lift != cpu_lifted) {
 		cpu_lifted = lift;
-		cpu_request(CPU_CLIENT_RADIO, lift);
+		l1hw_cpu_request(L1HW_CPU_RADIO, lift);
 	}
 }
 
@@ -385,7 +382,7 @@ static void on_mid(int irq, void *arg) {
 		l1_sched_camp_frame(l1.bank ^= 1u);
 	}
 	if (l1.ind.head != l1.ind_tail_seen && l1.wake)
-		hal_sem_post(l1.wake);
+		siegsm_sem_post(l1.wake);
 	l1.ind_tail_seen = l1.ind.tail;
 }
 
@@ -426,7 +423,7 @@ void l1_sched_frame(void) {
 			 * frames, RF init again; then the idle windows. */
 			switch (boot_frames++) {
 				case 0:
-					hal_tpu_publish(bank, (const struct hal_tpu_event[]){{HAL_TPU_ADVANCE, 31, 0, 0}}, 1, 0x8000C000u);
+					l1hw_tpu_publish(bank, (const struct l1hw_tpu_event[]){{L1HW_TPU_ADVANCE, 31, 0, 0}}, 1, 0x8000C000u);
 					break;
 				case 1:
 					l1_publish_rf_init(bank, true);
@@ -462,11 +459,11 @@ void l1_sched_frame(void) {
 				break;
 			if (l1.cbch_shift && l1.fn == l1.rx_fn + 3u) {
 				/* EL71 A0A6F39E. End the fourth burst's frame on TN0. */
-				hal_tpu_frame_ticks(HAL_TPU_FRAME_TICKS - l1.cbch_shift);
-				hal_tpu_mid_irq_tick(9000u - l1.cbch_shift);
+				l1hw_tpu_frame_ticks(L1HW_TPU_FRAME_TICKS - l1.cbch_shift);
+				l1hw_tpu_mid_irq_tick(9000u - l1.cbch_shift);
 				l1.cbch_shift = 0;
 			} else {
-				hal_tpu_mid_irq_tick(L1_MID_FRAME_TICKS);
+				l1hw_tpu_mid_irq_tick(L1_MID_FRAME_TICKS);
 			}
 			if (l1.grant_wait)
 				l1.grant_wait--;
@@ -502,7 +499,7 @@ void l1_sched_frame(void) {
 	}
 
 	if (l1.ind.head != ind_tail && l1.wake)
-		hal_sem_post(l1.wake);
+		siegsm_sem_post(l1.wake);
 	l1.ind_tail_seen = l1.ind.tail;
 }
 
@@ -513,36 +510,36 @@ int l1_sched_start(void) {
 	l1.mode = L1_MODE_OFF;
 	l1_agc_load();
 	l1_tx_load();
-	ret = hal_rf_board_init();
+	ret = l1hw_rf_board_init();
 	if (ret < 0)
 		return ret;
-	hal_afc_init();
+	l1hw_afc_init();
 	afc_start();
-	hal_tpu_init(HAL_TPU_FRAME_TICKS);
+	l1hw_tpu_init(L1HW_TPU_FRAME_TICKS);
 	l1_pdch_reset();
-	ret = hal_tpu_irq_attach(on_frame, NULL, 8);
+	ret = l1hw_tpu_irq_attach(on_frame, NULL, 8);
 	if (ret == 0)
-		ret = hal_tpu_mid_irq_attach(on_mid, NULL, 8);
+		ret = l1hw_tpu_mid_irq_attach(on_mid, NULL, 8);
 	if (ret < 0) {
-		hal_rf_board_stop();
+		l1hw_rf_board_stop();
 		return ret;
 	}
 	l1.bank = 0;
-	hal_tpu_mid_irq_tick(L1_MID_FRAME_TICKS);
-	hal_tpu_irq_enable(true);
-	hal_tpu_mid_irq_enable(true);
-	hal_tpu_start();
+	l1hw_tpu_mid_irq_tick(L1_MID_FRAME_TICKS);
+	l1hw_tpu_irq_enable(true);
+	l1hw_tpu_mid_irq_enable(true);
+	l1hw_tpu_start();
 	return 0;
 }
 
 void l1_sched_stop(void) {
-	hal_tpu_stop();
-	hal_tpu_irq_enable(false);
-	hal_tpu_mid_irq_enable(false);
-	hal_rf_board_stop();
+	l1hw_tpu_stop();
+	l1hw_tpu_irq_enable(false);
+	l1hw_tpu_mid_irq_enable(false);
+	l1hw_rf_board_stop();
 	l1.mode = L1_MODE_OFF;
-	cpu_held = CPU_LEVEL_6M5;
-	cpu_request(CPU_CLIENT_L1, CPU_LEVEL_6M5);
-	cpu_lifted = CPU_LEVEL_6M5;
-	cpu_request(CPU_CLIENT_RADIO, CPU_LEVEL_6M5);
+	cpu_held = L1HW_CPU_LOW;
+	l1hw_cpu_request(L1HW_CPU_L1, L1HW_CPU_LOW);
+	cpu_lifted = L1HW_CPU_LOW;
+	l1hw_cpu_request(L1HW_CPU_RADIO, L1HW_CPU_LOW);
 }

@@ -6,11 +6,10 @@
 #include <errno.h>
 #include <string.h>
 
-#include <hal/boot.h>
-#include <hal/rf.h>
-#include <hal/os.h>
-#include <platform/dsp.h>
-#include <platform/power.h>
+#include <siegsm/port/l1hw.h>
+#include <siegsm/port/log.h>
+#include <siegsm/port/os.h>
+
 #include <siegsm/sim.h>
 
 #include "l1_afc.h"
@@ -25,7 +24,7 @@ static struct {
 	bool up;
 	gsm_l1_indication_t cb;
 	void *ctx;
-	hal_sem_t wake;
+	siegsm_sem_t wake;
 	struct gsm_l1_msg req_slot[GSM_L1_QUEUE_DEPTH];
 	struct gsm_l1_msg ind_slot[L1_IND_DEPTH];
 	uint64_t battery_at; /* the next battery reading */
@@ -42,7 +41,7 @@ int gsm_l1_start(gsm_l1_indication_t cb, void *ctx) {
 	memset(&l1, 0, sizeof(l1));
 	api.cb = cb;
 	api.ctx = ctx;
-	hal_sem_init(&api.wake, 0);
+	siegsm_sem_init(&api.wake, 0);
 	l1.req.slot = api.req_slot;
 	l1.req.size = GSM_L1_QUEUE_DEPTH;
 	l1.req.head = l1.req.tail = 0;
@@ -53,11 +52,11 @@ int gsm_l1_start(gsm_l1_indication_t cb, void *ctx) {
 	api.battery_at = 0;
 	api.temperature_at = 0;
 
-	ret = dsp_init();
+	ret = l1hw_dsp_init();
 	if (ret < 0)
 		goto fail;
-	/* The modulator's symbol rate needs the PLL in the mixed-signal domain (hal/boot.h). */
-	hal_clock_ms_pll(true);
+	/* The modulator's symbol rate needs the PLL in the mixed-signal domain. */
+	l1hw_clock_ms_pll(true);
 	ret = l1_dsp_setup();
 	if (ret < 0)
 		goto fail;
@@ -70,7 +69,7 @@ int gsm_l1_start(gsm_l1_indication_t cb, void *ctx) {
 fail_dsp:
 	l1_dsp_release();
 fail:
-	hal_sem_destroy(&api.wake);
+	siegsm_sem_destroy(&api.wake);
 	l1.wake = NULL;
 	return ret;
 }
@@ -84,7 +83,7 @@ void gsm_l1_stop(void) {
 	l1_pdch_staging_release();
 	l1_dsp_sleep();
 	l1_dsp_release();
-	hal_sem_destroy(&api.wake);
+	siegsm_sem_destroy(&api.wake);
 	memset(&l1, 0, sizeof(l1));
 }
 
@@ -144,34 +143,34 @@ int gsm_l1_request(const struct gsm_l1_msg *req) {
 }
 
 bool gsm_l1_pm_channel(const struct gsm_l1_channel *c) {
-	return c->band < HAL_RF_BANDS && hal_rf_index(c->band, c->arfcn) != HAL_RF_CHANNELS;
+	return c->band < L1HW_RF_BANDS && l1hw_rf_index(c->band, c->arfcn) != L1HW_RF_CHANNELS;
 }
 
 unsigned int gsm_l1_work(unsigned timeout_ms) {
 	struct gsm_l1_msg m;
-	uint64_t deadline = hal_time_us() + (uint64_t)timeout_ms * 1000u;
+	uint64_t deadline = siegsm_time_us() + (uint64_t)timeout_ms * 1000u;
 	unsigned int n = 0;
 
 	if (!api.up)
 		return 0;
-	if (hal_time_us() >= api.battery_at) {
-		struct power_battery bat;
+	if (siegsm_time_us() >= api.battery_at) {
+		int mv;
 
-		api.battery_at = hal_time_us() + BATTERY_US;
-		if (power_battery_read(&bat) == 0)
-			l1_tx_battery(bat.mv);
+		api.battery_at = siegsm_time_us() + BATTERY_US;
+		if (l1hw_battery_mv(&mv) == 0)
+			l1_tx_battery(mv);
 	}
-	if (hal_time_us() >= api.temperature_at) {
-		struct power_temperature t = {0};
+	if (siegsm_time_us() >= api.temperature_at) {
+		int dk = 0;
 
-		api.temperature_at = hal_time_us() + TEMPERATURE_US;
-		l1_tx_temperature(power_temperature_read(&t), t.dk);
+		api.temperature_at = siegsm_time_us() + TEMPERATURE_US;
+		l1_tx_temperature(l1hw_temperature_dk(&dk), dk);
 	}
 	while (!l1_ring_get(&l1.ind, &m)) {
-		uint64_t now = hal_time_us();
+		uint64_t now = siegsm_time_us();
 
 		if (now >= deadline ||
-		    !hal_sem_timedwait(&api.wake, (uint32_t)((deadline - now) / 1000u)))
+		    !siegsm_sem_timedwait(&api.wake, (uint32_t)((deadline - now) / 1000u)))
 			return 0;
 	}
 	do {
@@ -211,11 +210,11 @@ bool gsm_l1_transmit_on(void) {
 }
 
 void gsm_l1_first_late_mid(uint16_t *tick, uint16_t *scheduled) {
-	hal_tpu_first_late_mid(tick, scheduled);
+	l1hw_tpu_first_late_mid(tick, scheduled);
 }
 
 void gsm_l1_late_counts(uint32_t *frame, uint32_t *mid, uint32_t *commit) {
-	hal_tpu_late_counts(frame, mid, commit);
+	l1hw_tpu_late_counts(frame, mid, commit);
 }
 
 void gsm_l1_rx_info(struct gsm_l1_rx_info *out) {
@@ -297,7 +296,7 @@ static int sim_dead(uint8_t *resp, size_t max) {
 }
 
 /*
- * The SIM card: platform/sim's T=0 exchange on hal/sim's line, the card started at the first
+ * The SIM card: platform/sim's T=0 exchange on the SIM line, the card started at the first
  * command (the ATR takes about 30 ms, 0.3 s when no card answers: platform/sim tries three
  * times). An exchange that fails on the line has been retried by platform/sim after a reset of
  * the card already; a card that still doesn't answer is reported dead (sim_dead()) and stays off
@@ -313,7 +312,7 @@ int gsm_l1_sim(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max) {
 			return -ENOSPC;
 		if (!(refused[apdu[1] / 32] & 1u << apdu[1] % 32)) {
 			refused[apdu[1] / 32] |= 1u << apdu[1] % 32;
-			hal_log(HAL_LOG_WARN, "sim: refused INS 0x%02X (read-only, receive only)", apdu[1]);
+			siegsm_log(SIEGSM_LOG_WARN, "sim: refused INS 0x%02X (read-only, receive only)", apdu[1]);
 		}
 		resp[0] = 0x98;
 		resp[1] = 0x04;

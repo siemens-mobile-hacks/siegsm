@@ -8,10 +8,8 @@
 #include <stdint.h>
 #include <string.h>
 
-#include <board.h>
-#include <hal/dsp.h>
-#include <hal/os.h>
-#include <platform/dsp.h>
+#include <siegsm/port/l1hw.h>
+#include <siegsm/port/log.h>
 
 #include "l1_agc.h"
 #include "l1_internal.h"
@@ -23,19 +21,19 @@
 #define FLAG_SCH      0x0008u /* bit 3: the SCH job busy */
 
 int l1_dsp_cmd(uint16_t id, const uint16_t *params, size_t n) {
-	return dsp_command(DSP_PIPE_RESERVED, id, params, n);
+	return l1hw_dsp_command(L1HW_DSP_PIPE_RESERVED, id, params, n);
 }
 
 int l1_dsp_send(uint16_t id, const uint16_t *params, size_t n) {
-	return dsp_irq_send(DSP_PIPE_RESERVED, id, params, n);
+	return l1hw_dsp_irq_send(L1HW_DSP_PIPE_RESERVED, id, params, n);
 }
 
 bool l1_dsp_pending(void) {
-	return dsp_irq_pending(DSP_PIPE_RESERVED);
+	return l1hw_dsp_irq_pending(L1HW_DSP_PIPE_RESERVED);
 }
 
 int l1_dsp_reply(void) {
-	return dsp_irq_reply(DSP_PIPE_RESERVED);
+	return l1hw_dsp_irq_reply(L1HW_DSP_PIPE_RESERVED);
 }
 
 /* ---- ciphering (gsm-l1-dsp.md fact 9): CIPH_KEY on pipe 2, in the interrupt's turn ---- */
@@ -64,7 +62,7 @@ bool l1_cipher_poll(void) {
 
 	if (!cipher.pending)
 		return true;
-	if (dsp_irq_pending(DSP_PIPE_PCM))
+	if (l1hw_dsp_irq_pending(L1HW_DSP_PIPE_PCM))
 		return false;
 	params[0] = 3; /* SWITCH: mode and key */
 	params[1] = cipher.mode; /* CIPH: the A5 algorithm's number; the stock sends 1 for A5/1 */
@@ -76,7 +74,7 @@ bool l1_cipher_poll(void) {
 			byte += 8;
 		params[3 + i] = (uint16_t)(cipher.key[byte] << 8 | cipher.key[byte + 1]);
 	}
-	if (dsp_irq_send(DSP_PIPE_PCM, L1_CMD_CIPH_KEY, params, 11) < 0)
+	if (l1hw_dsp_irq_send(L1HW_DSP_PIPE_PCM, L1_CMD_CIPH_KEY, params, 11) < 0)
 		return false;
 	cipher.pending = false;
 	return true;
@@ -130,7 +128,7 @@ int l1_dsp_setup(void) {
 	struct l1_agc_src src;
 	int ret;
 
-	ret = dsp_power_hold();
+	ret = l1hw_dsp_power_hold();
 	if (ret < 0)
 		return ret;
 	static const uint16_t id = L1_MODU_BLOCK_ID; /* never inline: 24 bytes */
@@ -138,7 +136,7 @@ int l1_dsp_setup(void) {
 	l1_find_blocks(&id, 1u, &src, NULL);
 	ret = l1_modu_check(&src);
 	if (ret < 0) {
-		hal_log(HAL_LOG_ERR, "gsm-l1: EELITE %u unusable (%d), no modulator\n", L1_MODU_BLOCK_ID, ret);
+		siegsm_log(SIEGSM_LOG_ERR, "gsm-l1: EELITE %u unusable (%d), no modulator\n", L1_MODU_BLOCK_ID, ret);
 		goto fail;
 	}
 	memcpy(modu, src.data, sizeof(modu));
@@ -167,16 +165,16 @@ int l1_dsp_setup(void) {
 		ret = l1_dsp_cmd(L1_CMD_IDLE, NULL, 0);
 #ifndef L1_NO_DSET_SCAL
 	if (ret == 0)
-		ret = dsp_command(DSP_PIPE_CONFIG, L1_CMD_DSET_SCAL, scal, 2);
+		ret = l1hw_dsp_command(L1HW_DSP_PIPE_CONFIG, L1_CMD_DSET_SCAL, scal, 2);
 #endif
 	(void)scal;
 	if (ret < 0)
 		goto fail;
 	l1_dsp_mon_index(0);
-	hal_dsp_shared_fill(L1_W_MON_VALUES, UINT16_MAX, 8);
+	l1hw_dsp_shared_fill(L1_W_MON_VALUES, UINT16_MAX, 8);
 	return 0;
 fail:
-	dsp_power_release();
+	l1hw_dsp_power_release();
 	return ret;
 }
 
@@ -233,7 +231,7 @@ bool l1_dsp_setup_poll(void) {
 }
 
 void l1_dsp_release(void) {
-	dsp_power_release();
+	l1hw_dsp_power_release();
 }
 
 void l1_dsp_sleep(void) {
@@ -242,42 +240,42 @@ void l1_dsp_sleep(void) {
 }
 
 void l1_dsp_rx_reference(uint16_t state) {
-	hal_dsp_shared_set(L1_W_RX_REFERENCE, state);
+	l1hw_dsp_shared_set(L1_W_RX_REFERENCE, state);
 }
 
 /* ---- results ---- */
 
 void l1_dsp_fcch_arm(void) {
 	for (unsigned int i = 0; i < 5; i++)
-		hal_dsp_shared_set(L1_W_FCCH_RESULT + i, (uint16_t)(FCCH_SENTINEL + i));
+		l1hw_dsp_shared_set(L1_W_FCCH_RESULT + i, (uint16_t)(FCCH_SENTINEL + i));
 }
 
 /* Ready once the DSP's job is over (COM_STATUS bits 3 and 4 clear, gsm-l1-dsp.md fact 12). */
 bool l1_dsp_fcch_done(uint16_t out[5]) {
-	if ((hal_dsp_flags() & FLAGS_FCCH) != 0)
+	if ((l1hw_dsp_flags() & FLAGS_FCCH) != 0)
 		return false;
-	if (hal_dsp_shared_get(L1_W_FCCH_RESULT) == FCCH_SENTINEL)
+	if (l1hw_dsp_shared_get(L1_W_FCCH_RESULT) == FCCH_SENTINEL)
 		return false;
-	hal_dsp_shared_read(L1_W_FCCH_RESULT, out, 5);
+	l1hw_dsp_shared_read(L1_W_FCCH_RESULT, out, 5);
 	return true;
 }
 
 bool l1_dsp_sch_busy(void) {
-	return (hal_dsp_flags() & FLAG_SCH) != 0;
+	return (l1hw_dsp_flags() & FLAG_SCH) != 0;
 }
 
 void l1_dsp_sch_arm(void) {
 	for (unsigned int i = 0; i < 4; i++)
-		hal_dsp_shared_set(L1_W_SCH_RESULT + i, (uint16_t)(SCH_SENTINEL + i));
+		l1hw_dsp_shared_set(L1_W_SCH_RESULT + i, (uint16_t)(SCH_SENTINEL + i));
 }
 
 bool l1_dsp_sch_done(uint16_t out[4], int16_t *position) {
 	if (l1_dsp_sch_busy())
 		return false;
-	hal_dsp_shared_read(L1_W_SCH_RESULT, out, 4);
+	l1hw_dsp_shared_read(L1_W_SCH_RESULT, out, 4);
 	if (out[0] == SCH_SENTINEL)
 		return false;
-	*position = (int16_t)hal_dsp_shared_get(L1_W_SCH_POSITION);
+	*position = (int16_t)l1hw_dsp_shared_get(L1_W_SCH_POSITION);
 	return true;
 }
 
@@ -288,35 +286,35 @@ bool l1_dsp_sch_done(uint16_t out[4], int16_t *position) {
  * for the monitor results at the mid-frame interrupt.
  */
 void l1_dsp_frame_ack(void) {
-	uint16_t status = hal_dsp_shared_get(L1_W_FRAME_STATUS);
+	uint16_t status = l1hw_dsp_shared_get(L1_W_FRAME_STATUS);
 
 	if (status != UINT16_MAX && (status & 0x8000u) == 0)
-		hal_dsp_shared_set(L1_W_FRAME_STATUS, status | 0x8000u);
+		l1hw_dsp_shared_set(L1_W_FRAME_STATUS, status | 0x8000u);
 }
 
 void l1_dsp_mon_index(unsigned int index) {
-	hal_dsp_shared_set(L1_W_MON_INDEX, (uint16_t)index);
+	l1hw_dsp_shared_set(L1_W_MON_INDEX, (uint16_t)index);
 }
 
 /* Serving and neighbour results share the idle handshake (gsm-l1-dsp.md fact 14).
  * The scan below has its own signed samples and empty marker. */
 int16_t l1_dsp_camp_level(unsigned int region) {
-	uint16_t raw = hal_dsp_shared_get(L1_W_MON_VALUES + region);
+	uint16_t raw = l1hw_dsp_shared_get(L1_W_MON_VALUES + region);
 
 	if (raw == 0xff80u)
 		return 0;
 	if (raw & 0x8000u)
 		return L1_LEVEL_NONE;
-	hal_dsp_shared_set(L1_W_MON_VALUES + region, raw | 0x8000u);
+	l1hw_dsp_shared_set(L1_W_MON_VALUES + region, raw | 0x8000u);
 	return (int16_t)(raw >> 2);
 }
 
 int16_t l1_dsp_mon_level(unsigned int monitor) {
-	uint16_t raw = hal_dsp_shared_get(L1_W_MON_VALUES + monitor);
+	uint16_t raw = l1hw_dsp_shared_get(L1_W_MON_VALUES + monitor);
 
 	if (raw == UINT16_MAX)
 		return L1_LEVEL_NONE;
-	hal_dsp_shared_set(L1_W_MON_VALUES + monitor, UINT16_MAX);
+	l1hw_dsp_shared_set(L1_W_MON_VALUES + monitor, UINT16_MAX);
 	/* The level in dB times four; 0xFF80 is "nothing received" and negatives are kept. */
 	if (raw == 0xFF80u)
 		return 0;
@@ -327,11 +325,11 @@ int16_t l1_dsp_mon_level(unsigned int monitor) {
 
 /* In the stock's order (T-EL71-IDLE 8.0859 s): the type word last is the request. */
 void l1_dsp_rach_words(uint8_t ra, uint8_t bsic) {
-	hal_dsp_shared_set(L1_W_RACH + 3, ra);
-	hal_dsp_shared_set(L1_W_RACH + 4, 0);
-	hal_dsp_shared_set(L1_W_RACH + 1, bsic);
-	hal_dsp_shared_set(L1_W_RACH + 2, 0);
-	hal_dsp_shared_set(L1_W_RACH, 1);
+	l1hw_dsp_shared_set(L1_W_RACH + 3, ra);
+	l1hw_dsp_shared_set(L1_W_RACH + 4, 0);
+	l1hw_dsp_shared_set(L1_W_RACH + 1, bsic);
+	l1hw_dsp_shared_set(L1_W_RACH + 2, 0);
+	l1hw_dsp_shared_set(L1_W_RACH, 1);
 }
 
 /* The stock copies the block in from the last word to the first (A062C6AC, T-EL71-IDLE 8.3998 s):
@@ -342,20 +340,20 @@ void l1_dsp_ul_block(const uint8_t block[GSM_L1_BLOCK_BYTES]) {
 	for (unsigned int i = 0; i < 12; i++)
 		words[i] = (uint16_t)(block[2 * i] | (2 * i + 1 < 23 ? block[2 * i + 1] << 8 : 0));
 	for (unsigned int i = 12; i-- > 0;)
-		hal_dsp_shared_set(L1_W_UL_BLOCK + i, words[i]);
+		l1hw_dsp_shared_set(L1_W_UL_BLOCK + i, words[i]);
 }
 
 /* Control block error count precedes its result word (DSP fact 55).
  * L1CTL has one byte. Saturate before handing the buffer back to the DSP. */
 static uint8_t block_errors(unsigned int status) {
-	uint16_t n = hal_dsp_shared_get(status - 1u);
+	uint16_t n = l1hw_dsp_shared_get(status - 1u);
 	return n > UINT8_MAX ? UINT8_MAX : (uint8_t)n;
 }
 
 bool l1_dsp_dl_block(uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int *status,
                      uint8_t *errors) {
 	uint16_t words[12];
-	unsigned int st = hal_dsp_shared_get(L1_W_DL_STATUS);
+	unsigned int st = l1hw_dsp_shared_get(L1_W_DL_STATUS);
 
 	*status = st;
 	/* A completed CRC failure is a loss indication. The busy state (6) also
@@ -363,19 +361,19 @@ bool l1_dsp_dl_block(uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int *status,
 	if ((st & 0x0Fu) == L1_DL_FAILED) {
 		*errors = block_errors(L1_W_DL_STATUS);
 		memset(block, 0, GSM_L1_BLOCK_BYTES);
-		hal_dsp_shared_set(L1_W_DL_STATUS, (uint16_t)((st & ~0x0Fu) | L1_DL_TAKEN));
+		l1hw_dsp_shared_set(L1_W_DL_STATUS, (uint16_t)((st & ~0x0Fu) | L1_DL_TAKEN));
 		return true;
 	}
 	if ((st & 0x0Fu) != L1_DL_NEW && (st & 0x0Fu) != L1_DL_SUSPECT)
 		return false;
 	*errors = block_errors(L1_W_DL_STATUS);
-	hal_dsp_shared_read(L1_W_DL_BLOCK, words, 12);
+	l1hw_dsp_shared_read(L1_W_DL_BLOCK, words, 12);
 	for (unsigned int i = 0; i < 12; i++) {
 		block[2 * i] = (uint8_t)words[i];
 		if (2 * i + 1 < 23)
 			block[2 * i + 1] = (uint8_t)(words[i] >> 8);
 	}
-	hal_dsp_shared_set(L1_W_DL_STATUS, (uint16_t)((st & ~0x0Fu) | L1_DL_TAKEN));
+	l1hw_dsp_shared_set(L1_W_DL_STATUS, (uint16_t)((st & ~0x0Fu) | L1_DL_TAKEN));
 	return true;
 }
 
@@ -392,9 +390,9 @@ bool l1_dsp_dl_block(uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int *status,
  * T1, T3 and T2 from FN mod 104), so a constant T1 keys every ciphered block for another frame.
  */
 static void l1_dsp_frame(uint32_t fn) {
-	hal_dsp_shared_set(2, (uint16_t)(fn % 104u));
-	hal_dsp_shared_set(3, (uint16_t)(fn % 51u));
-	hal_dsp_shared_set(4, (uint16_t)((fn / 1326u) % 2048u));
+	l1hw_dsp_shared_set(2, (uint16_t)(fn % 104u));
+	l1hw_dsp_shared_set(3, (uint16_t)(fn % 51u));
+	l1hw_dsp_shared_set(4, (uint16_t)((fn / 1326u) % 2048u));
 }
 
 int l1_dsp_cch_rx(unsigned int tsc, enum l1_blk_class cls, uint32_t fn) {
@@ -440,8 +438,8 @@ int l1_dsp_tch26(unsigned int tn, unsigned int tsc, uint32_t fn, uint8_t type, u
 	uint16_t params[12] = {type, 0xFFFFu, (uint16_t)tsc, 3, (uint16_t)tn, 4, sub, 0, 0, 0, 0, 0};
 
 	l1_dsp_frame(fn);
-	hal_dsp_shared_set(0x18Au, 0);
-	hal_dsp_shared_set(0x18Bu, 0);
+	l1hw_dsp_shared_set(0x18Au, 0);
+	l1hw_dsp_shared_set(0x18Bu, 0);
 	return l1_dsp_send(L1_CMD_TCH_26, params, 12);
 }
 
@@ -451,35 +449,35 @@ void l1_dsp_tch_ul(const uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int base) {
 	for (unsigned int i = 0; i < 12; i++)
 		words[i] = (uint16_t)(block[2 * i] | (2 * i + 1 < 23 ? block[2 * i + 1] << 8 : 0));
 	for (unsigned int i = 12; i-- > 0;)
-		hal_dsp_shared_set(base + i, words[i]);
+		l1hw_dsp_shared_set(base + i, words[i]);
 }
 
 void l1_dsp_tch_facch_go(void) {
-	hal_dsp_shared_set(L1_W_TCH_UL_GO, 1);
+	l1hw_dsp_shared_set(L1_W_TCH_UL_GO, 1);
 }
 
 int l1_dsp_tch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], bool facch, uint16_t *errors) {
 	unsigned int status = facch ? L1_W_TCH_DL_FACCH : L1_W_TCH_DL_SACCH;
 	uint16_t words[12];
 
-	if (facch && !hal_dsp_shared_get(L1_W_TCH_FACCH_PRESENT)) {
+	if (facch && !l1hw_dsp_shared_get(L1_W_TCH_FACCH_PRESENT)) {
 		/* A0BAE070 completes a speech-only opportunity too. */
-		hal_dsp_shared_set(status, 3);
+		l1hw_dsp_shared_set(status, 3);
 		return 0;
 	}
-	uint16_t result = hal_dsp_shared_get(status);
+	uint16_t result = l1hw_dsp_shared_get(status);
 	if (result == 2) {
-		*errors = hal_dsp_shared_get(status - 1u);
-		hal_dsp_shared_set(status, 3);
+		*errors = l1hw_dsp_shared_get(status - 1u);
+		l1hw_dsp_shared_set(status, 3);
 		return -EBADMSG;
 	}
 	if (result > 1)
 		return 0;
-	*errors = hal_dsp_shared_get(status - 1u);
-	hal_dsp_shared_read(status + 1, words, 12);
+	*errors = l1hw_dsp_shared_get(status - 1u);
+	l1hw_dsp_shared_read(status + 1, words, 12);
 	for (unsigned int i = 0; i < GSM_L1_BLOCK_BYTES; i++)
 		block[i] = (uint8_t)(words[i / 2] >> (8u * (i & 1u)));
-	hal_dsp_shared_set(status, 3);
+	l1hw_dsp_shared_set(status, 3);
 	return 1;
 }
 
@@ -501,57 +499,57 @@ int l1_dsp_pdch(unsigned int tsc, unsigned int usf, uint32_t fn) {
 	uint16_t params[9] = {(uint16_t)tsc, 0, 0, (uint16_t)usf, 0xFFFFu, 0xFFFFu, 0xFFFFu, 0, 0};
 	int ret;
 
-	hal_dsp_shared_set(2, (uint16_t)(fn % 104u));
-	hal_dsp_shared_set(3, (uint16_t)(fn % 51u));
-	hal_dsp_shared_set(4, (uint16_t)((fn / 1326u) % 2048u));
+	l1hw_dsp_shared_set(2, (uint16_t)(fn % 104u));
+	l1hw_dsp_shared_set(3, (uint16_t)(fn % 51u));
+	l1hw_dsp_shared_set(4, (uint16_t)((fn / 1326u) % 2048u));
 	for (unsigned int i = 0; i < 8u; i++)
-		hal_dsp_shared_set(W_PDCH_BUFFERS + i, (uint16_t)((0xA1u + i) * 0xD0u));
-	hal_dsp_shared_set(W_PDCH_DL + 1u, 0x8000u); /* nothing received yet */
+		l1hw_dsp_shared_set(W_PDCH_BUFFERS + i, (uint16_t)((0xA1u + i) * 0xD0u));
+	l1hw_dsp_shared_set(W_PDCH_DL + 1u, 0x8000u); /* nothing received yet */
 	ret = l1_dsp_send(L1_CMD_PDCH, params, 9);
 	if (ret == 0)
-		hal_dsp_shared_set(W_PDCH_247, 0xFFFFu);
+		l1hw_dsp_shared_set(W_PDCH_247, 0xFFFFu);
 	return ret;
 }
 
 /* EL71 A0B1FF84. The DSP selects a dynamic data channel from the USF. */
 bool l1_dsp_pdch_ul_selected(void) {
-	return hal_dsp_shared_get(W_PDCH_UL_ON) != 0xFFFFu;
+	return l1hw_dsp_shared_get(W_PDCH_UL_ON) != 0xFFFFu;
 }
 
 void l1_dsp_pdch_ul(const uint8_t *block, uint8_t len, bool control) {
 	for (unsigned int n = 0; n < PDCH_CHANNELS; n++)
-		hal_dsp_shared_set(W_PDCH_UL + 0x52u * n, 0xFFFFu);
+		l1hw_dsp_shared_set(W_PDCH_UL + 0x52u * n, 0xFFFFu);
 	if (block) {
-		hal_dsp_shared_set(W_PDCH_UL, control ? UL_CONTROL : (unsigned int)gsm_l1_pdch_coding(len));
+		l1hw_dsp_shared_set(W_PDCH_UL, control ? UL_CONTROL : (unsigned int)gsm_l1_pdch_coding(len));
 		for (unsigned int i = (len + 1u) / 2u; i-- > 0;) {
 			uint16_t word = block[2 * i];
 			if (2 * i + 1 < len)
 				word |= (uint16_t)block[2 * i + 1] << 8;
-			hal_dsp_shared_set(W_PDCH_UL + 1u + i, word);
+			l1hw_dsp_shared_set(W_PDCH_UL + 1u + i, word);
 		}
 	}
 	for (unsigned int n = 0; n < PDCH_CHANNELS; n++) {
 		if (n || !block || control)
-			hal_dsp_shared_set(W_PDCH_UL_ON + n, n == 0 && block ? 0u : 0xFFFFu);
-		hal_dsp_shared_set(W_PDCH_RX + n, n == 0 ? 0u : 0xFFFFu);
+			l1hw_dsp_shared_set(W_PDCH_UL_ON + n, n == 0 && block ? 0u : 0xFFFFu);
+		l1hw_dsp_shared_set(W_PDCH_RX + n, n == 0 ? 0u : 0xFFFFu);
 	}
 }
 
 /* The status word: bit 15 the ARM's "taken"; for CS-1 0 and 1 are a good block (A0B2023A); the
  * coding word: bits 1:0 the coding scheme, bit 4 a block the DSP made up itself. */
 bool l1_dsp_pdch_dl(uint8_t block[GSM_L1_PDCH_MAX], uint8_t *len, bool *good, bool *data) {
-	uint16_t status = hal_dsp_shared_get(W_PDCH_DL + 1u);
+	uint16_t status = l1hw_dsp_shared_get(W_PDCH_DL + 1u);
 	uint16_t coding;
 
 	if (status & 0x8000u)
 		return false;
-	hal_dsp_shared_set(W_PDCH_DL + 1u, status | 0x8000u);
-	coding = hal_dsp_shared_get(W_PDCH_DL + 2u);
+	l1hw_dsp_shared_set(W_PDCH_DL + 1u, status | 0x8000u);
+	coding = l1hw_dsp_shared_get(W_PDCH_DL + 2u);
 	*good = status == 0 || (coding == 0 && status == 1) || (coding == 3 && status == 2);
 	*len = gsm_l1_pdch_bytes(coding & 3u);
 	*data = (coding & 0x10u) == 0;
 	uint16_t words[GSM_L1_PDCH_MAX / 2];
-	hal_dsp_shared_read(W_PDCH_DL + 3u, words, (*len + 1u) / 2u);
+	l1hw_dsp_shared_read(W_PDCH_DL + 3u, words, (*len + 1u) / 2u);
 	for (unsigned int i = 0; i < *len; i++)
 		block[i] = (uint8_t)(words[i / 2] >> (8 * (i & 1u)));
 	return true;

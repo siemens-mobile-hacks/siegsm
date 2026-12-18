@@ -101,7 +101,7 @@ static uint8_t held_bsic;
 static int16_t held_freq_err;
 static uint32_t held_resyncs; /* the resets answered without a search */
 
-#ifdef FW89_DEBUG
+#ifdef SIEGSM_DEBUG
 /*
  * The cell's blocks around a packet channel's release (the worker's thread): the network
  * assigns a downlink TBF on the CCCH once the modem has none, and the built-in cell sends that
@@ -281,7 +281,7 @@ static void replay_bcch(uint32_t fn) {
 	}
 }
 
-#ifdef FW89_DEBUG
+#ifdef SIEGSM_DEBUG
 /* The search's lines (power scans, cell searches): the first at once, then at most one a minute
  * that sums up what came since, so a phone that searches for hours keeps its console. */
 #define SEARCH_LINE_S 60
@@ -528,13 +528,13 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 
 			pm.band_arfcn = htons(band_arfcn_of(ind->pm_ind.m[i].c.band, ind->pm_ind.m[i].c.arfcn));
 			pm.pm[0] = pm.pm[1] = ind->pm_ind.m[i].rxlev;
-#ifdef FW89_DEBUG
+#ifdef SIEGSM_DEBUG
 			pm_levels_add(ind->pm_ind.m[i].c.arfcn, ind->pm_ind.m[i].rxlev);
 #endif
 			send_l23(L1CTL_PM_CONF, pm_parts == 0 && (ind->flags & GSM_L1_F_LAST) &&
 			         i + 1u == ind->pm_ind.n ? L1CTL_F_DONE : 0, &pm, sizeof(pm));
 		}
-#ifdef FW89_DEBUG
+#ifdef SIEGSM_DEBUG
 		if (pm_parts == 0 && (ind->flags & GSM_L1_F_LAST))
 			pm_levels_summary();
 #endif
@@ -546,7 +546,7 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 				.carrier = ind->fbsb_conf.probe_carrier,
 			};
 			send_l23(L1CTL_FBSB_CONF, INPROC_IDLE_NEIGHBOUR, &r, sizeof(r));
-#ifdef FW89_DEBUG
+#ifdef SIEGSM_DEBUG
 			printf("telephony: idle neighbour %u fn %u carrier %d\n",
 			       ind->fbsb_conf.cell.arfcn, (unsigned)ind->fbsb_conf.fn, (int)r.carrier);
 #endif
@@ -556,7 +556,7 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 		cbch_resync();
 		send_fbsb_conf(&ind->fbsb_conf.cell, ind->fbsb_conf.bsic, ind->fbsb_conf.fn,
 		               ind->fbsb_conf.freq_err, ind->fbsb_conf.result);
-#ifdef FW89_DEBUG
+#ifdef SIEGSM_DEBUG
 		/* the search's tries, from the layer's trace (the HAL test prints the same): FCCH
 		 * start bit and tick, the TPU counter at the cut, the frames cut, SCH reads and the
 		 * equalizer position. For a cell found, and for the first search of a sweep that
@@ -582,13 +582,13 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 		struct l1ctl_info_dl dl;
 
 		if (ind->flags & GSM_L1_F_DROPPED) {
-#ifdef FW89_DEBUG
+#ifdef SIEGSM_DEBUG
 			printf("telephony: rach fn %u dropped: access ended\n",
 			       (unsigned)ind->rach_conf.fn);
 #endif
 			break;
 		}
-#ifdef FW89_DEBUG
+#ifdef SIEGSM_DEBUG
 		printf("telephony: rach fn %u ra %02x\n", (unsigned)ind->rach_conf.fn, ind->rach_conf.ra);
 #endif
 		memset(&dl, 0, sizeof(dl));
@@ -598,7 +598,7 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 		break;
 	}
 	case GSM_L1_DATA_CONF:
-#ifdef FW89_DEBUG
+#ifdef SIEGSM_DEBUG
 		if (trace_sdcch && !(ind->data_conf.link_id & GSM_L1_LINK_SACCH) &&
 		    !gsm_l1_traffic(ind->data_conf.chan_nr))
 			sdcch_trace("conf", 0, NULL);
@@ -622,13 +622,13 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 				(void)queue(&update);
 				pthread_mutex_unlock(&radio_lock);
 			}
-#ifdef FW89_DEBUG
+#ifdef SIEGSM_DEBUG
 			printf("telephony: cbch fn %u crc %u header %02x\n", (unsigned)ind->data_ind.fn,
 			        ind->data_ind.fire_crc, ind->data_ind.block[0]);
 #endif
 			break;
 		}
-#ifdef FW89_DEBUG
+#ifdef SIEGSM_DEBUG
 		if (cell_block(ind))
 			cell_block_seen(ind, cbch_active ? cbch_tn : 0);
 		else if (!gsm_l1_traffic(ind->data_ind.chan_nr) && !(ind->data_ind.link_id & GSM_L1_LINK_SACCH) &&
@@ -648,7 +648,7 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 					configure_cbch(ind);
 			}
 		}
-#ifdef FW89_DEBUG
+#ifdef SIEGSM_DEBUG
 		/* the traffic channel's blocks: the layer's FACCH and SACCH handling, in both directions */
 		if (gsm_l1_traffic(ind->data_ind.chan_nr))
 			printf("telephony: tch dl %s fn %u crc %u: %02x %02x %02x %02x %02x %02x\n",
@@ -673,7 +673,7 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 		m.ind.meas.ci_cb = htons((uint16_t)(int16_t)(ind->pdch_dl.snr * 10));
 		m.ind.usf = ind->pdch_dl.usf;
 		memcpy(m.data, ind->pdch_dl.block, ind->pdch_dl.len);
-#ifdef FW89_DEBUG
+#ifdef SIEGSM_DEBUG
 		/* RLC/MAC control block without optional octets, Packet Paging Request. */
 		if (ind->pdch_dl.len == 23 && (m.data[0] >> 6) == 1 && (m.data[1] >> 2) == 0x22)
 			printf("telephony: PACCH page fn %u tn %u\n", (unsigned)ind->pdch_dl.fn, ind->pdch_dl.tn);
@@ -867,7 +867,7 @@ static void pm_scan(uint16_t from, uint16_t to) {
 }
 
 /*
- * fw89 radio off|on (telephony_radio()): the worker stops layer 1 and starts it again under the
+ * Radio off|on (l1_radio()): the worker stops layer 1 and starts it again under the
  * running stack. While it is off the stack's power scan waits unanswered (answered at once it
  * would scan again at once, for as long as the radio is off), a reset is confirmed here, the SIM
  * still works and every other request is refused. Back on, a scan that was waiting or cut off
@@ -960,7 +960,7 @@ static int request(const uint8_t *msg, size_t len) {
 		flush_reset();
 	switch (h->msg_type) {
 	case L1CTL_RESET_REQ: {
-#ifdef FW89_DEBUG
+#ifdef SIEGSM_DEBUG
 		trace_sdcch = false;
 #endif
 		const struct l1ctl_reset *req;
@@ -1026,7 +1026,7 @@ static int request(const uint8_t *msg, size_t len) {
 			rel.pdch_req.tsc = 0xFF;
 			rel.pdch_req.tn = GSM_L1_PDCH_NONE;
 			if (pdch_tn != GSM_L1_PDCH_NONE) {
-#ifdef FW89_DEBUG
+#ifdef SIEGSM_DEBUG
 				release_mark();
 #endif
 				(void)queue(&rel);
@@ -1107,7 +1107,7 @@ static int request(const uint8_t *msg, size_t len) {
 		break;
 	}
 	case L1CTL_DM_REL_REQ: {
-#ifdef FW89_DEBUG
+#ifdef SIEGSM_DEBUG
 		trace_sdcch = false;
 #endif
 		uint8_t chan_nr;
@@ -1124,7 +1124,7 @@ static int request(const uint8_t *msg, size_t len) {
 			m.pdch_req.tn = GSM_L1_PDCH_NONE;
 			m.pdch_req.tsc = 0xFF;
 			printf("telephony: gprs pdch released\n");
-#ifdef FW89_DEBUG
+#ifdef SIEGSM_DEBUG
 			release_mark();
 #endif
 			return queue(&m);
@@ -1154,7 +1154,7 @@ static int request(const uint8_t *msg, size_t len) {
 		m.data_req.chan_nr = ((const struct l1ctl_info_ul *)p)->chan_nr;
 		m.data_req.link_id = ((const struct l1ctl_info_ul *)p)->link_id;
 		memcpy(m.data_req.block, p + sizeof(struct l1ctl_info_ul), GSM_L1_BLOCK_BYTES);
-#ifdef FW89_DEBUG
+#ifdef SIEGSM_DEBUG
 		if (!gsm_l1_traffic(m.data_req.chan_nr) && !(m.data_req.link_id & GSM_L1_LINK_SACCH))
 			sdcch_trace("ul", 0, m.data_req.block);
 		if (gsm_l1_traffic(m.data_req.chan_nr))
@@ -1287,7 +1287,7 @@ static int request(const uint8_t *msg, size_t len) {
 		       mask == 0 ? 0u : m.pdch_req.tn, ul_slotmask, dl_slotmask, (unsigned)m.pdch_req.start_fn);
 		if (mask == 0 && pdch_tn == GSM_L1_PDCH_NONE) {
 			pdch_end_report();
-#ifdef FW89_DEBUG
+#ifdef SIEGSM_DEBUG
 			release_mark();
 #endif
 		}
@@ -1574,7 +1574,7 @@ void l1_report(void) {
 	printf("telephony: l1 tx temperature=%d.%dK (%s%d.%dC) state=%u %s\n", rx.temp_dk / 10,
 	       rx.temp_dk % 10, c10 < 0 ? "-" : "", abs(c10) / 10, abs(c10) % 10, rx.temp_state,
 	       gsm_l1_temp_name(rx.temp_status));
-#ifdef FW89_DEBUG
+#ifdef SIEGSM_DEBUG
 	printf("telephony: cell blocks ccch=%lu bcch=%lu bad=%lu ia=%lu\n", (unsigned long)ccch_blocks,
 	       (unsigned long)bcch_blocks, (unsigned long)cell_bad, (unsigned long)ia_count);
 #endif
@@ -1582,7 +1582,7 @@ void l1_report(void) {
 		struct gsm_l1_pdch_trace t;
 
 		gsm_l1_pdch_trace(&t);
-#ifdef FW89_DEBUG
+#ifdef SIEGSM_DEBUG
 		printf("telephony: cell trace armed=%lu refused=%lu read=%lu lost=%lu rach=%lu on_rx=%lu\n",
 		       (unsigned long)t.cell_armed, (unsigned long)t.cell_refused, (unsigned long)t.cell_read,
 		       (unsigned long)t.cell_lost, (unsigned long)t.rach_sent, (unsigned long)t.rach_on_rx);

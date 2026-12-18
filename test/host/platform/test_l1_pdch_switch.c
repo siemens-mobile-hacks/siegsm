@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include <assert.h>
-#include <hal/dsp.h>
-#include <hal/tpu.h>
-#include <platform/dsp.h>
+
+#include <siegsm/port/l1hw.h>
 #include "l1_internal.h"
 
 struct l1_sched_state l1;
@@ -12,17 +11,17 @@ static bool granted;
 bool l1_dsp_pdch_ul_selected(void) { return granted; }
 static uint32_t ticks, expected = 3193, write_at = 3191;
 
-void dsp_staging_claim(void) {}
-void dsp_staging_release(void) {}
-bool dsp_staging_busy(void) { return false; }
+void l1hw_dsp_staging_claim(void) {}
+void l1hw_dsp_staging_release(void) {}
+bool l1hw_dsp_staging_busy(void) { return false; }
 void l1_cancel_rach(void) { assert(0); }
 bool l1_dsp_pending(void) { return false; }
 int l1_dsp_reply(void) { return 0; }
 bool l1_agc_on(void) { return false; }
 uint8_t l1_rxlev_of(int16_t level) { return level; }
-void hal_tpu_frame_ticks(uint32_t n) { ticks = n; }
-uint16_t hal_dsp_shared_get(unsigned int word) { (void)word; return 0; }
-void hal_dsp_flags_clear(uint16_t flags) { (void)flags; assert(0); }
+void l1hw_tpu_frame_ticks(uint32_t n) { ticks = n; }
+uint16_t l1hw_dsp_shared_get(unsigned int word) { (void)word; return 0; }
+void l1hw_dsp_flags_clear(uint16_t flags) { (void)flags; assert(0); }
 
 int l1_dsp_send(uint16_t id, const uint16_t *params, size_t n) {
 	assert(id == L1_CMD_BB_OFF && !params && !n);
@@ -110,7 +109,7 @@ int main(void) {
 			assert(l1.pdch_tn == 7);
 	}
 	assert(writes == 1 && confirms == 1 && starts == 2);
-	assert(l1.pdch_tn == 2 && ticks == HAL_TPU_FRAME_TICKS + 2500);
+	assert(l1.pdch_tn == 2 && ticks == L1HW_TPU_FRAME_TICKS + 2500);
 	assert(l1.pdch_stat.tx_late == 0);
 
 	/* An unchanged assignment does not restart the channel. A new

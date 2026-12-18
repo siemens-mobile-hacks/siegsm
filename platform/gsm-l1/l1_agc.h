@@ -12,7 +12,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <hal/rf.h>
+#include <siegsm/port/l1hw.h>
+
 
 #define L1_AGC_RANGES 3u
 #define L1_AGC_STEPS  46u /* PGA steps 0..45 */
@@ -50,8 +51,8 @@ struct l1_agc_cal {
 	uint8_t bad_block; /* the first block that failed, when !ok (an enum l1_agc_block) */
 	int16_t monitor_ref; /* EELITE 285's monitor offset - 800 */
 	int16_t gain_x8[L1_AGC_STEPS];
-	struct l1_agc_band band[HAL_RF_BANDS];
-	int16_t corr[L1_AGC_RANGES][HAL_RF_CHANNELS];
+	struct l1_agc_band band[L1HW_RF_BANDS];
+	int16_t corr[L1_AGC_RANGES][L1HW_RF_CHANNELS];
 };
 
 /*

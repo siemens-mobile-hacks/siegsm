@@ -6,7 +6,7 @@
 #include <errno.h>
 #include <string.h>
 
-#include <hal/rf.h>
+#include <siegsm/port/l1hw.h>
 
 #include "l1_txpwr.h"
 
@@ -114,9 +114,9 @@ int l1_txpwr_parse(
 uint8_t l1_txpwr_pcl(uint8_t band, uint8_t pcl) {
 	pcl &= 0x1Fu;
 	switch (band) {
-		case HAL_RF_DCS1800:
+		case L1HW_RF_DCS1800:
 			return pcl <= 15u ? pcl : pcl >= 29u ? 0u : 15u;
-		case HAL_RF_PCS1900:
+		case L1HW_RF_PCS1900:
 			return pcl <= 15u ? pcl : pcl >= 22u ? 0u : 15u;
 		default:
 			return pcl < 5u ? 5u : pcl > 19u ? 19u : pcl;
@@ -131,15 +131,15 @@ uint8_t l1_txpwr_toward(uint8_t band, uint8_t cur, uint8_t target) {
 
 unsigned int l1_txpwr_channel(uint8_t band, uint16_t arfcn) {
 	switch (band) {
-		case HAL_RF_GSM900:
+		case L1HW_RF_GSM900:
 			if (arfcn <= 124)
 				return arfcn;
 			return arfcn >= 975 && arfcn <= 1023 ? 126u + (arfcn - 975u) : L1_TXPWR_CHANNELS;
-		case HAL_RF_DCS1800:
+		case L1HW_RF_DCS1800:
 			return arfcn >= 512 && arfcn <= 885 ? 175u + (arfcn - 512u) : L1_TXPWR_CHANNELS;
-		case HAL_RF_PCS1900:
+		case L1HW_RF_PCS1900:
 			return arfcn >= 512 && arfcn <= 810 ? 549u + (arfcn - 512u) : L1_TXPWR_CHANNELS;
-		case HAL_RF_GSM850:
+		case L1HW_RF_GSM850:
 			return arfcn >= 128 && arfcn <= 251 ? 848u + (arfcn - 128u) : L1_TXPWR_CHANNELS;
 		default:
 			return L1_TXPWR_CHANNELS;

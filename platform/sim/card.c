@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * The SIM card's protocol in software on hal/sim's byte-synchronous line (platform/sim.h). The
+ * The SIM card's protocol in software on the byte-synchronous SIM line (siegsm/port/simhw.h; API siegsm/sim.h). The
  * sequences are the stock's (doc/hw/gsm-l1-calibration.md facts 11-14, doc/hw/sim.md): the
  * activation, the ATR, the stock's PPS for the card's TA1 and its rate (BRF, TXSPC, RXSPC; pps.c);
  * without an ATR the card is deactivated and tried again 92 ms later, three times in all. T=0
@@ -13,9 +13,11 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#include <hal/os.h>
-#include <hal/sim.h>
-#include <platform/cpu.h>
+#include <siegsm/port/l1hw.h>
+#include <siegsm/port/log.h>
+#include <siegsm/port/os.h>
+#include <siegsm/port/simhw.h>
+
 #include <siegsm/sim.h>
 
 #include "pps.h"
@@ -34,7 +36,7 @@
 /* doc/hw/sim.md fact 9: 20 ticks of 4.615 ms between attempts. */
 #define RETRY_MS      92u
 
-static hal_mutex_t lock;
+static siegsm_mutex_t lock;
 static bool lock_ready, up;
 static volatile bool resetting;
 static unsigned int etu_us;
@@ -44,30 +46,30 @@ static int logged_err;
 
 /* The restart task can race the first activation, including lock initialization. */
 static void lock_prepare(bool reset) {
-	hal_irqstate_t state = hal_irq_save();
+	siegsm_irqstate_t state = siegsm_irq_save();
 	if (!lock_ready) {
-		hal_mutex_init(&lock);
+		siegsm_mutex_init(&lock);
 		lock_ready = true;
 	}
 	if (reset)
 		resetting = true;
-	hal_irq_restore(state);
+	siegsm_irq_restore(state);
 }
 
 static void lock_take(void) {
 	lock_prepare(false);
-	hal_mutex_lock(&lock);
+	siegsm_mutex_lock(&lock);
 }
 
 /* An exchange with the card runs at 104 MHz or more, whatever the cap (D70, "The cap"). */
 static void exchange(bool on) {
-	cpu_request(CPU_CLIENT_SIM, on ? CPU_LEVEL_104M : CPU_LEVEL_6M5);
+	l1hw_cpu_request(L1HW_CPU_SIM, on ? L1HW_CPU_104M : L1HW_CPU_LOW);
 }
 
 /* ---- the ATR ---- */
 
 static int atr_byte(struct sim_atr *atr, uint8_t *b, uint32_t timeout_us) {
-	int ret = hal_sim_receive(b, timeout_us);
+	int ret = simhw_receive(b, timeout_us);
 
 	if (ret == 0 && atr->len < SIM_ATR_MAX)
 		atr->bytes[atr->len++] = *b;
@@ -76,19 +78,19 @@ static int atr_byte(struct sim_atr *atr, uint8_t *b, uint32_t timeout_us) {
 
 /* The ATR into atr; status gets the convention, the first byte's delay and the class indicator. */
 static int atr_read(struct sim_atr *atr) {
-	uint32_t gap_us = ATR_GAP_ETU * hal_sim_etu_us();
+	uint32_t gap_us = ATR_GAP_ETU * simhw_etu_us();
 	bool tck = false, first = true;
 	uint8_t y, k, ts, t0, t = 0;
-	uint64_t reset = hal_time_us();
+	uint64_t reset = siegsm_time_us();
 	int ret;
 
 	ret = atr_byte(atr, &ts, ATR_FIRST_US);
 	if (ret != 0)
 		return ret;
-	status.first_byte_us = (uint32_t)(hal_time_us() - reset);
+	status.first_byte_us = (uint32_t)(siegsm_time_us() - reset);
 	if (ts == 0x03u) {
 		/* An inverse-convention card's 3F as the direct receiver sees it. */
-		hal_sim_inverse(true);
+		simhw_inverse(true);
 		status.inverse = true;
 		atr->bytes[0] = 0x3Fu;
 	} else if (ts != 0x3Bu) {
@@ -152,12 +154,12 @@ static int pps(const struct sim_pps *p) {
 	int ret;
 
 	for (unsigned int i = 0; i < p->len; i++) {
-		ret = hal_sim_send(p->req[i], PPS_US, i + 1u == p->len);
+		ret = simhw_send(p->req[i], PPS_US, i + 1u == p->len);
 		if (ret != 0)
 			return ret;
 	}
 	for (unsigned int i = 0; i < len; i++) {
-		ret = hal_sim_receive(&echo[i], PPS_US);
+		ret = simhw_receive(&echo[i], PPS_US);
 		if (ret != 0)
 			return ret;
 		if (i == 1u && (len = sim_pps_echo_len(echo)) == 0)
@@ -237,7 +239,7 @@ static void log_change(void) {
 	logged_state = status.state;
 	logged_err = status.err;
 	sim_describe(&status, line, sizeof(line));
-	hal_log(status.state <= SIM_UP ? HAL_LOG_INFO : HAL_LOG_WARN, "sim: %s", line);
+	siegsm_log(status.state <= SIM_UP ? SIEGSM_LOG_INFO : SIEGSM_LOG_WARN, "sim: %s", line);
 }
 
 static uint8_t failure(int ret, const struct sim_atr *atr) {
@@ -247,7 +249,7 @@ static uint8_t failure(int ret, const struct sim_atr *atr) {
 		return SIM_LINE_ERROR;
 	if (atr->len > 0)
 		return SIM_ATR_CUT;
-	return hal_sim_parity_errors() > 0 ? SIM_PARITY : SIM_NO_ATR;
+	return simhw_parity_errors() > 0 ? SIM_PARITY : SIM_NO_ATR;
 }
 
 /* One activation: the ATR, the stock's PPS for its TA1 (tries: the start's PPS counter), then
@@ -263,14 +265,14 @@ static int attempt(struct sim_atr *atr, uint8_t *tries, bool *extra) {
 	status.inverse = status.pps = false;
 	status.classes = 0;
 	status.first_byte_us = 0;
-	status.etu = HAL_SIM_ETU_DEFAULT;
-	status.supply = hal_sim_activate();
-	etu_us = hal_sim_etu_us();
+	status.etu = SIMHW_ETU_DEFAULT;
+	status.supply = simhw_activate();
+	etu_us = simhw_etu_us();
 	ret = atr_read(atr);
 	status.state = ret == 0 ? SIM_UP : failure(ret, atr);
 	if (ret == 0) {
 		struct sim_pps p;
-		int rate = HAL_SIM_RATE_372;
+		int rate = SIMHW_RATE_372;
 
 		sim_pps_plan(atr->has_ta1, atr->ta1, tries, &p);
 		*extra = p.extra_attempt;
@@ -283,20 +285,20 @@ static int attempt(struct sim_atr *atr, uint8_t *tries, bool *extra) {
 			ret = rate;
 			status.state = SIM_PPS_FAILED;
 		} else {
-			hal_sim_rate((enum hal_sim_rate)rate);
-			etu_us = hal_sim_etu_us();
-			status.etu = (uint16_t)hal_sim_rate_clocks((enum hal_sim_rate)rate);
+			simhw_rate((enum simhw_rate)rate);
+			etu_us = simhw_etu_us();
+			status.etu = (uint16_t)simhw_rate_clocks((enum simhw_rate)rate);
 		}
 	}
 	status.len = atr->len;
 	for (unsigned int i = 0; i < atr->len; i++)
 		status.bytes[i] = atr->bytes[i];
-	status.parity = (uint16_t)hal_sim_parity_errors();
-	status.stat = hal_sim_stat();
-	status.ris = hal_sim_ris();
-	struct hal_sim_diag d;
+	status.parity = (uint16_t)simhw_parity_errors();
+	status.stat = simhw_stat();
+	status.ris = simhw_ris();
+	struct simhw_diag d;
 
-	hal_sim_diag(&d);
+	simhw_diag(&d);
 	status.reset_bytes = d.reset_bytes;
 	status.reset_errors = d.reset_errors;
 	status.events = d.events;
@@ -304,7 +306,7 @@ static int attempt(struct sim_atr *atr, uint8_t *tries, bool *extra) {
 	status.mode_reg = d.mode;
 	status.con = d.con;
 	if (ret == 0)
-		hal_sim_error_signal(true);
+		simhw_error_signal(true);
 	return ret;
 }
 
@@ -315,13 +317,13 @@ static int power_up(struct sim_atr *atr) {
 	uint8_t tries = 0;
 	int ret = -ETIMEDOUT;
 
-	hal_sim_init();
+	simhw_init();
 	for (unsigned int i = 0; i < attempts; i++) {
 		bool extra = false;
 
 		if (i > 0) {
-			hal_sim_off();
-			hal_msleep(RETRY_MS);
+			simhw_off();
+			siegsm_msleep(RETRY_MS);
 		}
 		/* No attempt has begun or the retry already deactivated the card. */
 		if (resetting) {
@@ -337,7 +339,7 @@ static int power_up(struct sim_atr *atr) {
 			attempts++;
 	}
 	if (ret != 0)
-		hal_sim_off();
+		simhw_off();
 	status.err = ret;
 	up = ret == 0;
 	log_change();
@@ -351,14 +353,14 @@ int sim_start(struct sim_atr *atr) {
 
 	lock_take();
 	if (resetting) {
-		hal_mutex_unlock(&lock);
+		siegsm_mutex_unlock(&lock);
 		return -ECANCELED;
 	}
 	if (up) {
 		for (unsigned int i = 0; i < status.len; i++)
 			atr->bytes[i] = status.bytes[i];
 		atr->len = status.len;
-		hal_mutex_unlock(&lock);
+		siegsm_mutex_unlock(&lock);
 		return 0;
 	}
 	status.starts++;
@@ -366,9 +368,9 @@ int sim_start(struct sim_atr *atr) {
 	ret = power_up(atr);
 	/* A card started again after a failure: where layer23 left it (sim_apdu's recovery). */
 	if (ret == 0 && !resetting && restore(NULL) != 0)
-		hal_log(HAL_LOG_WARN, "sim: the selection before the stop not restored");
+		siegsm_log(SIEGSM_LOG_WARN, "sim: the selection before the stop not restored");
 	exchange(false);
-	hal_mutex_unlock(&lock);
+	siegsm_mutex_unlock(&lock);
 	return ret;
 }
 
@@ -382,29 +384,29 @@ static void stopped(int err) {
 void sim_stop(void) {
 	lock_take();
 	if (!resetting) {
-		hal_sim_off();
+		simhw_off();
 		stopped(0);
 	}
-	hal_mutex_unlock(&lock);
+	siegsm_mutex_unlock(&lock);
 }
 
 int sim_prepare_reset(uint32_t timeout_ms) {
 	lock_prepare(true);
-	if (!hal_mutex_timedlock(&lock, timeout_ms))
+	if (!siegsm_mutex_timedlock(&lock, timeout_ms))
 		return -ETIMEDOUT;
 	int ret = 0;
 	if (up) {
-		ret = hal_sim_prepare_reset();
+		ret = simhw_prepare_reset();
 		stopped(ret);
 		if (ret == 0)
 			ret = 1;
 	}
-	hal_mutex_unlock(&lock);
+	siegsm_mutex_unlock(&lock);
 	return ret;
 }
 
 void sim_test_lose_answers(unsigned int n) {
-	hal_sim_lose_answers(n);
+	simhw_lose_answers(n);
 }
 
 bool sim_up(void) {
@@ -419,18 +421,18 @@ void sim_status(struct sim_status *out) {
 	lock_take();
 	for (size_t i = 0; i < sizeof(status); i++)
 		to[i] = from[i];
-	hal_mutex_unlock(&lock);
+	siegsm_mutex_unlock(&lock);
 }
 
 /* ---- T=0 ---- */
 
 static int get(uint8_t *b, uint32_t timeout_us) {
-	return hal_sim_receive(b, timeout_us);
+	return simhw_receive(b, timeout_us);
 }
 
-/* answered: the last byte before the card's turn (hal_sim_send()). */
+/* answered: the last byte before the card's turn (simhw_send()). */
 static int put(uint8_t b, bool answered) {
-	return hal_sim_send(b, (uint32_t)etu_us * 20u, answered);
+	return simhw_send(b, (uint32_t)etu_us * 20u, answered);
 }
 
 /* Where an exchange stopped, for its failure line. */
@@ -439,17 +441,17 @@ enum apdu_step { STEP_HEADER, STEP_PROCEDURE, STEP_DATA_OUT, STEP_DATA_IN, STEP_
 static void apdu_failed(const uint8_t *apdu, int ret, enum apdu_step step, size_t out,
                         unsigned int nulls, uint64_t start, int last) {
 	static const char *const STEPS[] = {"header", "procedure byte", "data out", "data in", "SW2"};
-	struct hal_sim_counters c;
+	struct simhw_counters c;
 
-	hal_sim_counters(&c);
-	hal_log(HAL_LOG_WARN, "sim: apdu %02x %02x %02x %02x %02x failed %d at %s, in %u, nulls %u, "
+	simhw_counters(&c);
+	siegsm_log(SIEGSM_LOG_WARN, "sim: apdu %02x %02x %02x %02x %02x failed %d at %s, in %u, nulls %u, "
 	        "last %d, %lu us, pending %u%s", apdu[0], apdu[1], apdu[2], apdu[3], apdu[4], ret,
-	        STEPS[step], (unsigned int)out, nulls, last, (unsigned long)(hal_time_us() - start),
+	        STEPS[step], (unsigned int)out, nulls, last, (unsigned long)(siegsm_time_us() - start),
 	        c.pending, c.tx_busy ? ", tx busy" : "");
-	hal_log(HAL_LOG_WARN, "sim: line late %u worst %lu us, overruns %u/%u, parity %u, STAT 0x%lx "
+	siegsm_log(SIEGSM_LOG_WARN, "sim: line late %u worst %lu us, overruns %u/%u, parity %u, STAT 0x%lx "
 	        "RIS 0x%lx", c.tx_late, (unsigned long)c.tx_worst_us, c.line_overruns,
-	        c.ring_overruns, c.parity, (unsigned long)hal_sim_stat(), (unsigned long)hal_sim_ris());
-	hal_log(HAL_LOG_WARN, "sim: sends us %lu %lu %lu %lu %lu %lu %lu %lu",
+	        c.ring_overruns, c.parity, (unsigned long)simhw_stat(), (unsigned long)simhw_ris());
+	siegsm_log(SIEGSM_LOG_WARN, "sim: sends us %lu %lu %lu %lu %lu %lu %lu %lu",
 	        (unsigned long)c.tx_hist[0], (unsigned long)c.tx_hist[1], (unsigned long)c.tx_hist[2],
 	        (unsigned long)c.tx_hist[3], (unsigned long)c.tx_hist[4], (unsigned long)c.tx_hist[5],
 	        (unsigned long)c.tx_hist[6], (unsigned long)c.tx_hist[7]);
@@ -464,7 +466,7 @@ static int transfer(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max) 
 	uint8_t ins, b, sw1, sw2;
 	int ret, last = -1;
 
-	start = hal_time_us();
+	start = siegsm_time_us();
 
 	ins = apdu[1];
 	/* The header, then data to send (cases 3 and 4) or data to expect (case 2). */
@@ -475,14 +477,14 @@ static int transfer(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max) 
 	}
 	tx_rem = len > 5u + apdu[4] || (apdu[4] != 0 && len == 5u + apdu[4]) ? apdu[4] : 0;
 	rx_rem = len == 5u ? apdu[4] : 0;
-	work_start = hal_time_us();
+	work_start = siegsm_time_us();
 	for (;;) {
 		step = STEP_PROCEDURE;
 		ret = get(&b, ANSWER_US);
 		if (ret != 0)
 			goto out;
 		last = b;
-		now = hal_time_us();
+		now = siegsm_time_us();
 		if (b == 0x60) {
 			/* Null byte: the card is working. */
 			nulls++;
@@ -664,11 +666,11 @@ static int recover(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max, i
 	for (unsigned int n = 1; !resetting && n <= RECOVER_TRIES && repeatable(apdu[1]); n++) {
 		int r;
 
-		hal_sim_off();
-		hal_msleep(RETRY_MS);
+		simhw_off();
+		siegsm_msleep(RETRY_MS);
 		r = power_up(&atr);
 		if (r != 0) {
-			hal_log(HAL_LOG_WARN, "sim: reset after %d: no card (%d)", ret, r);
+			siegsm_log(SIEGSM_LOG_WARN, "sim: reset after %d: no card (%d)", ret, r);
 			return ret;
 		}
 		if (resetting)
@@ -676,7 +678,7 @@ static int recover(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max, i
 		r = restore(apdu);
 		if (r == 0 && !resetting)
 			r = transfer(apdu, len, resp, max);
-		hal_log(r < 0 ? HAL_LOG_WARN : HAL_LOG_INFO,
+		siegsm_log(r < 0 ? SIEGSM_LOG_WARN : SIEGSM_LOG_INFO,
 		        "sim: reset after %d, path %04x/%04x/%04x ef %04x%s, again %d: %d", ret,
 		        sel_df[0], sel_df[1], sel_df[2], sel_ef, chv1_known ? " chv1" : "", n, r);
 		if (r >= 0) {
@@ -699,7 +701,7 @@ int sim_apdu(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max) {
 		return -EINVAL;
 	lock_take();
 	if (!up || resetting) {
-		hal_mutex_unlock(&lock);
+		siegsm_mutex_unlock(&lock);
 		return -ENOTCONN;
 	}
 	exchange(true);
@@ -709,6 +711,6 @@ int sim_apdu(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max) {
 	if (ret >= 2)
 		note(apdu, len, resp, ret);
 	exchange(false);
-	hal_mutex_unlock(&lock);
+	siegsm_mutex_unlock(&lock);
 	return ret;
 }

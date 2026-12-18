@@ -3,13 +3,13 @@
  * The stock's PPS: which one it sends for the card's TA1, and which rate an echo gives
  * (doc/hw/sim.md fact 24). No hardware access: platform/sim/card.c sends and receives.
  */
-#ifndef FW89_PLATFORM_SIM_PPS_H
-#define FW89_PLATFORM_SIM_PPS_H
+#ifndef SIEGSM_PLATFORM_SIM_PPS_H
+#define SIEGSM_PLATFORM_SIM_PPS_H
 
 #include <stdbool.h>
 #include <stdint.h>
 
-#include <hal/sim.h>
+#include <siegsm/port/simhw.h>
 
 struct sim_pps {
 	uint8_t len; /* 0: no PPS, the default rate; else 3 (FF 00 FF) or 4 bytes */

@@ -39,12 +39,12 @@ bool l1_agc_on(void) {
 	return false;
 }
 
-uint16_t hal_dsp_shared_get(unsigned int word) {
+uint16_t l1hw_dsp_shared_get(unsigned int word) {
 	(void)word;
 	return 0;
 }
 
-void hal_dsp_shared_set(unsigned int word, uint16_t value) {
+void l1hw_dsp_shared_set(unsigned int word, uint16_t value) {
 	if (word == L1_W_TCH_DL_SACCH && value == 3)
 		sacch_skips++;
 }

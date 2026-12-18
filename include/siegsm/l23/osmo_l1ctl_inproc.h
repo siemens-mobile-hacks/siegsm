@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * The layer-1 side of the in-process L1CTL transport (l1ctl_inproc.c), which replaces
- * layer23's Unix socket on FW89 (S8.3). Messages are whole L1CTL messages (struct l1ctl_hdr
+ * layer23's Unix socket in a firmware. Messages are whole L1CTL messages (struct l1ctl_hdr
  * first), without the socket transport's 16-bit length prefix.
  */
 #pragma once
@@ -41,7 +41,7 @@ int osmo_l1ctl_inproc_rx(const uint8_t *msg, size_t len);
 
 /* Tells layer23 the cell is lost (its S_L1CTL_LOSS_IND, raised in its thread before the messages
  * waiting): camped, it reselects; in a dedicated channel, the RR aborts it. For a layer 1 that was
- * stopped and started again (fw89 radio off/on). Returns 0 or -ENOTCONN. */
+ * stopped and started again (radio off/on). Returns 0 or -ENOTCONN. */
 int osmo_l1ctl_inproc_loss(void);
 
 /* Ring-private carrier result. A hit still needs real SCH and BCCH. */

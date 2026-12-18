@@ -39,7 +39,7 @@ static inline int gsm_l1_pdch_coding(size_t len) {
 /* EELITE 299 monitor ranges (doc/hw/gsm-l1-calibration.md). */
 uint16_t gsm_l1_band_mask(void);
 
-/* Bands, in the order of the RF scan table (hal/rf.h). */
+/* Bands, in the order of the RF scan table (l1hw_rf_channel()). */
 enum gsm_l1_band {
 	GSM_L1_BAND_GSM900 = 0,
 	GSM_L1_BAND_DCS1800 = 1,
@@ -394,7 +394,7 @@ void gsm_l1_stop(void);
 int gsm_l1_transmit_check(unsigned int *block_id);
 int gsm_l1_set_transmit(bool on);
 bool gsm_l1_transmit_on(void);
-#ifdef FW89_RAMBOOT
+#ifdef SIEGSM_RECEIVE_ONLY
 #define GSM_L1_RECEIVE_ONLY 1
 #else
 #define GSM_L1_RECEIVE_ONLY 0
@@ -539,7 +539,7 @@ int gsm_l1_tch_quality(void);
 void gsm_l1_tch_trace(struct gsm_l1_tch_trace *out);
 
 /*
- * The SIM: one command APDU (T=0 on hal/sim's line, platform/sim) and its answer. The card is
+ * The SIM: one command APDU (T=0 on the SIM line, platform/sim) and its answer. The card is
  * started at the first command; one that fails on the line stops it. A card that doesn't start or
  * stops answering gets 6F 00 (technical problem), so the caller's job ends with an error. Returns
  * the answer's length including SW1 SW2, or a negative errno (-EINVAL). Blocking; not to be called

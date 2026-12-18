@@ -10,9 +10,7 @@
  */
 #include <string.h>
 
-#include <hal/dsp.h>
-#include <hal/tpu.h>
-#include <platform/dsp.h>
+#include <siegsm/port/l1hw.h>
 
 #include "l1_internal.h"
 
@@ -29,7 +27,7 @@ unsigned int l1_sacch_age(uint32_t fn, unsigned int tn) {
 	return (fn % SACCH_MF + SACCH_MF - fourth) % SACCH_MF;
 }
 
-/* The channel's DSP work uses XRAM that FW89's DSP decoders use too (doc/hw/dsp-memory-map.md
+/* The channel's DSP work uses XRAM that the host's DSP decoders use too (doc/hw/dsp-memory-map.md
  * fact 26): claimed while dm_tch, from before its TCH_26. Not in l1, which the start clears. */
 static bool xram_claimed;
 
@@ -132,7 +130,7 @@ void l1_tch_measure(uint32_t fn, int facch, uint16_t speech, int sacch) {
 		 * A0BB1C10 drops both SID counts if either window was stolen. */
 		unsigned pos = fn % 52u;
 		bool check = (traffic_phase() & 1u) ? pos == 17 || pos == 25 : pos == 7;
-		if (check && hal_dsp_shared_get(L1_W_TCH_FACCH_PRESENT))
+		if (check && l1hw_dsp_shared_get(L1_W_TCH_FACCH_PRESENT))
 			period.subset_stolen = true;
 	}
 	if (frame != 3 && frame != 7 && frame != 11 && frame != 16 && frame != 20 && frame != 24)
@@ -157,9 +155,9 @@ static void tch_xram(bool claim) {
 		return;
 	xram_claimed = claim;
 	if (claim)
-		dsp_xram_claim();
+		l1hw_dsp_xram_claim();
 	else
-		dsp_xram_release();
+		l1hw_dsp_xram_release();
 }
 
 void l1_tch_xram_release(void) {
@@ -215,13 +213,13 @@ void l1_tch_downlink(void) {
 	 * A partial period at activation is acknowledged without reading. */
 	if (l1_sacch_age(next, traffic_phase()) == 1u) {
 		if (!l1.tch_sacch_started) {
-			hal_dsp_shared_set(L1_W_TCH_DL_SACCH, 3);
+			l1hw_dsp_shared_set(L1_W_TCH_DL_SACCH, 3);
 		} else {
 			result = l1_dsp_tch_dl(block, false, &errors);
 			if (!result) {
 				/* A missing scheduled block also counts for supervision. */
-				errors = hal_dsp_shared_get(L1_W_TCH_DL_SACCH - 1u);
-				hal_dsp_shared_set(L1_W_TCH_DL_SACCH, 3);
+				errors = l1hw_dsp_shared_get(L1_W_TCH_DL_SACCH - 1u);
+				l1hw_dsp_shared_set(L1_W_TCH_DL_SACCH, 3);
 			}
 			dl_ind(GSM_L1_LINK_SACCH, l1.fn, errors, result > 0 ? block : NULL);
 			if (result > 0) {
@@ -231,7 +229,7 @@ void l1_tch_downlink(void) {
 			sacch = errors;
 		}
 	}
-	l1_tch_measure(l1.fn, facch, hal_dsp_shared_get(L1_W_SPEECH_ERRORS), sacch);
+	l1_tch_measure(l1.fn, facch, l1hw_dsp_shared_get(L1_W_SPEECH_ERRORS), sacch);
 }
 
 /* TS 45.003, FACCH/H mapping. The six traffic bursts can straddle
@@ -286,7 +284,7 @@ void uplink_tch(void) {
 	 * waits for the next period. */
 	if (l1_sacch_age(next, traffic_phase()) != MF - 1u)
 		return;
-	/* A0BAE506 starts a complete reception period. FW89 can have
+	/* A0BAE506 starts a complete reception period. SieGSM can have
 	 * no new report queued at this preparation opportunity. */
 	l1.tch_sacch_started = true;
 	if (l1.tx_acch.pending && !l1.tx_acch.active) {
@@ -326,11 +324,11 @@ void l1_tch_frame_start(void) {
 		/* The frame starting now runs to the end of its timeslot tn: the next interrupt is the
 		 * timeslot's frame. */
 		frame_tn = l1.dm_tn;
-		hal_tpu_frame_ticks(HAL_TPU_FRAME_TICKS + TS_TICKS * frame_tn);
+		l1hw_tpu_frame_ticks(L1HW_TPU_FRAME_TICKS + TS_TICKS * frame_tn);
 	} else if (l1.tch_phase == 3u) {
 		/* The frame runs on to timeslot 0 of the frame after the next, which the next interrupt
 		 * starts: that frame is the one skipped. */
-		hal_tpu_frame_ticks(HAL_TPU_FRAME_TICKS + TS_TICKS * (8u - frame_tn));
+		l1hw_tpu_frame_ticks(L1HW_TPU_FRAME_TICKS + TS_TICKS * (8u - frame_tn));
 		l1.fn++;
 		l1.tch_phase = l1.tch_again ? 1u : 0u;
 		l1.tch_again = false;
@@ -403,7 +401,7 @@ void l1_tch_off(void) {
 	if (l1.tch_phase == 2u)
 		(void)l1_dsp_send(L1_CMD_IDLE, NULL, 0);
 	if (l1.tch_phase >= 2u) {
-		hal_tpu_frame_ticks(HAL_TPU_FRAME_TICKS + TS_TICKS * (8u - frame_tn));
+		l1hw_tpu_frame_ticks(L1HW_TPU_FRAME_TICKS + TS_TICKS * (8u - frame_tn));
 		l1.fn++;
 	}
 	l1.dm_tch = false;

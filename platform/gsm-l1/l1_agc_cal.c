@@ -24,7 +24,7 @@ static const uint32_t BLOCK_SIZE[L1_AGC_BLOCKS] = {56, 648, 720, 88};
 static const struct {
 	uint16_t positions;
 	uint16_t first_index;
-} BANDPOS[HAL_RF_BANDS] = {
+} BANDPOS[L1HW_RF_BANDS] = {
         {174, 0},   /* GSM900: E-GSM 975-1023, then 0-124 */
         {374, 174}, /* DCS1800 512-885 */
         {299, 548}, /* PCS1900 512-810 */
@@ -40,9 +40,9 @@ static int16_t s16(const uint8_t *p) {
 }
 
 unsigned int l1_agc_position_index(uint8_t band, unsigned int pos) {
-	if (band >= HAL_RF_BANDS || pos >= BANDPOS[band].positions)
-		return HAL_RF_CHANNELS;
-	if (band == HAL_RF_GSM900)
+	if (band >= L1HW_RF_BANDS || pos >= BANDPOS[band].positions)
+		return L1HW_RF_CHANNELS;
+	if (band == L1HW_RF_GSM900)
 		return pos < 49u ? 125u + pos : pos - 49u; /* 975.. after 0-124 in the scan order */
 	return BANDPOS[band].first_index + pos;
 }
@@ -50,15 +50,15 @@ unsigned int l1_agc_position_index(uint8_t band, unsigned int pos) {
 /* The calibration position of an ARFCN in its band, or -1. */
 static int arfcn_position(uint8_t band, uint16_t arfcn) {
 	switch (band) {
-		case HAL_RF_GSM900:
+		case L1HW_RF_GSM900:
 			if (arfcn >= 975 && arfcn <= 1023)
 				return arfcn - 975;
 			return arfcn <= 124 ? arfcn + 49 : -1;
-		case HAL_RF_DCS1800:
+		case L1HW_RF_DCS1800:
 			return arfcn >= 512 && arfcn <= 885 ? arfcn - 512 : -1;
-		case HAL_RF_PCS1900:
+		case L1HW_RF_PCS1900:
 			return arfcn >= 512 && arfcn <= 810 ? arfcn - 512 : -1;
-		case HAL_RF_GSM850:
+		case L1HW_RF_GSM850:
 			return arfcn >= 128 && arfcn <= 251 ? arfcn - 128 : -1;
 		default:
 			return -1;
@@ -105,7 +105,7 @@ static bool channel_record(struct l1_agc_cal *cal, uint8_t band, unsigned int ra
 static bool parse55(struct l1_agc_cal *cal, const uint8_t *d) {
 	if (u16(d) != FORMAT || u16(d + 14) != L1_AGC_RANGES)
 		return false;
-	for (unsigned int b = 0; b < HAL_RF_BANDS; b++) {
+	for (unsigned int b = 0; b < L1HW_RF_BANDS; b++) {
 		const uint8_t *p = d + 24 + 8 * b;
 
 		for (unsigned int r = 0; r < L1_AGC_RANGES; r++)
@@ -116,7 +116,7 @@ static bool parse55(struct l1_agc_cal *cal, const uint8_t *d) {
 }
 
 static bool parse56(struct l1_agc_cal *cal, const uint8_t *d) {
-	for (unsigned int b = 0; b < HAL_RF_BANDS; b++)
+	for (unsigned int b = 0; b < L1HW_RF_BANDS; b++)
 		for (unsigned int r = 0; r < L1_AGC_RANGES; r++)
 			if (!channel_record(cal, (uint8_t)b, r, d + CH_HEADER + CH_BAND_BYTES * b + CH_RECORD_BYTES * r))
 				return false;
@@ -135,7 +135,7 @@ static bool parse285(struct l1_agc_cal *cal, const uint8_t *d) {
 	if (u16(d) != FORMAT || u16(d + 12) != L1_AGC_RANGES || u16(d + 10) < MONITOR_BASE)
 		return false;
 	cal->monitor_ref = (int16_t)(u16(d + 10) - MONITOR_BASE);
-	for (unsigned int b = 0; b < HAL_RF_BANDS; b++) {
+	for (unsigned int b = 0; b < L1HW_RF_BANDS; b++) {
 		cal->band[b].r0_enter = s16(d + 16 + 4 * b);
 		cal->band[b].r0_leave = s16(d + 18 + 4 * b);
 		/* the bsp's naming: the pair's first is where range 2 is left, the second where entered */
@@ -177,8 +177,8 @@ int l1_agc_parse(const struct l1_agc_src src[L1_AGC_BLOCKS], struct l1_agc_cal *
 }
 
 static int32_t gain_x8(const struct l1_agc_cal *cal, uint8_t band, unsigned int index, uint16_t state) {
-	unsigned int range = HAL_RF_GAIN_RANGE(state) % L1_AGC_RANGES;
-	unsigned int step = HAL_RF_GAIN_STEP(state);
+	unsigned int range = L1HW_RF_GAIN_RANGE(state) % L1_AGC_RANGES;
+	unsigned int step = L1HW_RF_GAIN_STEP(state);
 
 	if (step >= L1_AGC_STEPS)
 		step = L1_AGC_STEPS - 1;
@@ -190,7 +190,7 @@ int32_t l1_agc_power_x8(const struct l1_agc_cal *cal, uint8_t band, unsigned int
                         int16_t level) {
 	int32_t p;
 
-	if (band >= HAL_RF_BANDS || index >= HAL_RF_CHANNELS)
+	if (band >= L1HW_RF_BANDS || index >= L1HW_RF_CHANNELS)
 		return L1_AGC_POWER_MAX;
 	p = gain_x8(cal, band, index, state) - 2 * (int32_t)level;
 	return p < 0 ? 0 : p > L1_AGC_POWER_MAX ? L1_AGC_POWER_MAX : p;
@@ -198,11 +198,11 @@ int32_t l1_agc_power_x8(const struct l1_agc_cal *cal, uint8_t band, unsigned int
 
 uint16_t l1_agc_next(const struct l1_agc_cal *cal, uint8_t band, unsigned int index, uint16_t state,
                      int16_t level) {
-	if (band >= HAL_RF_BANDS || index >= HAL_RF_CHANNELS)
+	if (band >= L1HW_RF_BANDS || index >= L1HW_RF_CHANNELS)
 		return state;
 	const struct l1_agc_band *b = &cal->band[band];
-	unsigned int range = HAL_RF_GAIN_RANGE(state) % L1_AGC_RANGES;
-	int32_t step = (int32_t)HAL_RF_GAIN_STEP(state);
+	unsigned int range = L1HW_RF_GAIN_RANGE(state) % L1_AGC_RANGES;
+	int32_t step = (int32_t)L1HW_RF_GAIN_STEP(state);
 	int32_t power = l1_agc_power_x8(cal, band, index, state, level);
 	unsigned int next = range;
 
@@ -238,7 +238,7 @@ uint16_t l1_agc_next(const struct l1_agc_cal *cal, uint8_t band, unsigned int in
 		residual = -127;
 	if (residual > 127)
 		residual = 127;
-	return (uint16_t)((uint16_t)(residual & 0xFF) << 8 | HAL_RF_GAIN(next, (unsigned int)ns));
+	return (uint16_t)((uint16_t)(residual & 0xFF) << 8 | L1HW_RF_GAIN(next, (unsigned int)ns));
 }
 
 uint8_t l1_agc_rxlev(int32_t power_x8) {

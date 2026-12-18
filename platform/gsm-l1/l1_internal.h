@@ -10,7 +10,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <hal/tpu.h>
+#include <siegsm/port/l1hw.h>
+#include <siegsm/port/os.h>
 
 #include <siegsm/gsm_l1.h>
 
@@ -185,15 +186,15 @@ bool l1_dsp_pdch_dl(uint8_t block[GSM_L1_PDCH_MAX], uint8_t *len, bool *good, bo
 #define L1_G_CLOSE 31u
 
 struct l1_win {
-	struct hal_tpu_event ev[HAL_TPU_MAX_EVENTS];
+	struct l1hw_tpu_event ev[L1HW_TPU_MAX_EVENTS];
 	unsigned int n;
 	uint32_t groups;
 };
 
 /* Appends an event; the groups accumulate. */
 void l1_win_add(struct l1_win *w, uint16_t op, unsigned int group, uint16_t tick, uint32_t tr);
-#define L1_WIN_SET(w, g, t, tr) l1_win_add((w), HAL_TPU_SET, (g), (t), (tr))
-#define L1_WIN_CLR(w, g, t, tr) l1_win_add((w), HAL_TPU_CLEAR, (g), (t), (tr))
+#define L1_WIN_SET(w, g, t, tr) l1_win_add((w), L1HW_TPU_SET, (g), (t), (tr))
+#define L1_WIN_CLR(w, g, t, tr) l1_win_add((w), L1HW_TPU_CLEAR, (g), (t), (tr))
 
 /*
  * A window is composed in one static buffer (interrupt context only) and published for the next
@@ -246,8 +247,8 @@ static inline uint32_t l1_after_sch_ticks(int16_t position) {
 	if (correction < -9999 || correction > 9999)
 		return 16266u;
 	if (correction < 0)
-		correction += (int32_t)HAL_TPU_FRAME_TICKS;
-	return HAL_TPU_FRAME_TICKS + (uint32_t)correction;
+		correction += (int32_t)L1HW_TPU_FRAME_TICKS;
+	return L1HW_TPU_FRAME_TICKS + (uint32_t)correction;
 }
 
 #define L1_FRAME_ADVANCE  48u      /* the frame boundary before the FCCH burst: the stock's CORRECTION (T-EL71-IDLE: 0x10E7 for start 11797) */
@@ -372,12 +373,12 @@ struct l1_sched_state {
 	bool freq_pending;
 	uint16_t freq_fn;
 	uint8_t freq_tsc;
-	hal_sem_t *wake; /* posted when an indication arrives (the thread side's) */
+	siegsm_sem_t *wake; /* posted when an indication arrives (the thread side's) */
 
 	/* the power scan */
 	unsigned int scan_at;    /* next channel index into the scan table */
 	unsigned int scan_from, scan_to; /* index range, to exclusive */
-	uint8_t scan_bands;      /* 1 << enum hal_rf_band, or 0: all bands */
+	uint8_t scan_bands;      /* 1 << enum l1hw_rf_band, or 0: all bands */
 	unsigned int scan_tail;  /* windows after the last channel: two, so the last results arrive */
 	struct gsm_l1_msg scan_ind; /* the PM_IND being filled */
 

@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include <board.h>
+#include <siegsm/port/l1hw.h>
 
 #include "check.h"
 #include "eelite.h"
@@ -92,15 +93,15 @@ static void test_layouts(void) {
 	/* E-GSM 975 is the GSM900 band's first point, ARFCN 124 its last: scan indices 125 and 124 */
 	CHECK_INT(cal.corr[0][125], 0);
 	CHECK_INT(cal.corr[0][124], 16);
-	CHECK_INT(l1_agc_position_index(HAL_RF_GSM900, 0), 125);
-	CHECK_INT(l1_agc_position_index(HAL_RF_GSM900, 49), 0);
-	CHECK_INT(l1_agc_position_index(HAL_RF_DCS1800, 0), 174);
-	CHECK_INT(l1_agc_position_index(HAL_RF_GSM850, 123), 970);
+	CHECK_INT(l1_agc_position_index(L1HW_RF_GSM900, 0), 125);
+	CHECK_INT(l1_agc_position_index(L1HW_RF_GSM900, 49), 0);
+	CHECK_INT(l1_agc_position_index(L1HW_RF_DCS1800, 0), 174);
+	CHECK_INT(l1_agc_position_index(L1HW_RF_GSM850, 123), 970);
 	/* DCS: 374 positions, 0..16 linearly, rounded down: position 187 is 8 */
 	CHECK_INT(cal.corr[2][174 + 187], 8);
 
 	/* power: gain_x8[15] + corr + range 1 offset + band offset + 2 * ref - 2 * level */
-	int32_t p = l1_agc_power_x8(&cal, HAL_RF_DCS1800, 174, HAL_RF_GAIN(1, 15), 40);
+	int32_t p = l1_agc_power_x8(&cal, L1HW_RF_DCS1800, 174, L1HW_RF_GAIN(1, 15), 40);
 	CHECK_INT(p, 240 + 0 - 40 + 101 + 20 - 80);
 	CHECK_INT(l1_agc_rxlev(p), 63);
 	CHECK_INT(l1_agc_rxlev(800), 10);
@@ -108,8 +109,8 @@ static void test_layouts(void) {
 	CHECK_INT(l1_agc_rxlev(1000), 0);
 
 	/* a reading at the reference keeps the step; one 8 dB weaker climbs by 4 steps */
-	CHECK_INT(HAL_RF_GAIN_STEP(l1_agc_next(&cal, HAL_RF_DCS1800, 174, HAL_RF_GAIN(1, 15), 10)), 15);
-	CHECK_INT(HAL_RF_GAIN_STEP(l1_agc_next(&cal, HAL_RF_DCS1800, 174, HAL_RF_GAIN(1, 15), 10 - 32)),
+	CHECK_INT(L1HW_RF_GAIN_STEP(l1_agc_next(&cal, L1HW_RF_DCS1800, 174, L1HW_RF_GAIN(1, 15), 10)), 15);
+	CHECK_INT(L1HW_RF_GAIN_STEP(l1_agc_next(&cal, L1HW_RF_DCS1800, 174, L1HW_RF_GAIN(1, 15), 10 - 32)),
 	          19);
 }
 
@@ -124,9 +125,9 @@ static void test_bad_blocks(void) {
 	CHECK_INT(l1_agc_block_id[cal.bad_block], 56);
 	CHECK_INT(cal.gain_x8[45], 720);
 	/* nominal: the range never changes, the step follows 2 dB a step (25 dB weaker: 12 steps) */
-	uint16_t s = l1_agc_next(&cal, HAL_RF_GSM900, 0, HAL_RF_GAIN(1, 15), -100);
-	CHECK_INT(HAL_RF_GAIN_RANGE(s), 1);
-	CHECK_INT(HAL_RF_GAIN_STEP(s), 27);
+	uint16_t s = l1_agc_next(&cal, L1HW_RF_GSM900, 0, L1HW_RF_GAIN(1, 15), -100);
+	CHECK_INT(L1HW_RF_GAIN_RANGE(s), 1);
+	CHECK_INT(L1HW_RF_GAIN_STEP(s), 27);
 
 	sources(src);
 	src[3].found = false;
@@ -202,29 +203,29 @@ static void test_txpwr(void) {
 	unsigned int bad;
 
 	/* the band limits (gsm-l1-calibration.md fact 31) */
-	CHECK_INT(l1_txpwr_pcl(HAL_RF_GSM900, 0), 5);
-	CHECK_INT(l1_txpwr_pcl(HAL_RF_GSM900, 12), 12);
-	CHECK_INT(l1_txpwr_pcl(HAL_RF_GSM900, 31), 19);
-	CHECK_INT(l1_txpwr_pcl(HAL_RF_GSM850, 3), 5);
-	CHECK_INT(l1_txpwr_pcl(HAL_RF_DCS1800, 15), 15);
-	CHECK_INT(l1_txpwr_pcl(HAL_RF_DCS1800, 28), 15);
-	CHECK_INT(l1_txpwr_pcl(HAL_RF_DCS1800, 29), 0);
-	CHECK_INT(l1_txpwr_pcl(HAL_RF_PCS1900, 21), 15);
-	CHECK_INT(l1_txpwr_pcl(HAL_RF_PCS1900, 22), 0);
+	CHECK_INT(l1_txpwr_pcl(L1HW_RF_GSM900, 0), 5);
+	CHECK_INT(l1_txpwr_pcl(L1HW_RF_GSM900, 12), 12);
+	CHECK_INT(l1_txpwr_pcl(L1HW_RF_GSM900, 31), 19);
+	CHECK_INT(l1_txpwr_pcl(L1HW_RF_GSM850, 3), 5);
+	CHECK_INT(l1_txpwr_pcl(L1HW_RF_DCS1800, 15), 15);
+	CHECK_INT(l1_txpwr_pcl(L1HW_RF_DCS1800, 28), 15);
+	CHECK_INT(l1_txpwr_pcl(L1HW_RF_DCS1800, 29), 0);
+	CHECK_INT(l1_txpwr_pcl(L1HW_RF_PCS1900, 21), 15);
+	CHECK_INT(l1_txpwr_pcl(L1HW_RF_PCS1900, 22), 0);
 	/* one 2 dB step towards the ordered level (3GPP TS 45.008 4.7) */
-	CHECK_INT(l1_txpwr_toward(HAL_RF_GSM900, 5, 19), 6);
-	CHECK_INT(l1_txpwr_toward(HAL_RF_GSM900, 10, 2), 9);
-	CHECK_INT(l1_txpwr_toward(HAL_RF_DCS1800, 30, 3), 1);
-	CHECK_INT(l1_txpwr_toward(HAL_RF_DCS1800, 4, 4), 4);
+	CHECK_INT(l1_txpwr_toward(L1HW_RF_GSM900, 5, 19), 6);
+	CHECK_INT(l1_txpwr_toward(L1HW_RF_GSM900, 10, 2), 9);
+	CHECK_INT(l1_txpwr_toward(L1HW_RF_DCS1800, 30, 3), 1);
+	CHECK_INT(l1_txpwr_toward(L1HW_RF_DCS1800, 4, 4), 4);
 
 	/* the stock's channel index (fact 34) */
-	CHECK_INT(l1_txpwr_channel(HAL_RF_GSM900, 30), 30);
-	CHECK_INT(l1_txpwr_channel(HAL_RF_GSM900, 975), 126);
-	CHECK_INT(l1_txpwr_channel(HAL_RF_GSM900, 125), L1_TXPWR_CHANNELS);
-	CHECK_INT(l1_txpwr_channel(HAL_RF_DCS1800, 512), 175);
-	CHECK_INT(l1_txpwr_channel(HAL_RF_DCS1800, 885), 548);
-	CHECK_INT(l1_txpwr_channel(HAL_RF_PCS1900, 810), 847);
-	CHECK_INT(l1_txpwr_channel(HAL_RF_GSM850, 251), 971);
+	CHECK_INT(l1_txpwr_channel(L1HW_RF_GSM900, 30), 30);
+	CHECK_INT(l1_txpwr_channel(L1HW_RF_GSM900, 975), 126);
+	CHECK_INT(l1_txpwr_channel(L1HW_RF_GSM900, 125), L1_TXPWR_CHANNELS);
+	CHECK_INT(l1_txpwr_channel(L1HW_RF_DCS1800, 512), 175);
+	CHECK_INT(l1_txpwr_channel(L1HW_RF_DCS1800, 885), 548);
+	CHECK_INT(l1_txpwr_channel(L1HW_RF_PCS1900, 810), 847);
+	CHECK_INT(l1_txpwr_channel(L1HW_RF_GSM850, 251), 971);
 
 	/* DAC i of band b's table = 0x100 b + i; profile n: up indices n + i, down n + 20 - i, so the
 	 * top (byte 15) is n + 15 */
@@ -258,9 +259,9 @@ static void test_txpwr(void) {
 	CHECK_INT(tc.am_loop[0][1], 3);
 	CHECK_INT(tc.am_loop[3][0], 7);
 
-	struct l1_txpwr_cond c = {0, 0, 0, false, l1_txpwr_channel(HAL_RF_DCS1800, 512)};
+	struct l1_txpwr_cond c = {0, 0, 0, false, l1_txpwr_channel(L1HW_RF_DCS1800, 512)};
 
-	CHECK_INT(l1_txpwr_ramp(&tc, HAL_RF_DCS1800, 5, &c, &r), 0);
+	CHECK_INT(l1_txpwr_ramp(&tc, L1HW_RF_DCS1800, 5, &c, &r), 0);
 	CHECK_INT(r.profile, 1);
 	CHECK_INT(r.up[0], 0x100 + 1);
 	CHECK_INT(r.up[15], 0x100 + 16);
@@ -268,26 +269,26 @@ static void test_txpwr(void) {
 	CHECK_INT(r.down[15], 0x100 + 6);
 	c.battery = 2;
 	c.temp = 1;
-	CHECK_INT(l1_txpwr_ramp(&tc, HAL_RF_DCS1800, 5, &c, &r), 0);
+	CHECK_INT(l1_txpwr_ramp(&tc, L1HW_RF_DCS1800, 5, &c, &r), 0);
 	CHECK_INT(r.profile, 1); /* no flags: the states don't count */
-	CHECK_INT(l1_txpwr_ramp(&tc, HAL_RF_GSM900, 7, &c, &r), 0);
+	CHECK_INT(l1_txpwr_ramp(&tc, L1HW_RF_GSM900, 7, &c, &r), 0);
 	CHECK_INT(r.profile, 2);
 	CHECK_INT(r.up[0], 2);
 	c.battery = 1;
-	CHECK_INT(l1_txpwr_ramp(&tc, HAL_RF_GSM900, 9, &c, &r), -EINVAL); /* 3 + 1: beyond block 6 */
+	CHECK_INT(l1_txpwr_ramp(&tc, L1HW_RF_GSM900, 9, &c, &r), -EINVAL); /* 3 + 1: beyond block 6 */
 	c.battery = 0;
-	CHECK_INT(l1_txpwr_ramp(&tc, HAL_RF_GSM900, 9, &c, &r), 0);
+	CHECK_INT(l1_txpwr_ramp(&tc, L1HW_RF_GSM900, 9, &c, &r), 0);
 	CHECK_INT(r.profile, 1);
-	CHECK_INT(l1_txpwr_ramp(&tc, HAL_RF_GSM850, 5, &c, &r), -EINVAL); /* no table: no transmit */
+	CHECK_INT(l1_txpwr_ramp(&tc, L1HW_RF_GSM850, 5, &c, &r), -EINVAL); /* no table: no transmit */
 
 	/* the channel's correction of the top value: PCS 550 is index 549 + 38 */
-	c = (struct l1_txpwr_cond){0, 0, 0, false, l1_txpwr_channel(HAL_RF_PCS1900, 550)};
+	c = (struct l1_txpwr_cond){0, 0, 0, false, l1_txpwr_channel(L1HW_RF_PCS1900, 550)};
 	chan[549 + 38] = 0x3B; /* low nibble -3, high +3 */
-	CHECK_INT(l1_txpwr_ramp(&tc, HAL_RF_PCS1900, 2, &c, &r), 0);
+	CHECK_INT(l1_txpwr_ramp(&tc, L1HW_RF_PCS1900, 2, &c, &r), 0);
 	CHECK_INT(r.up[15], 0x200 + 17 - 3);
 	CHECK_INT(r.up[14], 0x200 + 16);
 	c.ant_det = true;
-	CHECK_INT(l1_txpwr_ramp(&tc, HAL_RF_PCS1900, 2, &c, &r), 0);
+	CHECK_INT(l1_txpwr_ramp(&tc, L1HW_RF_PCS1900, 2, &c, &r), 0);
 	CHECK_INT(r.up[15], 0x200 + 17 + 3);
 
 	/* two sets: block 5 of 0x400 with block 7 of 0xF30; set 1's map from 0x200 */
@@ -302,8 +303,8 @@ static void test_txpwr(void) {
 	src[6] = (struct l1_agc_src){chan2, sizeof(chan2), 'K', true};
 	CHECK_INT(l1_txpwr_parse(src, &tc, &bad), 0);
 	CHECK(tc.two_sets);
-	c = (struct l1_txpwr_cond){1, 0, 0, false, l1_txpwr_channel(HAL_RF_DCS1800, 512)};
-	CHECK_INT(l1_txpwr_ramp(&tc, HAL_RF_DCS1800, 5, &c, &r), 0);
+	c = (struct l1_txpwr_cond){1, 0, 0, false, l1_txpwr_channel(L1HW_RF_DCS1800, 512)};
+	CHECK_INT(l1_txpwr_ramp(&tc, L1HW_RF_DCS1800, 5, &c, &r), 0);
 	CHECK_INT(r.profile, 3);
 
 	/* the battery monitor (fact 33): 3600-3900 step 50, so base 3300, width 300 */
@@ -351,7 +352,7 @@ static void test_fullflash(void) {
 		CHECK_INT(l1_agc_parse(src, &cal), 0);
 
 		struct l1_agc_src tx[L1_TX_BLOCKS];
-		static uint8_t inl[L1_TX_BLOCKS][EELITE_INLINE_MAX];
+		static uint8_t inl[L1_TX_BLOCKS][L1HW_CAL_INLINE_MAX];
 		unsigned int bad;
 
 		for (unsigned int b = 0; b < L1_TX_BLOCKS; b++) {
@@ -387,11 +388,11 @@ static void test_fullflash(void) {
 
 		/* an empty channel (level 0) from the start-up gain: the highest gain within four
 		 * readings, as the stock's scan reaches R2 0x2D */
-		uint16_t s = HAL_RF_GAIN(1, 15);
+		uint16_t s = L1HW_RF_GAIN(1, 15);
 		for (int n = 0; n < 4; n++)
-			s = l1_agc_next(&cal, HAL_RF_DCS1800, 174 + 100, s, 0);
-		CHECK_INT(HAL_RF_GAIN_RANGE(s), 2);
-		CHECK_INT(HAL_RF_GAIN_STEP(s), 45);
+			s = l1_agc_next(&cal, L1HW_RF_DCS1800, 174 + 100, s, 0);
+		CHECK_INT(L1HW_RF_GAIN_RANGE(s), 2);
+		CHECK_INT(L1HW_RF_GAIN_STEP(s), 45);
 		free(region);
 		return;
 	}

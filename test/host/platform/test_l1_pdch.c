@@ -3,23 +3,23 @@
 #include <errno.h>
 #include <string.h>
 
-#include <hal/dsp.h>
-#include <hal/tpu.h>
+#include <siegsm/port/l1hw.h>
+
 #include "l1_internal.h"
 
 /* EL71 DSP shared RAM, gsm-l1-dsp.md facts 41, 42, 47 and 48. */
 enum { UL = 0x26a, DL = 0x3b2 };
 static uint16_t ram[0x600];
 
-uint16_t hal_dsp_shared_get(unsigned int word) {
+uint16_t l1hw_dsp_shared_get(unsigned int word) {
 	return ram[word];
 }
 
-void hal_dsp_shared_set(unsigned int word, uint16_t value) {
+void l1hw_dsp_shared_set(unsigned int word, uint16_t value) {
 	ram[word] = value;
 }
 
-void hal_dsp_shared_read(unsigned int word, uint16_t *dst, size_t n) {
+void l1hw_dsp_shared_read(unsigned int word, uint16_t *dst, size_t n) {
 	memcpy(dst, ram + word, n * sizeof(*dst));
 }
 
@@ -69,12 +69,6 @@ int main(void) {
 	assert(gsm_l1_gsm900_arfcn(1023) && !gsm_l1_gsm900_arfcn(1024));
 	assert(gsm_l1_tch_type(0) == 1 && gsm_l1_tch_type(1) == 1);
 	assert(gsm_l1_tch_type(0x21) == 2 && gsm_l1_tch_type(0x41) == 0);
-	assert(!hal_tpu_frame_late(2166) && hal_tpu_frame_late(2167));
-	assert(hal_tpu_mid_late(20, 9000) && !hal_tpu_mid_late(9000, 9000));
-	assert(!hal_tpu_mid_late(9900, 9000) && hal_tpu_mid_late(9901, 9000));
-	assert(hal_tpu_mid_late(0, L1_MID_FRAME_TICKS));
-	assert(!hal_tpu_mid_late(L1_MID_FRAME_TICKS, L1_MID_FRAME_TICKS));
-	assert(!hal_tpu_commit_late(9899, 9999) && hal_tpu_commit_late(9900, 9999));
 	assert(gsm_l1_pdch_slot(0, 4) == GSM_L1_PDCH_NONE);
 	assert(gsm_l1_pdch_slot(0x14, 4) == 4);
 	assert(gsm_l1_pdch_slot(0x04, 4) == 2);

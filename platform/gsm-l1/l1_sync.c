@@ -5,9 +5,7 @@
  */
 #include <string.h>
 
-#include <hal/dsp.h>
-#include <hal/rf.h>
-#include <hal/tpu.h>
+#include <siegsm/port/l1hw.h>
 
 #include "l1_internal.h"
 
@@ -30,7 +28,7 @@ static const uint16_t FC_INIT[] = {0, 0x73, 0x23}; /* MODE, THRSH, HYST */
 #define SCAN_REPORT  0x4000u /* in scan_req: a reading of the last pass */
 
 static void scan_measure(unsigned int at, uint16_t used, int16_t level, bool report) {
-	struct hal_rf_channel ch = hal_rf_channel(at);
+	struct l1hw_rf_channel ch = l1hw_rf_channel(at);
 	struct gsm_l1_channel c = {.band = ch.band, .arfcn = ch.arfcn};
 	/* Account for every requested channel, even if the monitor did not
 	 * supply a sample. Never feed a missing value into the gain loop. */
@@ -89,7 +87,7 @@ bool l1_sched_scan_frame(unsigned int bank) {
 			l1.scan_pass++;
 			l1.scan_at = l1.scan_from;
 		}
-		struct hal_rf_channel ch = hal_rf_channel(l1.scan_at);
+		struct l1hw_rf_channel ch = l1hw_rf_channel(l1.scan_at);
 
 		l1.scan_at++;
 		if (l1.scan_bands && !(l1.scan_bands & (1u << ch.band)))
@@ -128,7 +126,7 @@ static uint32_t fcch_burst_tick(uint16_t start) {
 static uint16_t fcch_tick(uint16_t start) {
 	int32_t t = (int32_t)fcch_burst_tick(start) - (int32_t)L1_FRAME_ADVANCE;
 
-	return (uint16_t)(t < 0 ? t + (int32_t)HAL_TPU_FRAME_TICKS : t);
+	return (uint16_t)(t < 0 ? t + (int32_t)L1HW_TPU_FRAME_TICKS : t);
 }
 
 /*
@@ -140,9 +138,9 @@ static uint16_t fcch_tick(uint16_t start) {
 #define L1_CUT_MARGIN 8u
 
 static bool cut_frame(uint32_t tick) {
-	bool late = (uint32_t)hal_tpu_counter() + L1_CUT_MARGIN >= tick;
+	bool late = (uint32_t)l1hw_tpu_counter() + L1_CUT_MARGIN >= tick;
 
-	hal_tpu_frame_ticks(late ? tick + HAL_TPU_FRAME_TICKS : tick);
+	l1hw_tpu_frame_ticks(late ? tick + L1HW_TPU_FRAME_TICKS : tick);
 	return late;
 }
 
@@ -289,7 +287,7 @@ void l1_sched_fbsb_frame(unsigned int bank) {
 				l1.fc_tick = fcch_tick(l1.fcch[1]);
 				late = cut_frame(l1.fc_tick);
 				l1.fbsb_trace[l1.fc_tries] = (struct gsm_l1_fbsb_trace){
-					.start = l1.fcch[1], .tick = l1.fc_tick, .counter = hal_tpu_counter(),
+					.start = l1.fcch[1], .tick = l1.fc_tick, .counter = l1hw_tpu_counter(),
 					.late = late, .outcome = 0xFF, .gain = l1.fbsb_trace[l1.fc_tries].gain,
 					.fc_quality = l1.fcch[2], .fc_freq = (int16_t)l1.fcch[4] };
 				if (behind || late) {
@@ -345,8 +343,8 @@ void l1_sched_fbsb_frame(unsigned int bank) {
 				 * and the whole frame after it, moved by the equaliser's position (word 103,
 				 * there once the DSP's job is over, as the stock reads it: A0A6BC22). The
 				 * decoded burst comes later, so the position is read here and kept. */
-				l1.sch_position = (int16_t)hal_dsp_shared_get(L1_W_SCH_POSITION);
-				hal_tpu_frame_ticks(l1_after_sch_ticks(l1.sch_position));
+				l1.sch_position = (int16_t)l1hw_dsp_shared_get(L1_W_SCH_POSITION);
+				l1hw_tpu_frame_ticks(l1_after_sch_ticks(l1.sch_position));
 			}
 			l1_publish_idle(bank);
 			/* The DSP decodes the burst in its own time: the stock reads the result a few
@@ -422,7 +420,7 @@ bool l1_probe_frame(void) {
 			return false;
 		/* EL71 A0A6C61A, A0A74E5E and A0A74E70. */
 		l1_dsp_fcch_arm();
-		hal_dsp_flags_set(0x80);
+		l1hw_dsp_flags_set(0x80);
 		if (l1_dsp_send(L1_CMD_FC_INIT, neighbour, 3) != 0)
 			return false;
 		l1.probe.age = l1.probe.windows = 0;

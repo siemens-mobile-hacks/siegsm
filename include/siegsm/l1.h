@@ -10,7 +10,7 @@
 int l1_start(void);
 /* The layer back to idle: the worker stops at its next turn, and no transmitter stays on. */
 void l1_stop(void);
-/* fw89 radio off|on: layer 1 stopped (no receive, no transmit) or started again under the
+/* Radio off|on (a console command or the user's GSM switch): layer 1 stopped (no receive, no transmit) or started again under the
  * running stack, within about a second. 0, -ENOTCONN when the layer never started, -EIO when it
  * did not switch (on: the layer refused to start again; the radio stays off). */
 int l1_radio(bool on);

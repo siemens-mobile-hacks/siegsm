@@ -84,19 +84,19 @@ int main(void) {
 	struct sim_pps asked = {.len = 4, .rate_asked = true};
 	struct sim_pps plain = {.len = 3, .rate_asked = false};
 
-	expect(sim_pps_rate(&asked, (const uint8_t[]){0xFF, 0x10, 0x95, 0x7A}, 4) == HAL_SIM_RATE_32,
+	expect(sim_pps_rate(&asked, (const uint8_t[]){0xFF, 0x10, 0x95, 0x7A}, 4) == SIMHW_RATE_32,
 	        "95 echoed: rate 2");
-	expect(sim_pps_rate(&asked, (const uint8_t[]){0xFF, 0x10, 0x94, 0x7B}, 4) == HAL_SIM_RATE_64,
+	expect(sim_pps_rate(&asked, (const uint8_t[]){0xFF, 0x10, 0x94, 0x7B}, 4) == SIMHW_RATE_64,
 	        "94 echoed: rate 1");
-	expect(sim_pps_rate(&asked, (const uint8_t[]){0xFF, 0x10, 0x11, 0xFE}, 4) == HAL_SIM_RATE_372,
+	expect(sim_pps_rate(&asked, (const uint8_t[]){0xFF, 0x10, 0x11, 0xFE}, 4) == SIMHW_RATE_372,
 	        "11 echoed: rate 0");
 	expect(sim_pps_rate(&asked, (const uint8_t[]){0xFF, 0x10, 0x18, 0xF7}, 4) == -1,
 	        "18 echoed: refused");
 	expect(sim_pps_rate(&asked, (const uint8_t[]){0xFF, 0x10, 0x95, 0x7B}, 4) == -1,
 	        "bad PCK: refused");
-	expect(sim_pps_rate(&asked, (const uint8_t[]){0xFF, 0x00, 0xFF}, 3) == HAL_SIM_RATE_372,
+	expect(sim_pps_rate(&asked, (const uint8_t[]){0xFF, 0x00, 0xFF}, 3) == SIMHW_RATE_372,
 	        "PPS1 left out of the echo: rate 0");
-	expect(sim_pps_rate(&plain, (const uint8_t[]){0xFF, 0x00, 0xFF}, 3) == HAL_SIM_RATE_372,
+	expect(sim_pps_rate(&plain, (const uint8_t[]){0xFF, 0x00, 0xFF}, 3) == SIMHW_RATE_372,
 	        "FF 00 FF echoed: rate 0");
 	expect(sim_pps_rate(&plain, (const uint8_t[]){0xFF, 0x10, 0x95, 0x7A}, 4) == -1,
 	        "a rate echoed to FF 00 FF: refused");

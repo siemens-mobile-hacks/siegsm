@@ -7,23 +7,18 @@
 #include <errno.h>
 #include <string.h>
 
-#include <board.h>
-#include <hal/gpio.h>
-#include <hal/rf.h>
-#include <hal/tpu.h>
 #include <siegsm/gsm_l1.h>
-#include <platform/power.h>
+#include <siegsm/port/l1hw.h>
 
-#include "eelite.h"
 #include "l1_agc.h"
 #include "l1_internal.h"
 #include "l1_txpwr.h"
 
-_Static_assert(EELITE_INLINE_MAX == 16u, "l1_find_blocks() copies 16 bytes");
-_Static_assert(HAL_TPU_RAMP_STEPS == L1_TXPWR_RAMP, "a ramp is 16 values");
+_Static_assert(L1HW_CAL_INLINE_MAX == 16u, "l1_find_blocks() copies 16 bytes");
+_Static_assert(L1HW_TPU_RAMP_STEPS == L1_TXPWR_RAMP, "a ramp is 16 values");
 
 static struct l1_txpwr_cal cal;
-static uint8_t tx_copy[L1_TX_BLOCKS][EELITE_INLINE_MAX];
+static uint8_t tx_copy[L1_TX_BLOCKS][L1HW_CAL_INLINE_MAX];
 static unsigned int battery_raw; /* the monitor's own state; the stock starts it at 0 */
 static volatile uint8_t battery_state;
 /* The board temperature's monitor (fact 33), held at its start, 0, while temp_status isn't OK. */
@@ -38,7 +33,7 @@ static struct {
 
 int l1_tx_check(unsigned int *bad_block_id) {
 	struct l1_agc_src src[L1_TX_BLOCKS];
-	uint8_t copy[L1_TX_BLOCKS][EELITE_INLINE_MAX];
+	uint8_t copy[L1_TX_BLOCKS][L1HW_CAL_INLINE_MAX];
 	unsigned int bad = 0;
 	int ret;
 
@@ -61,30 +56,19 @@ void l1_tx_load(void) {
 	next_ramp.armed = false;
 	l1_find_blocks(l1_tx_block_id, L1_TX_BLOCKS, src, tx_copy);
 	if (l1_txpwr_parse(src, &cal, &bad) != 0) {
-		hal_rf_am_loop(NULL);
+		l1hw_rf_am_loop(NULL);
 		return;
 	}
-	hal_rf_am_loop((const uint16_t (*)[2])cal.am_loop);
+	l1hw_rf_am_loop((const uint16_t (*)[2])cal.am_loop);
 }
 
 /* The set (fact 35): set 1 with the slider's state 1 (keypad.md fact 15) and RF_ANT_DET low. */
 static bool ant_det(void) {
-#ifdef FW89_GPIO_RF_ANT_DET
-	return fw89_board_has_gpio(FW89_GPIO_RF_ANT_DET) && hal_gpio_read(FW89_GPIO_RF_ANT_DET);
-#else
-	return false;
-#endif
+	return l1hw_antenna_detect();
 }
 
 static uint8_t tx_set(bool ant) {
-#if defined(FW89_GPIO_OPEN_CLOSE_SW1) && defined(FW89_GPIO_OPEN_CLOSE_SW2)
-	return cal.two_sets && !ant && fw89_board_has_gpio(FW89_GPIO_OPEN_CLOSE_SW1) &&
-	       fw89_board_has_gpio(FW89_GPIO_OPEN_CLOSE_SW2) && hal_gpio_read(FW89_GPIO_OPEN_CLOSE_SW2) &&
-	       !hal_gpio_read(FW89_GPIO_OPEN_CLOSE_SW1);
-#else
-	(void)ant;
-	return 0;
-#endif
+	return cal.two_sets && !ant && l1hw_tx_second_set();
 }
 
 /* A0B1ED18, shared by assignment and scheduled SACCH updates. */
@@ -158,7 +142,7 @@ bool l1_tx_window(struct gsm_l1_channel c) {
 void l1_tx_frame_ramp(void) {
 	if (!next_ramp.armed)
 		return;
-	hal_tpu_ramp(next_ramp.up, next_ramp.down);
+	l1hw_tpu_ramp(next_ramp.up, next_ramp.down);
 	next_ramp.armed = false;
 }
 
@@ -182,7 +166,7 @@ void l1_tx_temperature(int err, int dk) {
 	if (!cal.ok || !thresh_ok(&cal.thresh[0]))
 		status = GSM_L1_TEMP_BAD_THRESH;
 	else if (err == -ENOENT)
-		status = power_temperature_status() == POWER_TEMP_NO_CALIBRATION ? GSM_L1_TEMP_NO_CAL
+		status = l1hw_temperature_status() == L1HW_TEMP_NO_CALIBRATION ? GSM_L1_TEMP_NO_CAL
 		                                                                 : GSM_L1_TEMP_NO_TABLE;
 	else if (err < 0)
 		status = temp_status == GSM_L1_TEMP_OK ? GSM_L1_TEMP_OK : GSM_L1_TEMP_ADC;

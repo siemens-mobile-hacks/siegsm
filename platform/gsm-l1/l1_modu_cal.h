@@ -17,7 +17,7 @@
 int l1_modu_check(const struct l1_agc_src *b);
 
 /*
- * MODU_INIT's words for a band (HAL_RF_GSM900..HAL_RF_GSM850; any other value takes the default
+ * MODU_INIT's words for a band (L1HW_RF_GSM900..L1HW_RF_GSM850; any other value takes the default
  * pair, as the stock's does): IOFFS, QOFFS, IAMP, QAMP, GMSK_FREQ, DUMMY 21, IQ_SETUP, UNK8, 8.
  */
 void l1_modu_params(const uint8_t block[L1_MODU_SIZE], unsigned int band, bool iq_setup,

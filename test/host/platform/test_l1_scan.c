@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 #include <assert.h>
 #include <string.h>
-#include <hal/rf.h>
+
+#include <siegsm/port/l1hw.h>
 #include "l1_internal.h"
 
 struct l1_sched_state l1;
@@ -11,7 +12,7 @@ static bool missing, calibrated;
 static unsigned armed, started, checked, hit, searches, misses, pending, aborted;
 static bool fail_send;
 
-void hal_dsp_flags_set(uint16_t flags) {
+void l1hw_dsp_flags_set(uint16_t flags) {
 	assert(flags == 0x80);
 }
 
@@ -134,8 +135,8 @@ bool l1_ring_put(struct l1_ring *ring, const struct gsm_l1_msg *m) {
 	return true;
 }
 
-struct hal_rf_channel hal_rf_channel(unsigned int index) {
-	return (struct hal_rf_channel){.band = HAL_RF_GSM900, .arfcn = index};
+struct l1hw_rf_channel l1hw_rf_channel(unsigned int index) {
+	return (struct l1hw_rf_channel){.band = L1HW_RF_GSM900, .arfcn = index};
 }
 
 bool l1_agc_on(void) { return calibrated; }

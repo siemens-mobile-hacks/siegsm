@@ -7,8 +7,7 @@
  */
 #include <string.h>
 
-#include <hal/dsp.h>
-#include <hal/tpu.h>
+#include <siegsm/port/l1hw.h>
 
 #include "l1_internal.h"
 
@@ -90,7 +89,7 @@ void l1_camp(void) {
  * keeps its fixed gains and this reading.
  */
 void l1_read_burst_level(void) {
-	int16_t level = (int16_t)hal_dsp_shared_get(0x8Au);
+	int16_t level = (int16_t)l1hw_dsp_shared_get(0x8Au);
 
 	if (!l1_agc_on() && level > 0)
 		l1.rxlev = l1_rxlev_of(level);
@@ -129,7 +128,7 @@ static void poll_dl_block(void) {
 		l1.rx_bursts = 0;
 		l1.pdch_stat.cell_read++;
 		l1.block_read = true; /* the DSP is in its receive state, just after a block (l1_sched.c) */
-		hal_dsp_flags_clear(0x0002u); /* the stock's "block taken" (w8 = 2 after each CCH_RX) */
+		l1hw_dsp_flags_clear(0x0002u); /* the stock's "block taken" (w8 = 2 after each CCH_RX) */
 	} else if (l1.fn >= l1.rx_fn + 2u * BLOCK) {
 		l1.rx_bursts = 0;
 		l1.pdch_stat.cell_lost++;
@@ -607,10 +606,10 @@ void l1_sched_camp_frame(unsigned int bank) {
 			l1.pdch_stat.cell_armed++;
 			if (cls == L1_BLK_CBCH && l1.cbch_tn) {
 				l1.cbch_shift = 1250u * l1.cbch_tn;
-				hal_tpu_frame_ticks(HAL_TPU_FRAME_TICKS + l1.cbch_shift);
+				l1hw_tpu_frame_ticks(L1HW_TPU_FRAME_TICKS + l1.cbch_shift);
 			}
 		}
-		hal_dsp_flags_clear(0x0002u);
+		l1hw_dsp_flags_clear(0x0002u);
 		l1.rx_carrier = carrier;
 		l1.rx_chan_nr = chan_nr;
 		l1.rx_link_id = link_id;

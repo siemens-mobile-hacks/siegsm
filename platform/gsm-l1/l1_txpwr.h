@@ -31,7 +31,7 @@ struct l1_txpwr_cal {
 	uint16_t thresh[6]; /* block 15: temperature low, high, step (0.1 K); battery low, high, step
 	                       (mV) */
 	bool two_sets;      /* block 5 holds two sets: the slider and RF_ANT_DET pick one */
-	uint16_t am_loop[4][2]; /* block 27's four (a, b) pairs (hal_rf_am_loop()) */
+	uint16_t am_loop[4][2]; /* block 27's four (a, b) pairs (l1hw_rf_am_loop()) */
 };
 
 /* The stock's checks of blocks 1-7, 15 and 27 (fact 30): 0, or -ENOENT/-EINVAL with *bad the index
@@ -40,7 +40,7 @@ int l1_txpwr_parse(
         const struct l1_agc_src src[L1_TX_BLOCKS], struct l1_txpwr_cal *cal, unsigned int *bad);
 
 /* The power control level the band can send (fact 31): GSM 900 and 850 5-19, DCS 1800 0-15 (29-31
- * to 0), PCS 1900 0-15 (22-31 to 0). band: enum hal_rf_band. */
+ * to 0), PCS 1900 0-15 (22-31 to 0). band: enum l1hw_rf_band. */
 uint8_t l1_txpwr_pcl(uint8_t band, uint8_t pcl);
 
 /* One 2 dB step from cur towards target on the band (3GPP TS 45.008 4.7), both clamped first. */

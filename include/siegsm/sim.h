@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * The SIM card on hal/sim's line (doc/hw/gsm-l1-calibration.md, "SIM"; doc/hw/sim.md): the
+ * The SIM card on the SIM line (siegsm/port/simhw.h) (doc/hw/gsm-l1-calibration.md, "SIM"; doc/hw/sim.md): the
  * activation with the ATR, the PPS to the card's clock rate, and T=0 command APDUs in software:
  * the procedure byte, the null bytes the card sends while it works, the status words. The stock
  * leaves T=0 to the module's hardware mode (fact 12); in software the line's byte-complete event
@@ -42,7 +42,7 @@ enum sim_state {
 	SIM_PPS_FAILED,  /* the card did not echo the PPS */
 };
 
-/* What the last start found, for the log and the console (fw89 sim). */
+/* What the last start found, for the log and the console. */
 struct sim_status {
 	uint8_t state;                /* enum sim_state */
 	int err;                      /* the last start's result, 0 or a negative errno */
@@ -84,8 +84,8 @@ int sim_apdu(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max);
  * with the PIN that last passed, repeats the command before a GET RESPONSE, and sends the command
  * again, up to twice, with a "sim: reset after" line each time. PIN commands and INCREASE are not
  * repeated. Only when that fails too does the error reach the caller. */
-/* Tests (fw89 sim lose): the card's first answer byte after each of the next n commands' last
- * byte is lost on the line (hal_sim_lose_answers()). */
+/* Tests: the card's first answer byte after each of the next n commands' last
+ * byte is lost on the line (simhw_lose_answers()). */
 void sim_test_lose_answers(unsigned int n);
 /* The card off until the next sim_start(). */
 void sim_stop(void);

@@ -12,7 +12,7 @@
 
 #define L23_CELL_NEIGH_MAX 8u
 
-/* Bands in the order of the RF scan table (hal/rf.h, enum gsm_l1_band). */
+/* Bands in the order of the RF scan table (l1hw_rf_channel(), enum gsm_l1_band). */
 enum l23_band {
 	L23_BAND_GSM900 = 0,
 	L23_BAND_DCS1800 = 1,

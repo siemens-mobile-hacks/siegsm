@@ -56,16 +56,16 @@ int sim_pps_rate(const struct sim_pps *sent, const uint8_t *echo, unsigned int l
 	if (len < 3u || echo[0] != PPSS)
 		return -1;
 	if (len == 3u)
-		return echo[2] == (echo[0] ^ echo[1]) && (echo[1] & PPS0_T) == 0 ? HAL_SIM_RATE_372 : -1;
+		return echo[2] == (echo[0] ^ echo[1]) && (echo[1] & PPS0_T) == 0 ? SIMHW_RATE_372 : -1;
 	if (len != 4u || !sent->rate_asked || echo[3] != (echo[0] ^ echo[1] ^ echo[2]))
 		return -1;
 	switch (echo[2]) {
 		case 0x11u:
-			return HAL_SIM_RATE_372;
+			return SIMHW_RATE_372;
 		case TA1_64:
-			return HAL_SIM_RATE_64;
+			return SIMHW_RATE_64;
 		case TA1_32:
-			return HAL_SIM_RATE_32;
+			return SIMHW_RATE_32;
 		default:
 			return -1;
 	}
