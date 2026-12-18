@@ -93,17 +93,18 @@ and one to its copy of osmocom-bb's src/host/layer23/src/mobile/main.c (the phon
 and one to its copy of osmocom-bb src/host/layer23/src/mobile/gsm411_sms.c (phone only):
   mobile-sms.patch                forward a received TPDU to storage before RP-ACK and report
                                   the result of outgoing submissions to the service
-Everything FW89 needs is here, MIT:
+Everything a firmware needs is here, MIT, but its Osmocom port directory (SIEGSM_OSMO_PORT_DIR,
+doc/api.md: config.h, prefix.h, header shims, its TUN; FW89's is its os/nuttx/siegsm/):
   CMakeLists.txt        the build, with the source lists and per-file compile options
   port/linux/config.h   config.h for the host build
-  port/nuttx/           config.h, osmo_nuttx.h (forced include), osmo_port.c (stubs and
-                        replacements), l1ctl_inproc.c and api/osmo_l1ctl_inproc.h (in-process
-                        L1CTL), include/ (Linux and telnet header shims)
+  port/inproc/          the in-process build (OSMO_PORT=inproc): osmo_stubs.c (stubs and
+                        replacements, the exit hook), l1ctl_inproc.c (in-process L1CTL), the
+                        l23_*.c service glue behind include/siegsm/l23/
   port/talloc/replace.h the minimal libreplace talloc.c needs; talloc's malloc, realloc and
                         free are osmo_mem's
   port/osmo_mem.c       the stack's memory: the heap, then a reserve for small requests while
-                        the heap is short (api/osmo_mem.h; test/host/osmocom/test_osmo_mem.c)
+                        the heap is short (siegsm/l23/osmo_mem.h; test/host/osmocom/test_osmo_mem.c)
   port/rlcmac_size.c    build-time limits on the RLC/MAC entity and block store (both ports)
-In port/nuttx/ for the both build: l23_gprs.c (the modem app's GPRS stack inside the mobile
-app, doc/decisions.md D64), api/osmo_l23_pdp.h, l23_pdp.c (the PDP context's PCO and the SNDCP
-cap). The firmware with either app is AGPL-3.0 as a whole.
+In port/inproc/ for the both build: l23_gprs.c (the modem app's GPRS stack inside the mobile
+app, FW89 doc/decisions.md D64), siegsm/l23/osmo_l23_pdp.h, l23_pdp.c (the PDP context's PCO
+and the SNDCP cap). The firmware with either app is AGPL-3.0 as a whole.

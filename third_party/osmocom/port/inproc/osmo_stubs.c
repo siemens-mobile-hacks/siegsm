@@ -141,7 +141,7 @@ extern struct host host;
 extern char *vty_cwd;
 
 /* The app's main() calls this right after reading its configuration file. Without telnet nothing
- * reads the command tables again (FW89 edits the file as text, services/telephony), so the whole
+ * reads the command tables again (the firmware may edit the file as text), so the whole
  * "vty" context goes: about 700 KB in 10,000 talloc blocks (doc/video.md, "The VTY's tables"). */
 static void vty_tables_free(void)
 {

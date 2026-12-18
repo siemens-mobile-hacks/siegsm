@@ -23,8 +23,8 @@
  * it can run after libosmocore's constructor has allocated its contexts with the old magic, so
  * talloc aborts on them later. talloc keeps its fixed magic instead. */
 
-#ifdef __NuttX__
-/* C23; talloc only zeroes newly grown memory with it. */
+#ifdef SIEGSM_INPROC
+/* C23, which a firmware's C library may lack; talloc only zeroes newly grown memory with it. */
 #define memset_explicit(p, c, n) memset(p, c, n)
 #endif
 

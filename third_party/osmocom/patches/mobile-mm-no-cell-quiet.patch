@@ -9,7 +9,7 @@ phone with no network printed two lines a second (164 pairs in 90 s in
 the emulator) for as long as it searched. Both are DEBUG now for this
 event; every other event is logged as before.
 
-On NuttX notify the SIM bridge after an IMSI detach invalidates the
+In the in-process build notify the SIM bridge after an IMSI detach invalidates the
 subscriber. The bridge can release the radio or queue SIM reinsertion.
 
 With location updating disabled, enter limited service directly. The
@@ -20,13 +20,13 @@ Against osmocom-bb 168b8c5.
 --- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
 +++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
 @@ -2026,1 +2026,4 @@
-+#ifdef __NuttX__
++#ifdef SIEGSM_INPROC
 +#include <siegsm/l23/osmo_l23_sim.h>
 +#endif
  /* detach has ended */
 @@ -2039,3 +2042,6 @@
  	subscr->sim_valid = 0;
-+#ifdef __NuttX__
++#ifdef SIEGSM_INPROC
 +	osmo_l23_sim_detached();
 +#endif
 

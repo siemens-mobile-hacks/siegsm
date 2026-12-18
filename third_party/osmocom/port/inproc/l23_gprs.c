@@ -187,7 +187,7 @@ bool osmo_l23_packet_page(const Packet_Paging_Request_t *req) {
 		return false;
 	bool matched = grr_transfer(gprs_ms) && gprs_ms->rrlayer.state == GSM48_RR_ST_IDLE &&
 	               page_record(&circuit_page, gprs_ms, req, page_time_ms());
-#ifdef FW89_DEBUG
+#ifdef SIEGSM_DEBUG
 	printf("telephony: PACCH match=%u transfer=%u rr_idle=%u camp=%u lai=%u count=%u\n",
 	       matched, grr_transfer(gprs_ms), gprs_ms->rrlayer.state == GSM48_RR_ST_IDLE,
 	       camped(gprs_ms), !osmo_lai_cmp(&gprs_ms->subscr.lai, &gprs_ms->cellsel.sel_cgi.lai),
@@ -260,7 +260,7 @@ static int rsl_tap(struct msgb *msg, struct lapdm_entity *le, void *ctx) {
 			return rc;
 		}
 		int page_rc = osmo_l23_rr_packet_page(ms, circuit_page.need, circuit_page.mi.type);
-#ifdef FW89_DEBUG
+#ifdef SIEGSM_DEBUG
 		printf("telephony: PACCH RR result %d age %u ms\n", page_rc, (unsigned)(now - circuit_page.received));
 #endif
 		if (page_rc < 0)
