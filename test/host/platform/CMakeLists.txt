@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: MIT
+# Layer 1's and the SIM driver's unit tests: production sources against fakes of the port
+# (siegsm/port/*.h) in the tests themselves. A firmware's host tests may add this directory and
+# set SIEGSM_TEST_SANITIZE (FW89: its sanitizer flags).
+get_filename_component(siegsm_root "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+set(l1 "${siegsm_root}/platform/gsm-l1")
+
+function(siegsm_l1_test name)
+	add_executable(${name} "${CMAKE_CURRENT_LIST_DIR}/${name}.c" ${ARGN})
+	target_compile_features(${name} PRIVATE c_std_17)
+	target_include_directories(${name} PRIVATE "${siegsm_root}/include" "${l1}"
+		"${siegsm_root}/platform/sim")
+	# Each test fakes only what its sources reach: --gc-sections drops the rest.
+	target_compile_options(${name} PRIVATE -g -O1 -Wall -Wextra -Werror -UNDEBUG
+		-ffunction-sections -fdata-sections ${SIEGSM_TEST_SANITIZE})
+	target_link_options(${name} PRIVATE -Wl,--gc-sections ${SIEGSM_TEST_SANITIZE})
+	add_test(NAME platform.${name} COMMAND ${name})
+endfunction()
+
+siegsm_l1_test(test_l1_camp_tx "${l1}/l1_camp.c" "${l1}/l1_tch.c" "${l1}/l1_txpower.c"
+	"${l1}/l1_txpwr.c")
+siegsm_l1_test(test_l1_scan "${l1}/l1_sync.c")
+siegsm_l1_test(test_l1_pdch "${l1}/l1_dsp.c")
+siegsm_l1_test(test_l1_pdch_switch "${l1}/l1_pdch.c")
+siegsm_l1_test(test_l1_tch "${l1}/l1_tch.c" "${l1}/l1_sched.c" "${l1}/l1_txpower.c"
+	"${l1}/l1_txpwr.c")
+siegsm_l1_test(test_sim_pps "${siegsm_root}/platform/sim/pps.c")
