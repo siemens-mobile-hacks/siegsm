@@ -1,0 +1,23 @@
+# Changelog
+
+SieGSM's API (`include/siegsm/`) and port (`include/siegsm/port/`), as versioned by
+`SIEGSM_API_VERSION` in `include/siegsm/siegsm.h`. See [doc/api.md](doc/api.md).
+
+## 1.0.0 (unreleased)
+
+First versioned API: SieGSM no longer depends on FW89 or NuttX.
+
+- Added `siegsm/siegsm.h`: version macros, `siegsm_version()`, `struct siegsm_config` and
+  `siegsm_init()`. The radio and PIN events are callbacks of the config, replacing the
+  application-defined `siegsm_port_radio()` and `siegsm_port_pin_result()` of
+  `siegsm/port.h`, which is removed.
+- Added the port headers `siegsm/port/os.h`, `log.h`, `l1hw.h`, `simhw.h`, `net.h`. Layer 1 and
+  the SIM driver reach the hardware and the OS only through them.
+- Moved out: the TPU, RF, AFC and SIM register drivers (`hal/`) and their tests, the NuttX
+  pieces of the Osmocom port (TUN, DNS, getopt, `config.h`, header shims). A firmware provides
+  them (`SIEGSM_OSMO_PORT_DIR`).
+- Moved `platform/include/platform/gsm_l1.h` and `sim.h` to `siegsm/gsm_l1.h` and `siegsm/sim.h`,
+  and the in-process stack's headers to `siegsm/l23/`.
+- Build: `OSMO_PORT=inproc` (was `nuttx`). Flags `SIEGSM_DEBUG` and `SIEGSM_RECEIVE_ONLY` (were
+  `FW89_DEBUG` and `FW89_RAMBOOT`).
+- `osmo_mem_set_heap()` replaces `osmo_mem_test_hooks()` (kept as an alias).

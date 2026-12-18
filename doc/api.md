@@ -219,13 +219,13 @@ static const struct siegsm_config cfg = {
 	.radio = on_radio, .pin_result = on_pin, .ctx = NULL,
 };
 siegsm_init(&cfg);
-osmo_mem_reserve(48 * 1024);
-l1_radio_initial(settings_radio_on);
+l1_radio_initial(settings_radio_on);   /* GSM off is the user's setting, the host's to keep */
+l1_start();                            /* layer 1 and its worker thread */
+osmo_port_set_exit_hook(on_stack_exit);
+osmo_mem_reserve(48 * 1024);           /* before the stack's first allocation */
 /* the layer23 loop: argv names the VTY configuration the host wrote, wherever it keeps it */
 pthread_create(&tid, &attr, stack_thread, NULL);   /* osmo_both_main(argc, argv) */
 ```
-
-`l1_start()` is called by the in-process transport when layer23 opens it.
 
 ## 6. Decisions
 

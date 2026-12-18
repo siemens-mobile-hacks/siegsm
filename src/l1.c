@@ -61,7 +61,7 @@
 #include <siegsm/gsm_l1.h>
 
 #include <siegsm/l1.h>
-#include <siegsm/port.h>
+#include "events.h"
 #include "cbch.h"
 
 #define MSG_MAX 512
@@ -1235,7 +1235,7 @@ static int request(const uint8_t *msg, size_t len) {
 				tries = (uint8_t)(3u - pin_fails);
 				result = SIEGSM_PIN_WRONG;
 			}
-			siegsm_port_pin_result(result, tries);
+			siegsm_event_pin_result(result, tries);
 		}
 		send_l23(L1CTL_SIM_CONF, 0, resp, r > 0 ? (size_t)r : 0);
 		return r > 0 ? 0 : r;
@@ -1389,7 +1389,7 @@ static void radio_off(void) {
 	pdch_tn = GSM_L1_PDCH_NONE;
 	ul_slotmask = dl_slotmask = 0;
 	pthread_mutex_unlock(&radio_lock);
-	siegsm_port_radio(false);
+	siegsm_event_radio(false);
 	printf("telephony: radio off\n");
 	fflush(stdout);
 }
@@ -1409,7 +1409,7 @@ static void radio_on(void) {
 	pthread_mutex_unlock(&radio_lock);
 	if (radio_up) {
 		osmo_l23_sim_resume();
-		siegsm_port_radio(true);
+		siegsm_event_radio(true);
 	}
 	printf("telephony: radio on %d\n", ret);
 	fflush(stdout);
