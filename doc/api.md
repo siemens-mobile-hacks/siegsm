@@ -163,6 +163,12 @@ governor):
 - **Sensors and clocks**: `l1hw_battery_mv()`, `l1hw_temperature_dk()` with
   `l1hw_temperature_status()`, `l1hw_cpu_request(client, level)`, `l1hw_clock_ms_pll(on)`.
 
+The other direction, the host telling layer 1 about the hardware, has one planned entry (Q7):
+when the host's DSP service recovers a hung DSP (reboots it under the audio users and layer 1),
+layer 1 must drop its DSP state and restart its scheduling. That is a stack function the port
+calls, declared next to the port in `l1hw.h` (e.g. `void l1hw_event_dsp_reset(void)`, callable
+from the host's DSP recovery thread), not an application callback in `struct siegsm_config`.
+
 ### 4.5 `include/siegsm/port/simhw.h`
 
 The SIM interface (USIM UART and its supply): `simhw_init`, `activate`, `off`, `send`, `receive`,
@@ -323,3 +329,11 @@ change; additions are minor. `CHANGELOG.md` lists every change.
 - **Q6 Report lines.** `src/l1.c` prints `telephony: …` lines with `printf`, which FW89's tests
   match. Options: route through `siegsm_log` with a level and a `"l1"` tag, or keep stdout.
   *Recommendation:* keep in 1.0 (tests), move in 2.0 with a prefix the host chooses.
+- **Q7 DSP reset hook.** FW89's DSP hang recovery (branch fw89-audio-dsp2, in progress) will
+  restart layer 1 after rebooting the DSP. Options: (a) a stack entry in `l1hw.h` the host calls
+  after the reboot (layer 1 goes back to its power-scan state and reports the radio off/on as
+  usual); (b) a pair before/after the reboot, so layer 1 stops touching shared memory first;
+  (c) the host stops and restarts layer 1 through the public API (`gsm_l1` stop/start).
+  *Recommendation:* (b) if the recovery can wait for layer 1 to quiesce (it already has to for
+  the speech path's XRAM), else (a); the shape follows what that branch reports, as a 1.x minor
+  addition (no break: new symbol, `SIEGSM_API_VERSION_MINOR` + 1).
