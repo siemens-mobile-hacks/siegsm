@@ -59,5 +59,6 @@ void osmo_l1ctl_inproc_set_probe_sink(osmo_probe_sink_t callback);
 
 struct osmo_l1ctl_inproc_stats {
 	uint32_t tx, tx_dropped, rx, rx_dropped;
+	uint32_t shed; /* data blocks dropped while the stack's memory was short (osmo_mem_shed()) */
 };
 void osmo_l1ctl_inproc_stats(struct osmo_l1ctl_inproc_stats *out);

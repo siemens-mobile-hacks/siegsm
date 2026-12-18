@@ -33,6 +33,7 @@
 #include "l23_bands.h"
 #include "l23_paging.h"
 #include "osmo_l1ctl_inproc.h"
+#include "osmo_mem.h"
 #include "osmo_l23_call.h"
 #include "osmo_l23_sms.h"
 #include "osmo_l23_ussd.h"
@@ -98,6 +99,26 @@ static void ring_get(uint8_t *p, size_t n) {
 	used -= n;
 }
 
+/* The next message's type, and the message dropped when it is a data block the stack can do
+ * without while its memory is short: the cell repeats its broadcast blocks and RLC/MAC its
+ * data. Confirmations stay; they wait in the ring when no msgb can be had. Under the lock. */
+static bool ring_shed(void) {
+	uint16_t n;
+	uint8_t type;
+
+	if (used < sizeof(n) + 1)
+		return false;
+	for (size_t i = 0; i < sizeof(n); i++)
+		((uint8_t *)&n)[i] = ring[(tail + i) % RING_SIZE];
+	type = ring[(tail + sizeof(n)) % RING_SIZE];
+	if (type != L1CTL_DATA_IND && type != L1CTL_GPRS_DL_BLOCK_IND && type != L1CTL_TRAFFIC_IND)
+		return false;
+	tail = (tail + sizeof(n) + n) % RING_SIZE;
+	used -= sizeof(n) + n;
+	stats.shed++;
+	return true;
+}
+
 int osmo_l1ctl_inproc_rx(const uint8_t *msg, size_t len) {
 	uint16_t n = (uint16_t)len;
 	int fd;
@@ -150,9 +171,19 @@ static int efd_cb(struct osmo_fd *ofd, unsigned int what) {
 	if (loss)
 		osmo_signal_dispatch(SS_L1CTL, S_L1CTL_LOSS_IND, rx_ms);
 	for (;;) {
+		if (osmo_mem_shed()) {
+			bool dropped;
+
+			pthread_mutex_lock(&lock);
+			dropped = ring_shed();
+			pthread_mutex_unlock(&lock);
+			if (dropped)
+				continue;
+		}
 		struct msgb *msg = msgb_alloc_headroom(MSG_MAX + HEADROOM, HEADROOM, "l1ctl rx");
 		uint16_t n;
 
+		/* The message waits in the ring for the next wake-up. */
 		if (!msg)
 			break;
 		pthread_mutex_lock(&lock);

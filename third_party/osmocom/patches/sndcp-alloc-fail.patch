@@ -1,0 +1,16 @@
+sndcp: an N-PDU that cannot be copied is refused
+
+gprs_sndcp_sne_handle_sn_unitdata_req() copied the N-PDU into a msgb it did
+not check. Now it returns -ENOMEM and the packet is lost, as on a full link.
+
+--- a/src/sndcp/sndcp.c
++++ b/src/sndcp/sndcp.c
+@@ -634,6 +634,8 @@
+ 	int rc;
+ 	struct msgb *msg = msgb_alloc_headroom(npdu_len + 256, 128, "sndcp-tx");
+ 
++	if (!msg)
++		return -ENOMEM;
+ 	memcpy(msgb_put(msg, npdu_len), npdu, npdu_len);
+ 
+ 	/* Compress packet */

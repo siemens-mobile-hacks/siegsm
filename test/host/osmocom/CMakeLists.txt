@@ -53,6 +53,21 @@ if(TARGET l23_common)
 	target_link_options(test_packet_usf PRIVATE -Wl,--gc-sections)
 	target_link_libraries(test_packet_usf PRIVATE osmo_flags osmo_gsm pthread)
 	add_test(NAME osmocom.packet_usf COMMAND test_packet_usf)
+	# Allocation failures (patches/rlcmac-alloc-fail.patch, llc-alloc-fail.patch): RLC/MAC's
+	# patched headers first, as osmo_gprs_rlcmac sees them.
+	get_target_property(rlcmac_inc osmo_gprs_rlcmac INCLUDE_DIRECTORIES)
+	add_executable(test_gprs_alloc_fail test_gprs_alloc_fail.c)
+	target_include_directories(test_gprs_alloc_fail BEFORE PRIVATE ${rlcmac_inc})
+	target_link_libraries(test_gprs_alloc_fail PRIVATE osmo_gprs_rlcmac osmo_gprs_llc osmo_flags)
+	target_compile_options(test_gprs_alloc_fail PRIVATE -UNDEBUG)
+	foreach(mode ul-tbf dl-tbf ctrl-block llc)
+		add_test(NAME osmocom.alloc_fail_${mode} COMMAND test_gprs_alloc_fail ${mode})
+	endforeach()
+	# The stack's reserve (port/osmo_mem.c, in osmo_talloc).
+	add_executable(test_osmo_mem test_osmo_mem.c)
+	target_link_libraries(test_osmo_mem PRIVATE osmo_talloc)
+	target_compile_options(test_osmo_mem PRIVATE -UNDEBUG)
+	add_test(NAME osmocom.osmo_mem COMMAND test_osmo_mem)
 	add_executable(test_packet_access test_packet_access.c)
 	target_include_directories(test_packet_access PRIVATE "${port}"
 		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include")

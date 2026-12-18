@@ -1,0 +1,142 @@
+rlcmac: an allocation that fails drops the block or the TBF, not the stack
+
+The RLC/MAC's large allocations asserted or used their result unchecked: the
+decoded downlink control block (struct gprs_rlcmac_dl_block_ind, 124 KB, one
+per block), a TBF's block store (14 KB) and window, the UL TBF a PACKET
+DOWNLINK ACK/NACK asks for and the DL TBF an assignment completes. On a heap
+cut into small pieces each of them ended the stack (OSMO_ASSERT) or the
+firmware (a data abort). Now the control block is dropped as one the radio
+lost, a TBF that cannot be had is not made (its LLC frames stay queued and
+the access is asked for again; the assignment is not acted on), and an LLC
+frame that cannot be queued is refused to its caller. FW89's reserve
+(port/osmo_mem.c) serves the small requests; these are larger than it serves.
+
+--- a/src/rlcmac/rlcmac.c
++++ b/src/rlcmac/rlcmac.c
+@@ -792,11 +792,19 @@
+ 	int rc;
+ 
+ 	bv = bitvec_alloc(max_len, g_rlcmac_ctx);
+-	OSMO_ASSERT(bv);
++	if (!bv)
++		return -ENOMEM;
+ 	bitvec_unpack(bv, rlcmac_prim->l1ctl.pdch_data_ind.data);
+ 
++	/* The decoded block takes 124 KB: without them the block is dropped, as a block the radio
++	 * lost, and the procedure's timers repeat it. */
+ 	dlbi = talloc_zero(g_rlcmac_ctx, struct gprs_rlcmac_dl_block_ind);
+-	OSMO_ASSERT(dlbi);
++	if (!dlbi) {
++		LOGRLCMAC(LOGL_INFO, "TS=%u FN=%u Rx ctrl block dropped: no memory to decode it\n",
++			  rlcmac_prim->l1ctl.pdch_data_ind.ts_nr, rlcmac_prim->l1ctl.pdch_data_ind.fn);
++		bitvec_free(bv);
++		return -ENOMEM;
++	}
+ 	dlbi->fn = rlcmac_prim->l1ctl.pdch_data_ind.fn;
+ 	dlbi->ts_nr = rlcmac_prim->l1ctl.pdch_data_ind.ts_nr;
+ 	rc = osmo_gprs_rlcmac_decode_downlink(bv, &dlbi->dl_block);
+--- a/src/rlcmac/tbf_ul.c
++++ b/src/rlcmac/tbf_ul.c
+@@ -53,11 +53,19 @@
+ 	ul_tbf->tbf.nr = g_rlcmac_ctx->next_ul_tbf_nr++;
+ 	ul_tbf->tx_cs = GPRS_RLCMAC_CS_1;
+ 
++	/* Without the window or the block store (14 KB) there is no TBF: the caller keeps its LLC
++	 * frames queued and asks again. */
+ 	ul_tbf->ulw = gprs_rlcmac_rlc_ul_window_alloc(ul_tbf);
+-	OSMO_ASSERT(ul_tbf->ulw);
+-
+-	ul_tbf->blkst = gprs_rlcmac_rlc_block_store_alloc(ul_tbf);
+-	OSMO_ASSERT(ul_tbf->blkst);
++	ul_tbf->blkst = ul_tbf->ulw ? gprs_rlcmac_rlc_block_store_alloc(ul_tbf) : NULL;
++	if (!ul_tbf->blkst) {
++		LOGRLCMAC(LOGL_NOTICE, "No memory for an UL TBF\n");
++		gprs_rlcmac_rlc_ul_window_free(ul_tbf->ulw);
++		gprs_rlcmac_tbf_ul_ass_fsm_destructor(ul_tbf);
++		gprs_rlcmac_tbf_ul_fsm_destructor(ul_tbf);
++		gprs_rlcmac_tbf_destructor(ul_tbf_as_tbf(ul_tbf));
++		talloc_free(ul_tbf);
++		return NULL;
++	}
+ 
+ 	osmo_timer_setup(&ul_tbf->t3180, gprs_rlcmac_ul_tbf_t3180_timer_cb, ul_tbf);
+ 
+--- a/src/rlcmac/tbf_dl.c
++++ b/src/rlcmac/tbf_dl.c
+@@ -18,6 +18,8 @@
+  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+  *
+  */
++#include <errno.h>
++
+ #include <osmocom/core/logging.h>
+ 
+ #include <osmocom/gprs/rlcmac/tbf_dl.h>
+@@ -47,12 +49,18 @@
+ 
+ 	dl_tbf->tbf.nr = g_rlcmac_ctx->next_dl_tbf_nr++;
+ 
++	/* Without the window or the block store (14 KB) there is no TBF: the assignment is not
++	 * taken up, and the network assigns again. */
+ 	dl_tbf->dlw = gprs_rlcmac_rlc_dl_window_alloc(dl_tbf);
+-	OSMO_ASSERT(dl_tbf->dlw);
+-
+-
+-	dl_tbf->blkst = gprs_rlcmac_rlc_block_store_alloc(dl_tbf);
+-	OSMO_ASSERT(dl_tbf->blkst);
++	dl_tbf->blkst = dl_tbf->dlw ? gprs_rlcmac_rlc_block_store_alloc(dl_tbf) : NULL;
++	if (!dl_tbf->blkst) {
++		LOGRLCMAC(LOGL_NOTICE, "No memory for a DL TBF\n");
++		gprs_rlcmac_rlc_dl_window_free(dl_tbf->dlw);
++		gprs_rlcmac_tbf_dl_fsm_destructor(dl_tbf);
++		gprs_rlcmac_tbf_destructor(dl_tbf_as_tbf(dl_tbf));
++		talloc_free(dl_tbf);
++		return NULL;
++	}
+ 
+ 	osmo_timer_setup(&dl_tbf->t3190, gprs_rlcmac_dl_tbf_t3190_timer_cb, dl_tbf);
+ 	osmo_timer_setup(&dl_tbf->t3192, gprs_rlcmac_dl_tbf_t3192_timer_cb, dl_tbf);
+@@ -180,7 +188,8 @@
+ 	 * queued to send and no active UL TBF (TS 44.060 8.1.2.5) */
+ 	if (!gre->ul_tbf && gprs_rlcmac_entity_have_tx_data_queued(gre)) {
+ 		gre->ul_tbf = gprs_rlcmac_ul_tbf_alloc(gre);
+-		rc = gprs_rlcmac_tbf_ul_ass_start_from_dl_tbf_ack_nack(gre->ul_tbf, dl_tbf, bi->ts);
++		rc = gre->ul_tbf ? gprs_rlcmac_tbf_ul_ass_start_from_dl_tbf_ack_nack(gre->ul_tbf, dl_tbf, bi->ts) :
++				   -ENOMEM;
+ 		if (rc < 0) {
+ 			LOGPTBFDL(dl_tbf, LOGL_ERROR, "FN=%u TS=%u Failed starting assignment of requested UL TBF (%d)\n",
+ 				  bi->fn, bi->ts, rc);
+--- a/src/rlcmac/tbf_dl_ass_fsm.c
++++ b/src/rlcmac/tbf_dl_ass_fsm.c
+@@ -205,6 +205,12 @@
+ 
+ 	old_dl_tbf = ctx->gre->dl_tbf;
+ 	new_dl_tbf = gprs_rlcmac_dl_tbf_alloc(ctx->gre);
++	if (!new_dl_tbf) {
++		/* No memory for it: the assignment is not acted on, as one never received. */
++		LOGPFSML(fi, LOGL_NOTICE, "No memory for the assigned DL TBF: assignment dropped\n");
++		tbf_dl_ass_fsm_state_chg(fi, GPRS_RLCMAC_TBF_DL_ASS_ST_IDLE);
++		return;
++	}
+ 
+ 	/* Update TBF with allocated content: */
+ 	memcpy(&new_dl_tbf->cur_alloc, &ctx->alloc, sizeof(ctx->alloc));
+--- a/src/rlcmac/llc_queue.c
++++ b/src/rlcmac/llc_queue.c
+@@ -17,6 +17,7 @@
+  */
+ 
+ 
++#include <errno.h>
+ #include <stdio.h>
+ 
+ #include <osmocom/core/msgb.h>
+@@ -100,6 +101,8 @@
+ 	sapi_prio = gprs_rlcmac_llc_sapi2prio(sapi);
+ 
+ 	msg = msgb_alloc_headroom(sizeof(*ehdr) + ll_pdu_len, 0, "llc_queue_msg");
++	if (!msg)
++		return -ENOMEM;
+ 	msg->l1h = msgb_put(msg, sizeof(*ehdr));
+ 	ehdr = (struct llc_queue_entry_hdr *)msg->l1h;
+ 

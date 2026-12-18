@@ -36,6 +36,7 @@ does with patches/virtphy-ul-block-cnf.patch:
   modem/vty.c    modem_vty_apn_init(): the APN commands and their node on their own
   modem/vty.h    its declaration; MODEM_APN_NODE gives the node its number when the mobile app's
                  five nodes start where the modem app's APN node does
+  modem/sndcp.c  (patches/modem-tun-alloc.patch) a packet for the TUN without a msgb is dropped
 and seven, in this order, to its copies of libosmo-gprs's src/rlcmac/tbf_ul.c,
 tbf_ul_ass_fsm.c, tbf_dl_ass_fsm.c, include/osmocom/gprs/rlcmac/rlc.h, tbf_dl_ass_fsm.h and
 src/gmm/gmm_pdu.c:
@@ -58,6 +59,16 @@ src/gmm/gmm_pdu.c:
                                    access (TS 44.018 3.5.2.1.2; the UL TBF waited for its CCCH
                                    assignment for ever, the MS on the PDCH with nothing to send)
   (port/rlcmac_size.c fails the build if the entity or the block store grows back)
+then three for memory running out (doc/gsm.md, "When memory runs out"), to those copies and to
+copies of tbf_dl.c, llc_queue.c, src/llc/{llc,llc_prim,llc_grr,llc_ll,llc_llgmm,llc_bssgp}.c and
+src/sndcp/sndcp.c; test/host/osmocom/test_gprs_alloc_fail.c runs them without memory:
+  rlcmac-alloc-fail.patch          a TBF, a decoded control block (the 123,700-byte
+                                   RlcMacDownlink_t) or a queued LLC frame without memory is
+                                   refused or dropped (it asserted or used NULL)
+  llc-alloc-fail.patch             the LLC primitive and frame allocators return NULL, a frame
+                                   without memory is dropped (the GPRS attach's data abort in
+                                   gprs_llc_prim_alloc()); the LLME made on the fly is checked
+  sndcp-alloc-fail.patch           an N-PDU without a frame is dropped
 and one to its copy of osmocom-bb's src/host/layer23/src/common/support.c:
   mobile-no-a5-2.patch             no A5/2, railway bands or half-rate speech in mobile support
                                    (3GPP TS 43.020); test/emu/telephony.py --both decodes the
@@ -88,7 +99,10 @@ Everything FW89 needs is here, MIT:
   port/nuttx/           config.h, osmo_nuttx.h (forced include), osmo_port.c (stubs and
                         replacements), l1ctl_inproc.c and api/osmo_l1ctl_inproc.h (in-process
                         L1CTL), include/ (Linux and telnet header shims)
-  port/talloc/replace.h the minimal libreplace talloc.c needs
+  port/talloc/replace.h the minimal libreplace talloc.c needs; talloc's malloc, realloc and
+                        free are osmo_mem's
+  port/osmo_mem.c       the stack's memory: the heap, then a reserve for small requests while
+                        the heap is short (api/osmo_mem.h; test/host/osmocom/test_osmo_mem.c)
   port/rlcmac_size.c    build-time limits on the RLC/MAC entity and block store (both ports)
 In port/nuttx/ for the both build: l23_gprs.c (the modem app's GPRS stack inside the mobile
 app, doc/decisions.md D64), api/osmo_l23_pdp.h, l23_pdp.c (the PDP context's PCO and the SNDCP

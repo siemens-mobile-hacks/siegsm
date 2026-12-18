@@ -1,0 +1,285 @@
+llc: no primitive, no frame: drop it instead of using NULL
+
+gprs_llc_prim_alloc() used its msgb unchecked, and so did every primitive
+allocator and the frame transmitters, which take a 4 KiB msgb per frame (the
+stack's largest small request). On a heap without a free 4 KiB block the
+GPRS attach's first frame was a data abort in gprs_llc_prim_alloc() that
+stopped the firmware. Now the allocators return NULL, a frame that cannot
+be sent is dropped with -ENOMEM (the upper layer's timers repeat it) and a
+received one that cannot be passed up is dropped as one the radio lost.
+The LLME made on the fly for an unknown TLLI is checked the same way.
+
+--- a/src/llc/llc_prim.c
++++ b/src/llc/llc_prim.c
+@@ -118,8 +118,11 @@
+ 					  unsigned int l3_len)
+ {
+ 	struct msgb *msg = gprs_llc_prim_msgb_alloc(l3_len);
+-	struct osmo_gprs_llc_prim *llc_prim = msgb_llc_prim(msg);
++	struct osmo_gprs_llc_prim *llc_prim;
+ 
++	if (!msg)
++		return NULL;
++	llc_prim = msgb_llc_prim(msg);
+ 	osmo_prim_init(&llc_prim->oph, sap, type, operation, msg);
+ 	return llc_prim;
+ }
+--- a/src/llc/llc_grr.c
++++ b/src/llc/llc_grr.c
+@@ -56,6 +56,8 @@
+ {
+ 	struct osmo_gprs_llc_prim *llc_prim;
+ 	llc_prim = llc_prim_grr_alloc(OSMO_GPRS_LLC_GRR_UNITDATA, PRIM_OP_INDICATION, ll_pdu_len);
++	if (!llc_prim)
++		return NULL;
+ 	llc_prim->grr.tlli = tlli;
+ 	llc_prim->grr.ll_pdu = ll_pdu;
+ 	llc_prim->grr.ll_pdu_len = ll_pdu_len;
+@@ -68,6 +70,8 @@
+ {
+ 	struct osmo_gprs_llc_prim *llc_prim;
+ 	llc_prim = llc_prim_grr_alloc(OSMO_GPRS_LLC_GRR_UNITDATA, PRIM_OP_REQUEST, ll_pdu_len);
++	if (!llc_prim)
++		return NULL;
+ 	llc_prim->grr.tlli = tlli;
+ 	llc_prim->grr.ll_pdu = ll_pdu;
+ 	llc_prim->grr.ll_pdu_len = ll_pdu_len;
+--- a/src/llc/llc_ll.c
++++ b/src/llc/llc_ll.c
+@@ -60,6 +60,8 @@
+ {
+ 	struct osmo_gprs_llc_prim *llc_prim;
+ 	llc_prim = llc_prim_ll_alloc(OSMO_GPRS_LLC_LL_ESTABLISH, PRIM_OP_REQUEST, l3_par_len);
++	if (!llc_prim)
++		return NULL;
+ 	llc_prim->ll.tlli = tlli;
+ 	llc_prim->ll.sapi = ll_sapi;
+ 	llc_prim->ll.l3_pdu = l3_par;
+@@ -72,6 +74,8 @@
+ {
+ 	struct osmo_gprs_llc_prim *llc_prim;
+ 	llc_prim = llc_prim_ll_alloc(OSMO_GPRS_LLC_LL_ESTABLISH, PRIM_OP_CONFIRM, l3_par_len);
++	if (!llc_prim)
++		return NULL;
+ 	llc_prim->ll.tlli = tlli;
+ 	llc_prim->ll.sapi = ll_sapi;
+ 	llc_prim->ll.l3_pdu = l3_par;
+@@ -84,6 +88,8 @@
+ {
+ 	struct osmo_gprs_llc_prim *llc_prim;
+ 	llc_prim = llc_prim_ll_alloc(OSMO_GPRS_LLC_LL_XID, PRIM_OP_REQUEST, l3_par_len);
++	if (!llc_prim)
++		return NULL;
+ 	llc_prim->ll.tlli = tlli;
+ 	llc_prim->ll.sapi = ll_sapi;
+ 	llc_prim->ll.l3_pdu = l3_par;
+@@ -96,6 +102,8 @@
+ {
+ 	struct osmo_gprs_llc_prim *llc_prim;
+ 	llc_prim = llc_prim_ll_alloc(OSMO_GPRS_LLC_LL_XID, PRIM_OP_INDICATION, l3_par_len);
++	if (!llc_prim)
++		return NULL;
+ 	llc_prim->ll.tlli = tlli;
+ 	llc_prim->ll.sapi = ll_sapi;
+ 	llc_prim->ll.l3_pdu = l3_par;
+@@ -108,6 +116,8 @@
+ {
+ 	struct osmo_gprs_llc_prim *llc_prim;
+ 	llc_prim = llc_prim_ll_alloc(OSMO_GPRS_LLC_LL_XID, PRIM_OP_RESPONSE, l3_par_len);
++	if (!llc_prim)
++		return NULL;
+ 	llc_prim->ll.tlli = tlli;
+ 	llc_prim->ll.sapi = ll_sapi;
+ 	llc_prim->ll.l3_pdu = l3_par;
+@@ -120,6 +130,8 @@
+ {
+ 	struct osmo_gprs_llc_prim *llc_prim;
+ 	llc_prim = llc_prim_ll_alloc(OSMO_GPRS_LLC_LL_XID, PRIM_OP_CONFIRM, l3_par_len);
++	if (!llc_prim)
++		return NULL;
+ 	llc_prim->ll.tlli = tlli;
+ 	llc_prim->ll.sapi = ll_sapi;
+ 	llc_prim->ll.l3_pdu = l3_par;
+@@ -133,6 +145,8 @@
+ {
+ 	struct osmo_gprs_llc_prim *llc_prim;
+ 	llc_prim = llc_prim_ll_alloc(OSMO_GPRS_LLC_LL_UNITDATA, PRIM_OP_REQUEST, l3_pdu_len);
++	if (!llc_prim)
++		return NULL;
+ 	llc_prim->ll.tlli = tlli;
+ 	llc_prim->ll.sapi = ll_sapi;
+ 	llc_prim->ll.l3_pdu = l3_pdu;
+@@ -146,6 +160,8 @@
+ {
+ 	struct osmo_gprs_llc_prim *llc_prim;
+ 	llc_prim = llc_prim_ll_alloc(OSMO_GPRS_LLC_LL_UNITDATA, PRIM_OP_INDICATION, l3_pdu_len);
++	if (!llc_prim)
++		return NULL;
+ 	llc_prim->ll.tlli = tlli;
+ 	llc_prim->ll.sapi = ll_sapi;
+ 	llc_prim->ll.l3_pdu = l3_pdu;
+@@ -158,6 +174,8 @@
+ {
+ 	struct osmo_gprs_llc_prim *llc_prim;
+ 	llc_prim = llc_prim_ll_alloc(OSMO_GPRS_LLC_LL_ASSIGN, PRIM_OP_INDICATION, 0);
++	if (!llc_prim)
++		return NULL;
+ 	llc_prim->ll.tlli = old_tlli;
+ 	llc_prim->ll.sapi = OSMO_GPRS_LLC_SAPI_SNDCP3; /* any SNDCP SAPI is good */
+ 	llc_prim->ll.assign_ind.tlli_new = new_tlli;
+@@ -305,6 +323,10 @@
+ 		LOGLLC(LOGL_NOTICE, "Rx %s: unknown TLLI 0x%08x, creating LLME on the fly\n",
+ 		       osmo_gprs_llc_prim_name(llc_prim), llc_prim->ll.tlli);
+ 		llme = gprs_llc_llme_alloc(llc_prim->ll.tlli);
++		if (!llme) {
++			rc = -ENOMEM;
++			goto ret_free;
++		}
+ 		lle = gprs_llc_llme_get_lle(llme, llc_prim->ll.sapi);
+ 	}
+ 
+--- a/src/llc/llc_llgmm.c
++++ b/src/llc/llc_llgmm.c
+@@ -87,6 +87,8 @@
+ {
+ 	struct osmo_gprs_llc_prim *llc_prim;
+ 	llc_prim = llc_prim_llgmm_alloc(OSMO_GPRS_LLC_LLGMM_ASSIGN, PRIM_OP_REQUEST, 0);
++	if (!llc_prim)
++		return NULL;
+ 	llc_prim->llgmm.tlli = tlli;
+ 	return llc_prim;
+ }
+@@ -96,6 +98,8 @@
+ {
+ 	struct osmo_gprs_llc_prim *llc_prim;
+ 	llc_prim = llc_prim_llgmm_alloc(OSMO_GPRS_LLC_LLGMM_RESET, PRIM_OP_REQUEST, 0);
++	if (!llc_prim)
++		return NULL;
+ 	llc_prim->llgmm.tlli = tlli;
+ 	return llc_prim;
+ }
+@@ -105,6 +109,8 @@
+ {
+ 	struct osmo_gprs_llc_prim *llc_prim;
+ 	llc_prim = llc_prim_llgmm_alloc(OSMO_GPRS_LLC_LLGMM_RESET, PRIM_OP_CONFIRM, 0);
++	if (!llc_prim)
++		return NULL;
+ 	llc_prim->llgmm.tlli = tlli;
+ 	return llc_prim;
+ }
+@@ -114,6 +120,8 @@
+ {
+ 	struct osmo_gprs_llc_prim *llc_prim;
+ 	llc_prim = llc_prim_llgmm_alloc(OSMO_GPRS_LLC_LLGMM_TRIGGER, PRIM_OP_REQUEST, 0);
++	if (!llc_prim)
++		return NULL;
+ 	llc_prim->llgmm.tlli = tlli;
+ 	llc_prim->llgmm.trigger_req.cause = cause;
+ 	return llc_prim;
+@@ -124,6 +132,8 @@
+ {
+ 	struct osmo_gprs_llc_prim *llc_prim;
+ 	llc_prim = llc_prim_llgmm_alloc(OSMO_GPRS_LLC_LLGMM_SUSPEND, PRIM_OP_REQUEST, 0);
++	if (!llc_prim)
++		return NULL;
+ 	llc_prim->llgmm.tlli = tlli;
+ 	return llc_prim;
+ }
+@@ -133,6 +143,8 @@
+ {
+ 	struct osmo_gprs_llc_prim *llc_prim;
+ 	llc_prim = llc_prim_llgmm_alloc(OSMO_GPRS_LLC_LLGMM_RESUME, PRIM_OP_REQUEST, 0);
++	if (!llc_prim)
++		return NULL;
+ 	llc_prim->llgmm.tlli = tlli;
+ 	return llc_prim;
+ }
+--- a/src/llc/llc_bssgp.c
++++ b/src/llc/llc_bssgp.c
+@@ -56,6 +56,8 @@
+ {
+ 	struct osmo_gprs_llc_prim *llc_prim;
+ 	llc_prim = llc_prim_bssgp_alloc(OSMO_GPRS_LLC_BSSGP_UL_UNITDATA, PRIM_OP_INDICATION, ll_pdu_len);
++	if (!llc_prim)
++		return NULL;
+ 	llc_prim->bssgp.tlli = tlli;
+ 	llc_prim->bssgp.ll_pdu = ll_pdu;
+ 	llc_prim->bssgp.ll_pdu_len = ll_pdu_len;
+@@ -68,6 +70,8 @@
+ {
+ 	struct osmo_gprs_llc_prim *llc_prim;
+ 	llc_prim = llc_prim_bssgp_alloc(OSMO_GPRS_LLC_BSSGP_DL_UNITDATA, PRIM_OP_REQUEST, ll_pdu_len);
++	if (!llc_prim)
++		return NULL;
+ 	llc_prim->bssgp.tlli = tlli;
+ 	llc_prim->bssgp.ll_pdu = ll_pdu;
+ 	llc_prim->bssgp.ll_pdu_len = ll_pdu_len;
+--- a/src/llc/llc.c
++++ b/src/llc/llc.c
+@@ -238,6 +238,8 @@
+ 
+ 	/* LLC payload is put directly below: */
+ 	llc_prim = gprs_llc_prim_alloc_bssgp_dl_unitdata_req(lle->llme->tlli, NULL, 4096 - sizeof(llc_prim));
++	if (!llc_prim)
++		return -ENOMEM;
+ 	msg = llc_prim->oph.msg;
+ 	msg->l3h = msg->tail;
+ 
+@@ -276,6 +278,8 @@
+ 		llc_prim = gprs_llc_prim_alloc_bssgp_dl_unitdata_req(lle->llme->tlli, NULL, 4096 - sizeof(llc_prim));
+ 	else
+ 		llc_prim = gprs_llc_prim_alloc_grr_unitdata_req(lle->llme->tlli, NULL, 4096 - sizeof(llc_prim));
++	if (!llc_prim)
++		return -ENOMEM;
+ 	msg = llc_prim->oph.msg;
+ 	msg->l3h = msg->tail;
+ 
+@@ -320,6 +324,8 @@
+ 		llc_prim = gprs_llc_prim_alloc_bssgp_dl_unitdata_req(lle->llme->tlli, NULL, 4096 - sizeof(llc_prim));
+ 	else
+ 		llc_prim = gprs_llc_prim_alloc_grr_unitdata_req(lle->llme->tlli, NULL, 4096 - sizeof(llc_prim));
++	if (!llc_prim)
++		return -ENOMEM;
+ 	msg = llc_prim->oph.msg;
+ 	msg->l3h = msg->tail;
+ 
+@@ -384,6 +390,8 @@
+ 		llc_prim = gprs_llc_prim_alloc_bssgp_dl_unitdata_req(lle->llme->tlli, NULL, 4096 - sizeof(llc_prim));
+ 	else
+ 		llc_prim = gprs_llc_prim_alloc_grr_unitdata_req(lle->llme->tlli, NULL, 4096 - sizeof(llc_prim));
++	if (!llc_prim)
++		return -ENOMEM;
+ 	msg = llc_prim->oph.msg;
+ 	msg->l3h = msg->tail;
+ 
+@@ -444,6 +452,8 @@
+ 		struct gprs_llc_llme *llme;
+ 		/* FIXME: don't use the TLLI but the 0xFFFF unassigned? */
+ 		llme = gprs_llc_llme_alloc(tlli);
++		if (!llme)
++			return NULL;
+ 		LOGLLME(llme, LOGL_NOTICE, "LLC RX: unknown TLLI 0x%08x, "
+ 			"creating LLME on the fly\n", tlli);
+ 		lle = &llme->lle[sapi];
+@@ -878,6 +888,10 @@
+ 									  pdu_dec->sapi,
+ 									  pdu_dec->data,
+ 									  pdu_dec->data_len);
++			if (!llc_prim_tx) {
++				rc = -ENOMEM;
++				break;
++			}
+ 			llc_prim_tx->ll.unitdata_ind.apply_gea = !drop_cipherable; /* TODO: is this correct? */
+ 			llc_prim_tx->ll.unitdata_ind.apply_gia = false; /* TODO: how to set this? */
+ 			gprs_llc_prim_call_up_cb(llc_prim_tx);
+@@ -891,6 +905,10 @@
+ 									  pdu_dec->sapi,
+ 									  pdu_dec->data,
+ 									  pdu_dec->data_len);
++			if (!llc_prim_tx) {
++				rc = -ENOMEM;
++				break;
++			}
+ 			llc_prim_tx->ll.unitdata_ind.apply_gea = !drop_cipherable; /* TODO: is this correct? */
+ 			llc_prim_tx->ll.unitdata_ind.apply_gia = false; /* TODO: how to set this? */
+ 			gprs_llc_prim_call_up_cb(llc_prim_tx);

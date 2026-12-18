@@ -31,6 +31,7 @@
 #include <nuttx/net/tun.h>
 
 #include <osmo_l23_pdp.h>
+#include <osmo_mem.h>
 
 #include <osmocom/core/linuxlist.h>
 #include <osmocom/core/logging.h>
@@ -137,13 +138,23 @@ static int default_route(const char *name, in_addr_t gateway, bool add) {
 
 /* --- packets -------------------------------------------------------------------------------- */
 
-/* A new pkt arrived from the tun device, dispatch it to the API user */
+/* A new pkt arrived from the tun device, dispatch it to the API user. While the stack's memory is
+ * short (osmo_mem.c) the packet is read and dropped, as a full link drops it: the stack's
+ * reserve is for what it has under way, not for new load, and TCP sends again. */
 static int tundev_decaps(struct osmo_tundev *tundev)
 {
+	static uint8_t sink[TUN_PACKET_MAX];
+	static unsigned long dropped;
 	struct msgb *msg;
 	int rc;
 
-	msg = msgb_alloc(TUN_PACKET_MAX, "tundev_rx");
+	msg = osmo_mem_short() ? NULL : msgb_alloc(TUN_PACKET_MAX, "tundev_rx");
+	if (!msg) {
+		rc = read(tundev->wqueue.bfd.fd, sink, sizeof(sink));
+		if (rc > 0 && dropped++ % 100 == 0)
+			LOGTUN(tundev, LOGL_NOTICE, "memory short: uplink packet dropped (%lu)\n", dropped);
+		return rc > 0 ? 0 : -1;
+	}
 
 	if ((rc = read(tundev->wqueue.bfd.fd, msgb_data(msg), TUN_PACKET_MAX)) <= 0) {
 		LOGTUN(tundev, LOGL_ERROR, "read() failed: %s (%d)\n", strerror(errno), errno);
@@ -191,6 +202,10 @@ struct osmo_netdev *osmo_netdev_alloc(void *ctx, const char *name)
 	if (!netdev)
 		return NULL;
 	netdev->name = talloc_strdup(netdev, name);
+	if (!netdev->name) {
+		talloc_free(netdev);
+		return NULL;
+	}
 	return netdev;
 }
 
@@ -444,6 +459,11 @@ struct osmo_tundev *osmo_tundev_alloc(void *ctx, const char *name)
 	osmo_netdev_set_priv_data(tundev->netdev, tundev);
 
 	tundev->name = talloc_strdup(tundev, name);
+	if (!tundev->name) {
+		osmo_netdev_free(tundev->netdev);
+		talloc_free(tundev);
+		return NULL;
+	}
 	osmo_wqueue_init(&tundev->wqueue, 1000);
 	osmo_fd_setup(&tundev->wqueue.bfd, -1, OSMO_FD_READ, osmo_wqueue_bfd_cb, tundev, 0);
 	tundev->wqueue.read_cb = tundev_read_cb;
@@ -634,11 +654,19 @@ struct osmo_netdev *osmo_tundev_get_netdev(struct osmo_tundev *tundev)
 	return tundev->netdev;
 }
 
+/* While the stack's memory is short, at most this many packets wait for the TUN (the queue takes
+ * 1000 otherwise, more than the reserve holds). */
+#define TUN_QUEUE_SHORT 8
+
 int osmo_tundev_send(struct osmo_tundev *tundev, struct msgb *msg)
 {
 	int rc;
 
 	OSMO_ASSERT(tundev);
+	if (osmo_mem_short() && tundev->wqueue.current_length >= TUN_QUEUE_SHORT) {
+		msgb_free(msg);
+		return -ENOMEM;
+	}
 	rc = osmo_wqueue_enqueue(&tundev->wqueue, msg);
 	if (rc < 0) {
 		LOGTUN(tundev, LOGL_ERROR, "Failed to enqueue the packet\n");

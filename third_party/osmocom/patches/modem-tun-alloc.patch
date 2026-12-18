@@ -1,0 +1,16 @@
+modem: a packet for the TUN that cannot be copied is dropped
+
+modem_sndcp_handle_sn_unitdata_ind() copied the N-PDU into a msgb it did not
+check. Now the packet is lost, as on a full link, and -ENOMEM returned.
+
+--- a/osmocom-bb/src/host/layer23/src/modem/sndcp.c
++++ b/osmocom-bb/src/host/layer23/src/modem/sndcp.c
+@@ -65,6 +65,8 @@
+ 		osmo_hexdump(sndcp_prim->sn.data_ind.npdu, sndcp_prim->sn.data_ind.npdu_len));
+ 
+ 	msg = msgb_alloc(sndcp_prim->sn.data_ind.npdu_len, "tx_tun");
++	if (!msg)
++		return -ENOMEM;
+ 	memcpy(msgb_put(msg, sndcp_prim->sn.data_ind.npdu_len),
+ 	       sndcp_prim->sn.data_ind.npdu,
+ 	       sndcp_prim->sn.data_ind.npdu_len);

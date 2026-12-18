@@ -110,6 +110,10 @@ endfunction()
 osmo_lib(osmo_talloc "${osrc}/talloc" talloc.c)
 target_compile_definitions(osmo_talloc PRIVATE _PUBLIC_=)
 target_include_directories(osmo_talloc PRIVATE "${CMAKE_CURRENT_LIST_DIR}/port/talloc")
+# talloc's malloc, realloc and free are the heap and the stack's reserve (port/osmo_mem.c, through
+# port/talloc/replace.h): the stack's small requests go on while the heap is short.
+target_sources(osmo_talloc PRIVATE "${CMAKE_CURRENT_LIST_DIR}/port/osmo_mem.c")
+target_include_directories(osmo_talloc PUBLIC "${CMAKE_CURRENT_LIST_DIR}/port/api")
 
 # --- libosmocore ------------------------------------------------------------------------------
 set(core_src application.c backtrace.c base64.c bits.c bitvec.c bitcomp.c context.c conv.c
@@ -201,14 +205,15 @@ target_link_libraries(osmo_gprs_common PUBLIC osmo_gsm)
 osmo_lib(osmo_gprs_csn1 "${gprs}/src/csn1" csn1.c csn1_dec.c csn1_enc.c)
 target_link_libraries(osmo_gprs_csn1 PUBLIC osmo_core)
 osmo_lib(osmo_gprs_rlcmac "${gprs}/src/rlcmac" codel.c coding_scheme.c csn1_ts_24_008.c
-	csn1_ts_44_018.c csn1_ts_44_060.c pdch_ul_controller.c llc_queue.c rlc_window.c
+	csn1_ts_44_018.c csn1_ts_44_060.c pdch_ul_controller.c rlc_window.c
 	rlc_window_dl.c rlc_window_ul.c rlc.c rlcmac_prim.c
-	tbf.c tbf_dl.c tbf_dl_fsm.c tbf_ul_fsm.c
+	tbf.c tbf_dl_fsm.c tbf_ul_fsm.c
 	ts_44_060.c ts_44_064.c misc.c)
 target_link_libraries(osmo_gprs_rlcmac PUBLIC osmo_gprs_csn1 osmo_gsm)
-# rlcmac's rlcmac.c, rlcmac_dec.c, rlcmac_enc.c, tbf_ul.c, tbf_ul_ass_fsm.c, tbf_dl_ass_fsm.c, rlc.h and tbf_dl_ass_fsm.h and gmm's
-# gmm_pdu.c are built from patched copies, the patches applied in this order; the fetched tree is
-# kept. The two headers are rlcmac's own (nothing outside src/rlcmac includes them), so only
+# rlcmac's rlcmac.c, rlcmac_dec.c, rlcmac_enc.c, tbf_ul.c, tbf_dl.c, llc_queue.c, tbf_ul_ass_fsm.c,
+# tbf_dl_ass_fsm.c, rlc.h and tbf_dl_ass_fsm.h, gmm's gmm_pdu.c, llc's llc.c and primitive
+# allocators and sndcp's sndcp.c are built from patched copies, the patches applied in this
+# order; the fetched tree is kept. The two headers are rlcmac's own (nothing outside src/rlcmac includes them), so only
 # osmo_gprs_rlcmac sees the patched copies, ahead of the fetched ones:
 #   rlcmac-n3104-freed-tbf.patch      no T3180 on a TBF that N3104_MAX freed
 #   rlcmac-t3168-single-block.patch   Retry after a missed single block or T3168 expiry
@@ -221,6 +226,9 @@ target_link_libraries(osmo_gprs_rlcmac PUBLIC osmo_gprs_csn1 osmo_gsm)
 #   rlcmac-dl-ass-aborts-access.patch a downlink TBF assigned during the packet access aborts it
 #   rlcmac-packet-access.patch       fill the serving band capability for two-phase access
 #   rlcmac-packet-page.patch         pass decoded circuit pages to the mobile RR adapter
+#   rlcmac-alloc-fail.patch          no memory for a control block or a TBF drops it, not the stack
+#   llc-alloc-fail.patch             no memory for a primitive or a frame drops the frame
+#   sndcp-alloc-fail.patch           no memory for an N-PDU's copy refuses it
 set(rlcmac_patched "${gen}/patched-gprs")
 set(rlcmac_patched_inc "${rlcmac_patched}/include/osmocom/gprs/rlcmac")
 set(rlcmac_patched_files "${rlcmac_patched}/src/rlcmac/gre.c"
@@ -228,15 +236,20 @@ set(rlcmac_patched_files "${rlcmac_patched}/src/rlcmac/gre.c"
 	"${rlcmac_patched}/src/rlcmac/rlcmac_dec.c"
 	"${rlcmac_patched}/src/rlcmac/rlcmac_enc.c"
 	"${rlcmac_patched}/src/rlcmac/rlcmac.c"
-	"${rlcmac_patched}/src/rlcmac/tbf_ul.c"
+	"${rlcmac_patched}/src/rlcmac/tbf_ul.c" "${rlcmac_patched}/src/rlcmac/tbf_dl.c"
+	"${rlcmac_patched}/src/rlcmac/llc_queue.c"
 	"${rlcmac_patched}/src/rlcmac/tbf_ul_ass_fsm.c" "${rlcmac_patched}/src/rlcmac/tbf_dl_ass_fsm.c"
 	"${rlcmac_patched_inc}/rlc.h" "${rlcmac_patched_inc}/tbf_dl_ass_fsm.h")
 set(gmm_patched_files "${rlcmac_patched}/src/gmm/gmm_pdu.c")
+set(llc_patched_names llc.c llc_prim.c llc_grr.c llc_ll.c llc_llgmm.c llc_bssgp.c)
+list(TRANSFORM llc_patched_names PREPEND "${gprs}/src/llc/" OUTPUT_VARIABLE llc_fetched_files)
+list(TRANSFORM llc_patched_names PREPEND "${rlcmac_patched}/src/llc/" OUTPUT_VARIABLE llc_patched_files)
+set(sndcp_patched_files "${rlcmac_patched}/src/sndcp/sndcp.c")
 set(rlcmac_patch_cmds)
 set(rlcmac_patches)
 foreach(p rlcmac-n3104-freed-tbf rlcmac-t3168-single-block rlcmac-starting-time rlcmac-assigned-usf rlcmac-final-ack-no-poll gmm-ms-capabilities
 		rlcmac-dl-ass-no-copy rlcmac-gprs-sns rlcmac-dl-ass-aborts-access rlcmac-packet-page
-		rlcmac-packet-access)
+		rlcmac-packet-access rlcmac-alloc-fail llc-alloc-fail sndcp-alloc-fail)
 	set(patch "${CMAKE_CURRENT_LIST_DIR}/patches/${p}.patch")
 	list(APPEND rlcmac_patches "${patch}")
 	list(APPEND rlcmac_patch_cmds
@@ -245,34 +258,44 @@ foreach(p rlcmac-n3104-freed-tbf rlcmac-t3168-single-block rlcmac-starting-time 
 		COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${gen}" git -C "${rlcmac_patched}"
 			apply -p1 "${patch}")
 endforeach()
-add_custom_command(OUTPUT ${rlcmac_patched_files} ${gmm_patched_files}
+add_custom_command(OUTPUT ${rlcmac_patched_files} ${gmm_patched_files} ${llc_patched_files}
+		${sndcp_patched_files}
 	COMMAND ${CMAKE_COMMAND} -E remove_directory "${rlcmac_patched}"
 	COMMAND ${CMAKE_COMMAND} -E make_directory "${rlcmac_patched}/src/rlcmac" "${rlcmac_patched}/src/gmm"
-		"${rlcmac_patched_inc}"
+		"${rlcmac_patched}/src/llc" "${rlcmac_patched}/src/sndcp" "${rlcmac_patched_inc}"
 	COMMAND ${CMAKE_COMMAND} -E copy "${gprs}/src/rlcmac/gre.c" "${gprs}/src/rlcmac/rlcmac_dec.c" "${gprs}/src/rlcmac/rlcmac_enc.c" "${gprs}/src/rlcmac/sched.c"
 		"${gprs}/src/rlcmac/rlcmac.c" "${gprs}/src/rlcmac/tbf_ul.c" "${gprs}/src/rlcmac/tbf_ul_ass_fsm.c"
+		"${gprs}/src/rlcmac/tbf_dl.c" "${gprs}/src/rlcmac/llc_queue.c"
 		"${gprs}/src/rlcmac/tbf_dl_ass_fsm.c" "${rlcmac_patched}/src/rlcmac"
 	COMMAND ${CMAKE_COMMAND} -E copy "${gprs}/include/osmocom/gprs/rlcmac/rlc.h"
 		"${gprs}/include/osmocom/gprs/rlcmac/tbf_dl_ass_fsm.h" "${rlcmac_patched_inc}"
 	COMMAND ${CMAKE_COMMAND} -E copy "${gprs}/src/gmm/gmm_pdu.c" "${rlcmac_patched}/src/gmm"
+	COMMAND ${CMAKE_COMMAND} -E copy ${llc_fetched_files} "${rlcmac_patched}/src/llc"
+	COMMAND ${CMAKE_COMMAND} -E copy "${gprs}/src/sndcp/sndcp.c" "${rlcmac_patched}/src/sndcp"
 	${rlcmac_patch_cmds}
 	DEPENDS "${gprs}/src/rlcmac/rlcmac_dec.c" "${gprs}/src/rlcmac/rlcmac_enc.c"
 		"${gprs}/src/rlcmac/rlcmac.c" "${gprs}/src/rlcmac/tbf_ul.c" "${gprs}/src/rlcmac/tbf_ul_ass_fsm.c"
+		"${gprs}/src/rlcmac/tbf_dl.c" "${gprs}/src/rlcmac/llc_queue.c"
 		"${gprs}/src/rlcmac/tbf_dl_ass_fsm.c" "${gprs}/include/osmocom/gprs/rlcmac/rlc.h"
 		"${gprs}/include/osmocom/gprs/rlcmac/tbf_dl_ass_fsm.h" "${gprs}/src/gmm/gmm_pdu.c"
+		${llc_fetched_files} "${gprs}/src/sndcp/sndcp.c"
 		${rlcmac_patches}
 	VERBATIM)
-# Both libraries use the same generated tree. Give Make one owner for its rebuild.
-add_custom_target(osmo_patch_gprs DEPENDS ${rlcmac_patched_files} ${gmm_patched_files})
+# The libraries use the same generated tree. Give Make one owner for its rebuild.
+add_custom_target(osmo_patch_gprs DEPENDS ${rlcmac_patched_files} ${gmm_patched_files}
+	${llc_patched_files} ${sndcp_patched_files})
 add_dependencies(osmo_gprs_rlcmac osmo_patch_gprs)
 target_sources(osmo_gprs_rlcmac PRIVATE ${rlcmac_patched_files}
 	"${CMAKE_CURRENT_LIST_DIR}/port/rlcmac_size.c")
 target_include_directories(osmo_gprs_rlcmac BEFORE PRIVATE "${rlcmac_patched}/include")
-osmo_lib(osmo_gprs_llc "${gprs}/src/llc" crc24.c llc.c llc_bssgp.c llc_grr.c llc_ll.c
-	llc_llgmm.c llc_pdu.c llc_prim.c llc_xid.c misc.c)
+osmo_lib(osmo_gprs_llc "${gprs}/src/llc" crc24.c llc_pdu.c llc_xid.c misc.c)
+add_dependencies(osmo_gprs_llc osmo_patch_gprs)
+target_sources(osmo_gprs_llc PRIVATE ${llc_patched_files})
 target_link_libraries(osmo_gprs_llc PUBLIC osmo_gsm)
-osmo_lib(osmo_gprs_sndcp "${gprs}/src/sndcp" slhc.c sndcp.c sndcp_prim.c sndcp_comp.c
+osmo_lib(osmo_gprs_sndcp "${gprs}/src/sndcp" slhc.c sndcp_prim.c sndcp_comp.c
 	sndcp_dcomp.c sndcp_pcomp.c sndcp_xid.c misc.c v42bis.c)
+add_dependencies(osmo_gprs_sndcp osmo_patch_gprs)
+target_sources(osmo_gprs_sndcp PRIVATE ${sndcp_patched_files})
 target_link_libraries(osmo_gprs_sndcp PUBLIC osmo_gsm)
 if(NOT OSMO_PORT STREQUAL "nuttx")
 	target_link_libraries(osmo_gprs_sndcp PUBLIC m)
@@ -442,8 +465,10 @@ if(OSMO_PORT STREQUAL "nuttx")
 			apply -p2 "${gprs_patch}"
 		DEPENDS "${l23}/src/modem/grr.c" "${l23}/src/modem/vty.c"
 			"${l23}/include/osmocom/bb/modem/vty.h" "${gprs_patch}" VERBATIM)
-	osmo_lib(l23_gprs "${l23}/src/modem" gmm.c llc.c rlcmac.c sm.c sndcp.c)
+	osmo_lib(l23_gprs "${l23}/src/modem" gmm.c llc.c rlcmac.c sm.c)
 	osmo_l23_patch(l23_gprs modem packet-attach app_modem.c)
+	# patches/modem-tun-alloc.patch: a packet for the TUN without a msgb is dropped.
+	osmo_l23_patch(l23_gprs modem tun-alloc sndcp.c)
 	target_include_directories(l23_gprs PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../platform/include")
 	target_sources(l23_gprs PRIVATE "${modem}/grr.c" "${modem}/vty.c" "${port}/l23_gprs.c")
 	# The patched header comes first.
