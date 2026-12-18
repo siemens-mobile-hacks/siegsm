@@ -297,7 +297,7 @@ change; additions are minor. `CHANGELOG.md` lists every change.
 3. builds everything: `siegsm_l1` (`platform/gsm-l1`, `platform/sim` against the port headers
    only), `siegsm_pps`, and with `FW89_OSMOCOM_SRC` the Osmocom libraries, the host programs
    and the inproc glue the unit tests link;
-4. runs ctest (46 tests with the Osmocom sources and `PYTHON` with pycrate).
+4. runs ctest (47 tests with the Osmocom sources and `PYTHON` with pycrate).
 
 ## 9. Reference ports and tests
 

@@ -195,10 +195,10 @@ if(TARGET l23_common)
 	add_test(NAME osmocom.cs_leave_idle COMMAND test_cs_leave_idle)
 endif()
 
-if(TARGET osmo_gsm AND DEFINED FW89_ROOT)
+if(TARGET osmo_gsm)
 	add_executable(test_hopping test_hopping.c)
-	target_include_directories(test_hopping PRIVATE "${FW89_ROOT}/hal/include"
-		"${SIEGSM}/platform/gsm-l1" "${siegsm_inc}" "${SIEGSM}/hal/include")
+	target_include_directories(test_hopping PRIVATE
+		"${CMAKE_CURRENT_LIST_DIR}/../../../platform/gsm-l1" "${siegsm_inc}")
 	target_compile_options(test_hopping PRIVATE -UNDEBUG)
 	target_link_libraries(test_hopping PRIVATE osmo_gsm osmo_flags)
 	add_test(NAME osmocom.hopping COMMAND test_hopping)
