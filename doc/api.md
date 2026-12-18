@@ -287,14 +287,17 @@ change; additions are minor. `CHANGELOG.md` lists every change.
 
 `tools/check_independent.sh`:
 
-1. greps the library sources and public headers for `nuttx`, `fw89`, `<hal/`, `<platform/`,
-   `<board.h>`, `"eelite.h"` includes and `FW89_`/`CONFIG_` macros;
-2. configures and builds the standalone host build with a *poisoned* include path: a directory
-   holding `nuttx/`, `hal/`, `platform/`, `board.h`, `eelite.h`, `pmb887x.h` whose every header
-   is `#error`, put first with `-I` and in `CPATH`;
-3. compiles `platform/gsm-l1`, `platform/sim`, `src/` and the inproc glue for the host against
-   the port headers only (library `siegsm_l1` and `siegsm_inproc` with the reference ports);
-4. runs ctest.
+1. greps `include/`, `src/`, `platform/`, `third_party/osmocom/`, `test/host/` and the top
+   CMake file for `nuttx/`, `hal/`, `platform/`, `arch/`, `board.h`, `eelite.h` and `fw89`
+   includes, `__NuttX__`, `CONFIG_*` (but libosmocore's `CONFIG_NODE`) and `FW89_DEBUG`/
+   `FW89_RAMBOOT`; `test/emu/` is left out (a firmware checkout builds it, Q5);
+2. configures the standalone host build in `build/independent` with a *poisoned* include path:
+   a directory holding `nuttx/`, `hal/`, `platform/`, `board.h`, `eelite.h`, `pmb887x.h` whose
+   every header is `#error`, given with `-I` and in `CPATH`;
+3. builds everything: `siegsm_l1` (`platform/gsm-l1`, `platform/sim` against the port headers
+   only), `siegsm_pps`, and with `FW89_OSMOCOM_SRC` the Osmocom libraries, the host programs
+   and the inproc glue the unit tests link;
+4. runs ctest (46 tests with the Osmocom sources and `PYTHON` with pycrate).
 
 ## 9. Reference ports and tests
 
