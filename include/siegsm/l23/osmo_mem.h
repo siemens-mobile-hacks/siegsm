@@ -37,7 +37,12 @@ void *osmo_mem_malloc(size_t size);
 void *osmo_mem_realloc(void *ptr, size_t size);
 void osmo_mem_free(void *ptr);
 
-/* For tests: the time osmo_mem uses (the monotonic clock, in ms) and the heap it tries first. */
+/* The time osmo_mem uses (the monotonic clock, in ms) and the heap it tries first; NULL keeps
+ * the C library's. For a host whose heap is not malloc(), and for tests. Call before the stack
+ * allocates. */
 typedef unsigned long osmo_mem_clock_t(void);
+void osmo_mem_set_heap(osmo_mem_clock_t *clock, void *(*heap_malloc)(size_t),
+	void *(*heap_realloc)(void *, size_t), void (*heap_free)(void *));
+/* API 0 name of osmo_mem_set_heap(). */
 void osmo_mem_test_hooks(osmo_mem_clock_t *clock, void *(*heap_malloc)(size_t),
 	void *(*heap_realloc)(void *, size_t), void (*heap_free)(void *));

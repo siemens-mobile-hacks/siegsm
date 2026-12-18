@@ -57,12 +57,17 @@ static void *(*heap_malloc)(size_t) = malloc;
 static void *(*heap_realloc)(void *, size_t) = realloc;
 static void (*heap_free)(void *) = free;
 
-void osmo_mem_test_hooks(osmo_mem_clock_t *clock, void *(*m)(size_t), void *(*r)(void *, size_t),
+void osmo_mem_set_heap(osmo_mem_clock_t *clock, void *(*m)(size_t), void *(*r)(void *, size_t),
 	void (*f)(void *)) {
 	now_ms = clock ? clock : clock_ms;
 	heap_malloc = m ? m : malloc;
 	heap_realloc = r ? r : realloc;
 	heap_free = f ? f : free;
+}
+
+void osmo_mem_test_hooks(osmo_mem_clock_t *clock, void *(*m)(size_t), void *(*r)(void *, size_t),
+	void (*f)(void *)) {
+	osmo_mem_set_heap(clock, m, r, f);
 }
 
 static struct chunk *next(struct chunk *c) {

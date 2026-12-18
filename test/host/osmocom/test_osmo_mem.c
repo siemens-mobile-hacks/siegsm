@@ -167,7 +167,7 @@ static void random_load(void) {
 }
 
 int main(void) {
-	osmo_mem_test_hooks(fake_clock, fake_malloc, fake_realloc, NULL);
+	osmo_mem_set_heap(fake_clock, fake_malloc, fake_realloc, NULL);
 	/* Without a reserve every request is the heap's. */
 	heap_down = true;
 	assert(!osmo_mem_malloc(16) && stats().refused == 1);

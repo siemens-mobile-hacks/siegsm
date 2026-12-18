@@ -12,12 +12,17 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
   application-defined `siegsm_port_radio()` and `siegsm_port_pin_result()` of
   `siegsm/port.h`, which is removed.
 - Added the port headers `siegsm/port/os.h`, `log.h`, `l1hw.h`, `simhw.h`, `net.h`. Layer 1 and
-  the SIM driver reach the hardware and the OS only through them.
-- Moved out: the TPU, RF, AFC and SIM register drivers (`hal/`) and their tests, the NuttX
-  pieces of the Osmocom port (TUN, DNS, getopt, `config.h`, header shims). A firmware provides
-  them (`SIEGSM_OSMO_PORT_DIR`).
+  the SIM driver reach the hardware and the OS only through them; a PDP context's DNS servers go
+  through `siegsm_net_dns_server()`.
+- Moved out: the TPU, RF, AFC and SIM register drivers (`hal/`) and their tests, the
+  calibration tests against real dumps, the NuttX pieces of the Osmocom port (TUN, DNS, getopt,
+  `config.h`, header shims). A firmware provides them (`SIEGSM_OSMO_PORT_DIR`).
+- The in-process glue moved from `third_party/osmocom/port/nuttx` to `port/inproc`;
+  `osmo_port.c` is `osmo_stubs.c`. Patches and talloc key on `SIEGSM_INPROC`, not `__NuttX__`.
 - Moved `platform/include/platform/gsm_l1.h` and `sim.h` to `siegsm/gsm_l1.h` and `siegsm/sim.h`,
   and the in-process stack's headers to `siegsm/l23/`.
 - Build: `OSMO_PORT=inproc` (was `nuttx`). Flags `SIEGSM_DEBUG` and `SIEGSM_RECEIVE_ONLY` (were
   `FW89_DEBUG` and `FW89_RAMBOOT`).
 - `osmo_mem_set_heap()` replaces `osmo_mem_test_hooks()` (kept as an alias).
+- Tests: layer 1's unit tests and the hopping test run in the standalone build;
+  `tools/check_independent.sh` checks the independence.
