@@ -26,8 +26,9 @@ For an existing source tree, omit the fetch and pass
 `-DFW89_OSMOCOM_SRC=/absolute/path/to/build/osmocom-src` when configuring.
 The host build produces `osmo_mobile`, `osmo_modem` and `osmo_virtphy`
 under `build/host/third_party/osmocom`. It tests SIM protocol selection,
-network tools, call control, MS capabilities and RLC/MAC. The Linux executables use a
-virtual layer 1. Hardware-dependent tests run in the firmware checkout.
+network tools, call control, MS capabilities, RLC/MAC and layer 1's scheduling against fakes
+of the port. The Linux executables use a virtual layer 1. Tests against real hardware or
+calibration dumps run in the firmware checkout.
 
 For just the SIM PPS library and synthetic network tests without fetching
 Osmocom or installing pycrate, configure with `-DSIEGSM_OSMOCOM=OFF`.
@@ -35,35 +36,34 @@ The emulator argument tests run when the FW89 driver is present.
 
 ## Firmware interface
 
-* `hal` supplies AFC, RF, SIM and TPU drivers. The board port supplies
-  register descriptions, interrupt handling, clocks and GPIO. For restart,
-  the firmware adapter also provides `hal_mutex_timedlock` (milliseconds)
-  and `hal_pmic_inhibit_sim` to prevent re-enabling the rail until reset.
-  Call `sim_prepare_reset` only for a terminal restart and check its return
-  value before resetting. The Linux PPS library needs no hardware adapter.
-* `platform/gsm-l1` schedules the DSP, handles physical channels and uses
-  the board's calibration reader. `platform/sim` implements the SIM protocol.
-  The firmware builds these sources into its chip port and exposes
-  `platform/include`. The host and bare-metal builds keep their own adapters.
-* `include/siegsm/l1.h` is the worker and radio-control interface.
-  `src/l1.c` bridges layer 1 to the in-process L1CTL port. The application
-  provides the two callbacks in `include/siegsm/port.h`.
-* With `OSMO_PORT=nuttx`, CMake target `siegsm` links the bridge with
-  layer23 and GPRS. The application provides the lifecycle hooks,
-  configuration and SIM, call and registration event handling via the
-  service-facing headers in `third_party/osmocom/port/nuttx/api`.
+[doc/api.md](doc/api.md) describes the API and the port; [CHANGELOG.md](CHANGELOG.md) its
+versions. In short:
+
+* `include/siegsm/siegsm.h` is the versioned entry point: `siegsm_init()` takes a
+  `struct siegsm_config` with the application's event callbacks. It includes the public
+  headers: `gsm_l1.h` and `l1.h` (layer 1 and its worker), `sim.h`, `sms.h`, `stk.h`,
+  `cbch.h`, `ussd.h` and `l23/` (registration, calls, SMS, USSD, SIM, GPRS, cell info).
+* `include/siegsm/port/` is what the firmware implements at link time: `os.h` (mutexes,
+  semaphores, time, interrupt masking), `log.h`, `l1hw.h` (TPU, RF, AFC, DSP, calibration,
+  board facts, sensors, clocks), `simhw.h` (the SIM line) and `net.h` (DNS servers). The
+  register drivers behind them are the firmware's. Layer 1 (`platform/gsm-l1`) and the SIM
+  protocol (`platform/sim`) reach the hardware only through these headers.
+* With `OSMO_PORT=inproc`, CMake target `siegsm` links the bridge with layer23 and GPRS in
+  the firmware's address space. `SIEGSM_OSMO_PORT_DIR` names the firmware's Osmocom port
+  directory (`config.h`, optional `prefix.h`, `include/` and `sources.cmake`).
+* `tools/check_independent.sh` checks that no firmware or NuttX header is needed.
   FW89 owns transmission policy, settings, bus, UI and device identity.
 
 ## Emulator checks
 
 FW89 pins this repository at `third_party/siegsm`. From that firmware
 checkout use its configured toolchain and stock-image environment. The
-firmware copies both the driver and platform trees for its NuttX build.
+firmware copies the layer 1, SIM and include trees for its NuttX build.
 The following tests run on disposable emulator images. No physical radio
 or physical SIM is required.
 
 ```sh
-python3 tools/emu/haltest.py --board el71 --suite afc --suite rf --suite sim --suite tpu
+python3 tools/emu/haltest.py --board el71 --suite afc --suite rf --suite sim --suite tpu  # FW89's drivers
 python3 third_party/siegsm/test/emu/gsm-sync/run.py --board el71
 python3 third_party/siegsm/test/emu/gsm-l1/run.py --board el71
 python3 third_party/siegsm/test/emu/telephony.py --board el71
