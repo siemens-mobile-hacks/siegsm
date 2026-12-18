@@ -42,6 +42,8 @@ set(gprs "${osrc}/libosmo-gprs")
 set(l23 "${osrc}/osmocom-bb/src/host/layer23")
 set(gen "${CMAKE_CURRENT_BINARY_DIR}/gen")
 set(port "${CMAKE_CURRENT_LIST_DIR}/port/${OSMO_PORT}")
+# The in-process stack's glue (L1CTL ring, calls, SMS, USSD, SIM, registration, GPRS): OS-neutral.
+set(inproc "${CMAKE_CURRENT_LIST_DIR}/port/inproc")
 
 # --- generated sources (what libosmocore's and libosmo-gprs's Makefiles do with sed) ---------
 function(osmo_tpl in out)
@@ -136,7 +138,7 @@ target_sources(osmo_core PRIVATE "${gen}/src/crc8gen.c" "${gen}/src/crc16gen.c"
 target_include_directories(osmo_core PRIVATE "${core}/src/core")
 target_link_libraries(osmo_core PUBLIC osmo_talloc)
 if(OSMO_PORT STREQUAL "nuttx")
-	target_sources(osmo_core PRIVATE "${port}/osmo_port.c" "${port}/osmo_tun.c" "${port}/l23_pdp.c")
+	target_sources(osmo_core PRIVATE "${port}/osmo_port.c" "${port}/osmo_tun.c" "${inproc}/l23_pdp.c")
 	target_include_directories(osmo_flags INTERFACE "${port}/include")
 	# stats.h declares the statistics reporters only for "unix", which arm-none-eabi-gcc doesn't
 	# predefine.
@@ -313,7 +315,7 @@ set(l23_common_src apn.c apn_fsm.c gps.c l1ctl_lapdm_glue.c logging.c ms.c
 	sap_fsm.c sap_proto.c sap_interface.c settings.c sysinfo.c
 	utils.c vty.c)
 if(NOT OSMO_PORT STREQUAL "nuttx")
-	# On FW89 the in-process transport (port/nuttx/l1ctl_inproc.c) replaces the Unix socket.
+	# On FW89 the in-process transport (port/inproc/l1ctl_inproc.c) replaces the Unix socket.
 	list(APPEND l23_common_src l1l2_interface.c sim.c)
 endif()
 osmo_lib(l23_common "${l23}/src/common" ${l23_common_src})
@@ -379,8 +381,8 @@ if(OSMO_PORT STREQUAL "nuttx")
 			git -C "${gen}/patched-sim" apply -p2 "${sim_patch}"
 		DEPENDS "${l23}/src/common/sim.c" "${sim_patch}" VERBATIM)
 	target_sources(l23_common PRIVATE "${sim_dir}/sim.c")
-	target_sources(l23_common PRIVATE "${port}/l1ctl_inproc.c" "${port}/l23_status.c" "${port}/l23_cell.c"
-		"${port}/l23_sim.c" "${port}/l23_call.c")
+	target_sources(l23_common PRIVATE "${inproc}/l1ctl_inproc.c" "${inproc}/l23_status.c" "${inproc}/l23_cell.c"
+		"${inproc}/l23_sim.c" "${inproc}/l23_call.c")
 	target_include_directories(l23_common PUBLIC "${CMAKE_CURRENT_LIST_DIR}/../../include")
 	target_compile_definitions(l23_common PRIVATE SIEGSM_SIM_ECC)
 	# The mobile app's l23_app_info has no TUN callback; the APNs take the modem app's (the one
@@ -396,7 +398,7 @@ osmo_lib(l23_mobile "${l23}/src/mobile" gsm48_cc.c
 	tch_data.c tch_data_sock.c tch_voice.c transaction.c vty_interface.c script_nolua.c
 	app_mobile.c)
 if(OSMO_PORT STREQUAL "nuttx")
-	target_sources(l23_common PRIVATE "${port}/l23_sms.c" "${port}/l23_ussd.c")
+	target_sources(l23_common PRIVATE "${inproc}/l23_sms.c" "${inproc}/l23_ussd.c")
 	target_include_directories(l23_common PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../include")
 	osmo_mobile_patch(l23_mobile dtmf mnccms.c)
 	target_include_directories(l23_mobile PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../include")
@@ -436,7 +438,7 @@ if(NOT OSMO_PORT STREQUAL "nuttx")
 endif()
 
 if(OSMO_PORT STREQUAL "nuttx")
-	# The modem app's GPRS stack inside the mobile app (port/nuttx/l23_gprs.c is the glue):
+	# The modem app's GPRS stack inside the mobile app (port/inproc/l23_gprs.c is the glue):
 	# the RLC/MAC, LLC, SNDCP, GMM and SM glue, the APN commands, and app_modem.c for what they
 	# share (app_data, the attach request, the TUN callback). What makes app_modem.c an app of
 	# its own (its l23_app_init, l23_app_info and layer3_app_reset) collides with the mobile
@@ -470,7 +472,7 @@ if(OSMO_PORT STREQUAL "nuttx")
 	# patches/modem-tun-alloc.patch: a packet for the TUN without a msgb is dropped.
 	osmo_l23_patch(l23_gprs modem tun-alloc sndcp.c)
 	target_include_directories(l23_gprs PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../include")
-	target_sources(l23_gprs PRIVATE "${modem}/grr.c" "${modem}/vty.c" "${port}/l23_gprs.c")
+	target_sources(l23_gprs PRIVATE "${modem}/grr.c" "${modem}/vty.c" "${inproc}/l23_gprs.c")
 	# The patched header comes first.
 	target_include_directories(l23_gprs BEFORE PRIVATE "${patched}/src/host/layer23/include")
 	target_include_directories(l23_gprs PUBLIC "${l23}/include")

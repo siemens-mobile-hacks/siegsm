@@ -4,7 +4,7 @@ The modem app's GPRS stack (libosmo-gprs and the glue of src/modem) can
 run inside the mobile app, which has the circuit-switched side (MM, CC):
 the circuit-switched RR then owns ms->rrlayer and layer23's own VTY has
 installed its commands already. Three things of src/modem are made usable
-there (FW89's "both" build, third_party/osmocom/port/nuttx/l23_gprs.c):
+there (FW89's "both" build, third_party/osmocom/port/inproc/l23_gprs.c):
 
 grr.c   The GPRS radio resource FSM kept the state of its random access in
         the circuit-switched RR's layer (ms->rrlayer): the request
