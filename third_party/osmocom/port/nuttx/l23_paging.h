@@ -6,7 +6,7 @@
 #include <osmocom/bb/mobile/gsm322.h>
 #include <osmocom/bb/mobile/gsm48_mm.h>
 #include <osmocom/gsm/gsm0502.h>
-#include "osmo_l1ctl_inproc.h"
+#include <siegsm/l23/osmo_l1ctl_inproc.h>
 
 /* Only CCCH block zero overlaps SDCCH/8 CBCH. EL71 A0B1F288
  * places a possible extended page two paging blocks after the first.

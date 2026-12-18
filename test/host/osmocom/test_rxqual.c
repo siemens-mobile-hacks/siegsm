@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include <assert.h>
-#include "l23_rxqual.h"
+#include <siegsm/l23/l23_rxqual.h>
 
 int main(void) {
 	const int8_t level[] = {-105, -75, -90, -47, -75, -88, -80, -62, -128, -49};

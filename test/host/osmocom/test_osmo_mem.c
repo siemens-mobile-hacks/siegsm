@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "osmo_mem.h"
+#include <siegsm/l23/osmo_mem.h>
 
 #define RESERVE 8192u
 #define HEADER 8u

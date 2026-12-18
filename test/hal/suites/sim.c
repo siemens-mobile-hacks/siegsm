@@ -14,7 +14,7 @@
 
 #include <hal/os.h>
 #include <hal/sim.h>
-#include <platform/sim.h>
+#include <siegsm/sim.h>
 #include <pmb887x.h>
 
 #include "tap.h"

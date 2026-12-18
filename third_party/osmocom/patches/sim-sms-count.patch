@@ -5,7 +5,7 @@ to the length of one record. Only the active EF-SMS request consumes it.
 +++ b/osmocom-bb/src/host/layer23/src/common/sim.c
 @@ -28,2 +28,3 @@
  #include <osmocom/bb/common/osmocom_data.h>
-+#include "osmo_l23_sim.h"
++#include <siegsm/l23/osmo_l23_sim.h>
  #include <osmocom/bb/common/ms.h>
 @@ -1084,2 +1085,4 @@
  			}

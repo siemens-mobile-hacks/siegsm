@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 #
 # The Osmocom stack as FW89 patches it (third_party/osmocom/patches).
+get_filename_component(siegsm_inc "${CMAKE_CURRENT_LIST_DIR}/../../../include" ABSOLUTE)
 add_test(NAME osmocom.ms_capability COMMAND "${FW89_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/test_ms_capability.py")
 
 # RLC/MAC itself, built for the host from the fetched sources (tools/telephony/fetch_osmocom.py)
@@ -47,7 +48,7 @@ if(TARGET l23_common)
 	add_test(NAME osmocom.cbch COMMAND test_cbch)
 	set(port "${CMAKE_CURRENT_LIST_DIR}/../../../third_party/osmocom/port/nuttx")
 	add_executable(test_packet_usf test_packet_usf.c "${port}/l1ctl_inproc.c")
-	target_include_directories(test_packet_usf PRIVATE "${port}/api" ../../../include
+	target_include_directories(test_packet_usf PRIVATE "${siegsm_inc}" ../../../include
 		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include" "${FW89_OSMOCOM_SRC}/osmocom-bb/include")
 	target_compile_options(test_packet_usf PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
 	target_link_options(test_packet_usf PRIVATE -Wl,--gc-sections)
@@ -81,27 +82,27 @@ if(TARGET l23_common)
 	target_compile_options(test_packet_page PRIVATE -UNDEBUG)
 	add_test(NAME osmocom.packet_page COMMAND test_packet_page)
 	add_executable(test_rxqual test_rxqual.c)
-	target_include_directories(test_rxqual PRIVATE "${port}/api")
+	target_include_directories(test_rxqual PRIVATE "${siegsm_inc}")
 	target_compile_options(test_rxqual PRIVATE -UNDEBUG)
 	add_test(NAME osmocom.rxqual COMMAND test_rxqual)
 	add_executable(test_l23_detach test_l23_detach.c "${port}/l23_sim.c")
-	target_include_directories(test_l23_detach PRIVATE "${port}/api"
+	target_include_directories(test_l23_detach PRIVATE "${siegsm_inc}"
 		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include")
 	target_link_libraries(test_l23_detach PRIVATE osmo_flags pthread)
 	add_test(NAME osmocom.detach COMMAND test_l23_detach)
 	add_executable(test_l23_status test_l23_status.c "${port}/l23_status.c")
-	target_include_directories(test_l23_status PRIVATE "${port}/api"
+	target_include_directories(test_l23_status PRIVATE "${siegsm_inc}" "${port}"
 		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include")
 	target_compile_options(test_l23_status PRIVATE -UNDEBUG)
 	target_link_libraries(test_l23_status PRIVATE osmo_flags l23_common osmo_gsm)
 	add_test(NAME osmocom.registration COMMAND test_l23_status)
 	add_executable(test_l23_call test_l23_call.c "${port}/l23_call.c")
-	target_include_directories(test_l23_call PRIVATE "${port}/api"
+	target_include_directories(test_l23_call PRIVATE "${siegsm_inc}"
 		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include")
 	target_link_libraries(test_l23_call PRIVATE osmo_flags pthread)
 	add_test(NAME osmocom.call_control COMMAND test_l23_call)
 	add_executable(test_l23_sms test_l23_sms.c "${port}/l23_sms.c")
-	target_include_directories(test_l23_sms PRIVATE "${port}/api"
+	target_include_directories(test_l23_sms PRIVATE "${siegsm_inc}"
 		"${CMAKE_CURRENT_LIST_DIR}/../../../include"
 		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include")
 	target_link_libraries(test_l23_sms PRIVATE osmo_flags pthread)
@@ -129,7 +130,7 @@ if(TARGET l23_common)
 	add_executable(test_plmn test_plmn.c)
 	add_dependencies(test_plmn l23_common)
 	target_compile_definitions(test_plmn PRIVATE SIEGSM_SIM_ECC)
-	target_include_directories(test_plmn PRIVATE "${port}/api" "${plmn_src}" "${l23}/include")
+	target_include_directories(test_plmn PRIVATE "${siegsm_inc}" "${plmn_src}" "${l23}/include")
 	target_compile_options(test_plmn PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
 	target_link_options(test_plmn PRIVATE -Wl,--gc-sections)
 	target_link_libraries(test_plmn PRIVATE osmo_gsm osmo_flags pthread m)
@@ -141,8 +142,8 @@ if(TARGET l23_common)
 		"${sms_root}/third_party/osmocom/patches/mobile-packet-page.patch")
 	set(rr_dir "${CMAKE_CURRENT_BINARY_DIR}/gen/patched-rxqual/src/host/layer23/src/mobile")
 	set_source_files_properties("${rr_dir}/gsm48_rr.c" PROPERTIES HEADER_FILE_ONLY ON)
-	target_include_directories(test_l23_bands PRIVATE "${port}" "${port}/api" "${rr_dir}"
-		"${sms_root}/platform/include" "${FW89_OSMOCOM_SRC}/osmocom-bb/include")
+	target_include_directories(test_l23_bands PRIVATE "${port}" "${siegsm_inc}" "${rr_dir}"
+		"${siegsm_inc}" "${FW89_OSMOCOM_SRC}/osmocom-bb/include")
 	target_compile_options(test_l23_bands PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
 	target_link_options(test_l23_bands PRIVATE -Wl,--gc-sections)
 	target_link_libraries(test_l23_bands PRIVATE l23_common osmo_flags)
@@ -161,14 +162,14 @@ if(TARGET l23_common)
 
 	add_executable(test_sms_rp test_sms_rp.c "${port}/l23_sms.c" "${l23}/src/mobile/transaction.c")
 	osmo_mobile_patch(test_sms_rp sms gsm411_sms.c)
-	target_include_directories(test_sms_rp PRIVATE "${port}/api" "${sms_root}/include" "${l23}/include")
+	target_include_directories(test_sms_rp PRIVATE "${siegsm_inc}" "${sms_root}/include" "${l23}/include")
 	target_link_libraries(test_sms_rp PRIVATE osmo_flags osmo_gsm pthread)
 	add_test(NAME osmocom.sms_rp COMMAND test_sms_rp)
 
 	add_executable(test_ussd test_ussd.c "${port}/l23_ussd.c" "${sms_root}/src/sms.c"
 		"${l23}/src/mobile/transaction.c")
 	osmo_mobile_patch(test_ussd ussd gsm480_ss.c)
-	target_include_directories(test_ussd PRIVATE "${port}/api" "${sms_root}/include" "${l23}/include")
+	target_include_directories(test_ussd PRIVATE "${siegsm_inc}" "${sms_root}/include" "${l23}/include")
 	target_link_libraries(test_ussd PRIVATE osmo_flags osmo_gsm pthread)
 	add_test(NAME osmocom.ussd COMMAND test_ussd)
 
@@ -187,8 +188,8 @@ if(TARGET l23_common)
 	add_dependencies(test_cs_leave_idle test_rr_source)
 	target_compile_options(test_cs_leave_idle PRIVATE -ffunction-sections -fdata-sections)
 	target_link_options(test_cs_leave_idle PRIVATE -Wl,--gc-sections)
-	target_include_directories(test_cs_leave_idle PRIVATE "${rr_dir}" "${port}/api"
-		"${sms_root}/platform/include" "${l23}/include"
+	target_include_directories(test_cs_leave_idle PRIVATE "${rr_dir}" "${siegsm_inc}" "${port}"
+		"${siegsm_inc}" "${l23}/include"
 		"${FW89_OSMOCOM_SRC}/osmocom-bb/include")
 	target_link_libraries(test_cs_leave_idle PRIVATE l23_common osmo_flags pthread m)
 	add_test(NAME osmocom.cs_leave_idle COMMAND test_cs_leave_idle)
@@ -197,7 +198,7 @@ endif()
 if(TARGET osmo_gsm AND DEFINED FW89_ROOT)
 	add_executable(test_hopping test_hopping.c)
 	target_include_directories(test_hopping PRIVATE "${FW89_ROOT}/hal/include"
-		"${SIEGSM}/platform/gsm-l1" "${SIEGSM}/platform/include" "${SIEGSM}/hal/include")
+		"${SIEGSM}/platform/gsm-l1" "${siegsm_inc}" "${SIEGSM}/hal/include")
 	target_compile_options(test_hopping PRIVATE -UNDEBUG)
 	target_link_libraries(test_hopping PRIVATE osmo_gsm osmo_flags)
 	add_test(NAME osmocom.hopping COMMAND test_hopping)
@@ -206,7 +207,7 @@ endif()
 if(TARGET l23_mobile)
 	add_executable(test_packet_attach test_packet_attach.c)
 	osmo_l23_patch(test_packet_attach modem packet-attach app_modem.c)
-	target_include_directories(test_packet_attach PRIVATE "${l23}/include" ../../../platform/include)
+	target_include_directories(test_packet_attach PRIVATE "${l23}/include" "${siegsm_inc}")
 	target_compile_options(test_packet_attach PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
 	target_link_options(test_packet_attach PRIVATE -Wl,--gc-sections)
 	target_link_libraries(test_packet_attach PRIVATE osmo_flags)

@@ -17,7 +17,7 @@
 #include <osmocom/gsm/gsm23003.h>
 #include <osmocom/gsm/gsm48.h>
 
-#include "osmo_l23_status.h"
+#include <siegsm/l23/osmo_l23_status.h>
 
 int osmo_l23_status(struct l23_status *out) {
 	struct osmocom_ms *ms;

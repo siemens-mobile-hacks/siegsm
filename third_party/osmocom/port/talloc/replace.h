@@ -37,7 +37,7 @@
 
 /* The stack's allocations go to the heap and, when it is short, to the stack's reserve
  * (port/osmo_mem.c). */
-#include "osmo_mem.h"
+#include <siegsm/l23/osmo_mem.h>
 #define malloc(size) osmo_mem_malloc(size)
 #define realloc(ptr, size) osmo_mem_realloc(ptr, size)
 #define free(ptr) osmo_mem_free(ptr)

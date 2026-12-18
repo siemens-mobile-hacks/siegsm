@@ -21,7 +21,7 @@
 #include <osmocom/core/linuxlist.h>
 #include <osmocom/core/select.h>
 
-#include "osmo_l23_sim.h"
+#include <siegsm/l23/osmo_l23_sim.h>
 
 #define PIN_MAX 8
 

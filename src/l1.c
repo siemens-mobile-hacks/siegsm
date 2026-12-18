@@ -56,9 +56,9 @@
 #include <unistd.h>
 
 #include <l1ctl_proto.h>
-#include <osmo_l1ctl_inproc.h>
-#include <osmo_l23_sim.h>
-#include <platform/gsm_l1.h>
+#include <siegsm/l23/osmo_l1ctl_inproc.h>
+#include <siegsm/l23/osmo_l23_sim.h>
+#include <siegsm/gsm_l1.h>
 
 #include <siegsm/l1.h>
 #include <siegsm/port.h>

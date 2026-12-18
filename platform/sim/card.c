@@ -16,7 +16,7 @@
 #include <hal/os.h>
 #include <hal/sim.h>
 #include <platform/cpu.h>
-#include <platform/sim.h>
+#include <siegsm/sim.h>
 
 #include "pps.h"
 

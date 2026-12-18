@@ -11,7 +11,7 @@
 #include <hal/os.h>
 #include <hal/wdt.h>
 
-#include <platform/gsm_l1.h>
+#include <siegsm/gsm_l1.h>
 
 #include "../../../platform/gsm-l1/l1_internal.h"
 

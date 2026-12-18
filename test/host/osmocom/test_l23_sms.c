@@ -14,7 +14,7 @@
 #include <osmocom/core/select.h>
 #include <osmocom/core/timer.h>
 #include <siegsm/sms.h>
-#include "osmo_l23_sms.h"
+#include <siegsm/l23/osmo_l23_sms.h>
 
 LLIST_HEAD(ms_list);
 static struct osmocom_ms phone;

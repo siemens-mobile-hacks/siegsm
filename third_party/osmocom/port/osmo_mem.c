@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * The Osmocom stack's memory (api/osmo_mem.h; doc/gsm.md, "When memory runs out").
+ * The Osmocom stack's memory (include/siegsm/l23/osmo_mem.h; doc/gsm.md, "When memory runs out").
  *
  * Osmocom treats a failed small allocation as the end: hundreds of places assert on it (which
  * ends the stack's thread, services/telephony) or use the NULL (a data abort, which stops the
@@ -28,7 +28,7 @@
 #include <string.h>
 #include <time.h>
 
-#include "osmo_mem.h"
+#include <siegsm/l23/osmo_mem.h>
 
 #define ALIGN 8u
 #define SHORT_HOLD_MS 10000u

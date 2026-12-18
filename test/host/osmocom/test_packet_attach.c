@@ -7,7 +7,7 @@
 #include <osmocom/bb/modem/gmm.h>
 #include <osmocom/bb/modem/grr.h>
 #include <osmocom/bb/modem/modem.h>
-#include <platform/gsm_l1.h>
+#include <siegsm/gsm_l1.h>
 
 static struct osmocom_ms phone;
 static unsigned requests;

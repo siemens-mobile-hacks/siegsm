@@ -23,7 +23,7 @@
 #include <osmocom/gprs/sm/sm_private.h>
 #include <osmocom/gprs/sndcp/sndcp_private.h>
 
-#include <osmo_l23_pdp.h>
+#include <siegsm/l23/osmo_l23_pdp.h>
 
 /* Weak: the mobile app links neither SM nor SNDCP. */
 extern struct gprs_sm_ctx *g_sm_ctx __attribute__((weak));

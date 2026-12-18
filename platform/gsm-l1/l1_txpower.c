@@ -11,7 +11,7 @@
 #include <hal/gpio.h>
 #include <hal/rf.h>
 #include <hal/tpu.h>
-#include <platform/gsm_l1.h>
+#include <siegsm/gsm_l1.h>
 #include <platform/power.h>
 
 #include "eelite.h"

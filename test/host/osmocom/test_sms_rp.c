@@ -17,7 +17,7 @@
 #include <osmocom/bb/mobile/transaction.h>
 #include <osmocom/gsm/protocol/gsm_04_11.h>
 #include <siegsm/sms.h>
-#include "osmo_l23_sms.h"
+#include <siegsm/l23/osmo_l23_sms.h>
 
 LLIST_HEAD(ms_list);
 void *l23_ctx;

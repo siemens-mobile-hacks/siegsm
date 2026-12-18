@@ -22,7 +22,7 @@
 #include <osmocom/core/fsm.h>
 #include <osmocom/gsm/gsm48.h>
 #include "gsm48_rr.c"
-#include "../l23_paging.h"
+#include "l23_paging.h"
 
 /* The app's globals (its main.c), the list the cell selection's cell is on. */
 LLIST_HEAD(ms_list);

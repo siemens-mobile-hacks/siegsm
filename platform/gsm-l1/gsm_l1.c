@@ -11,7 +11,7 @@
 #include <hal/os.h>
 #include <platform/dsp.h>
 #include <platform/power.h>
-#include <platform/sim.h>
+#include <siegsm/sim.h>
 
 #include "l1_afc.h"
 #include "l1_internal.h"

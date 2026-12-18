@@ -13,8 +13,8 @@
 #include <osmocom/core/select.h>
 #include <osmocom/core/timer.h>
 #include <siegsm/ussd.h>
-#include "l23_ussd_hooks.h"
-#include "osmo_l23_ussd.h"
+#include <siegsm/l23/l23_ussd_hooks.h>
+#include <siegsm/l23/osmo_l23_ussd.h>
 
 enum command { NONE, START, REPLY, CANCEL };
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;

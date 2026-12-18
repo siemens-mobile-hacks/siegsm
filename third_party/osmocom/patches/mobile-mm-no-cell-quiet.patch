@@ -21,7 +21,7 @@ Against osmocom-bb 168b8c5.
 +++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
 @@ -2026,1 +2026,4 @@
 +#ifdef __NuttX__
-+#include "osmo_l23_sim.h"
++#include <siegsm/l23/osmo_l23_sim.h>
 +#endif
  /* detach has ended */
 @@ -2039,3 +2042,6 @@

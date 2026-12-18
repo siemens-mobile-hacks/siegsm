@@ -12,7 +12,7 @@
 
 #include <hal/tpu.h>
 
-#include <platform/gsm_l1.h>
+#include <siegsm/gsm_l1.h>
 
 #define L1_FBSB_TRIES   12u /* FCCH searches one FBSB may take */
 

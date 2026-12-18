@@ -113,7 +113,7 @@ target_include_directories(osmo_talloc PRIVATE "${CMAKE_CURRENT_LIST_DIR}/port/t
 # talloc's malloc, realloc and free are the heap and the stack's reserve (port/osmo_mem.c, through
 # port/talloc/replace.h): the stack's small requests go on while the heap is short.
 target_sources(osmo_talloc PRIVATE "${CMAKE_CURRENT_LIST_DIR}/port/osmo_mem.c")
-target_include_directories(osmo_talloc PUBLIC "${CMAKE_CURRENT_LIST_DIR}/port/api")
+target_include_directories(osmo_talloc PUBLIC "${CMAKE_CURRENT_LIST_DIR}/../../include")
 
 # --- libosmocore ------------------------------------------------------------------------------
 set(core_src application.c backtrace.c base64.c bits.c bitvec.c bitcomp.c context.c conv.c
@@ -381,7 +381,7 @@ if(OSMO_PORT STREQUAL "nuttx")
 	target_sources(l23_common PRIVATE "${sim_dir}/sim.c")
 	target_sources(l23_common PRIVATE "${port}/l1ctl_inproc.c" "${port}/l23_status.c" "${port}/l23_cell.c"
 		"${port}/l23_sim.c" "${port}/l23_call.c")
-	target_include_directories(l23_common PUBLIC "${port}/api")
+	target_include_directories(l23_common PUBLIC "${CMAKE_CURRENT_LIST_DIR}/../../include")
 	target_compile_definitions(l23_common PRIVATE SIEGSM_SIM_ECC)
 	# The mobile app's l23_app_info has no TUN callback; the APNs take the modem app's (the one
 	# app_modem.c defines below under its own name).
@@ -399,7 +399,7 @@ if(OSMO_PORT STREQUAL "nuttx")
 	target_sources(l23_common PRIVATE "${port}/l23_sms.c" "${port}/l23_ussd.c")
 	target_include_directories(l23_common PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../include")
 	osmo_mobile_patch(l23_mobile dtmf mnccms.c)
-	target_include_directories(l23_mobile PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../platform/include")
+	target_include_directories(l23_mobile PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../include")
 	osmo_mobile_patch(l23_mobile rxqual gsm48_rr.c
 		"${CMAKE_CURRENT_LIST_DIR}/patches/mobile-packet-page.patch")
 	osmo_mobile_patch(l23_mobile sms gsm411_sms.c)
@@ -469,7 +469,7 @@ if(OSMO_PORT STREQUAL "nuttx")
 	osmo_l23_patch(l23_gprs modem packet-attach app_modem.c)
 	# patches/modem-tun-alloc.patch: a packet for the TUN without a msgb is dropped.
 	osmo_l23_patch(l23_gprs modem tun-alloc sndcp.c)
-	target_include_directories(l23_gprs PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../platform/include")
+	target_include_directories(l23_gprs PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../include")
 	target_sources(l23_gprs PRIVATE "${modem}/grr.c" "${modem}/vty.c" "${port}/l23_gprs.c")
 	# The patched header comes first.
 	target_include_directories(l23_gprs BEFORE PRIVATE "${patched}/src/host/layer23/include")

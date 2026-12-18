@@ -30,8 +30,8 @@
 #include <net/route.h>
 #include <nuttx/net/tun.h>
 
-#include <osmo_l23_pdp.h>
-#include <osmo_mem.h>
+#include <siegsm/l23/osmo_l23_pdp.h>
+#include <siegsm/l23/osmo_mem.h>
 
 #include <osmocom/core/linuxlist.h>
 #include <osmocom/core/logging.h>

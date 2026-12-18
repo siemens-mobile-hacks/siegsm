@@ -6,7 +6,7 @@
 #include <l1ctl_proto.h>
 #include <osmocom/core/application.h>
 #include <osmocom/core/logging.h>
-#include "osmo_l1ctl_inproc.h"
+#include <siegsm/l23/osmo_l1ctl_inproc.h>
 
 static const uint8_t slots[8] = {0xff, 0xff, 0, 1, 5, 7, 0xff, 0xff};
 static unsigned sent;

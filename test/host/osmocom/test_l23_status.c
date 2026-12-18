@@ -8,8 +8,8 @@
 #include <osmocom/bb/mobile/gsm48_mm.h>
 #include <osmocom/core/linuxlist.h>
 
-#include "osmo_l23_status.h"
-#include "../l23_paging.h"
+#include <siegsm/l23/osmo_l23_status.h>
+#include "l23_paging.h"
 
 LLIST_HEAD(ms_list);
 static struct osmocom_ms phone;

@@ -34,7 +34,7 @@
 #include <string.h>
 
 #include <l1ctl_proto.h>
-#include "osmo_l1ctl_inproc.h"
+#include <siegsm/l23/osmo_l1ctl_inproc.h>
 #include <osmocom/bb/common/l1ctl.h>
 #include <osmocom/bb/common/logging.h>
 #include <osmocom/bb/common/ms.h>

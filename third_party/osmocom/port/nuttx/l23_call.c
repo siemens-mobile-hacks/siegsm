@@ -31,7 +31,7 @@
 #include <osmocom/gsm/protocol/gsm_04_08.h>
 #include <osmocom/gsm/protocol/gsm_04_80.h>
 
-#include "osmo_l23_call.h"
+#include <siegsm/l23/osmo_l23_call.h>
 
 enum req_op {
 	REQ_DIAL, REQ_DIAL_LIMITED, REQ_DIAL_NO_SIM, REQ_ANSWER, REQ_REJECT, REQ_HANGUP,

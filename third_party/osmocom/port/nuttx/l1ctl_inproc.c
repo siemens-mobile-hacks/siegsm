@@ -32,12 +32,12 @@
 
 #include "l23_bands.h"
 #include "l23_paging.h"
-#include "osmo_l1ctl_inproc.h"
-#include "osmo_mem.h"
-#include "osmo_l23_call.h"
-#include "osmo_l23_sms.h"
-#include "osmo_l23_ussd.h"
-#include "osmo_l23_sim.h"
+#include <siegsm/l23/osmo_l1ctl_inproc.h>
+#include <siegsm/l23/osmo_mem.h>
+#include <siegsm/l23/osmo_l23_call.h>
+#include <siegsm/l23/osmo_l23_sms.h>
+#include <siegsm/l23/osmo_l23_ussd.h>
+#include <siegsm/l23/osmo_l23_sim.h>
 
 #define RING_SIZE 4096
 #define MSG_MAX 256

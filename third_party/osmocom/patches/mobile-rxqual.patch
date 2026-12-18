@@ -7,8 +7,8 @@ Against osmocom-bb 168b8c5.
 @@ -104,4 +104,6 @@
  
  #include <stdint.h>
-+#include "l23_rxqual.h"
-+#include <platform/gsm_l1.h>
++#include <siegsm/l23/l23_rxqual.h>
++#include <siegsm/gsm_l1.h>
  #include <errno.h>
  #include <stdio.h>
 @@ -2676,8 +2678,14 @@

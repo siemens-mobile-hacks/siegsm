@@ -17,7 +17,7 @@
 #include <osmocom/bb/mobile/mncc.h>
 #include <osmocom/bb/mobile/transaction.h>
 #include <siegsm/ussd.h>
-#include "osmo_l23_ussd.h"
+#include <siegsm/l23/osmo_l23_ussd.h>
 
 LLIST_HEAD(ms_list);
 static struct osmocom_ms *phone;

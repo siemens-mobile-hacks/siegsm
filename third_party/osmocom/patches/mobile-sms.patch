@@ -7,7 +7,7 @@ Against osmocom-bb 168b8c5. The desktop store and text conversion remain host-on
 @@ -41,4 +41,6 @@
  #include <osmocom/bb/mobile/primitives.h>
  
-+#include "osmo_l23_sms.h"
++#include <siegsm/l23/osmo_l23_sms.h>
 +
  #define UM_SAPI_SMS 3
  

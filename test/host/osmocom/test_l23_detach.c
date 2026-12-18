@@ -11,7 +11,7 @@
 #include <osmocom/bb/common/subscriber.h>
 #include <osmocom/bb/common/vty.h>
 #include <osmocom/core/select.h>
-#include "osmo_l23_sim.h"
+#include <siegsm/l23/osmo_l23_sim.h>
 
 LLIST_HEAD(ms_list);
 static struct osmocom_ms phone;

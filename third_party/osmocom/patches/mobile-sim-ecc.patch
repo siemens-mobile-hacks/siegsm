@@ -7,7 +7,7 @@ Against osmocom-bb 168b8c5 after mobile-plmn-records.patch.
  }
  
 +#ifdef SIEGSM_SIM_ECC
-+#include "osmo_l23_call.h"
++#include <siegsm/l23/osmo_l23_call.h>
 +
 +static int subscr_sim_ecc(struct osmocom_ms *ms, uint8_t *data, uint8_t length)
 +{

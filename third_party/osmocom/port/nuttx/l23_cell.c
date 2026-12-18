@@ -19,7 +19,7 @@
 #include <osmocom/gsm/gsm23003.h>
 #include <osmocom/gsm/gsm_utils.h>
 
-#include "osmo_l23_cell.h"
+#include <siegsm/l23/osmo_l23_cell.h>
 
 /* The RF scan table's band of a channel in L1CTL's numbering (the PCS channels carry bit 15). */
 static uint8_t band_of(uint16_t arfcn) {

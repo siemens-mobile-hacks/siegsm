@@ -18,7 +18,7 @@
 #include <osmocom/core/select.h>
 #include <osmocom/gsm/protocol/gsm_04_08.h>
 
-#include "osmo_l23_call.h"
+#include <siegsm/l23/osmo_l23_call.h>
 
 LLIST_HEAD(ms_list);
 static struct osmocom_ms phone;

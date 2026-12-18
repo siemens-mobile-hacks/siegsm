@@ -15,7 +15,7 @@
 #include <osmocom/core/timer.h>
 #include <osmocom/gsm/protocol/gsm_04_11.h>
 #include <siegsm/sms.h>
-#include "osmo_l23_sms.h"
+#include <siegsm/l23/osmo_l23_sms.h>
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static struct osmo_fd wake;

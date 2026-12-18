@@ -8,7 +8,7 @@ Against osmocom-bb 168b8c5. Leave other transactions and VTY routing alone.
  #include <osmocom/bb/mobile/gsm44068_gcc_bcc.h>
  #include <osmocom/bb/mobile/vty.h>
 +
-+#include "l23_ussd_hooks.h"
++#include <siegsm/l23/l23_ussd_hooks.h>
  
  static uint32_t new_callref = 0x80000001;
 @@ -260,4 +262,5 @@

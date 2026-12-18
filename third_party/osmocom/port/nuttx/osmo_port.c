@@ -45,7 +45,7 @@
 #include <osmocom/vty/telnet_interface.h>
 #include <osmocom/vty/vty.h>
 
-#include "api/osmo_exit.h"
+#include <siegsm/l23/osmo_exit.h>
 
 /* --- exit (api/osmo_exit.h) ---------------------------------------------------------------- */
 static osmo_exit_hook_t *exit_hook;
