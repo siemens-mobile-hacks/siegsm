@@ -2,7 +2,7 @@
 /*
  * A PDP context's follow-ups when its TUN comes up (include/osmo_l23_pdp.h): the PCO of the
  * activate accept is read from libosmo-gprs's SM entities (upstream's modem app leaves it
- * unhandled) and the DNS servers it carries go to the platform's resolver, NuttX's DNS client;
+ * unhandled) and the DNS servers it carries go to the firmware's resolver (siegsm/port/net.h);
  * and the SNDCP's segment size is capped.
  *
  * The PCO (3GPP TS 24.008 10.5.6) is a list of parameters after its first octet (the extension
@@ -14,16 +14,13 @@
  */
 #include <string.h>
 
-#include <netinet/in.h>
-#include <nuttx/net/dns.h>
-#include <sys/socket.h>
-
 #include <osmocom/core/linuxlist.h>
 #include <osmocom/core/logging.h>
 #include <osmocom/gprs/sm/sm_private.h>
 #include <osmocom/gprs/sndcp/sndcp_private.h>
 
 #include <siegsm/l23/osmo_l23_pdp.h>
+#include <siegsm/port/net.h>
 
 /* Weak: the mobile app links neither SM nor SNDCP. */
 extern struct gprs_sm_ctx *g_sm_ctx __attribute__((weak));
@@ -35,16 +32,11 @@ extern struct gprs_sndcp_ctx *g_sndcp_ctx __attribute__((weak));
  * makes the SNDCP split longer packets (the 3GPP default is 500 for the user SAPIs, and live
  * networks' values are at least 270, so the cap costs only segmentation there). The LLC's own
  * N201-U stays: it bounds what is received, and networks send segments up to the default. */
-#define FW89_N201_U 240u
+#define SIEGSM_N201_U 240u
 
 static void add_nameserver(const uint8_t *addr) {
-	struct sockaddr_in sa;
-	int rc;
+	int rc = siegsm_net_dns_server(addr);
 
-	memset(&sa, 0, sizeof(sa));
-	sa.sin_family = AF_INET;
-	memcpy(&sa.sin_addr, addr, 4);
-	rc = dns_add_nameserver((const struct sockaddr *)&sa, sizeof(sa));
 	LOGP(DLGLOBAL, rc == 0 ? LOGL_NOTICE : LOGL_ERROR, "DNS server %u.%u.%u.%u from the PDP context%s\n",
 	     addr[0], addr[1], addr[2], addr[3], rc == 0 ? "" : " could not be added");
 }
@@ -101,8 +93,8 @@ void osmo_l23_pdp_sndcp(void) {
 		return;
 	llist_for_each_entry(snme, &g_sndcp_ctx->snme_list, list) {
 		for (unsigned int i = 0; i < ARRAY_SIZE(snme->sne); i++) {
-			if (snme->sne[i] && snme->sne[i]->n201_u > FW89_N201_U)
-				snme->sne[i]->n201_u = FW89_N201_U;
+			if (snme->sne[i] && snme->sne[i]->n201_u > SIEGSM_N201_U)
+				snme->sne[i]->n201_u = SIEGSM_N201_U;
 		}
 	}
 }

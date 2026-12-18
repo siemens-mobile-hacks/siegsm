@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * FW89's stand-ins for the parts of libosmocore that the NuttX build leaves out (S8.3, listed in
- * doc/spikes/S8.3-osmocom.md, "Linux dependencies"):
+ * Stand-ins for the parts of libosmocore that the in-process build leaves out (OSMO_PORT=inproc;
+ * FW89's doc/spikes/S8.3-osmocom.md, "Linux dependencies", lists why):
  *
  *   socket.c            osmo_sock_*: fail with -ENOTSUP (the address helpers the modem uses
  *                       are kept). The users are optional: GSMTAP, the MNCC and TCH data
- *                       sockets, SAP (remote SIM), statsd. POSIX sockets themselves are
- *                       NuttX's (net.defconfig), as the modem's TUN is (osmo_tun.c).
+ *                       sockets, SAP (remote SIM), statsd. The modem's TUN is the
+ *                       firmware's (siegsm/port/net.h).
  *   telnet_interface.c  no telnet VTY. The configuration file is still read through the VTY,
  *                       whose command tables are freed once it is read.
  *   stats_tcp.c         no TCP statistics.
@@ -18,12 +18,10 @@
  * makes the stderr target's lines plain for the serial console: no colours, no source file and
  * line, the category's name instead of its number.
  *
- * It also keeps the plain getopt variables of osmo_nuttx.h in step with NuttX's, and gives
- * osmo_daemonize() a getppid() (NuttX has it only with CONFIG_SCHED_HAVE_PARENT).
+ * And the exit hook (siegsm/l23/osmo_exit.h) behind the -Wl,--wrap=exit,_exit of target siegsm.
  */
 #include <arpa/inet.h>
 #include <errno.h>
-#include <getopt.h>
 #include <malloc.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -47,7 +45,7 @@
 
 #include <siegsm/l23/osmo_exit.h>
 
-/* --- exit (api/osmo_exit.h) ---------------------------------------------------------------- */
+/* --- exit (siegsm/l23/osmo_exit.h) ---------------------------------------------------------------- */
 static osmo_exit_hook_t *exit_hook;
 
 void osmo_port_set_exit_hook(osmo_exit_hook_t *hook) {
@@ -67,30 +65,6 @@ __attribute__((noreturn)) void __wrap__exit(int status) {
 	if (exit_hook)
 		exit_hook(status);
 	__real__exit(status);
-}
-
-/* --- getopt --------------------------------------------------------------------------------- */
-char *optarg;
-int optind = 1, opterr = 1, optopt;
-
-#undef getopt_long
-int osmo_port_getopt_long(int argc, char *const argv[], const char *optstring,
-	const struct option *longopts, int *longindex)
-{
-	int c;
-
-	*getoptindp() = optind;
-	*getopterrp() = opterr;
-	c = getopt_long(argc, argv, optstring, longopts, longindex);
-	optarg = *getoptargp();
-	optind = *getoptindp();
-	optopt = *getoptoptp();
-	return c;
-}
-
-pid_t getppid(void)
-{
-	return 0;
 }
 
 /* --- socket.c ------------------------------------------------------------------------------- */

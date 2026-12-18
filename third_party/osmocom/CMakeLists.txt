@@ -125,7 +125,7 @@ set(core_src application.c backtrace.c base64.c bits.c bitvec.c bitcomp.c contex
 	soft_uart.c stat_item.c stats.c stats_statsd.c stats_tcp.c strrb.c tdef.c thread.c time_cc.c
 	timer.c timer_gettimeofday.c timer_clockgettime.c use_count.c utils.c write_queue.c)
 if(OSMO_PORT STREQUAL "nuttx")
-	# Replaced by port/nuttx/osmo_port.c: no osmo_sock_*, fork/exec, TCP statistics or MAC
+	# Replaced by port/inproc/osmo_stubs.c: no osmo_sock_*, fork/exec, TCP statistics or MAC
 	# addresses.
 	list(REMOVE_ITEM core_src socket.c exec.c stats_tcp.c macaddr.c backtrace.c)
 else()
@@ -138,7 +138,8 @@ target_sources(osmo_core PRIVATE "${gen}/src/crc8gen.c" "${gen}/src/crc16gen.c"
 target_include_directories(osmo_core PRIVATE "${core}/src/core")
 target_link_libraries(osmo_core PUBLIC osmo_talloc)
 if(OSMO_PORT STREQUAL "nuttx")
-	target_sources(osmo_core PRIVATE "${port}/osmo_port.c" "${port}/osmo_tun.c" "${inproc}/l23_pdp.c")
+	target_sources(osmo_core PRIVATE "${inproc}/osmo_stubs.c" "${inproc}/l23_pdp.c"
+		"${port}/osmo_nuttx.c" "${port}/osmo_tun.c" "${port}/net.c")
 	target_include_directories(osmo_flags INTERFACE "${port}/include")
 	# stats.h declares the statistics reporters only for "unix", which arm-none-eabi-gcc doesn't
 	# predefine.
@@ -193,7 +194,7 @@ target_link_libraries(osmo_codec PUBLIC osmo_core)
 set(vty_src buffer.c command.c cpu_sched_vty.c fsm_vty.c logging_vty.c misc_vty.c stats_vty.c
 	talloc_ctx_vty.c tdef_vty.c telnet_interface.c utils.c vector.c vty.c)
 if(OSMO_PORT STREQUAL "nuttx")
-	# The telnet server needs TCP sockets; port/nuttx/osmo_port.c keeps the VTY without it.
+	# The telnet server needs TCP sockets; port/inproc/osmo_stubs.c keeps the VTY without it.
 	# CPU affinity has no meaning on one core.
 	# The talloc-context commands need <regex.h>; layer23 doesn't install them.
 	list(REMOVE_ITEM vty_src telnet_interface.c cpu_sched_vty.c talloc_ctx_vty.c)
