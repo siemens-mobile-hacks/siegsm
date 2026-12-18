@@ -395,7 +395,11 @@ def both_pass(board, name, args):
 			return failures
 		# *#06# opens About from Home regardless of the installed apps.
 		# The initial selection is Device (2/10), Phone number is 6/10.
-		if err := phone.command("test-cfg trace=1 hold=1"):
+		# About's golden: the fixed clock, date, build date and commit and the status bar's battery,
+		# as the other About tests have them.
+		if err := phone.command("test-cfg trace=1 hold=1 clock=14:41 date=2026-12-06 build=fixed"):
+			return failures + [err]
+		if err := phone.command("ui-status batt=76 charging=0"):
 			return failures + [err]
 		start = phone.size()
 		for key in ("star", "hash", "0", "6", "hash"):
