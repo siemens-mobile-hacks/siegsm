@@ -25,8 +25,16 @@ bool dsp_pcm_running(void) {
 	return false;
 }
 
+bool dsp_pcm_direct_active(void) {
+	return false;
+}
+
 int dsp_midi_init(void) {
 	return 0;
+}
+
+bool dsp_midi_running(void) {
+	return false;
 }
 
 int power_battery_read(struct power_battery *bat) {

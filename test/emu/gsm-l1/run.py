@@ -27,8 +27,8 @@ PLATFORM = ROOT / "platform"
 FILES = [HERE / "gsm_l1_test.c", HERE / "pcm_stub.c", HERE.parent / "gsm-sync" / "mem.c",
          PLATFORM / "dsp" / "manager.c", PLATFORM / "dsp" / "stream.c",
          PLATFORM / "dsp" / "sha256.c", PLATFORM / "dsp" / "personality.c",
-         PLATFORM / "dsp" / "flac.c",
-         PLATFORM / "pmic" / "route.c", PLATFORM / "power" / "eelite.c",
+         PLATFORM / "dsp" / "flac.c", PLATFORM / "dsp" / "synth.c", PLATFORM / "dsp" / "fir.c",
+         PLATFORM / "pmic" / "route.c",
          PLATFORM / "gsm" / "siegsm_l1hw.c",
          *(SIEGSM / "platform/gsm-l1").glob("*.c")]
 
