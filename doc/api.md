@@ -287,7 +287,7 @@ change; additions are minor. `CHANGELOG.md` lists every change.
 
 `tools/check_independent.sh`:
 
-1. greps `include/`, `src/`, `platform/`, `third_party/osmocom/`, `test/host/` and the top
+1. greps `include/`, `src/`, `platform/`, `port/`, `third_party/osmocom/`, `test/host/` and the top
    CMake file for `nuttx/`, `hal/`, `platform/`, `arch/`, `board.h`, `eelite.h` and `fw89`
    includes, `__NuttX__`, `CONFIG_*` (but libosmocore's `CONFIG_NODE`) and `FW89_DEBUG`/
    `FW89_RAMBOOT`; `test/emu/` is left out (a firmware checkout builds it, Q5);
@@ -297,14 +297,15 @@ change; additions are minor. `CHANGELOG.md` lists every change.
 3. builds everything: `siegsm_l1` (`platform/gsm-l1`, `platform/sim` against the port headers
    only), `siegsm_pps`, and with `FW89_OSMOCOM_SRC` the Osmocom libraries, the host programs
    and the inproc glue the unit tests link;
-4. runs ctest (47 tests with the Osmocom sources and `PYTHON` with pycrate).
+4. runs ctest (48 tests with the Osmocom sources and `PYTHON` with pycrate).
 
 ## 9. Reference ports and tests
 
-- **Host (Linux)**: `port/host/` implements `os.h`, `log.h` and `net.h` with POSIX, and a fake
-  `l1hw.h`/`simhw.h` for unit tests of the layer 1 (`test/host/platform`). The host programs
-  `osmo_mobile`, `osmo_modem` and `osmo_virtphy` keep using Osmocom's virtual layer 1 over
-  sockets.
+- **Host (POSIX)**: `port/host/` (library `siegsm_port_host`) implements `os.h`, `log.h` and
+  `net.h` with POSIX threads, semaphores and clocks (`test/host/port`). Layer 1's unit tests
+  (`test/host/platform`) link production sources with fakes of `l1hw.h`, `simhw.h` and `os.h`
+  in each test, for the scheduling they check. The host programs `osmo_mobile`, `osmo_modem`
+  and `osmo_virtphy` keep using Osmocom's virtual layer 1 over sockets.
 - **FW89** keeps its own port (`platform/gsm/` for layer 1 and SIM, `os/nuttx/siegsm/` for the
   Osmocom port directory, which includes NuttX headers and so lives under FW89's `os/`).
 - `test/emu/` runs against FW89 images and FW89's emulator driver; it stays in SieGSM for now

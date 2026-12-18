@@ -12,7 +12,7 @@ cd "$(dirname "$0")/.."
 build=${1:-build/independent}
 
 # test/emu is built by a firmware checkout (doc/api.md Q5), doc/ describes the history.
-dirs='include src platform third_party/osmocom test/host CMakeLists.txt'
+dirs='include src platform port third_party/osmocom test/host CMakeLists.txt'
 pattern='#[[:space:]]*include[[:space:]]*[<"](nuttx/|hal/|platform/|arch/|board\.h|eelite\.h|fw89)'
 pattern="$pattern|__NuttX__|\\bCONFIG_[A-Z0-9_]+\\b|\\bFW89_(DEBUG|RAMBOOT)\\b"
 # libosmocore's own CONFIG_NODE (VTY) is not NuttX's.

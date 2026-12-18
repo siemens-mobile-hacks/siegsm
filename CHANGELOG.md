@@ -24,5 +24,6 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
 - Build: `OSMO_PORT=inproc` (was `nuttx`). Flags `SIEGSM_DEBUG` and `SIEGSM_RECEIVE_ONLY` (were
   `FW89_DEBUG` and `FW89_RAMBOOT`).
 - `osmo_mem_set_heap()` replaces `osmo_mem_test_hooks()` (kept as an alias).
-- Tests: layer 1's unit tests and the hopping test run in the standalone build;
+- Added the POSIX reference port `port/host` (`os.h`, `log.h`, `net.h`). Tests: layer 1's unit
+  tests and the hopping test run in the standalone build;
   `tools/check_independent.sh` checks the independence.
