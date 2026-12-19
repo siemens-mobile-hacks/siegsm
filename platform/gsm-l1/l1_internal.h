@@ -290,6 +290,14 @@ enum l1_mode {
 	L1_MODE_CAMP,  /* on l1.cell: BCCH, CCCH, dedicated channels */
 };
 
+/* The page mode of the own paging block's messages (TS 44.018 10.5.2.26); "same as before"
+   leaves it as it is. */
+enum l1_page_mode {
+	L1_PAGE_NORMAL,
+	L1_PAGE_EXTENDED, /* the block two paging blocks on is read too */
+	L1_PAGE_REORG,    /* every CCCH block: no DRX */
+};
+
 enum l1_tx_kind {
 	L1_TX_NONE = 0,
 	L1_TX_RACH,
@@ -441,6 +449,18 @@ struct l1_sched_state {
 	bool cbch_reserved, cbch_selected;
 	uint8_t cbch_period, cbch_combined, si3_period, si3_combined;
 	uint16_t cbch_protected_mf;
+	/* DRX (D86, l1_camp.c): with the paging plan (cbch_period, cbch_combined, paging_block and
+	 * paging_extended) only the own paging block is read, and the platform's SCCU sleep runs
+	 * between. */
+	uint16_t paging_block, paging_extended;
+	uint8_t page_mode;    /* enum l1_page_mode, as the own paging block last gave it */
+	uint8_t drx_wake;     /* windows still to go after a sleep: 2 the empty one, 1 the RF init */
+	uint8_t drx_monitors; /* monitor windows still to go after a block */
+	uint32_t drx_win_fn;  /* the frame the window published last runs in */
+	bool drx_win_empty;   /* and whether it carries nothing */
+	uint32_t drx_rx_fn;   /* the start of the block DRX armed last */
+	uint32_t drx_bcch_fn; /* the start of the BCCH block read last */
+	struct gsm_l1_sleep_info drx_info;
 	uint16_t cbch_shift, grant_wait;
 	uint32_t cbch_skip_fn;
 	uint8_t bsic;

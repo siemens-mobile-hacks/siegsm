@@ -29,6 +29,9 @@ int osmo_l1ctl_inproc_ul_tbf(struct osmocom_ms *ms, uint8_t ref, uint8_t mask,
  * unreserved CCCH block. The callback runs on the Layer23 thread. */
 struct osmo_l1ctl_paging {
 	uint16_t arfcn, protected_mf;
+	/* The own paging block, and the one extended paging adds: CCCH block numbers over the paging
+	   period, multiframe * blocks + block (l23_paging.h). */
+	uint16_t block, extended;
 	uint8_t period, combined;
 };
 typedef int (*osmo_l1ctl_paging_sink_t)(const struct osmo_l1ctl_paging *p);

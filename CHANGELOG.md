@@ -43,3 +43,14 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
 - Added the POSIX reference port `port/host` (`os.h`, `log.h`, `net.h`). Tests: layer 1's unit
   tests and the hopping test run in the standalone build;
   `tools/check_independent.sh` checks the independence.
+- Idle-mode DRX for the firmware's deep sleep (FW89 D86): `gsm_l1_sleep_frames()` (the frames
+  until layer 1's next event: the own paging block, its extended one in extended paging, the
+  BCCH when due), `gsm_l1_slept()` (the frame number moved on by the frames slept) and
+  `gsm_l1_sleep_info()`; `l1hw_sleep_client()` registers them with the port at the radio's
+  start and NULLs at its stop. Layer 1 reads only those blocks while camped with a paging plan,
+  follows the page mode of its own block, and after a sleep publishes an empty window and the
+  RF initialisation before the block, as the stock.
+- The paging plan (`struct osmo_l1ctl_paging`) gains `block` and `extended` (CCCH block numbers
+  over the paging period), stands with AGCH-reserved blocks (BS_AG_BLKS_RES ≠ 0) and in limited
+  service (no location updating), and `struct gsm_l1_cbch_req` carries `paging_block` and
+  `paging_extended`.
