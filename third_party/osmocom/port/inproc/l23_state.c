@@ -76,7 +76,9 @@ int osmo_l23_state(struct l23_state *out) {
 		const struct osmo_plmn_id *p = &cs->sel_cgi.lai.plmn;
 
 		out->arfcn = (int16_t)cs->sel_arfcn;
-		out->rxlev_dbm = (int16_t)cs->rla_c_dbm;
+		/* 0 while MM waits for an RR connection: not a measurement */
+		if (cs->rla_c_dbm < 0)
+			out->rxlev_dbm = (int16_t)cs->rla_c_dbm;
 		snprintf(out->plmn, sizeof(out->plmn), "%s-%s", osmo_mcc_name(p->mcc),
 		         osmo_mnc_name(p->mnc, p->mnc_3_digits));
 	}

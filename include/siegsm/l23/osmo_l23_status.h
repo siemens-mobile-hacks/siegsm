@@ -57,11 +57,11 @@ enum l23_gmm {
  * the attach failures are counted as they come (the modem app's GMM callback).
  */
 struct l23_state {
-	char mm[32];          /* the MM state's name, e.g. "MM IDLE" */
-	char mm_idle[40];     /* MM IDLE's substate, e.g. "attempting to update"; "" in other states */
+	char mm[48];          /* the MM state's name, e.g. "MM IDLE" */
+	char mm_idle[48];     /* MM IDLE's substate, e.g. "attempting to update"; "" in other states */
 	uint8_t gmm;          /* enum l23_gmm */
 	int16_t arfcn;        /* the cell camped on, -1 when none */
-	int16_t rxlev_dbm;    /* its level, -128 not measured yet */
+	int16_t rxlev_dbm;    /* its level, -128 not measured (also while a connection is set up) */
 	char plmn[8];         /* its MCC-MNC, "" when none */
 	uint8_t lu_attempts;  /* the location update's attempt counter */
 	uint8_t lu_cause;     /* the network's last reject cause, 0 when none */
