@@ -3,8 +3,14 @@
  * The registration for the phone's status bar (api/osmo_l23_status.h): the first ms of the
  * app's list, its cell selection, the mobility management's idle substate and the names the
  * network sent. The home network is the one whose PLMN starts the SIM's IMSI.
+ *
+ * Leaving idle for a connection (a location update) resyncs the serving cell, which forgets its
+ * level (rla_c_dbm -128) until the next measurement period, or unselects it: a phone whose
+ * updates fail showed 0 bars at every attempt. The last level measured on the camped cell is
+ * kept for those times.
  */
 #include <errno.h>
+#include <stdbool.h>
 #include <string.h>
 
 #include <osmocom/bb/common/networks.h>
@@ -13,13 +19,30 @@
 #include <osmocom/bb/mobile/gsm322.h>
 #include <osmocom/bb/mobile/gsm48_mm.h>
 #include <osmocom/core/linuxlist.h>
+#include <osmocom/core/timer.h>
 #include <osmocom/core/utils.h>
 #include <osmocom/gsm/gsm23003.h>
 #include <osmocom/gsm/gsm48.h>
 
 #include <siegsm/l23/osmo_l23_status.h>
 
+static uint8_t bars(int dbm) {
+	return dbm >= -75 ? 4 : dbm >= -85 ? 3 : dbm >= -95 ? 2 : dbm >= -105 ? 1 : 0;
+}
+
+/* Since the last registration, a location update failed: T3211 runs or ran, the counter moved,
+   random access failed, or the network rejected it (limited service). */
+static bool update_failed(const struct gsm48_mmlayer *mm, int service) {
+	return osmo_timer_pending(&mm->t3211) || mm->start_t3211 || mm->lupd_attempt ||
+	       mm->lupd_ra_failure || service == GSM48_MM_SST_LIMITED_SERVICE;
+}
+
 int osmo_l23_status(struct l23_status *out) {
+	static struct {
+		bool valid, failed;
+		uint16_t arfcn;
+		uint8_t signal;
+	} held;
 	struct osmocom_ms *ms;
 	const struct gsm322_cellsel *cs;
 	const struct gsm48_mmlayer *mm;
@@ -54,6 +77,8 @@ int osmo_l23_status(struct l23_status *out) {
 			plmn = &ms->subscr.lai.plmn;
 			service = GSM48_MM_SST_NORMAL_SERVICE;
 		}
+		if (update_failed(mm, service))
+			held.failed = true;
 		switch (service) {
 		case GSM48_MM_SST_NO_CELL_AVAIL:
 		case GSM48_MM_SST_PLMN_SEARCH:
@@ -75,11 +100,24 @@ int osmo_l23_status(struct l23_status *out) {
 			break;
 		}
 	}
-	if (cs->selected) {
-		int dbm = cs->rla_c_dbm;
-
-		out->signal = dbm >= -75 ? 4 : dbm >= -85 ? 3 : dbm >= -95 ? 2 : dbm >= -105 ? 1 : 0;
+	if (out->registration == L23_REGISTERED || out->registration == L23_ROAMING)
+		held.failed = false;
+	if (out->registration == L23_UNREGISTERED)
+		out->update = held.failed ? L23_UPDATE_FAILED : L23_UPDATE_PENDING;
+	if (cs->selected && cs->rla_c_dbm > -128) {
+		out->signal = bars(cs->rla_c_dbm);
+		held.valid = true;
+		held.arfcn = cs->sel_arfcn;
+		held.signal = out->signal;
+	} else if (held.valid && out->registration != L23_SEARCHING &&
+	           (mm->state != GSM48_MM_ST_MM_IDLE ||
+	            (cs->selected && cs->sel_arfcn == held.arfcn))) {
+		out->signal = held.signal;
+	} else if (cs->selected) {
+		out->signal = bars(cs->rla_c_dbm);
 	}
+	if (out->registration == L23_SEARCHING || out->registration == L23_OFF)
+		held.valid = false;
 	name = mm->name_short[0] ? mm->name_short : mm->name_long[0] ? mm->name_long :
 	       (cs->selected || plmn == &ms->subscr.lai.plmn) ? osmo_plmn_name(plmn) : "";
 	OSMO_STRLCPY_ARRAY(out->operator, name);
