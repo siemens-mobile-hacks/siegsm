@@ -458,7 +458,6 @@ struct l1_sched_state {
 	uint8_t drx_monitors; /* monitor windows still to go after a block */
 	uint32_t drx_win_fn;  /* the frame the window published last runs in */
 	bool drx_win_empty;   /* and whether it carries nothing */
-	uint32_t drx_rx_fn;   /* the start of the block DRX armed last */
 	uint32_t drx_bcch_fn; /* the start of the BCCH block read last */
 	struct gsm_l1_sleep_info drx_info;
 	uint16_t cbch_shift, grant_wait;
