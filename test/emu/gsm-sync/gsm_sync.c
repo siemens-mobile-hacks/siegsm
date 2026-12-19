@@ -2,11 +2,12 @@
 /*
  * S8.2 GSM sync test (doc/hw/gsm-l1.md, doc/spikes/S8.2-gsm-l1.md). FW89's own layer-1 code
  * written from the facts in doc/hw/gsm-l1*.md, through the HAL drivers hal/tpu, hal/rf and
- * hal/afc: it boots the DSP with the stock stream from the stock region, programs the TPU and
- * the transceiver (the HD155153NP, or the Bright 6PLA where the phone's calibration says so:
- * platform/gsm/rf_detect.c, D128), scans all four bands with the DSP's power monitor, searches the FCCH on the
- * strongest channel, aligns the TPU frame to it and decodes the SCH. Prints the BSIC and the
- * frame number. Runs on os/bare as a HAL-test suite, on both phones (test/emu/gsm-sync/run.py).
+ * hal/afc: it boots the DSP with the stock stream the image carries (fw89_dsp_stream.h, FW89's
+ * D124), programs the TPU and the transceiver (the HD155153NP, or the Bright 6PLA where the
+ * phone's calibration says so: platform/gsm/rf_detect.c, D128), scans all four bands with the
+ * DSP's power monitor, searches the FCCH on the strongest channel, aligns the TPU frame to it
+ * and decodes the SCH. Prints the BSIC and the frame number. Runs on os/bare as a HAL-test
+ * suite, on both phones (test/emu/gsm-sync/run.py).
  *
  * The sequence follows the stock EL71v45 trace (doc/hw/gsm-l1.md, "Sequence") and the bsp's
  * unit/dsp/hle/gsm-l1/gsm-l1.c (MIT), which reproduces the same trace. Channel telegrams are
@@ -18,6 +19,7 @@
 #include <string.h>
 
 #include <board.h>
+#include <fw89_dsp_stream.h>
 #include <hal/afc.h>
 #include <hal/dsp.h>
 #include <hal/os.h>
@@ -521,10 +523,14 @@ static bool dsp_boot(void) {
 	uint16_t mask = 0;
 	const uint16_t ready[] = {HAL_DSP_SHARED_DSP, STAGING, 1};
 
-	if (!tap_ok(dsp_stream_find(
-	                    (const uint8_t *)FW89_FLASH_STOCK_START, FW89_FLASH_STOCK_SIZE, &s) == 0 &&
+	size_t size = 0;
+	uint16_t stream_mask = 0;
+	uint32_t from = 0;
+	const uint8_t *data = dsp_bundled_stream(&size, &stream_mask, &from);
+
+	if (!tap_ok(data && dsp_stream_at(data, size, stream_mask, &s) == 0 &&
 	                    dsp_stream_check(&s, HAL_DSP_BOOT_MAX_WORDS) == 0,
-	            "stock DSP stream in the stock region"))
+	            "the image's DSP stream"))
 		return false;
 	tap_diag("stream: mask %04x, %lu bytes, branch %04x", s.mask, (unsigned long)s.size, s.branch);
 	if (!tap_eq_u32("mask ROM answers", 0, (uint32_t)hal_dsp_start(&mask)) ||
