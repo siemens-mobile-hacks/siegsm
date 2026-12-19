@@ -298,11 +298,34 @@ static void afc_block_word(void) {
 
 /* The downlink block, read at the mid-frame interrupt of its fourth burst's frame (the DSP
  * decodes the burst's samples first); given up four frames later. */
-static void poll_dl_block(void) {
+static void poll_dl_block(bool early);
+
+/*
+ * The stock's early end of a block (gsm-l1-dsp.md fact 61): at the mid-frame interrupt of a
+ * BCCH or paging block's first burst, and again of its second, the DSP may have decoded it
+ * already (EL71 FUN_a0a6f770, FUN_a0a6f78a); the block is read then and its other bursts are
+ * left to the air. Otherwise the block is received whole. In DRX only: the stock's idle jobs
+ * 1, 3 and 4 (FUN_a0982436); FW89 reads every block of the awake camp in full as before.
+ */
+static void drx_early_block(void) {
+	uint32_t k = l1.fn - l1.rx_fn;
+
+	if (!l1.rx_bursts || k > 1u || l1.dm || l1.pdch_tn != GSM_L1_PDCH_NONE ||
+	    (l1.rx_chan_nr != GSM_L1_CHAN_CCCH && l1.rx_chan_nr != GSM_L1_CHAN_BCCH) ||
+	    !l1_dsp_dl_early(k + 1u))
+		return;
+	poll_dl_block(true);
+	if (l1.rx_bursts)
+		return;
+	l1.drx_monitors = DRX_MONITORS;
+	l1.drx_info.early[k]++;
+}
+
+static void poll_dl_block(bool early) {
 	struct gsm_l1_msg ind;
 	unsigned int status;
 
-	if (l1.rx_bursts == 0 || l1.fn < l1.rx_fn + BLOCK - 1u)
+	if (l1.rx_bursts == 0 || (!early && l1.fn < l1.rx_fn + BLOCK - 1u))
 		return;
 	memset(&ind, 0, sizeof(ind));
 	if (l1_dsp_dl_block(ind.data_ind.block, &status, &ind.data_ind.num_biterr)) {
@@ -753,6 +776,8 @@ void l1_sched_camp_frame(unsigned int bank) {
 	}
 	if (l1_pdch_busy())
 		rx = false; /* the packet mode starting: the decoder is the channel's */
+	if (drx)
+		drx_early_block();
 	unsigned int pos = 0; /* the next frame's place in its block */
 
 	if (rx)
@@ -791,7 +816,7 @@ void l1_sched_camp_frame(unsigned int bank) {
 
 	(void)l1_cipher_poll();
 	l1_read_monitors(hist);
-	poll_dl_block();
+	poll_dl_block(false);
 	memset(hist, 0, sizeof(*hist));
 
 	/* ---- the next frame's transmit: decided at the frame start (l1_camp_frame_start) ---- */

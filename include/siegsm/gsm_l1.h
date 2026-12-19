@@ -594,6 +594,7 @@ struct gsm_l1_sleep_info {
 	uint32_t bcch;     /* BCCH blocks DRX read */
 	uint32_t sleeps;   /* gsm_l1_slept() calls */
 	uint32_t frames;   /* the frames they slept */
+	uint32_t early[2]; /* DRX blocks the DSP decoded from their first burst, from their first two */
 };
 void gsm_l1_sleep_info(struct gsm_l1_sleep_info *out);
 

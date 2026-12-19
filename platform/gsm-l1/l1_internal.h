@@ -66,7 +66,8 @@
 #define L1_DL_FAILED   0x2u
 #define L1_DL_TAKEN    0x3u
 #define L1_DL_BUSY     0x6u
-#define L1_DL_SUSPECT  0x8u /* the low nibble's other value: a block the DSP flagged (bit 1 is the CRC) */
+#define L1_DL_EARLY1   0x4u /* decoded from the block's first burst (gsm-l1-dsp.md fact 61) */
+#define L1_DL_SUSPECT  0x8u /* decoded from its first two bursts (fact 61); bit 1 is the CRC */
 
 /*
  * A thread-context command: blocks until the DSP took it (and returns 0) or -EIO when it refused
@@ -121,6 +122,8 @@ void l1_dsp_rach_words(uint8_t ra, uint8_t bsic);
 /* The next uplink block, in little-endian words. */
 void l1_dsp_ul_block(const uint8_t block[GSM_L1_BLOCK_BYTES]);
 /* The downlink block when a new one arrived; marks it taken. */
+/* The DSP decoded the block from its first 1 or 2 bursts (gsm-l1-dsp.md fact 61). */
+bool l1_dsp_dl_early(unsigned int bursts);
 bool l1_dsp_dl_block(uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int *status,
                      uint8_t *errors);
 
