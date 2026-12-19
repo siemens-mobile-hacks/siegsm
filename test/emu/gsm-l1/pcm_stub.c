@@ -64,10 +64,9 @@ int flashmap_eeprom_hold(bool on) {
 	return HAL_CFI_ERR_REFUSED;
 }
 
-int flashmap_eeprom_open(uint32_t rec, uint32_t rec_len, uint32_t state) {
-	(void)rec;
-	(void)rec_len;
-	(void)state;
+int flashmap_eeprom_open(const struct flashmap_range *r, unsigned n) {
+	(void)r;
+	(void)n;
 	return HAL_CFI_ERR_REFUSED;
 }
 
