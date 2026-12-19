@@ -508,6 +508,7 @@ int l1_sched_start(void) {
 
 	boot_frames = 0;
 	l1.mode = L1_MODE_OFF;
+	l1.rf_init_sent = false;
 	l1_agc_load();
 	l1_tx_load();
 	ret = l1hw_rf_board_init();

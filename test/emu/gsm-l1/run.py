@@ -29,13 +29,13 @@ FILES = [HERE / "gsm_l1_test.c", HERE / "pcm_stub.c", HERE.parent / "gsm-sync" /
          PLATFORM / "dsp" / "sha256.c", PLATFORM / "dsp" / "personality.c",
          PLATFORM / "dsp" / "flac.c",
          PLATFORM / "pmic" / "route.c", PLATFORM / "power" / "eelite.c",
-         PLATFORM / "gsm" / "siegsm_l1hw.c",
+         PLATFORM / "gsm" / "siegsm_l1hw.c", PLATFORM / "gsm" / "rf_detect.c",
          *(SIEGSM / "platform/gsm-l1").glob("*.c")]
 
 
 def main():
 	parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-	parser.add_argument("--board", action="append", choices=["el71", "s75", "s68"])
+	parser.add_argument("--board", action="append", choices=["el71", "e71", "s75", "s68"])
 	parser.add_argument("--name", default="gsm-l1", help="instance name prefix")
 	parser.add_argument("--timeout", type=float, default=900, help="seconds per board")
 	parser.add_argument("--no-build", action="store_true")

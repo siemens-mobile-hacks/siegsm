@@ -149,7 +149,8 @@ governor):
 - **TPU** (`l1hw_tpu_*`): init, start, stop, publishing event banks, RF telegram slots, the PA
   ramp, frame length, counter, late counts, frame and mid-frame interrupts. Types and constants
   `L1HW_TPU_*`, `struct l1hw_tpu_event`.
-- **RF** (`l1hw_rf_*`): channel index ↔ band/ARFCN, receive/transmit telegrams, gain, init
+- **RF** (`l1hw_rf_*`): the transceiver (`l1hw_rf_chip()`: the transmit window's timing),
+  channel index ↔ band/ARFCN, receive/transmit telegrams, the end telegrams, gain, init
   telegrams, AM loop, board init/stop. `struct l1hw_rf_channel`, `struct l1hw_rf_init_telegram`.
 - **AFC** (`l1hw_afc_init`, `l1hw_afc_set`).
 - **DSP**: the shared memory words and flags (`l1hw_dsp_shared_*`, `l1hw_dsp_flags*`), and the

@@ -100,57 +100,110 @@ void l1_win_neighbour(struct l1_win *w, unsigned int k) {
 	L1_WIN_CLR(w, L1_G_NB, base + 0x42C, DEC(L1HW_TPU_RXOFF));
 }
 
-#define TX(op, g, t, tr) l1_win_add(w, (op), (g), (uint16_t)((t) + ta), (tr))
+/* The transmit events go through a buffer and into the window in tick order: the TPU runs a
+ * window's events in list order, and the transceivers' times interleave differently. */
+#define TX_EVENTS 24u
+struct tx_buf {
+	unsigned int n;
+	struct l1hw_tpu_event ev[TX_EVENTS];
+};
 
-/* The end of a transmit (T-EL71-IDLE): R4, the band pins, TXON, CODON, then decoder 22, T_OUT0
- * and R4 again. TXON's clear is the anchor: 0x13C6 after an access burst, 0x15A6 after a normal. */
-static void tx_end(struct l1_win *w, unsigned int ta, uint16_t txoff) {
-	TX(L1HW_TPU_CLEAR, L1_G_TX, txoff - 0x1Cu, RF(L1_SLOT_TX_R4));
+static void tx_add(struct tx_buf *b, uint16_t op, unsigned int group, uint16_t tick, uint32_t tr) {
+	unsigned int i = b->n;
+
+	if (b->n >= TX_EVENTS)
+		return;
+	for (; i > 0 && b->ev[i - 1].tick > tick; i--)
+		b->ev[i] = b->ev[i - 1];
+	b->ev[i] = (struct l1hw_tpu_event){.op = op, .group = (uint8_t)group, .tick = tick, .triggers = tr};
+	b->n++;
+}
+
+#define TX(op, g, t, tr) tx_add(b, (op), (g), (uint16_t)((t) + ta), (tr))
+
+/*
+ * An uplink burst's ticks, the transceiver's (T-EL71-IDLE 8.0877 s, 8.4107 s; the E71's in
+ * gsm-l1-rf-bright6pla.md fact 12): the stock's TPU windows are one module, the transceiver's
+ * driver sets the times.
+ */
+struct tx_ticks {
+	uint16_t r1, txon, adc, codon, r3, tout8_gsm, tout8_dcs, pa, ramp_on, band_gsm, band_dcs;
+	uint16_t ramp_off_access, ramp_off_normal, txoff_access, txoff_normal;
+	uint16_t r6_before; /* R6 = 0 this long before TXON's clear, or 0: none */
+	uint16_t r4_before; /* R4 = 0 this long before it */
+	bool r4_after;      /* and again with decoder 22's clear */
+};
+
+static const struct tx_ticks HD155153NP = {
+        .r1 = 0x0EF4, .txon = 0x0F34, .adc = 0x0FEC, .codon = 0x0FFE, .r3 = 0x1066,
+        .tout8_gsm = 0x1028, .tout8_dcs = 0x102A, .pa = 0x102C, .ramp_on = 0x1076,
+        .band_gsm = 0x10C0, .band_dcs = 0x10C0, .ramp_off_access = 0x1372,
+        .ramp_off_normal = 0x1552, .txoff_access = 0x13C6, .txoff_normal = 0x15A6,
+        .r4_before = 0x1C, .r4_after = true,
+};
+
+static const struct tx_ticks BRIGHT6PLA = {
+        .r1 = 0x0EF8, .txon = 0x0F38, .adc = 0x0FD4, .codon = 0x0FE4, .r3 = 0x0FEE,
+        .tout8_gsm = 0x102C, .tout8_dcs = 0x102E, .pa = 0x1030, .ramp_on = 0x1072,
+        .band_gsm = 0x10C4, .band_dcs = 0x10C6, .ramp_off_access = 0x1370,
+        .ramp_off_normal = 0x1550, .txoff_access = 0x13CA, .txoff_normal = 0x15AA,
+        .r6_before = 0x22, .r4_before = 0x0A,
+};
+
+/* The end of a transmit: R4 (the Bright's R6, then R4), the band pins, TXON, CODON, then decoder
+ * 22, T_OUT0 and on the HD155153NP R4 again. TXON's clear is the anchor. */
+static void tx_end(struct tx_buf *b, const struct tx_ticks *t, unsigned int ta, uint16_t txoff) {
+	if (t->r6_before)
+		TX(L1HW_TPU_CLEAR, L1_G_TX, txoff - t->r6_before, RF(L1_SLOT_TX_R6));
 	TX(L1HW_TPU_CLEAR, L1_G_TX, txoff - 0x1Au, TOUT(2) | TOUT(3));
+	TX(L1HW_TPU_CLEAR, L1_G_TX, txoff - t->r4_before, RF(L1_SLOT_TX_R4));
 	TX(L1HW_TPU_CLEAR, L1_G_TX, txoff, DEC(L1HW_TPU_TXOFF));
 	TX(L1HW_TPU_CLEAR, L1_G_TX, txoff + 2u, DEC(L1HW_TPU_CODON_OFF));
-	TX(L1HW_TPU_CLEAR, L1_G_TX, txoff + 4u, DEC(22) | TOUT(0) | RF(L1_SLOT_TX_R4));
+	TX(L1HW_TPU_CLEAR, L1_G_TX, txoff + 4u,
+	        DEC(22) | TOUT(0) | (t->r4_after ? RF(L1_SLOT_TX_R4) : 0));
 }
 
 /*
  * An uplink burst, access or normal: the window is the same, the DSP's words carry the content.
- * TXON at 0x0F34, CODON (the burst start) at 0x0FFE. The band switch pin is
- * T_OUT3 on DCS1800 and T_OUT2 on GSM900 (group 3 or 2), T_OUT8 the RF chip's band bit.
- * RF triggers 48 and 49 are the transmitter's ramp, in the RF control logic. The timing advance
- * moves everything by eight ticks a bit.
- *
- * The access burst's window ends at 0x13CA (T-EL71-IDLE 8.0877 s); a normal burst's runs to
- * 0x15AA (the stock's first SDCCH burst, 8.4107 s), the ramp's strobes moved to match.
+ * TXON, then CODON (the burst start). The band switch pin is T_OUT3 on DCS1800 and T_OUT2 on
+ * GSM900 (group 3 or 2), T_OUT8 the RF chip's band bit. RF triggers 48 and 49 are the
+ * transmitter's ramp, in the RF control logic. The timing advance moves everything by eight
+ * ticks a bit. A normal burst's window runs 0x1E0 ticks longer than an access burst's (the
+ * stock's first SDCCH burst), the ramp's strobes moved to match.
  */
 static void tx_events(struct l1_win *w, bool dcs1800, unsigned int ta, bool normal) {
+	const struct tx_ticks *t = l1hw_rf_chip() == L1HW_RF_BRIGHT6PLA ? &BRIGHT6PLA : &HD155153NP;
+	struct tx_buf buf = {0}, *b = &buf;
 	unsigned int band = dcs1800 ? 3u : 2u;
 	uint32_t band_pin = dcs1800 ? TOUT(3) : TOUT(2);
 
-	TX(L1HW_TPU_SET, L1_G_TX, 0x0EF4, RF(L1_SLOT_TX_CHANNEL));
+	TX(L1HW_TPU_SET, L1_G_TX, t->r1, RF(L1_SLOT_TX_CHANNEL));
 	TX(L1HW_TPU_SET, L1_G_ADC, 0x0F2E, 0); /* the decoder code back to 0 */
-	TX(L1HW_TPU_SET, L1_G_TX, 0x0F34, DEC(L1HW_TPU_TXON));
+	TX(L1HW_TPU_SET, L1_G_TX, t->txon, DEC(L1HW_TPU_TXON));
 	TX(L1HW_TPU_SET, L1_G_TX, 0x0F8C, TOUT(0));
-	TX(L1HW_TPU_SET, L1_G_ADC, 0x0FEC, ADC);
-	TX(L1HW_TPU_SET, L1_G_TX, 0x0FFE, DEC(L1HW_TPU_CODON));
-	TX(L1HW_TPU_SET, L1_G_TX, 0x1014, 0);
+	TX(L1HW_TPU_SET, L1_G_ADC, t->adc, ADC);
+	TX(L1HW_TPU_SET, L1_G_TX, t->codon, DEC(L1HW_TPU_CODON));
+	TX(L1HW_TPU_SET, L1_G_TX, t->tout8_gsm - 0x14u, 0);
 	if (dcs1800)
-		TX(L1HW_TPU_CLEAR, L1_G_BAND, 0x102A, TOUT(8));
+		TX(L1HW_TPU_CLEAR, L1_G_BAND, t->tout8_dcs, TOUT(8));
 	else
-		TX(L1HW_TPU_SET, L1_G_BAND, 0x1028, TOUT(8));
-	TX(L1HW_TPU_CLEAR, L1_G_PA, 0x102C, DEC(22)); /* the stock's PA control strobe, group 20 */
-	TX(L1HW_TPU_SET, L1_G_PA, 0x1066, RF(L1_SLOT_TX_POWER)); /* the stock's R3, 170 us after R1 */
-	TX(L1HW_TPU_SET, L1_G_TX, 0x1076, 0x30);
-	TX(L1HW_TPU_SET, band, 0x10C0, band_pin);
+		TX(L1HW_TPU_SET, L1_G_BAND, t->tout8_gsm, TOUT(8));
+	TX(L1HW_TPU_CLEAR, L1_G_PA, t->pa, DEC(22)); /* the stock's PA control strobe, group 20 */
+	TX(L1HW_TPU_SET, L1_G_PA, t->r3, RF(L1_SLOT_TX_POWER)); /* the stock's R3 */
+	TX(L1HW_TPU_SET, L1_G_TX, t->ramp_on, 0x30);
+	TX(L1HW_TPU_SET, band, dcs1800 ? t->band_dcs : t->band_gsm, band_pin);
 	if (normal) {
 		TX(L1HW_TPU_SET, L1_G_ADC, 0x132A, ADC);
 		TX(L1HW_TPU_SET, L1_G_ADC, 0x1334, 0);
 		TX(L1HW_TPU_SET, L1_G_TX, 0x13F2, DEC(10)); /* the ramp strobe, decoder 10 */
-		TX(L1HW_TPU_SET, L1_G_TX, 0x1552, 0x31);
-		tx_end(w, ta, 0x15A6u);
+		TX(L1HW_TPU_SET, L1_G_TX, t->ramp_off_normal, 0x31);
+		tx_end(b, t, ta, t->txoff_normal);
 	} else {
-		TX(L1HW_TPU_SET, L1_G_TX, 0x1372, 0x31);
-		tx_end(w, ta, 0x13C6u);
+		TX(L1HW_TPU_SET, L1_G_TX, t->ramp_off_access, 0x31);
+		tx_end(b, t, ta, t->txoff_access);
 	}
+	for (unsigned int i = 0; i < b->n; i++)
+		l1_win_add(w, b->ev[i].op, b->ev[i].group, b->ev[i].tick, b->ev[i].triggers);
 }
 
 /* Transmitting not allowed (gsm_l1.h): the requests that transmit are refused already; no TXON
@@ -211,8 +264,10 @@ static void win_rf_init(void) {
 	l1_win_frame(w);
 	L1_WIN_CLR(w, 3, 0x0004, DEC(L1HW_TPU_RX_CLEAR));
 	L1_WIN_CLR(w, 3, 0x0190, TOUT(2) | TOUT(3));
-	for (unsigned int i = 0; i < n; i++)
-		L1_WIN_SET(w, 3, 0x07D0 + 0x64 * i, RF(i));
+	for (unsigned int i = 0, at = 0; i < n; i++, at++) {
+		at += init[i].gap;
+		L1_WIN_SET(w, 3, 0x07D0 + 0x64 * at, RF(L1_SLOT_RF_INIT + i));
+	}
 	l1_win_close(w);
 }
 
@@ -254,6 +309,7 @@ void l1_publish_rf_init(unsigned int bank, bool first) {
 	l1_slots_rf_init(bank);
 	win_rf_init();
 	publish_tger(bank, &win, first ? TGER_RF_INIT : TGER_RF_INIT_2);
+	l1.rf_init_sent = true;
 }
 
 void l1_publish_quiet(unsigned int bank) {
@@ -323,17 +379,23 @@ uint16_t l1_slots_neighbour(unsigned int bank, unsigned int k, struct gsm_l1_cha
 void l1_slots_transmit(unsigned int bank, struct gsm_l1_channel c) {
 	l1hw_tpu_slot(bank, L1_SLOT_TX_CHANNEL, l1hw_rf_transmit(c.band, c.arfcn), 3);
 	l1hw_tpu_slot(bank, L1_SLOT_TX_POWER, l1hw_rf_transmit_aux(), l1hw_rf_transmit_aux_bytes());
+	l1hw_tpu_slot(bank, L1_SLOT_TX_R6, l1hw_rf_transmit_end(), 1);
 	l1hw_tpu_slot_disable(bank, L1_SLOT_TX_R4);
 }
 
-/* The RF work-table slots 0-6 (0-7 on the S68), one telegram each (gsm-l1-rf.md fact 8). */
+/* The RF work-table slots 0-6 (0-7 on the S68, 0-18 on the Bright), one telegram each
+ * (gsm-l1-rf.md fact 8); after the first init window since the start, each telegram's .again
+ * (the Bright's R4 and R7 become R0 = 0, gsm-l1-rf-bright6pla.md fact 8). The end slot only
+ * where the init telegrams leave it free. */
 void l1_slots_rf_init(unsigned int bank) {
 	struct l1hw_rf_init_telegram init[L1HW_RF_INIT_TELEGRAMS];
 	unsigned int n = l1hw_rf_init_telegrams(init);
 
 	for (unsigned int i = 0; i < n; i++)
-		l1hw_tpu_slot(bank, L1_SLOT_RF_INIT + i, init[i].telegram, init[i].bytes);
-	slot_end(bank);
+		l1hw_tpu_slot(bank, L1_SLOT_RF_INIT + i, l1.rf_init_sent ? init[i].again : init[i].telegram,
+		        init[i].bytes);
+	if (L1_SLOT_RF_INIT + n <= L1_SLOT_RX_END)
+		slot_end(bank);
 }
 
 /* The power scan's window: three monitors a frame (gsm-l1.md fact 16). */
