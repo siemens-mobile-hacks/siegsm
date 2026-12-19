@@ -37,8 +37,10 @@ if(OSMO_PORT STREQUAL "inproc")
 	target_link_libraries(siegsm PUBLIC l23_both_main l23_gprs)
 	target_compile_definitions(siegsm PRIVATE _POSIX_C_SOURCE=200809L)
 	target_compile_features(siegsm PRIVATE c_std_17)
-	# The firmware supplies the exit hook and the GPRS startup hook.
-	target_link_options(siegsm INTERFACE -Wl,--wrap=exit -Wl,--wrap=_exit -Wl,--wrap=l23_vty_init)
+	# The firmware supplies the exit hook and the GPRS startup hook; l23_state.c counts the
+	# GPRS attaches that fail behind the modem app's GMM callback.
+	target_link_options(siegsm INTERFACE -Wl,--wrap=exit -Wl,--wrap=_exit -Wl,--wrap=l23_vty_init
+		-Wl,--wrap=osmo_gprs_gmm_prim_set_up_cb)
 elseif(BUILD_TESTING)
 	add_subdirectory(test/host/platform)
 	add_library(siegsm_port_host STATIC port/host/os.c port/host/log.c port/host/net.c)

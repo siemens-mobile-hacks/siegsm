@@ -6,6 +6,7 @@
  */
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #define L23_OPERATOR_MAX 17
@@ -41,3 +42,36 @@ struct l23_status {
  * up (a location update) and while the cell is synced again after it, the level last measured
  * on that cell, not 0. Returns 0, or -ENOTCONN when no app runs. */
 int osmo_l23_status(struct l23_status *out);
+
+/* The packet side's attach (the modem app's state). */
+enum l23_gmm {
+	L23_GMM_NONE = 0, /* no app */
+	L23_GMM_IDLE,     /* not attached */
+	L23_GMM_ATTACHING,
+	L23_GMM_ATTACHED,
+};
+
+/*
+ * What the stack is doing, for services/telephony's state line and the events it logs
+ * (l23_state.c, firmware only). The flags are levels the service watches for edges at its poll;
+ * the attach failures are counted as they come (the modem app's GMM callback).
+ */
+struct l23_state {
+	char mm[32];          /* the MM state's name, e.g. "MM IDLE" */
+	char mm_idle[40];     /* MM IDLE's substate, e.g. "attempting to update"; "" in other states */
+	uint8_t gmm;          /* enum l23_gmm */
+	int16_t arfcn;        /* the cell camped on, -1 when none */
+	int16_t rxlev_dbm;    /* its level, -128 not measured yet */
+	char plmn[8];         /* its MCC-MNC, "" when none */
+	uint8_t lu_attempts;  /* the location update's attempt counter */
+	uint8_t lu_cause;     /* the network's last reject cause, 0 when none */
+	bool lu_waiting;      /* T3211 runs: an update ended without one and waits to try again */
+	bool limited;         /* the network rejected the update: limited service */
+	bool no_cell;         /* the search ended with no cell to camp on */
+	bool searching;       /* looking for a network after a camp was lost */
+	uint32_t attach_failures; /* GPRS attaches that ended without one, since the start */
+	uint8_t attach_cause;     /* the last one's GMM cause */
+};
+
+/* 0, or -ENOTCONN when no app runs. */
+int osmo_l23_state(struct l23_state *out);
