@@ -217,6 +217,27 @@ static void poll_dl_block(void) {
 
 #define NEIGH_SAMPLES 8u /* averaged into one NEIGH_PM_IND per cell */
 
+/* The stock's idle rotation (gsm-l1.md fact 30): every round up to six neighbours once each, the
+ * serving cell in every later monitor of the round. */
+#define NB_ROUND_FRAMES 204u
+#define NB_SERVING      UINT8_MAX /* a neighbour slot that measured the serving cell */
+#define NB_ROUND_MAX    6u
+
+static void nb_round_start(void) {
+	l1.nb_round_left = (uint8_t)(l1.nb_n < NB_ROUND_MAX ? l1.nb_n : NB_ROUND_MAX);
+	l1.nb_round_from = l1.frames;
+}
+
+/* A free frame's neighbours (up to three), 0 when the round has measured its share. */
+static unsigned int nb_round_take(void) {
+	if (l1.frames - l1.nb_round_from >= NB_ROUND_FRAMES)
+		nb_round_start();
+	unsigned int n = l1.nb_round_left < L1_NB_PER_FRAME ? l1.nb_round_left : L1_NB_PER_FRAME;
+
+	l1.nb_round_left = (uint8_t)(l1.nb_round_left - n);
+	return n;
+}
+
 void l1_clear_neighbours(void) {
 	l1.nb_n = 0;
 	l1.nb_at = 0;
@@ -232,6 +253,7 @@ void l1_set_neighbours(const struct gsm_l1_msg *m) {
 		return;
 	l1_clear_neighbours();
 	l1.nb_n = m->neigh_pm_req.n;
+	nb_round_start();
 	for (unsigned int i = 0; i < l1.nb_n; i++) {
 		uint16_t slot = m->neigh_pm_req.slots[i];
 
@@ -308,21 +330,27 @@ void l1_collect_monitor(void) {
 		report_neighbours();
 }
 
+/* The serving cell's monitor level, at R2 0x2D and uncalibrated, as before the AGC (l1_windows.c). */
+static void serving_level(int16_t level) {
+	if (level != L1_LEVEL_NONE && level > 0) {
+		l1.rxlev = l1_rxlev_of(level);
+		l1_afc_serving_level(level);
+	}
+}
+
 void l1_read_monitors(const struct l1_mon_hist *h) {
 	if (h->serving) {
-		/* at R2 0x2D and uncalibrated, as before the AGC (l1_windows.c) */
-		int16_t level = l1_dsp_camp_level(L1_MON_REGION);
-
-		if (level != L1_LEVEL_NONE && level > 0) {
-			l1.rxlev = l1_rxlev_of(level);
-			l1_afc_serving_level(level);
-		}
+		serving_level(l1_dsp_camp_level(L1_MON_REGION));
 	} else if (h->neighbours) {
 		for (unsigned int k = 0; k < L1_NB_PER_FRAME; k++) {
 			unsigned int i = h->nb_slots[k];
 			int16_t level = l1_dsp_camp_level(L1_MON_REGION + k);
 			struct gsm_l1_msg ind;
 
+			if (i == NB_SERVING) {
+				serving_level(level);
+				continue;
+			}
 			if (i >= l1.nb_n || level == L1_LEVEL_NONE || level <= 0)
 				continue;
 			l1.nb[i].sum += l1_rxlev_of(level);
@@ -639,8 +667,8 @@ void l1_sched_camp_frame(unsigned int bank) {
 
 	/*
 	 * ---- the window ----
-	 * As the stock's idle mode: the BCCH and CCCH frames carry no monitor, the free frames
-	 * measure the neighbours three at a time (or the serving cell when there are none). With a
+	 * As the stock's idle mode: the BCCH and CCCH frames carry no monitor; the free frames of
+	 * each round measure up to six neighbours three at a time, then the serving cell (fact 30). With a
 	 * dedicated channel every frame measures the serving cell and the neighbours rest (T-EL71-IDLE
 	 * 8.38-8.67 s): the DSP's monitor jobs must be over when the next burst is built at CODON,
 	 * or the modulator reads words of the burst before it is written (gsm-l1.md fact 13).
@@ -654,18 +682,23 @@ void l1_sched_camp_frame(unsigned int bank) {
 	}
 	if ((tx || rach) && l1_tx_window(carrier))
 		l1_win_tx(w, carrier.band == GSM_L1_BAND_DCS1800, rach ? 0u : l1.dm_ta, !rach);
-	if (l1.dm || pdch || (!rx && !tx && !rach && l1.nb_n == 0)) {
+	bool free_frame = !rx && !tx && !rach;
+	unsigned int nbs = free_frame && !l1.dm && !pdch && l1.nb_n ? nb_round_take() : 0;
+
+	if (l1.dm || pdch || (free_frame && nbs == 0)) {
 		l1_slots_monitor(bank, l1.dm ? l1_dedicated_monitor(tx || rach || pdch) : carrier);
 		l1_win_monitor(w);
 		hist->serving = !l1.dm;
-	} else if (!rx && !tx && !rach) {
+	} else if (nbs) {
 		for (unsigned int k = 0; k < L1_NB_PER_FRAME; k++) {
 			unsigned int i = l1.nb_at % l1.nb_n;
 
-			hist->nb_slots[k] = (uint8_t)i;
-			l1_slots_neighbour(bank, k, l1.nb[i].c);
+			/* A slot past the round's share measures the serving cell, as the stock's do. */
+			hist->nb_slots[k] = k < nbs ? (uint8_t)i : NB_SERVING;
+			l1_slots_neighbour(bank, k, k < nbs ? l1.nb[i].c : carrier);
 			l1_win_neighbour(w, k);
-			l1.nb_at++;
+			if (k < nbs)
+				l1.nb_at++;
 		}
 		hist->neighbours = true;
 	}

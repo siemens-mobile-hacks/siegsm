@@ -530,6 +530,8 @@ struct l1_sched_state {
 		uint8_t count;
 	} nb[L1_NB_MAX];
 	unsigned int nb_at;
+	uint8_t nb_round_left;  /* the idle round's neighbour measurements still to take */
+	uint32_t nb_round_from; /* the frame the round started */
 	struct l1_due_monitor {
 		uint32_t due;
 		uint8_t slot;
