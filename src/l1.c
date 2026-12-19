@@ -28,7 +28,8 @@
  *   telephony: l1 afc start=<hex> temperature=<C>C correction=<n> mode=<0-3> <ok|why it stays
  *              4800>, in the report: the AFCVAL written for the last search (bit 15 the output
  *              enable), the VCXO temperature and the oscillator model's correction it came from,
- *              EEFULL 5437's output mode (0, 1 the curve; 2, 3 its fixed value)
+ *              EEFULL 5437's output mode (0, 1 the curve; 2, 3 its fixed value); " trial=<n>"
+ *              while a hardware test's offset is added to the correction (gsm_l1_afc_trial())
  *   (debug) telephony: fbsb <arfcn> afc start=... the same, before a search's try lines
  *   telephony: l1 subrange <start|now|moved, from the next radio start> r7=<n> next=<n>
  *              range=<n>-<n> calibrated=<n> offset=<n> mean=<n> age=<n> window=<n>-<n>
@@ -47,7 +48,8 @@
  *   telephony: l1 receive only: request <gsm_l1 type> refused, once per type (RAM boot)
  *   telephony: tch tn <n> tsc <n> tch_mode <n> | telephony: tch end facch=<n>/<n> sacch=<n>/<n>
  *              bad=<n> ta=<n> fn=<n>
- *   (debug) telephony: fbsb <arfcn> fn=<n> result=<n> try=<n> ... per try of a search that found
+ *   (debug) telephony: fbsb <arfcn> fn=<n> result=<n> try=<n> ... [afc=<hex>] per try of a search
+ *              (afc: the AFCVAL written after an FCCH too far off, the next try's) that found
  *              a cell or began a sweep, at most one search of each kind a minute; telephony:
  *              fbsb sweep ... sweeps=<k>, the sweeps since the last such line, at most one a
  *              minute (fbsb_sweep())
@@ -213,9 +215,12 @@ static void print_afc(const char *tag, int arfcn) {
 	printf("telephony: %s ", tag);
 	if (arfcn >= 0)
 		printf("%d ", arfcn);
-	printf("afc start=%04x temperature=%s%d.%dC correction=%ld mode=%u %s\n", rx.afc,
+	printf("afc start=%04x temperature=%s%d.%dC correction=%ld mode=%u %s", rx.afc,
 	       dc < 0 ? "-" : "", abs(dc) / 10, abs(dc) % 10, (long)rx.afc_correction, rx.afc_mode,
 	       gsm_l1_afc_name(rx.afc_status));
+	if (rx.afc_trial)
+		printf(" trial=%ld", (long)rx.afc_trial);
+	printf("\n");
 }
 
 /* The Bright 6PLA's sub-range (gsm_l1_subrange), on the E71 only: at each radio start, at a
@@ -634,11 +639,14 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 			if (!gsm_l1_fbsb_trace(i, &tr))
 				break;
 			printf("telephony: fbsb %u fn=%u result=%u try=%u gain=%04x start=%u q=%u f=%d tick=%u "
-			       "counter=%u late=%u count=%u reads=%u pos=%d sch=%04x,%04x outcome=%u\n",
+			       "counter=%u late=%u count=%u reads=%u pos=%d sch=%04x,%04x outcome=%u",
 			       ind->fbsb_conf.cell.arfcn, (unsigned)ind->fbsb_conf.fn,
 			       (unsigned)ind->fbsb_conf.result, i, tr.gain, tr.start, tr.fc_quality, tr.fc_freq,
 			       tr.tick, tr.counter, tr.late, tr.count, tr.reads, tr.position, tr.result[0],
 			       tr.result[1], tr.outcome);
+			if (tr.afc)
+				printf(" afc=%04x", tr.afc);
+			printf("\n");
 		}
 #endif
 		break;

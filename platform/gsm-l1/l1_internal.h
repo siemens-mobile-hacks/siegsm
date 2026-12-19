@@ -719,6 +719,14 @@ void l1_tx_temp_info(int16_t *dk, uint8_t *state, uint8_t *status);
 void l1_afc_update(void);
 uint16_t l1_afc_start(void);
 void l1_afc_info(int16_t *dc, int32_t *f, uint8_t *status, uint8_t *mode);
+/* gsm_l1_afc_trial(): an offset added to the model's correction from the next l1_afc_update(). */
+void l1_afc_trial(int32_t offset);
+int32_t l1_afc_trial_get(void);
+/* A found FCCH's frequency word added to the correction for the rest of the search (interrupt):
+   the AFCVAL with its output enable to write, or 0 for none; l1_afc_search_get() the sum so far. */
+#define L1_AFC_SEARCH_MAX 4000
+uint16_t l1_afc_search_correct(int16_t freq);
+int32_t l1_afc_search_get(void);
 /*
  * The Bright 6PLA's sub-range (l1_afc.c, l1_afc.h): l1_subrange_start() at each radio start once
  * the transceiver is known (thread), before l1_afc_update(); l1_subrange_camp() at every mid-frame

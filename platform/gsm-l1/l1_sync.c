@@ -273,8 +273,18 @@ void l1_sched_fbsb_frame(unsigned int bank) {
 		case L1_FBSB_FC_WAIT:
 			l1.fc_frames++;
 			if (l1_dsp_fcch_done(l1.fcch) && l1.fcch[0] == 2 && !l1_fcch_freq_ok((int16_t)l1.fcch[4])) {
-				/* A result too far from the carrier is not the cell's (stock A0A6BC22:
-				 * |freq| > 0x167, the search again). */
+				/* Too far from the carrier for the SCH (stock A0A6BC22: |freq| > 0x167): the
+				 * stock gives the frequency to its AFC and searches again
+				 * (doc/hw/gsm-l1-rf-bright6pla.md fact 31). */
+				uint16_t afc = l1_afc_search_correct((int16_t)l1.fcch[4]);
+
+				if (afc) {
+					l1hw_afc_set(afc & 0x7FFFu, true);
+					l1.afc = afc;
+				}
+				l1.fbsb_trace[l1.fc_tries].afc = l1.afc;
+				l1.fbsb_trace[l1.fc_tries].start = l1.fcch[1];
+				l1.fbsb_trace[l1.fc_tries].fc_quality = l1.fcch[2];
 				l1.fbsb_trace[l1.fc_tries].fc_freq = (int16_t)l1.fcch[4];
 				fbsb_retry(bank, GSM_L1_FBSB_NOT_FOUND);
 				return;

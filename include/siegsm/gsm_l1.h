@@ -448,6 +448,7 @@ struct gsm_l1_fbsb_trace {
 	uint16_t gain;       /* the receive gain state of the FCCH search (gsm-l1-rf.md fact 11) */
 	uint16_t fc_quality; /* the FCCH result's quality and frequency words (gsm-l1-dsp.md fact 12) */
 	int16_t fc_freq;
+	uint16_t afc; /* the AFCVAL (with its output enable) written after a result too far off, else 0 */
 };
 bool gsm_l1_fbsb_trace(unsigned int attempt, struct gsm_l1_fbsb_trace *out);
 
@@ -476,6 +477,7 @@ struct gsm_l1_rx_info {
 	int32_t afc_correction;
 	uint8_t afc_status;
 	uint8_t afc_mode;
+	int32_t afc_trial; /* gsm_l1_afc_trial()'s offset, 0 normally */
 };
 const char *gsm_l1_afc_name(uint8_t status);
 /*
@@ -514,6 +516,12 @@ void gsm_l1_subrange(struct gsm_l1_subrange_info *out);
  */
 int gsm_l1_subrange_step(int dir);
 const char *gsm_l1_subrange_name(uint8_t status);
+/*
+ * A hardware test of the receiver's frequency (doc/hw/gsm-l1-rf-bright6pla.md, "Hardware test"):
+ * offset, in the oscillator model's units, is added to the model's correction before the curve
+ * for the cell searches from now on (0 ends it). The AFC is written when the next search starts.
+ */
+void gsm_l1_afc_trial(int32_t offset);
 enum gsm_l1_temp {
 	GSM_L1_TEMP_OK,
 	GSM_L1_TEMP_NOT_READ,     /* no reading yet */

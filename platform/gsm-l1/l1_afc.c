@@ -25,6 +25,9 @@ static volatile uint8_t status = L1_AFC_NOT_READ;
 static volatile int16_t temp_dc;
 static volatile bool have_temp;
 static volatile int32_t correction;
+static volatile int32_t trial; /* gsm_l1_afc_trial(): added to the correction, for a hardware test */
+static volatile int32_t base_f;  /* the correction the start value came from, the sub-range's included */
+static volatile int32_t search_f; /* l1_afc_search_correct()'s sum since l1_afc_update() */
 
 /* The Bright 6PLA's sub-range (l1_afc.h): read at the first radio start that has the chip, then
  * kept across radio starts; a move is saved into EEFULL 5436 +0x12 as the stock saves it (from
@@ -85,17 +88,39 @@ void l1_afc_update(void) {
 		status = L1_AFC_NO_TEMP;
 	} else {
 		correction = l1_afc_model(&cal, temp_dc);
-		int32_t f = correction;
+		int32_t f = correction + trial;
 
 		if (sub_status == L1_SUBRANGE_OK)
 			f += l1_subrange_offset(&sub_cal, sub_applied);
+		base_f = f;
 		value = l1_afc_value(&cal, f);
 		curve_value = l1_afc_curve(&cal, f);
 		status = L1_AFC_OK;
 	}
 	if (err == 0)
 		have_temp = true;
+	search_f = 0;
 	start = value;
+}
+
+/*
+ * Frame interrupt: a found FCCH's frequency word moves the correction by as much, for the rest of
+ * this search (doc/hw/gsm-l1-rf-bright6pla.md fact 31). The AFCVAL to write, with the output
+ * enable; 0 when the AFC isn't the model's (0x4800 stays) or the move would leave the window.
+ */
+uint16_t l1_afc_search_correct(int16_t freq) {
+	if (status != L1_AFC_OK)
+		return 0;
+	int32_t next = search_f + freq;
+
+	if (next > L1_AFC_SEARCH_MAX || next < -L1_AFC_SEARCH_MAX)
+		return 0;
+	search_f = next;
+	return (uint16_t)(l1_afc_value(&cal, base_f + next) | 0x8000u);
+}
+
+int32_t l1_afc_search_get(void) {
+	return search_f;
 }
 
 static void sub_load(void) {
@@ -196,6 +221,14 @@ void l1_subrange_info(struct gsm_l1_subrange_info *out) {
 	        .saves = sub_saves,
 	        .save_err = sub_save_err,
 	};
+}
+
+void l1_afc_trial(int32_t offset) {
+	trial = offset;
+}
+
+int32_t l1_afc_trial_get(void) {
+	return trial;
 }
 
 uint16_t l1_afc_start(void) {
