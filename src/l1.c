@@ -34,7 +34,8 @@
  *   telephony: l1 afc track <camp|access|dedicated|large|watch|now> state=<0b|0d|0e|10> afc=<hex>
  *              base=<n> correction=<n>
  *              moved=<n> word=<Hz> samples=<n> gain=<n> period=<n> <tracking|held> updates=<n>
- *              large=<n> timing=<ticks>/<n> frame_moves=<n> frame_moved=<ticks>: the AFC loop
+ *              large=<n> timing=<ticks>/<n> frame_moves=<n> frame_moved=<ticks> start=<n>
+ *              start_moves=<n>: the AFC loop
  *              (doc/hw/gsm-l1-rf.md facts 45-46): when a camp starts it, when an access or a
  *              dedicated channel enters its state (0x0E, 0x10), after a measurement of
  *              150 Hz or more (at most one line in 10 s), every 5 minutes while camped, and in
@@ -43,7 +44,8 @@
  *              last update's mean frequency word and its count; timing the camp's last downlink
  *              timing update (the mean timing word, TPU ticks, / its count), frame_moves and
  *              frame_moved the updates that moved a frame and by how many ticks in all
- *              (doc/hw/gsm-l1.md facts 26-27)
+ *              (doc/hw/gsm-l1.md facts 26-27); start the correction the next search starts
+ *              from and start_moves how often the learning moved it (gsm-l1-rf.md fact 47)
  *   telephony: l1 subrange <start|now|moved, from the next radio start> r7=<n> next=<n>
  *              range=<n>-<n> calibrated=<n> offset=<n> mean=<n> age=<n> window=<n>-<n>
  *              <camped|not camped> moves=<n> saved=<n> | l1 subrange <start|now>: <why none>, the Bright
@@ -264,10 +266,11 @@ static void print_subrange(const char *why) {
 static void print_track(const char *why, const struct gsm_l1_afc_track_info *t) {
 	printf("telephony: l1 afc track %s state=%02x afc=%04x base=%ld correction=%ld moved=%ld word=%d "
 	       "samples=%u gain=%u period=%u %s updates=%lu large=%lu timing=%d/%u frame_moves=%lu "
-	       "frame_moved=%ld\n", why, t->state, t->afc, (long)t->base, (long)t->correction,
+	       "frame_moved=%ld start=%ld start_moves=%lu\n", why, t->state, t->afc, (long)t->base, (long)t->correction,
 	       (long)(t->correction - t->base), t->x, t->samples, t->index, t->n,
 	       t->held ? "held" : "tracking", (unsigned long)t->updates, (unsigned long)t->large,
-	       t->timing, t->timing_samples, (unsigned long)t->timing_moves, (long)t->timing_moved);
+	       t->timing, t->timing_samples, (unsigned long)t->timing_moves, (long)t->timing_moved,
+	       (long)t->start, (unsigned long)t->start_moves);
 }
 
 static void afc_track_watch(void) {

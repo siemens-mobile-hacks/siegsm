@@ -175,8 +175,8 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			l1.cell = m->fbsb_req.cell;
 			l1.fbsb_ccch_mode = m->fbsb_req.ccch_mode;
 			l1.fbsb_timeout_frames = m->fbsb_req.timeout_frames ? m->fbsb_req.timeout_frames : 20000u;
-			afc_start();
 			l1_afc_search_start(l1.cell.band);
+			afc_start();
 			l1.fc_tries = 0;
 			memset(l1.fbsb_trace, 0, sizeof(l1.fbsb_trace));
 			l1.sch_tries = 0;
@@ -533,6 +533,7 @@ int l1_sched_start(void) {
 	if (ret < 0)
 		return ret;
 	l1_subrange_start();
+	l1_afc_radio_start();
 	l1_afc_update();
 	l1hw_afc_init();
 	afc_start();

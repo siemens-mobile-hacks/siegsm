@@ -197,6 +197,45 @@ int32_t l1_afc_track_update(struct l1_afc_track *t, int16_t k, int16_t k_prev) {
 	return t->f;
 }
 
+void l1_afc_start_init(struct l1_afc_start *s, int32_t model) {
+	*s = (struct l1_afc_start){.f = model};
+}
+
+int32_t l1_afc_start_search(struct l1_afc_start *s, int32_t model) {
+	uint8_t next = (uint8_t)(s->calls + 1u);
+
+	if (next > 40u) {
+		s->calls = (uint8_t)(s->calls - 4u);
+		s->f -= (s->f - model) / 16;
+		s->moves++;
+	} else {
+		s->calls = next;
+	}
+	return s->f;
+}
+
+void l1_afc_start_learn(struct l1_afc_start *s, uint8_t state, uint16_t count, uint16_t hq,
+        int32_t f) {
+	if (state == L1_AFC_TRACK_IDLE || state == L1_AFC_TRACK_ACCESS) {
+		if (count != 1 || hq != 1) {
+			s->sum = 0;
+			s->n = 0;
+			return;
+		}
+		s->sum = wrap((int64_t)s->sum + f);
+		if (++s->n < 30u)
+			return;
+		s->f += (s->sum / s->n - s->f) / 4;
+		s->sum = 0;
+		s->n = 0;
+		s->calls = 0;
+		s->moves++;
+	} else if (state >= 0x0Fu && state <= 0x11u && hq >= 3) {
+		s->f += (f - s->f) / 16;
+		s->moves++;
+	}
+}
+
 bool l1_afc_word_fresh(uint16_t freq, uint16_t level) {
 	return (uint16_t)(freq + 0x3FFEu) < 0x7FFDu && (level <= 0x96Au || level == 0xFF80u);
 }

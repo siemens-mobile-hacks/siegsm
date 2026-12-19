@@ -551,6 +551,10 @@ struct gsm_l1_afc_track_info {
 	uint16_t timing_samples;
 	uint32_t timing_moves;
 	int32_t timing_moved;
+	/* The start value the next search takes (the stock's learned A8F1D658, without the trial
+	 * offset; doc/hw/gsm-l1-rf.md fact 47) and its moves since the radio started. */
+	int32_t start;
+	uint32_t start_moves;
 };
 void gsm_l1_afc_track(struct gsm_l1_afc_track_info *out);
 enum gsm_l1_temp {

@@ -735,6 +735,7 @@ int32_t l1_afc_trial_get(void);
  * channel). The stock's states, gains and 51-frame interval: gsm-l1-rf.md facts 40, 41, 46.
  * Those returning an AFCVAL return it with the output enable, 0 when there is none to write.
  */
+void l1_afc_radio_start(void);
 void l1_afc_search_start(uint8_t band);
 uint16_t l1_afc_sync(int16_t freq);
 void l1_afc_camp_start(uint8_t band, uint8_t n);

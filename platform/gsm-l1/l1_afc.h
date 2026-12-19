@@ -111,6 +111,27 @@ void l1_afc_track_block(struct l1_afc_track *t, int16_t word, uint16_t quality);
 /* The update: the mean of the words since the last one, the schedule's gains; returns the new
  * correction. k: the interval (frames) since the last update, k_prev the nominal one. */
 int32_t l1_afc_track_update(struct l1_afc_track *t, int16_t k, int16_t k_prev);
+/*
+ * The stock's start value A8F1D658 (doc/hw/gsm-l1-rf.md fact 47): the model's correction at the
+ * radio start, moved only by the learning. Before each search (A0B21342) the counter passes 40
+ * and the value moves 1/16 toward the model, then every 5th search; after each camp update
+ * (A0B2110A, with the correction before it): in 0x0D and 0x0E an update with exactly one block,
+ * of high quality, adds the correction, 30 of them move the value a quarter toward their mean
+ * (and clear the counter), any other update starts the 30 over; in 0x0F-0x11 three high-quality
+ * blocks move it 1/16 toward the correction. Divisions truncate toward zero.
+ */
+struct l1_afc_start {
+	int32_t f;
+	int32_t sum;   /* A8F1D668 */
+	uint8_t n;     /* A8F1D660 */
+	uint8_t calls; /* A8F1D65D */
+	uint32_t moves;
+};
+void l1_afc_start_init(struct l1_afc_start *s, int32_t model);
+int32_t l1_afc_start_search(struct l1_afc_start *s, int32_t model);
+void l1_afc_start_learn(struct l1_afc_start *s, uint8_t state, uint16_t count, uint16_t hq,
+        int32_t f);
+
 /* Word 0x90 of a block: fresh (not yet taken) and with a usable level word (0x8A), as the stock
  * takes it; l1_afc_word_taken() the value the stock writes back to mark it. */
 bool l1_afc_word_fresh(uint16_t freq, uint16_t level);
