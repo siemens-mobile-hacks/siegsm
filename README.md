@@ -75,6 +75,16 @@ tests use that checkout's board generators and EELITE reader. The network
 fixtures in `tools/telephony/hostnet` and `tools/gsmnet` need local Osmocom
 programs. The emulator's firmware and reference images remain in FW89.
 
+## Stock GSM reference
+
+[Stock GSM on SGOLD and SGOLD2](doc/stock-gsm.md) maps the radio, SIM and
+network services to Ghidra references across 31 firmware builds. In the
+virtual-cell tests, EL71 v45, E71 v45 and S75 v47 advertised GPRS and EGPRS
+class 10. S68 v52, C65 v56 and ME75 advertised GPRS class 10 and omitted EGPRS.
+SieGSM currently advertises GPRS class 1 for its single-slot scheduler.
+Use the stock survey and the [port contract](doc/api.md#44-includesiegsmportl1hwh)
+when bringing up a new board or comparing a network trace.
+
 ## Licensing
 
 Original contributions are MIT licensed, see [LICENSE](LICENSE). The
@@ -83,7 +93,7 @@ the upstream code and the licenses for the resulting binaries. This
 repository carries the build, port and patches. It contains no stock
 firmware, subscriber data or fetched Osmocom source trees.
 
-## Single-part text SMS
+## Text SMS
 
 The phone port transmits through OsmocomBB's layer23 event loop. The service
 centre comes from the SIM SMSP record or configured service centre. A successful
@@ -92,9 +102,11 @@ the text before RP-ACK. Storage failure returns a memory-capacity error.
 The application controls permission, registration, the message store and UI.
 
 The UTF-8 codec in `include/siegsm/sms.h` packs the GSM default and extension
-alphabets (160 septets) or UCS-2 big endian (70 BMP characters), one text per
-TPDU. No multipart, binary, application port, alphanumeric sender or recipient
-delivery reports. The independent paired test is
+alphabets (160 septets) or UCS-2 big endian (70 BMP characters) into one TPDU.
+`siegsm_sms_split()` uses a 16-bit reference to build concatenated TPDUs for
+longer texts. The caller can assign a TP-MR and request a status report on each
+part. An RP-ACK confirms acceptance by the service centre. Recipient delivery
+status comes from a separate TPDU. The independent paired SMS test is
 `test/emu/gsmnet_sms.py --no-build` in a configured FW89 checkout with the
 local two-cell network tools and debug builds for EL71 and S75.
 

@@ -163,6 +163,15 @@ governor):
 - **Sensors and clocks**: `l1hw_battery_mv()`, `l1hw_temperature_dk()` with
   `l1hw_temperature_status()`, `l1hw_cpu_request(client, level)`, `l1hw_clock_ms_pll(on)`.
 
+Match the RF driver and calibration to the host's board and the DSP stream to the
+hardware mask. The host's band mask must agree with the channels it can use and the
+bands Layer 23 advertises. SieGSM's single-slot scheduler advertises GPRS class 1
+without EGPRS. Stock E71 v45 and S75 v47 advertise GPRS and EGPRS class 10, while
+stock S68 v52 advertises GPRS class 10 with the EGPRS fields absent. The
+[stock GSM reference](stock-gsm.md#port-the-radio-and-the-sim) maps the port to the
+Ghidra and virtual-cell evidence. Its [packet capability captures](stock-gsm.md#packet-capability-captures)
+identify the exact images and network conditions.
+
 The other direction, the host telling layer 1 about the hardware, has one planned entry (Q7):
 when the host's DSP service recovers a hung DSP (reboots it under the audio users and layer 1),
 layer 1 must drop its DSP state and restart its scheduling. That is a stack function the port
