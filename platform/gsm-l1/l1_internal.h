@@ -765,6 +765,7 @@ enum l1_afc_phase {
 };
 bool l1_afc_camp_block(uint16_t freq, uint16_t level, uint16_t quality, bool dedicated);
 uint16_t l1_afc_camp_frame(enum l1_afc_phase phase, uint8_t band, uint8_t n);
+void l1_afc_slept(uint32_t frames); /* as l1_timing_slept() */
 void l1_afc_track_info(struct gsm_l1_afc_track_info *out);
 /*
  * The idle camp's downlink timing (l1_camp.c, l1_timing.h; doc/hw/gsm-l1.md facts 26-27):
@@ -773,6 +774,8 @@ void l1_afc_track_info(struct gsm_l1_afc_track_info *out);
  */
 void l1_timing_camp_start(void);
 void l1_timing_camp_frame(bool held, uint8_t n);
+/* The frames an SCCU sleep skipped count towards the update (one per paging period, slept or not). */
+void l1_timing_slept(uint32_t frames);
 void l1_timing_info(int16_t *last, uint16_t *samples, uint32_t *moves, int32_t *moved);
 /*
  * The Bright 6PLA's sub-range (l1_afc.c, l1_afc.h): l1_subrange_start() at each radio start once

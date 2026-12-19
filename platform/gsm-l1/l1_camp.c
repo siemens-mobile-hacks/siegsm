@@ -144,6 +144,8 @@ void gsm_l1_slept(uint32_t frames) {
 	for (unsigned int i = 0; i < 3; i++)
 		l1.hist[i].serving = l1.hist[i].neighbours = false;
 	l1.drx_wake = 2;
+	l1_timing_slept(frames);
+	l1_afc_slept(frames);
 	l1.drx_info.sleeps++;
 	l1.drx_info.frames += frames;
 }
@@ -253,6 +255,10 @@ void l1_timing_camp_frame(bool held, uint8_t n) {
 		l1hw_tpu_frame_ticks((uint32_t)((int32_t)L1HW_TPU_FRAME_TICKS + timing_pending));
 		timing_pending = 0;
 	}
+}
+
+void l1_timing_slept(uint32_t frames) {
+	timing_frames += frames;
 }
 
 void l1_timing_info(int16_t *last, uint16_t *samples, uint32_t *moves, int32_t *moved) {

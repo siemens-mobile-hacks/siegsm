@@ -183,6 +183,10 @@ bool l1_afc_camp_block(uint16_t freq, uint16_t level, uint16_t quality, bool ded
  * channel every 51; held (the packet channel) takes no word and runs no update. The AFCVAL to
  * write, else 0.
  */
+void l1_afc_slept(uint32_t frames) {
+	trk_frames += frames;
+}
+
 uint16_t l1_afc_camp_frame(enum l1_afc_phase phase, uint8_t band, uint8_t n) {
 	static const uint8_t STATE[] = {
 	        L1_AFC_TRACK_IDLE, L1_AFC_TRACK_ACCESS, L1_AFC_TRACK_DEDICATED};
