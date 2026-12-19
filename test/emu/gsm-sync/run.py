@@ -22,12 +22,13 @@ sys.path.insert(0, str(ROOT / "tools/emu"))
 import haltest  # noqa: E402
 
 SKIP = 77
-FILES = [HERE / "gsm_sync.c", HERE / "mem.c", ROOT / "platform/dsp/stream.c", ROOT / "platform/dsp/sha256.c"]
+FILES = [HERE / "gsm_sync.c", HERE / "mem.c", ROOT / "platform/dsp/stream.c", ROOT / "platform/dsp/sha256.c",
+         ROOT / "platform/gsm/rf_detect.c"]
 
 
 def main():
 	parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-	parser.add_argument("--board", action="append", choices=["el71", "s75", "s68"])
+	parser.add_argument("--board", action="append", choices=["el71", "e71", "s75", "s68"])
 	parser.add_argument("--name", default="gsm-sync", help="instance name prefix")
 	parser.add_argument("--timeout", type=float, default=600, help="seconds per board")
 	parser.add_argument("--no-build", action="store_true")

@@ -170,9 +170,12 @@ bool l1_dsp_pdch_dl(uint8_t block[GSM_L1_PDCH_MAX], uint8_t *len, bool *good, bo
 #define L1_SLOT_TX_POWER    6u /* then R3, three bytes */
 #define L1_SLOT_NB_CHANNEL  7u /* monitors k = 0..2: R1 at 7 + k */
 #define L1_SLOT_NB_GAIN     10u /* and R2 at 10 + k */
+#define L1_SLOT_TX_R6       13u /* the Bright's R6 = 0 before the transmit's R4 */
 #define L1_SLOT_TX_R4       14u /* R4 = 0 ends a receive and a transmit */
 #define L1_SLOT_RX_END      14u
-#define L1_SLOT_RF_INIT     0u /* the RF init telegrams: slots 0-6, 0-7 on the S68 (gsm-l1-rf.md fact 8) */
+/* The RF init telegrams: slots 0-6, 0-7 on the S68 (gsm-l1-rf.md fact 8), 0-18 on the Bright
+ * (gsm-l1-rf-bright6pla.md fact 8). */
+#define L1_SLOT_RF_INIT     0u
 
 /* Event groups: the stock's numbering (gsm-l1.md fact 13). */
 #define L1_G_FRAME 0u
@@ -420,6 +423,7 @@ struct l1_sched_state {
 	unsigned int sch_reads; /* interrupts since the SCH frame was cut */
 	unsigned int sch_wait;  /* interrupts before a late SCH window goes out */
 	bool fc_sent;
+	bool rf_init_sent; /* an RF init window went out since the start: later ones send .again */
 	uint16_t fcch[5];
 	uint16_t fc_tick;
 	uint16_t sch[4];
@@ -715,6 +719,16 @@ void l1_tx_temp_info(int16_t *dk, uint8_t *state, uint8_t *status);
 void l1_afc_update(void);
 uint16_t l1_afc_start(void);
 void l1_afc_info(int16_t *dc, int32_t *f, uint8_t *status, uint8_t *mode);
+/*
+ * The Bright 6PLA's sub-range (l1_afc.c, l1_afc.h): l1_subrange_start() at each radio start once
+ * the transceiver is known (thread), before l1_afc_update(); l1_subrange_camp() at every mid-frame
+ * interrupt with whether the layer is camped, l1_subrange_measured() for each serving cell block
+ * read (interrupt); gsm_l1_subrange() what the report shows.
+ */
+void l1_subrange_start(void);
+void l1_subrange_camp(bool camped);
+void l1_subrange_measured(void);
+void l1_subrange_info(struct gsm_l1_subrange_info *out);
 /* The camp's reporting period starts at fn (l1_camp.c). */
 bool l1_report_period_start(uint32_t fn);
 /* Transmitting allowed (gsm_l1_set_transmit()): the requests that transmit and the TXON window. */

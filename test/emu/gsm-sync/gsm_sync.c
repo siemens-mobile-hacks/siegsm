@@ -3,7 +3,8 @@
  * S8.2 GSM sync test (doc/hw/gsm-l1.md, doc/spikes/S8.2-gsm-l1.md). FW89's own layer-1 code
  * written from the facts in doc/hw/gsm-l1*.md, through the HAL drivers hal/tpu, hal/rf and
  * hal/afc: it boots the DSP with the stock stream from the stock region, programs the TPU and
- * the HD155153NP, scans all four bands with the DSP's power monitor, searches the FCCH on the
+ * the transceiver (the HD155153NP, or the Bright 6PLA where the phone's calibration says so:
+ * platform/gsm/rf_detect.c, D128), scans all four bands with the DSP's power monitor, searches the FCCH on the
  * strongest channel, aligns the TPU frame to it and decodes the SCH. Prints the BSIC and the
  * frame number. Runs on os/bare as a HAL-test suite, on both phones (test/emu/gsm-sync/run.py).
  *
@@ -24,6 +25,7 @@
 #include <hal/tpu.h>
 #include <hal/wdt.h>
 
+#include "rf_detect.h"
 #include "stream.h"
 #include "tap.h"
 
@@ -67,29 +69,16 @@ enum hal_rf_slot {
 	SLOT_FC_GAIN = 2,     /* FCCH/SCH R2 */
 	SLOT_FC_CHANNEL = 3,  /* FCCH/SCH R1 */
 	SLOT_MON_GAIN = 4,    /* 4-7: the four monitors' R2 */
-	SLOT_RX_END = 13,     /* R4 = 0 at the end of every receive window */
-	INIT_SLOTS = 7,       /* RF init: slots 0-6 */
+	SLOT_RX_END = 13,     /* R4 = 0 at the end of every receive window (not while 19 init telegrams sit there) */
 };
 
 /* Windows from the stock EL71v45 trace (gsm-l1.md facts 11-16), TGER values with them. */
 static const struct ev W_POWER_UP[] = {{TA, 31, 0, 0}};
 
-static const struct ev W_RF_INIT[] = {
-        {SET, 0, 0x0001, DEC(D_FRAME)},
-        {CLR, 3, 0x0004, DEC(D_RX_CLEAR)},
-        {CLR, 3, 0x0190, TOUT(2) | TOUT(3)},
-        {SET, 3, 0x07D0, RF(0)},
-        {SET, 3, 0x0834, RF(1)},
-        {SET, 3, 0x0898, RF(2)},
-        {SET, 3, 0x08FC, RF(3)},
-        {SET, 3, 0x0960, RF(4)},
-        {SET, 3, 0x09C4, RF(5)},
-        {SET, 3, 0x0A28, RF(6)},
-#if FW89_IMAGE_HAS_S68
-        {SET, 3, 0x0A8C, RF(7)}, /* the S68's eighth init telegram (board-s68.md fact 74) */
-#endif
-        {SET, 31, 0x7FF8, TOUT(0)},
-};
+/* The RF init window: one strobe per init telegram from 0x07D0, 0x64 ticks apart, the Bright's
+ * pause included (gsm-l1-rf-bright6pla.md fact 8); filled by rf_init_window(). */
+static struct ev W_RF_INIT[4 + HAL_RF_INIT_TELEGRAMS];
+static unsigned int w_rf_init_n;
 
 #define MONITOR(n, base)                                                                   \
 	{SET, 1, (base), RF(SLOT_MON_CHANNEL + (n))},                                          \
@@ -249,20 +238,33 @@ static const char *const BAND_NAME[HAL_RF_BANDS] = {"GSM900", "DCS1800", "PCS190
 /* R1 and R2 of a receive window: the stock's start-up gain (gsm-l1-rf.md fact 11). */
 #define INITIAL_GAIN HAL_RF_GAIN_INITIAL
 
-/* A telegram of bytes (1-3) bytes, MSB first: register value << 3 | address. */
-static void slot_write(
-        unsigned int bank, unsigned int slot, uint32_t addr, uint32_t value, unsigned int bytes) {
-	hal_tpu_slot(bank, slot, value << 3 | addr, bytes);
+static void rf_init_window(void) {
+	struct hal_rf_init_telegram init[HAL_RF_INIT_TELEGRAMS];
+	unsigned int n = hal_rf_init_telegrams(init), k = 0;
+
+	W_RF_INIT[k++] = (struct ev){SET, 0, 0x0001, DEC(D_FRAME)};
+	W_RF_INIT[k++] = (struct ev){CLR, 3, 0x0004, DEC(D_RX_CLEAR)};
+	W_RF_INIT[k++] = (struct ev){CLR, 3, 0x0190, TOUT(2) | TOUT(3)};
+	for (unsigned int i = 0, at = 0; i < n; i++, at++) {
+		at += init[i].gap;
+		W_RF_INIT[k++] = (struct ev){SET, 3, (uint16_t)(0x07D0 + 0x64 * at), RF(i)};
+	}
+	W_RF_INIT[k++] = (struct ev){SET, 31, 0x7FF8, TOUT(0)};
+	w_rf_init_n = k;
 }
 
-/* RF init telegrams (gsm-l1-rf.md fact 8) less R6 sub-registers 5-7, which are per phone. */
+/* RF init telegrams (gsm-l1-rf.md fact 8; the Bright's, gsm-l1-rf-bright6pla.md fact 8): after
+ * the first window each telegram's .again, as the stock sends them. */
 static void slots_init(unsigned int bank) {
+	static bool sent;
 	struct hal_rf_init_telegram init[HAL_RF_INIT_TELEGRAMS];
 	unsigned int n = hal_rf_init_telegrams(init);
 
 	for (unsigned int i = 0; i < n; i++)
-		hal_tpu_slot(bank, i, init[i].telegram, init[i].bytes);
-	hal_tpu_slot(bank, SLOT_RX_END, 4u, 1);
+		hal_tpu_slot(bank, i, sent ? init[i].again : init[i].telegram, init[i].bytes);
+	if (n <= SLOT_RX_END)
+		hal_tpu_slot_disable(bank, SLOT_RX_END);
+	sent = true;
 }
 
 static void slots_monitor(unsigned int bank, const uint16_t *req) {
@@ -276,13 +278,13 @@ static void slots_monitor(unsigned int bank, const uint16_t *req) {
 			        3);
 		hal_tpu_slot(bank, SLOT_MON_GAIN + m, hal_rf_gain(INITIAL_GAIN), 2);
 	}
-	slot_write(bank, SLOT_RX_END, 4, 0, 1);
+	hal_tpu_slot_disable(bank, SLOT_RX_END);
 }
 
 static void slots_receive(unsigned int bank, struct hal_rf_channel c) {
 	hal_tpu_slot(bank, SLOT_FC_CHANNEL, hal_rf_receive(c.band, c.arfcn, HAL_RF_MODE_RX), 3);
 	hal_tpu_slot(bank, SLOT_FC_GAIN, hal_rf_gain(INITIAL_GAIN), 2);
-	slot_write(bank, SLOT_RX_END, 4, 0, 1);
+	hal_tpu_slot_disable(bank, SLOT_RX_END);
 }
 
 static void publish(unsigned int bank, const struct ev *ev, unsigned int n, uint32_t tger) {
@@ -345,13 +347,13 @@ static void fcch_frame(unsigned int bank) {
 	switch (l1.phase) {
 		case P_FC_QUIET:
 			slots_init(bank);
-			PUBLISH(bank, W_RF_INIT, TGER_QUIET);
+			publish(bank, W_RF_INIT, w_rf_init_n, TGER_QUIET);
 			if (++l1.count >= 2)
 				l1.phase = P_FC_INIT;
 			return;
 		case P_FC_INIT:
 			slots_init(bank);
-			PUBLISH(bank, W_RF_INIT, TGER_RF_INIT);
+			publish(bank, W_RF_INIT, w_rf_init_n, TGER_RF_INIT);
 			l1.phase = P_FC_PREP;
 			l1.count = 0;
 			return;
@@ -440,7 +442,7 @@ static void on_frame(int irq, void *arg) {
 			/* fall through */
 		case P_RF_INIT:
 			slots_init(bank);
-			PUBLISH(bank, W_RF_INIT, TGER_RF_INIT);
+			publish(bank, W_RF_INIT, w_rf_init_n, TGER_RF_INIT);
 			l1.phase = P_QUIET;
 			l1.count = 0;
 			break;
@@ -451,7 +453,7 @@ static void on_frame(int irq, void *arg) {
 			break;
 		case P_RF_INIT_2:
 			slots_init(bank);
-			PUBLISH(bank, W_RF_INIT, TGER_RF_INIT_2);
+			publish(bank, W_RF_INIT, w_rf_init_n, TGER_RF_INIT_2);
 			l1.phase = P_IDLE;
 			break;
 		case P_SCAN:
@@ -564,10 +566,25 @@ static bool dsp_gsm_init(void) {
 
 /* ---- board: RF pins, rails, AFC, TPU (gsm-l1-rf.md facts 1-4, gsm-l1.md fact 1) ---- */
 
+static const struct fw89_board_region *region(const char *name) {
+	for (size_t i = 0; i < fw89_board()->region_count; i++)
+		if (strcmp(fw89_board()->regions[i].name, name) == 0)
+			return &fw89_board()->regions[i];
+	return NULL;
+}
+
 static bool rf_board_init(void) {
-	/* RF pins and rails (hal/rf), the AFC at its start-up value with the output on, then the
-	 * TPU (gsm-l1.md facts 1-3, 9) with the power-up window published and the frame interrupt
-	 * at the stock's priority 8 (fact 19). */
+	/* The transceiver from the calibration (D128), RF pins and rails (hal/rf), the AFC at its
+	 * start-up value with the output on, then the TPU (gsm-l1.md facts 1-3, 9) with the power-up
+	 * window published and the frame interrupt at the stock's priority 8 (fact 19). */
+	const struct fw89_board_region *lite = region("EELITE"), *full = region("EEFULL");
+	struct rf_detect d;
+
+	rf_detect(lite ? (const uint8_t *)(uintptr_t)lite->start : NULL, lite ? lite->size : 0,
+	        full ? (const uint8_t *)(uintptr_t)full->start : NULL, full ? full->size : 0, &d);
+	hal_rf_select(d.chip, d.start);
+	tap_diag("transceiver: %s", d.chip == HAL_RF_BRIGHT6PLA ? "Bright 6PLA" : "HD155153NP");
+	rf_init_window();
 	int ret = hal_rf_board_init();
 
 	tap_eq_u32("PMIC VRF1/VRF2 at 2.85 V", 0, (uint32_t)ret);

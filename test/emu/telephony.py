@@ -24,7 +24,7 @@ Then GSM service and GPRS in one boot, each step after the one before: the locat
 the SIM's number ("Updating LOCI", "telephony: registered ... number"), the GPRS attach and the
 PDP context ("Attach success", "Rx SM Activate PDP Context Accept", the TUN with an address), a
 page by address over GPRS from a server of the test on the host ("browser: loaded
-http://10.0.2.2:<port>/", port 18099 on the EL71, 18098 on the S75), a call ("telephony: call
+http://10.0.2.2:<port>/", port 18099 on the EL71, 18098 on the S75, 18096 on the E71), a call ("telephony: call
 outgoing dialing 1000": the network assigns it a dedicated channel, RR_EST_CNF and CM SERVICE
 REQUEST, and the built-in cell rejects it), the page again over GPRS after the call, and About
 with the SIM's number (test/emu/<board>/goldens/telephony-about.png). The cell's GSMTAP copy of
@@ -253,7 +253,7 @@ def pin_pass(board, name, flash):
 	return failures
 
 
-HTTP_PORTS = {"el71": 18099, "s75": 18098, "s68": 18097}  # check.sh runs the boards at once
+HTTP_PORTS = {"el71": 18099, "s75": 18098, "s68": 18097, "e71": 18096}  # check.sh runs the boards at once
 LOADED = re.compile(rb"browser: (loaded|failed) [^\r\n]*\r?\n")
 
 
@@ -473,7 +473,7 @@ def both_pass(board, name, args):
 
 def main():
 	parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-	parser.add_argument("--board", action="append", choices=["el71", "s75", "s68"])
+	parser.add_argument("--board", action="append", choices=["el71", "e71", "s75", "s68"])
 	parser.add_argument("--name", default="telephony", help="instance name prefix")
 	parser.add_argument("--seconds", type=float, default=120, help="emulator seconds per board")
 	parser.add_argument("--no-build", action="store_true")

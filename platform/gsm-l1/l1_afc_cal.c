@@ -91,8 +91,10 @@ int32_t l1_afc_model(const struct l1_afc_cal *cal, int16_t dc) {
 }
 
 uint16_t l1_afc_value(const struct l1_afc_cal *cal, int32_t f) {
-	if (cal->mode >= 2u)
-		return cal->fixed & 0x7FFFu;
+	return cal->mode >= 2u ? cal->fixed & 0x7FFFu : l1_afc_curve(cal, f);
+}
+
+uint16_t l1_afc_curve(const struct l1_afc_cal *cal, int32_t f) {
 	unsigned int last = cal->n - 1u, lo = 0;
 
 	if (f < (int32_t)cal->f64[0] * 64)
@@ -107,4 +109,84 @@ uint16_t l1_afc_value(const struct l1_afc_cal *cal, int32_t f) {
 	               (uint32_t)div * cal->pnm[lo];
 
 	return (uint16_t)((int32_t)num / div) & 0x7FFFu;
+}
+
+/* ---- the Bright 6PLA's sub-range (gsm-l1-rf-bright6pla.md facts 25-27) ---- */
+
+#define STEP_PPB       0x02u
+#define STEP_WIN_LOW   0x04u
+#define STEP_WIN_HIGH  0x06u
+#define STEP_TEMP_LOW  0x08u
+#define RANGE_LOW      0x0Cu
+#define RANGE_HIGH     0x0Eu
+#define RANGE_CAL      0x10u
+#define RANGE_START    0x12u
+#define CURVE_REF      0x0Cu
+
+enum l1_subrange_status l1_subrange_parse(const struct l1_afc_src *step,
+        const struct l1_afc_src *range, const struct l1_afc_src *curve, struct l1_subrange_cal *cal) {
+	memset(cal, 0, sizeof(*cal));
+	if (!step->found || step->version != 1 || step->size != L1_SUBRANGE_STEP_SIZE ||
+	    u16(step->data + STEP_PPB) == 0)
+		return L1_SUBRANGE_NO_STEP;
+	if (!range->found || range->version != 1 || range->size != L1_SUBRANGE_RANGE_SIZE)
+		return L1_SUBRANGE_NO_RANGE;
+	cal->low = u16(range->data + RANGE_LOW);
+	cal->high = u16(range->data + RANGE_HIGH);
+	cal->calibrated = u16(range->data + RANGE_CAL);
+	cal->start = u16(range->data + RANGE_START);
+	if (cal->low >= cal->high || cal->calibrated < cal->low || cal->calibrated > cal->high ||
+	    cal->start < cal->low || cal->start > cal->high)
+		return L1_SUBRANGE_NO_RANGE;
+	if (!curve->found || curve->version != 1 || curve->size != L1_AFC_CURVE_SIZE)
+		return L1_SUBRANGE_NO_CURVE;
+	/* The stock's two signed divisions: the reference in 100 kHz, then the step in 1/10000. */
+	int32_t per_100k = (int32_t)u32(curve->data + CURVE_REF) / 100000;
+
+	cal->step = per_100k * 64 * (int32_t)u16(step->data + STEP_PPB) / 10000;
+	cal->window_low = u16(step->data + STEP_WIN_LOW);
+	cal->window_high = u16(step->data + STEP_WIN_HIGH);
+	cal->temp_low_dc = (int16_t)((int16_t)u16(step->data + STEP_TEMP_LOW) * 10);
+	return L1_SUBRANGE_OK;
+}
+
+int32_t l1_subrange_offset(const struct l1_subrange_cal *cal, uint16_t subrange) {
+	return ((int32_t)subrange - (int32_t)cal->calibrated) * cal->step;
+}
+
+void l1_subrange_reset(struct l1_subrange_track *t) {
+	*t = (struct l1_subrange_track){0};
+}
+
+void l1_subrange_track_camp(struct l1_subrange_track *t, bool camped, uint16_t afcval) {
+	if (camped && !t->camped) {
+		t->mean = afcval;
+		t->age = 0;
+	}
+	t->camped = camped;
+}
+
+uint16_t l1_subrange_update(struct l1_subrange_track *t, const struct l1_subrange_cal *cal,
+        uint16_t subrange, uint16_t afcval, bool have_temp, int16_t temp_dc) {
+	if (t->age < L1_SUBRANGE_SETTLED)
+		t->age++;
+	t->mean += ((int32_t)afcval * 1024 - t->mean) / L1_SUBRANGE_MEAN_DIV;
+	uint16_t mean = (uint16_t)(t->mean / 1024);
+	bool may = t->age >= L1_SUBRANGE_SETTLED && t->camped && !t->moved && have_temp &&
+	           temp_dc >= cal->temp_low_dc;
+	uint16_t next = subrange;
+
+	/* Below the window: up, if there is room; only otherwise above it: down. */
+	if (may && mean < cal->window_low) {
+		if (subrange < cal->high)
+			next = (uint16_t)(subrange + 1u);
+	} else if (may && mean > cal->window_high && subrange > cal->low) {
+		next = (uint16_t)(subrange - 1u);
+	}
+	if (next != subrange) {
+		t->moved = true;
+		t->mean = afcval;
+		t->age = 0;
+	}
+	return next;
 }
