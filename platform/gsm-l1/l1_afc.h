@@ -75,6 +75,7 @@ uint16_t l1_afc_curve(const struct l1_afc_cal *cal, int32_t f);
 #define L1_SUBRANGE_RANGE_ID  5436u /* EEFULL, version 1, 20 bytes */
 #define L1_SUBRANGE_STEP_SIZE 12u
 #define L1_SUBRANGE_RANGE_SIZE 20u
+#define L1_SUBRANGE_START_AT  0x12u /* 5436's sub-range to start at, u16: the field a move writes */
 #define L1_SUBRANGE_SETTLED   510u /* the mean's updates before it may move the sub-range */
 #define L1_SUBRANGE_MEAN_DIV  50   /* the mean takes 1/50 of each difference */
 

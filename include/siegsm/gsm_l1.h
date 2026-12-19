@@ -394,6 +394,8 @@ void gsm_l1_stop(void);
 int gsm_l1_transmit_check(unsigned int *block_id);
 int gsm_l1_set_transmit(bool on);
 bool gsm_l1_transmit_on(void);
+/* A build that may never transmit, whatever the setting: opt in with SIEGSM_RECEIVE_ONLY. FW89
+ * sets it in no image since 2026-12-18 (its D38, amended: transmit on by default). */
 #ifdef SIEGSM_RECEIVE_ONLY
 #define GSM_L1_RECEIVE_ONLY 1
 #else
@@ -498,8 +500,19 @@ struct gsm_l1_subrange_info {
 	uint16_t mean, age, window_low, window_high;
 	bool camped;
 	uint32_t moves;
+	/* EEFULL 5436 +0x12 as layer 1 last wrote or read it, the writes since the phone started and
+	 * the last write's result (0 or a negative errno, l1hw_cal_eefull_write()) */
+	uint16_t saved;
+	uint32_t saves;
+	int32_t save_err;
 };
 void gsm_l1_subrange(struct gsm_l1_subrange_info *out);
+/*
+ * Moves the sub-range for the next radio start one step up (dir > 0) or down, as the camp's
+ * watch does (it is saved to EEFULL 5436 the same way): for tests and diagnostics. 0, -ERANGE at
+ * the range's end, -ENODEV without the Bright's sub-range.
+ */
+int gsm_l1_subrange_step(int dir);
 const char *gsm_l1_subrange_name(uint8_t status);
 enum gsm_l1_temp {
 	GSM_L1_TEMP_OK,

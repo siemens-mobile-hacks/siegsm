@@ -33,6 +33,13 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
   sub-range for the next radio start (EELITE 307, EEFULL 5436, read only). Layer 1 works out the
   AFC start value after `l1hw_rf_board_init()`, inside `l1_sched_start()`. New lines
   `telephony: l1 subrange …` and, in debug builds, `telephony: dm est|rel …`.
+- A sub-range move is saved into EEFULL 5436 +0x12 as the stock saves it: added
+  `l1hw_cal_eefull_write()` (called from `gsm_l1_work()`, a thread, only for that field),
+  `gsm_l1_subrange_step()` (a move for tests), and `saved`, `saves`, `save_err` in
+  `struct gsm_l1_subrange_info`. New lines `telephony: l1 subrange saved …` and `… save of …
+  failed`; the subrange line ends with `saved=<n>`.
+- Transmit is on by default in every build: `SIEGSM_RECEIVE_ONLY` is no longer set by FW89's
+  RAM boot (it remains an opt-in flag).
 - Added the POSIX reference port `port/host` (`os.h`, `log.h`, `net.h`). Tests: layer 1's unit
   tests and the hopping test run in the standalone build;
   `tools/check_independent.sh` checks the independence.

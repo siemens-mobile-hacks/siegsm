@@ -723,11 +723,14 @@ void l1_afc_info(int16_t *dc, int32_t *f, uint8_t *status, uint8_t *mode);
  * The Bright 6PLA's sub-range (l1_afc.c, l1_afc.h): l1_subrange_start() at each radio start once
  * the transceiver is known (thread), before l1_afc_update(); l1_subrange_camp() at every mid-frame
  * interrupt with whether the layer is camped, l1_subrange_measured() for each serving cell block
- * read (interrupt); gsm_l1_subrange() what the report shows.
+ * read (interrupt); l1_subrange_save() from gsm_l1_work() (thread) writes a move into EEFULL
+ * 5436; gsm_l1_subrange() what the report shows; l1_subrange_step() a move for tests.
  */
 void l1_subrange_start(void);
 void l1_subrange_camp(bool camped);
 void l1_subrange_measured(void);
+void l1_subrange_save(void);
+int l1_subrange_step(int dir);
 void l1_subrange_info(struct gsm_l1_subrange_info *out);
 /* The camp's reporting period starts at fn (l1_camp.c). */
 bool l1_report_period_start(uint32_t fn);

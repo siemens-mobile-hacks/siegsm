@@ -165,6 +165,7 @@ unsigned int gsm_l1_work(unsigned timeout_ms) {
 		api.temperature_at = siegsm_time_us() + TEMPERATURE_US;
 		l1_tx_temperature(l1hw_temperature_dk(&dk), dk);
 	}
+	l1_subrange_save();
 	while (!l1_ring_get(&l1.ind, &m)) {
 		uint64_t now = siegsm_time_us();
 
@@ -232,6 +233,10 @@ _Static_assert(GSM_L1_SUBRANGE_OFF == (int)L1_SUBRANGE_OFF &&
 
 void gsm_l1_subrange(struct gsm_l1_subrange_info *out) {
 	l1_subrange_info(out);
+}
+
+int gsm_l1_subrange_step(int dir) {
+	return l1_subrange_step(dir);
 }
 
 const char *gsm_l1_subrange_name(uint8_t status) {

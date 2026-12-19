@@ -32,10 +32,13 @@
  *   (debug) telephony: fbsb <arfcn> afc start=... the same, before a search's try lines
  *   telephony: l1 subrange <start|now|moved, from the next radio start> r7=<n> next=<n>
  *              range=<n>-<n> calibrated=<n> offset=<n> mean=<n> age=<n> window=<n>-<n>
- *              <camped|not camped> moves=<n> | l1 subrange <start|now>: <why none>, the Bright
+ *              <camped|not camped> moves=<n> saved=<n> | l1 subrange <start|now>: <why none>, the Bright
  *              6PLA's crystal sub-range only (E71): at each radio start, in the report, when the
  *              camp's watch moves it (the next radio start takes it), and (debug) "watch" every
  *              10 minutes while camped
+ *   telephony: l1 subrange saved eefull 5436 +0x12 = <n> | l1 subrange save of <n> failed
+ *              <-errno>: a move written into the EEPROM as the stock writes it (the phone's next
+ *              start takes it too), or why not (the move still applies at the next radio start)
  *   (debug) telephony: dm est chan <hex> arfcn <n> hopping=<n> tsc <n> (transmit on) | dm rel chan <hex>
  *              (transmit off): a dedicated channel's start and end
  *   telephony: l1 tx temperature=<K>K (<C>C) state=<0-2> <ok|why it is held at 0>, in the report:
@@ -230,13 +233,14 @@ static void print_subrange(const char *why) {
 		return;
 	}
 	printf("telephony: l1 subrange %s r7=%u next=%u range=%u-%u calibrated=%u offset=%ld mean=%u "
-	       "age=%u window=%u-%u %s moves=%lu\n", why, s.applied, s.next, s.low, s.high,
+	       "age=%u window=%u-%u %s moves=%lu saved=%u\n", why, s.applied, s.next, s.low, s.high,
 	       s.calibrated, (long)s.offset, s.mean, s.age, s.window_low, s.window_high,
-	       s.camped ? "camped" : "not camped", (unsigned long)s.moves);
+	       s.camped ? "camped" : "not camped", (unsigned long)s.moves, s.saved);
 }
 
 static void subrange_watch(void) {
-	static uint32_t moves;
+	static uint32_t moves, saves;
+	static int32_t save_err;
 	static time_t last;
 	struct gsm_l1_subrange_info s;
 	time_t now = time(NULL);
@@ -244,6 +248,15 @@ static void subrange_watch(void) {
 	gsm_l1_subrange(&s);
 	if (s.status != GSM_L1_SUBRANGE_OK)
 		return;
+	if (s.saves != saves) {
+		saves = s.saves;
+		printf("telephony: l1 subrange saved eefull 5436 +0x12 = %u\n", s.saved);
+	}
+	if (s.save_err != save_err) {
+		save_err = s.save_err;
+		if (s.save_err)
+			printf("telephony: l1 subrange save of %u failed %ld\n", s.next, (long)s.save_err);
+	}
 	if (s.moves != moves) {
 		moves = s.moves;
 		last = now;

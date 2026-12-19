@@ -27,7 +27,8 @@ static volatile bool have_temp;
 static volatile int32_t correction;
 
 /* The Bright 6PLA's sub-range (l1_afc.h): read at the first radio start that has the chip, then
- * kept across radio starts (not across a restart of the phone: EEFULL is never written). */
+ * kept across radio starts; a move is saved into EEFULL 5436 +0x12 as the stock saves it (from
+ * gsm_l1_work(), a thread), so the phone's next start takes it too. */
 static struct l1_subrange_cal sub_cal;
 static uint8_t sub_status = L1_SUBRANGE_OFF;
 static bool sub_loaded;
@@ -36,6 +37,11 @@ static volatile uint16_t sub_applied; /* R7's since this radio start */
 static volatile uint16_t sub_next;    /* for the next radio start */
 static volatile uint32_t sub_moves;
 static struct l1_subrange_track track;
+static uint16_t sub_saved;  /* 5436 +0x12 as last read or written */
+static uint16_t sub_failed; /* the value whose write failed: not tried again */
+static bool sub_has_failed;
+static uint32_t sub_saves;
+static int32_t sub_save_err;
 
 static void read_full(uint32_t id, uint8_t *buf, uint32_t max, struct l1_afc_src *src) {
 	uint32_t len;
@@ -101,7 +107,7 @@ static void sub_load(void) {
 	read_full(L1_SUBRANGE_RANGE_ID, sub_buf, sizeof(sub_buf), &range);
 	sub_status = l1_subrange_parse(&step, &range, &curve, &sub_cal);
 	if (sub_status == L1_SUBRANGE_OK)
-		sub_next = sub_cal.start;
+		sub_next = sub_saved = sub_cal.start;
 	sub_loaded = true;
 }
 
@@ -138,6 +144,39 @@ void l1_subrange_measured(void) {
 	}
 }
 
+/* Thread (gsm_l1_work()): a move the watch made, written into EEFULL 5436 +0x12, little endian,
+ * as the stock's A0B153DE writes it. A failed value isn't tried again until the next move. */
+void l1_subrange_save(void) {
+	uint16_t next = sub_next;
+
+	if (sub_status != L1_SUBRANGE_OK || next == sub_saved || (sub_has_failed && next == sub_failed))
+		return;
+	uint8_t le[2] = {(uint8_t)next, (uint8_t)(next >> 8)};
+	int err = l1hw_cal_eefull_write(L1_SUBRANGE_RANGE_ID, L1_SUBRANGE_START_AT, le, sizeof(le));
+
+	sub_save_err = err;
+	if (err == 0) {
+		sub_saved = next;
+		sub_saves++;
+		sub_has_failed = false;
+	} else {
+		sub_failed = next;
+		sub_has_failed = true;
+	}
+}
+
+int l1_subrange_step(int dir) {
+	if (sub_status != L1_SUBRANGE_OK)
+		return -ENODEV;
+	uint16_t next = sub_next;
+
+	if (dir > 0 ? next >= sub_cal.high : next <= sub_cal.low)
+		return -ERANGE;
+	sub_next = (uint16_t)(dir > 0 ? next + 1 : next - 1);
+	sub_moves++;
+	return 0;
+}
+
 void l1_subrange_info(struct gsm_l1_subrange_info *out) {
 	*out = (struct gsm_l1_subrange_info){
 	        .status = sub_status,
@@ -153,6 +192,9 @@ void l1_subrange_info(struct gsm_l1_subrange_info *out) {
 	        .window_high = sub_cal.window_high,
 	        .camped = track.camped,
 	        .moves = sub_moves,
+	        .saved = sub_saved,
+	        .saves = sub_saves,
+	        .save_err = sub_save_err,
 	};
 }
 

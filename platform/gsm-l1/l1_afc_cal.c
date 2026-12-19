@@ -120,7 +120,7 @@ uint16_t l1_afc_curve(const struct l1_afc_cal *cal, int32_t f) {
 #define RANGE_LOW      0x0Cu
 #define RANGE_HIGH     0x0Eu
 #define RANGE_CAL      0x10u
-#define RANGE_START    0x12u
+#define RANGE_START    L1_SUBRANGE_START_AT
 #define CURVE_REF      0x0Cu
 
 enum l1_subrange_status l1_subrange_parse(const struct l1_afc_src *step,
