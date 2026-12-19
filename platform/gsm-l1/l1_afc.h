@@ -58,6 +58,9 @@ enum l1_afc_status l1_afc_parse(const struct l1_afc_src *model, const struct l1_
 /* The model's frequency correction at the VCXO temperature dc (0.1 C), in the curve's unit. */
 int32_t l1_afc_model(const struct l1_afc_cal *cal, int16_t dc);
 
+/* The model's slope at dc (A0BB2CCE's M+8, the drift predictor's; fact 51). */
+int32_t l1_afc_slope(const struct l1_afc_cal *cal, int16_t dc);
+
 /* The AFCVAL (15 bits, without the output enable) for a correction; l1_afc_curve() the curve's
  * whatever the output mode. */
 uint16_t l1_afc_value(const struct l1_afc_cal *cal, int32_t f);
@@ -95,6 +98,12 @@ struct l1_afc_track {
 	uint8_t n;        /* the idle camp's paging period in multiframes */
 	int16_t x;        /* the last update's measurement (Hz) */
 	uint16_t samples; /* and its number of words */
+	/* The drift predictor (A0BB38BC, fact 51): q (S+0x2C) and its step (S+0x39); the model's
+	 * slope and the uplink's lowest power control level (A8F1D6C6, 0x20 none) it is scaled by. */
+	int32_t q;
+	uint8_t q_step;
+	uint8_t pcl;
+	int32_t slope;
 };
 
 /* Before a search: the correction back to f (the start value), the integral and the words dropped

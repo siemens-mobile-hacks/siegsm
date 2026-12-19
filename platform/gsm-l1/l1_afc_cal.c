@@ -90,6 +90,15 @@ int32_t l1_afc_model(const struct l1_afc_cal *cal, int16_t dc) {
 	return (int32_t)(0u - (uint32_t)floor_shift(p, 7));
 }
 
+int32_t l1_afc_slope(const struct l1_afc_cal *cal, int16_t dc) {
+	uint32_t h = (uint32_t)(int32_t)(dc / 2);
+	int32_t a = (int32_t)((uint32_t)cal->c[3] * h * h * 3u) / 25;
+	int32_t b = (int32_t)((uint32_t)cal->c[2] * h * 2u) / 5 + a / 16;
+	int32_t s = (int32_t)((uint32_t)cal->c[1] + (uint32_t)(b / 16));
+
+	return s / 8 / 2;
+}
+
 uint16_t l1_afc_value(const struct l1_afc_cal *cal, int32_t f) {
 	return cal->mode >= 2u ? cal->fixed & 0x7FFFu : l1_afc_curve(cal, f);
 }

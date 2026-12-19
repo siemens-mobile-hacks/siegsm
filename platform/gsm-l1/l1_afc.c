@@ -110,14 +110,20 @@ static void load(void) {
 	loaded = true;
 }
 
-/* Thread: the model evaluated again for the learning (the stock's monitor, A0B213BC). */
+/* Thread: the model evaluated again, for the learning and the drift predictor's slope (the
+ * stock's monitor, A0B213BC). */
 static void learn_model(int16_t dc, int32_t f) {
-	if (!lrn_ready)
-		return;
 	siegsm_irqstate_t st = siegsm_irq_save();
 
-	l1_afc_learn_model(&lrn, dc, f);
+	trk.slope = l1_afc_slope(&cal, dc);
+	if (lrn_ready)
+		l1_afc_learn_model(&lrn, dc, f);
 	siegsm_irq_restore(st);
+}
+
+/* The uplink's power control level as it is stepped (the stock's A8F1D6C6 for one slot). */
+void l1_afc_tx_level(uint8_t pcl) {
+	trk.pcl = pcl;
 }
 
 void l1_afc_temperature(int err, int dk) {
@@ -189,6 +195,8 @@ static uint16_t track_apply(int32_t f) {
  * afc_process_initialize, A0B21320). */
 void l1_afc_radio_start(void) {
 	start_set = false;
+	if (trk.state == 0)
+		trk.pcl = 0x20u; /* none yet (the stock's start-up value was not read) */
 }
 
 /* Frame interrupt, when a search starts, before its start value is written: the stock's

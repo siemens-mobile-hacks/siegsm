@@ -76,6 +76,8 @@ void l1_afc_track_enter(
 		t->integral = 0;
 		t->age = 0;
 		t->left = 0;
+		t->q = 0;
+		t->q_step = 0;
 	} else if (state == L1_AFC_TRACK_IDLE) {
 		int base = (prev == 0x0F || prev == 0x11) && t->age > 800 ? 0x0A : 0x0E;
 
@@ -115,6 +117,35 @@ void l1_afc_track_block(struct l1_afc_track *t, int16_t word, uint16_t quality) 
 		w = -L1_AFC_TRACK_BLOCK_CLAMP;
 	t->sum = wrap((int64_t)t->sum + w);
 	t->count++;
+}
+
+/* The drift predictor's table (A0CB13DC, fact 51): {age, divisor, coefficient} and the factor by
+ * the uplink's lowest power control level. */
+static const struct {
+	uint16_t age, div;
+	int16_t coef;
+} PREDICT[4] = {{4, 1, 5}, {60, 3, 270}, {600, 50, 32}, {900, 100, 16}};
+#define PREDICT_FACTOR_NONE 5u
+static const uint8_t PREDICT_FACTOR[32] = {0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x5A, 0x46, 0x46,
+        0x45, 0x42, 0x40, 0x3F, 0x3E, 0x3D, 0x3C, 0x34, 0x32, 0x30, 0x2C, 0x2C, 0x2C, 0x2C, 0x2C,
+        0x2C, 0x2C, 0x2C, 0x2C, 0x2C, 0x2C, 0x2C, 0x2C};
+
+static void predict(struct l1_afc_track *t, bool measured) {
+	const unsigned int n = sizeof(PREDICT) / sizeof(PREDICT[0]);
+
+	(void)measured; /* past the table (unreachable: the step stops at the last) it would count */
+	if (t->q_step < n && t->age == PREDICT[t->q_step].age) {
+		t->q_step++;
+		if (t->q_step == n)
+			t->q_step = n - 1;
+	}
+	unsigned int factor = t->pcl < 32 ? PREDICT_FACTOR[t->pcl] : PREDICT_FACTOR_NONE;
+	int32_t target = wrap((int64_t)t->k * (int64_t)factor * PREDICT[t->q_step].coef * t->slope);
+
+	if (t->cls == CLASS_CHANNEL)
+		target = wrap(-(int64_t)target);
+	target /= 128;
+	t->q = wrap((int64_t)t->q + wrap((int64_t)target - t->q) / PREDICT[t->q_step].div);
 }
 
 int32_t l1_afc_track_update(struct l1_afc_track *t, int16_t k, int16_t k_prev) {
@@ -172,6 +203,8 @@ int32_t l1_afc_track_update(struct l1_afc_track *t, int16_t k, int16_t k_prev) {
 			reload = true;
 		}
 	}
+	if (t->state == L1_AFC_TRACK_IDLE || t->state == 0x0Fu || t->state == 0x11u)
+		predict(t, measured);
 	if (reload)
 		t->left = s->dur[idx];
 	t->left--;
@@ -179,9 +212,9 @@ int32_t l1_afc_track_update(struct l1_afc_track *t, int16_t k, int16_t k_prev) {
 	int32_t g1 = s->g1[idx], g2 = s->g2[idx], r;
 
 	if (!measured) {
-		/* The drift predictor's q (not run: 0 outside 0x0D, 0x0F, 0x11) stands in for I. */
-		t->integral = 0;
-		r = t->rest;
+		/* The drift predictor's q stands in for I. */
+		t->integral = t->q;
+		r = wrap((int64_t)t->rest + t->q);
 	} else if (t->age > AGE_INTEGRAL) {
 		t->integral = wrap((int64_t)t->integral + wrap((int64_t)x * 64 * t->k) / divisor);
 		r = wrap((int64_t)t->rest + (int64_t)t->integral * g2 / 16);

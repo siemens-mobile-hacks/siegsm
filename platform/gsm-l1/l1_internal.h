@@ -773,6 +773,8 @@ void l1_subrange_save(void);
 void l1_afc_temperature(int err, int dk);
 void l1_afc_serving_level(int16_t level);
 void l1_afc_learn_save_now(void);
+/* The uplink's power control level whenever it is set or stepped (the drift predictor's index). */
+void l1_afc_tx_level(uint8_t pcl);
 int l1_subrange_step(int dir);
 void l1_subrange_info(struct gsm_l1_subrange_info *out);
 /* The camp's reporting period starts at fn (l1_camp.c). */
