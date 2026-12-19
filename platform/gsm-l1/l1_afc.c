@@ -48,6 +48,19 @@ static volatile uint16_t trk_afc; /* the AFCVAL with its output enable the loop 
 #define TRACK_CHANNEL_K 51 /* states 0x0E and 0x10: an update every 51 frames (fact 46) */
 #define TRACK_LARGE    150 /* a measurement this far off (Hz) counts as a large move */
 
+/* The stock's learning (l1_afc_learn.c, gsm-l1-rf.md facts 48-49): run by the frame interrupts,
+ * its model input refreshed by the thread; a sample's sums are written into EEFULL 5439 +0x34 by
+ * the thread (l1_afc_learn_save_now(), from gsm_l1_work()), D132's checks around the write. */
+static struct l1_afc_learn lrn;
+static bool lrn_ready;
+static uint8_t lrn_saved[L1_AFC_LEARN_LEN];   /* 5439 +0x34 as loaded or last written */
+static uint8_t lrn_pending[L1_AFC_LEARN_LEN];
+static volatile bool lrn_dirty;
+static uint32_t lrn_saves;
+static int32_t lrn_save_err;
+static int16_t lrn_level; /* the serving cell's first level since the last update */
+static bool lrn_have_level;
+
 /* The Bright 6PLA's sub-range (l1_afc.h): read at the first radio start that has the chip, then
  * kept across radio starts; a move is saved into EEFULL 5436 +0x12 as the stock saves it (from
  * gsm_l1_work(), a thread), so the phone's next start takes it too. */
@@ -89,7 +102,43 @@ static void load(void) {
 	if (ret == 0 && e.data != e.inline_data)
 		curve = (struct l1_afc_src){e.data, e.size, e.version, true};
 	cal_status = l1_afc_parse(&model, &state, &curve, &cal);
+	if (cal_status == L1_AFC_OK && model.size == L1_AFC_MODEL_SIZE) {
+		l1_afc_learn_init(&lrn, cal.ref_dc, model_buf, model.size);
+		memcpy(lrn_saved, model_buf + L1_AFC_LEARN_AT, L1_AFC_LEARN_LEN);
+		lrn_ready = true;
+	}
 	loaded = true;
+}
+
+/* Thread: the model evaluated again for the learning (the stock's monitor, A0B213BC). */
+static void learn_model(int16_t dc, int32_t f) {
+	if (!lrn_ready)
+		return;
+	siegsm_irqstate_t st = siegsm_irq_save();
+
+	l1_afc_learn_model(&lrn, dc, f);
+	siegsm_irq_restore(st);
+}
+
+void l1_afc_temperature(int err, int dk) {
+	if (err == 0 && loaded && cal_status == L1_AFC_OK)
+		learn_model((int16_t)(dk - 2730), l1_afc_model(&cal, (int16_t)(dk - 2730)));
+}
+
+/* Frame interrupts: a state entry, for the learning and the receive gain's level variability. */
+static void learn_enter(uint8_t state) {
+	if (!lrn_ready)
+		return;
+	l1_afc_learn_enter(&lrn, state);
+	l1_afc_learn_agc_enter(&lrn);
+	lrn_have_level = false;
+}
+
+void l1_afc_serving_level(int16_t level) {
+	if (!lrn_have_level) {
+		lrn_level = level;
+		lrn_have_level = true;
+	}
 }
 
 void l1_afc_update(void) {
@@ -107,6 +156,7 @@ void l1_afc_update(void) {
 		status = L1_AFC_NO_TEMP;
 	} else {
 		correction = l1_afc_model(&cal, temp_dc);
+		learn_model(temp_dc, correction);
 		int32_t f = correction + trial;
 
 		if (sub_status == L1_SUBRANGE_OK)
@@ -153,6 +203,7 @@ void l1_afc_search_start(uint8_t band) {
 	trk_afc = 0;
 	l1_afc_track_reset(&trk, f);
 	l1_afc_track_enter(&trk, L1_AFC_TRACK_SEARCH, band, 0, false);
+	learn_enter(L1_AFC_TRACK_SEARCH);
 	if (status == L1_AFC_OK)
 		curve_value = l1_afc_curve(&cal, f);
 }
@@ -167,7 +218,11 @@ uint16_t l1_afc_sync(int16_t freq) {
 	if (status != L1_AFC_OK || trk.state != L1_AFC_TRACK_SEARCH)
 		return 0;
 	l1_afc_track_sync(&trk, freq);
-	return track_apply(l1_afc_track_update(&trk, TRACK_SEARCH_K, TRACK_SEARCH_K));
+	uint16_t v = track_apply(l1_afc_track_update(&trk, TRACK_SEARCH_K, TRACK_SEARCH_K));
+
+	if (lrn_ready)
+		l1_afc_learn_after(&lrn, trk.f);
+	return v;
 }
 
 static uint8_t paging_period(uint8_t n) {
@@ -179,6 +234,7 @@ void l1_afc_camp_start(uint8_t band, uint8_t n) {
 	if (status != L1_AFC_OK)
 		return;
 	l1_afc_track_enter(&trk, L1_AFC_TRACK_IDLE, band, paging_period(n), false);
+	learn_enter(L1_AFC_TRACK_IDLE);
 	trk_held = false;
 	trk_frames = 0;
 }
@@ -199,6 +255,23 @@ bool l1_afc_camp_block(uint16_t freq, uint16_t level, uint16_t quality, bool ded
 	return true;
 }
 
+/* Mid-frame interrupt, before an update (A0B211F0): the idle receive's level variability once a
+ * paging period (FUN_a0b22dbe; the DSP's reading is a quarter dB, the stock's level an eighth, and
+ * only differences count), then the learning with the update's mean word. */
+static void learn_update(uint8_t state, uint32_t frames) {
+	if (!lrn_ready)
+		return;
+	if (state == L1_AFC_TRACK_IDLE && lrn_have_level)
+		l1_afc_learn_level(&lrn, (uint16_t)(2 * lrn_level));
+	lrn_have_level = false;
+	int32_t x = trk.count ? trk.sum / trk.count : 0;
+
+	if (l1_afc_learn_update(&lrn, x, frames)) {
+		memcpy(lrn_pending, lrn.rec, L1_AFC_LEARN_LEN);
+		lrn_dirty = true;
+	}
+}
+
 /*
  * Mid-frame interrupt, every frame while camped, with the phase and the cell's paging period as
  * known now. A new phase enters its state (fact 40: into and out of 0x0E-0x11 F moves by 0x33, the
@@ -214,6 +287,9 @@ uint16_t l1_afc_camp_frame(enum l1_afc_phase phase, uint8_t band, uint8_t n) {
 	if (status != L1_AFC_OK || !camped(trk.state))
 		return 0;
 	if (phase == L1_AFC_PHASE_HELD) {
+		/* The stock's packet channel state (0x11) for the learning; FW89 holds the loop there. */
+		if (!trk_held)
+			learn_enter(0x11u);
 		trk_held = true;
 		trk.sum = 0;
 		trk.count = 0;
@@ -227,6 +303,7 @@ uint16_t l1_afc_camp_frame(enum l1_afc_phase phase, uint8_t band, uint8_t n) {
 
 		/* Back from the packet channel, another class of state: the stock starts over. */
 		l1_afc_track_enter(&trk, state, band, paging_period(n), trk_held);
+		learn_enter(state);
 		trk_held = false;
 		trk_frames = 0;
 		if (trk.f != f)
@@ -238,6 +315,7 @@ uint16_t l1_afc_camp_frame(enum l1_afc_phase phase, uint8_t band, uint8_t n) {
 	if (++trk_frames < (uint32_t)k)
 		return v;
 	trk_frames = 0;
+	learn_update(state, (uint32_t)k);
 	l1_afc_start_learn(&start_v, state, trk.count, trk.hq, trk.f - trial);
 	/* The idle camp's K is the stock's frames to its next paging read from the update, 3 frames
 	 * into the block (FUN_a0982f20: 99 of 102, gsm-l1-rf.md fact 47), over the nominal 51 n. */
@@ -245,8 +323,35 @@ uint16_t l1_afc_camp_frame(enum l1_afc_phase phase, uint8_t band, uint8_t n) {
 		v = track_apply(l1_afc_track_update(&trk, (int16_t)(k - TRACK_IDLE_LEAD), k));
 	else
 		v = track_apply(l1_afc_track_update(&trk, k, trk.k));
+	if (lrn_ready)
+		l1_afc_learn_after(&lrn, trk.f);
 	l1_subrange_measured();
 	return v;
+}
+
+/* Thread (gsm_l1_work()): a sample's sums written into EEFULL 5439 +0x34 as the stock's
+ * FUN_a0b218ce writes them, with D132's checks; a failed write isn't tried again until the next
+ * sample, and after a write that didn't read back every later one is refused. */
+void l1_afc_learn_save_now(void) {
+	static const struct l1_afc_learn_io io = {l1hw_cal_eefull, l1hw_cal_eefull_write};
+	uint8_t rec[L1_AFC_LEARN_LEN];
+
+	if (!lrn_dirty)
+		return;
+	siegsm_irqstate_t st = siegsm_irq_save();
+
+	memcpy(rec, lrn_pending, sizeof(rec));
+	lrn_dirty = false;
+	siegsm_irq_restore(st);
+	if (memcmp(rec, lrn_saved, sizeof(rec)) == 0)
+		return;
+	int err = l1_afc_learn_save(&io, model_buf, lrn_saved, rec);
+
+	lrn_save_err = err;
+	if (err == 0) {
+		memcpy(lrn_saved, rec, sizeof(rec));
+		lrn_saves++;
+	}
 }
 
 void l1_afc_track_info(struct gsm_l1_afc_track_info *out) {
@@ -265,6 +370,13 @@ void l1_afc_track_info(struct gsm_l1_afc_track_info *out) {
 	};
 	out->start = start_v.f;
 	out->start_moves = start_v.moves;
+	out->learn_samples = lrn.samples;
+	out->learn_count = lrn.rec[1];
+	out->learn_fits = (uint16_t)(lrn.rec[0x10] | lrn.rec[0x11] << 8);
+	out->learn_cond = lrn.cond;
+	out->learn_var = lrn.var;
+	out->learn_saves = lrn_saves;
+	out->learn_save_err = lrn_save_err;
 	l1_timing_info(&out->timing, &out->timing_samples, &out->timing_moves, &out->timing_moved);
 }
 

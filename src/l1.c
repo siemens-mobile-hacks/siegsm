@@ -35,7 +35,8 @@
  *              base=<n> correction=<n>
  *              moved=<n> word=<Hz> samples=<n> gain=<n> period=<n> <tracking|held> updates=<n>
  *              large=<n> timing=<ticks>/<n> frame_moves=<n> frame_moved=<ticks> start=<n>
- *              start_moves=<n>: the AFC loop
+ *              start_moves=<n> learn=<samples>/<count>/<fits> learn_cond=<hex>
+ *              level_var=<n>: the AFC loop
  *              (doc/hw/gsm-l1-rf.md facts 45-46): when a camp starts it, when an access or a
  *              dedicated channel enters its state (0x0E, 0x10), after a measurement of
  *              150 Hz or more (at most one line in 10 s), every 5 minutes while camped, and in
@@ -45,7 +46,14 @@
  *              timing update (the mean timing word, TPU ticks, / its count), frame_moves and
  *              frame_moved the updates that moved a frame and by how many ticks in all
  *              (doc/hw/gsm-l1.md facts 26-27); start the correction the next search starts
- *              from and start_moves how often the learning moved it (gsm-l1-rf.md fact 47)
+ *              from and start_moves how often the learning moved it (gsm-l1-rf.md fact 47);
+ *              learn the learning's samples since the start, EEFULL 5439's sample and fit counts,
+ *              learn_cond its last conditions (7fd: a sample could be taken), level_var the
+ *              serving level's variability (200-900, a sample needs 312 or less; fact 49)
+ *   telephony: l1 afc learn saved eefull 5439 +0x34 count=<n> fits=<n> | l1 afc learn save
+ *              failed <-errno>: a sample's sums written into the EEPROM as the stock writes them,
+ *              or why not (-EINVAL: the block isn't as FW89 read or last wrote it, nothing
+ *              written; -EIO: it didn't read back; later saves are then refused)
  *   telephony: l1 subrange <start|now|moved, from the next radio start> r7=<n> next=<n>
  *              range=<n>-<n> calibrated=<n> offset=<n> mean=<n> age=<n> window=<n>-<n>
  *              <camped|not camped> moves=<n> saved=<n> | l1 subrange <start|now>: <why none>, the Bright
@@ -266,22 +274,35 @@ static void print_subrange(const char *why) {
 static void print_track(const char *why, const struct gsm_l1_afc_track_info *t) {
 	printf("telephony: l1 afc track %s state=%02x afc=%04x base=%ld correction=%ld moved=%ld word=%d "
 	       "samples=%u gain=%u period=%u %s updates=%lu large=%lu timing=%d/%u frame_moves=%lu "
-	       "frame_moved=%ld start=%ld start_moves=%lu\n", why, t->state, t->afc, (long)t->base, (long)t->correction,
+	       "frame_moved=%ld start=%ld start_moves=%lu learn=%lu/%u/%u learn_cond=%03x level_var=%u\n", why, t->state, t->afc, (long)t->base, (long)t->correction,
 	       (long)(t->correction - t->base), t->x, t->samples, t->index, t->n,
 	       t->held ? "held" : "tracking", (unsigned long)t->updates, (unsigned long)t->large,
 	       t->timing, t->timing_samples, (unsigned long)t->timing_moves, (long)t->timing_moved,
-	       (long)t->start, (unsigned long)t->start_moves);
+	       (long)t->start, (unsigned long)t->start_moves, (unsigned long)t->learn_samples,
+	       t->learn_count, t->learn_fits, t->learn_cond, t->learn_var);
 }
 
 static void afc_track_watch(void) {
 	static uint8_t state;
-	static uint32_t large;
+	static uint32_t large, learn_saves;
+	static int32_t learn_save_err;
 	static time_t last, last_large;
 	struct gsm_l1_afc_track_info t;
 	time_t now = time(NULL);
 
 	gsm_l1_afc_track(&t);
 	bool camped = t.state == GSM_L1_AFC_TRACK_IDLE;
+
+	if (t.learn_saves != learn_saves) {
+		learn_saves = t.learn_saves;
+		printf("telephony: l1 afc learn saved eefull 5439 +0x34 count=%u fits=%u\n", t.learn_count,
+		       t.learn_fits);
+	}
+	if (t.learn_save_err != learn_save_err) {
+		learn_save_err = t.learn_save_err;
+		if (t.learn_save_err)
+			printf("telephony: l1 afc learn save failed %ld\n", (long)t.learn_save_err);
+	}
 
 	if (camped && state != t.state) {
 		last = now;

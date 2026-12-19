@@ -767,6 +767,12 @@ void l1_subrange_start(void);
 void l1_subrange_camp(bool camped);
 void l1_subrange_measured(void);
 void l1_subrange_save(void);
+/* The AFC learning (l1_afc.c, gsm-l1-rf.md facts 48-49): l1_afc_temperature() with the thread's
+ * 30 s reading (the model again), l1_afc_serving_level() with each serving-cell monitor reading
+ * of the camp (interrupt), l1_afc_learn_save_now() from gsm_l1_work() (a sample's EEFULL write). */
+void l1_afc_temperature(int err, int dk);
+void l1_afc_serving_level(int16_t level);
+void l1_afc_learn_save_now(void);
 int l1_subrange_step(int dir);
 void l1_subrange_info(struct gsm_l1_subrange_info *out);
 /* The camp's reporting period starts at fn (l1_camp.c). */

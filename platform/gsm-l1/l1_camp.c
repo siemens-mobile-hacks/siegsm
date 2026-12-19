@@ -313,8 +313,10 @@ void l1_read_monitors(const struct l1_mon_hist *h) {
 		/* at R2 0x2D and uncalibrated, as before the AGC (l1_windows.c) */
 		int16_t level = l1_dsp_camp_level(L1_MON_REGION);
 
-		if (level != L1_LEVEL_NONE && level > 0)
+		if (level != L1_LEVEL_NONE && level > 0) {
 			l1.rxlev = l1_rxlev_of(level);
+			l1_afc_serving_level(level);
+		}
 	} else if (h->neighbours) {
 		for (unsigned int k = 0; k < L1_NB_PER_FRAME; k++) {
 			unsigned int i = h->nb_slots[k];

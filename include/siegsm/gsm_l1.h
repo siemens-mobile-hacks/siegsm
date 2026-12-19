@@ -555,6 +555,15 @@ struct gsm_l1_afc_track_info {
 	 * offset; doc/hw/gsm-l1-rf.md fact 47) and its moves since the radio started. */
 	int32_t start;
 	uint32_t start_moves;
+	/* The learning (doc/hw/gsm-l1-rf.md facts 48-49): samples taken since the layer started,
+	 * EEFULL 5439's sample count (+0x35) and fit count (+0x44) in RAM, the last update's
+	 * conditions (0x7FD: all held), the serving level's variability (the stock's A8F1E764), the
+	 * sums' writes into 5439 +0x34 and the last one's result (0 or a negative errno). */
+	uint32_t learn_samples;
+	uint8_t learn_count;
+	uint16_t learn_fits, learn_cond, learn_var;
+	uint32_t learn_saves;
+	int32_t learn_save_err;
 };
 void gsm_l1_afc_track(struct gsm_l1_afc_track_info *out);
 enum gsm_l1_temp {

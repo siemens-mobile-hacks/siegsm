@@ -163,9 +163,13 @@ unsigned int gsm_l1_work(unsigned timeout_ms) {
 		int dk = 0;
 
 		api.temperature_at = siegsm_time_us() + TEMPERATURE_US;
-		l1_tx_temperature(l1hw_temperature_dk(&dk), dk);
+		int err = l1hw_temperature_dk(&dk);
+
+		l1_tx_temperature(err, dk);
+		l1_afc_temperature(err, dk);
 	}
 	l1_subrange_save();
+	l1_afc_learn_save_now();
 	while (!l1_ring_get(&l1.ind, &m)) {
 		uint64_t now = siegsm_time_us();
 

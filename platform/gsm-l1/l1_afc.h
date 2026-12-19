@@ -132,6 +132,67 @@ int32_t l1_afc_start_search(struct l1_afc_start *s, int32_t model);
 void l1_afc_start_learn(struct l1_afc_start *s, uint8_t state, uint16_t count, uint16_t hq,
         int32_t f);
 
+/*
+ * The stock's AFC learning (doc/hw/gsm-l1-rf.md facts 32, 48, 49): the oscillator model's flags
+ * and rings, the receive-gain module's level variability (A8F1E764) and failed mark (A8F1E760),
+ * and EEFULL 5439's sums (data 0x34-0x47). A sample is taken at an update when every condition
+ * of the mask holds; it changes the sums, which the stock then writes back (data 0x34, 16 bytes).
+ */
+#define L1_AFC_LEARN_AT    0x34u /* EEFULL 5439's sums, written back after each sample */
+#define L1_AFC_LEARN_LEN   16u
+#define L1_AFC_LEARN_KEPT  0x14u /* 0x34-0x47 in RAM: the written 16, the fit count, the dc */
+#define L1_AFC_LEARN_MASK  0x7FDu
+
+struct l1_afc_learn {
+	int32_t f;          /* M+0x00: the model's correction at dc */
+	int16_t dc;         /* M+0x04 */
+	int16_t ref_dc;     /* M+0x0E */
+	uint16_t flags;     /* M+0x6E: bits 0, 2 (the model), 9 (the idle camp), 10 (rings full) */
+	int16_t c[4], c_n, c_i, c_sum;   /* M+0x26, +0x20, +0x24, +0x22 */
+	int32_t fr[4];                   /* M+0x30 */
+	int16_t fr_i;                    /* M+0x40 */
+	int16_t d[16], d_n, d_i, d_sum;  /* M+0x48, +0x42, +0x46, +0x44 */
+	int16_t holdoff;    /* M+0x68 */
+	uint16_t steady;    /* M+0x6A */
+	int16_t last_dc;    /* M+0x6C */
+	uint16_t var;       /* A8F1E764 */
+	uint16_t var_prev;  /* A8F1E766 */
+	uint16_t failed;    /* A8F1E760 */
+	uint16_t cond;      /* the last update's conditions, the mask's bits */
+	uint32_t samples;   /* since the layer started */
+	uint8_t rec[L1_AFC_LEARN_KEPT];
+};
+
+/* At the layer's start: the RAM copy of 5439's sums (data, size bytes of the block's data). */
+void l1_afc_learn_init(struct l1_afc_learn *l, int16_t ref_dc, const uint8_t *data, uint32_t size);
+/* Each evaluation of the model (A0BB2CCE): its correction f at the VCXO temperature dc. */
+void l1_afc_learn_model(struct l1_afc_learn *l, int16_t dc, int32_t f);
+/* Each state entry (FUN_a0bb2f10). */
+void l1_afc_learn_enter(struct l1_afc_learn *l, uint8_t state);
+/* The receive gain entering a mode (900), and the idle receive's serving level once a paging
+ * period (FUN_a0b22dbe; only differences count, in eighths of a dB). */
+void l1_afc_learn_agc_enter(struct l1_afc_learn *l);
+void l1_afc_learn_level(struct l1_afc_learn *l, uint16_t v);
+/* At an update, before it, with its measurement x (Hz) and the frames since the last (A0BB2FCA):
+ * true when a sample changed the sums (the stock then writes rec[0..15] to 5439 +0x34). */
+bool l1_afc_learn_update(struct l1_afc_learn *l, int32_t x, uint32_t frames);
+/* After an update, with its new correction (FUN_a0bb2db8). */
+void l1_afc_learn_after(struct l1_afc_learn *l, int32_t f);
+
+/*
+ * The write of the sums (FUN_a0b218ce's path), with D132's checks: 5439 read back as stored
+ * (version 1, 0x5C bytes, every byte but the 16 equal to loaded, the 16 equal to the last written
+ * ones in prev), written through write, and read again: the 16 new bytes, the rest unchanged.
+ * 0, or a negative errno with nothing written (-EINVAL a mismatch before the write, -ENOENT no
+ * block) or after a write (-EIO the read back differs, else write's error).
+ */
+struct l1_afc_learn_io {
+	int (*read)(uint32_t id, uint8_t *buf, uint32_t max, uint32_t *len, uint8_t *version);
+	int (*write)(uint32_t id, uint32_t offset, const uint8_t *data, uint32_t len);
+};
+int l1_afc_learn_save(const struct l1_afc_learn_io *io, const uint8_t *loaded,
+        const uint8_t *prev, const uint8_t *rec);
+
 /* Word 0x90 of a block: fresh (not yet taken) and with a usable level word (0x8A), as the stock
  * takes it; l1_afc_word_taken() the value the stock writes back to mark it. */
 bool l1_afc_word_fresh(uint16_t freq, uint16_t level);
