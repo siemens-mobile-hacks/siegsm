@@ -9,6 +9,7 @@
 
 #include <siegsm/port/l1hw.h>
 
+#include "l1_afc.h"
 #include "l1_internal.h"
 
 #define BCCH_FIRST 2u /* T3 2-5 */
@@ -95,6 +96,17 @@ void l1_read_burst_level(void) {
 		l1.rxlev = l1_rxlev_of(level);
 }
 
+/* The block's frequency estimate (word 0x90, gsm-l1-rf.md facts 36-37) for the AFC loop: the
+ * serving cell's blocks in the idle camp, taken as the stock takes them and marked taken. */
+static void afc_block_word(void) {
+	uint16_t freq = l1hw_dsp_shared_get(L1_W_BLOCK_FREQ);
+
+	if (l1.dm || l1.rx_carrier.arfcn != l1.cell.arfcn || l1.rx_carrier.band != l1.cell.band)
+		return;
+	if (l1_afc_camp_block(freq, l1hw_dsp_shared_get(0x8Au)))
+		l1hw_dsp_shared_set(L1_W_BLOCK_FREQ, l1_afc_word_taken(freq));
+}
+
 /* The downlink block, read at the mid-frame interrupt of its fourth burst's frame (the DSP
  * decodes the burst's samples first); given up four frames later. */
 static void poll_dl_block(void) {
@@ -111,7 +123,7 @@ static void poll_dl_block(void) {
 		ind.data_ind.link_id = l1.rx_link_id;
 		ind.data_ind.fn = l1.rx_fn;
 		l1_read_burst_level();
-		l1_subrange_measured();
+		afc_block_word();
 		ind.data_ind.rx_level = l1.rxlev;
 		ind.data_ind.fire_crc = status & 0x02u ? GSM_L1_CRC_BAD : GSM_L1_CRC_OK; /* bit 1: the block's CRC */
 		const uint8_t *b = ind.data_ind.block;

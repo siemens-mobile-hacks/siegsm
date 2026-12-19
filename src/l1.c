@@ -31,6 +31,13 @@
  *              EEFULL 5437's output mode (0, 1 the curve; 2, 3 its fixed value); " trial=<n>"
  *              while a hardware test's offset is added to the correction (gsm_l1_afc_trial())
  *   (debug) telephony: fbsb <arfcn> afc start=... the same, before a search's try lines
+ *   telephony: l1 afc track <camp|large|watch|now> state=<0b|0d> afc=<hex> base=<n> correction=<n>
+ *              moved=<n> word=<Hz> samples=<n> gain=<n> period=<n> <tracking|held> updates=<n>
+ *              large=<n>: the AFC loop (doc/hw/gsm-l1-rf.md fact 45): when a camp starts it, after a
+ *              measurement of 150 Hz or more (at most one line in 10 s), every 5 minutes while
+ *              camped, and in the report; afc the AFCVAL it wrote last, base the correction the
+ *              search started from, moved how far the loop has taken it, word and samples the
+ *              last update's mean frequency word and its count
  *   telephony: l1 subrange <start|now|moved, from the next radio start> r7=<n> next=<n>
  *              range=<n>-<n> calibrated=<n> offset=<n> mean=<n> age=<n> window=<n>-<n>
  *              <camped|not camped> moves=<n> saved=<n> | l1 subrange <start|now>: <why none>, the Bright
@@ -49,7 +56,7 @@
  *   telephony: tch tn <n> tsc <n> tch_mode <n> | telephony: tch end facch=<n>/<n> sacch=<n>/<n>
  *              bad=<n> ta=<n> fn=<n>
  *   (debug) telephony: fbsb <arfcn> fn=<n> result=<n> try=<n> ... [afc=<hex>] per try of a search
- *              (afc: the AFCVAL written after an FCCH too far off, the next try's) that found
+ *              (afc: the AFCVAL the AFC loop wrote after the try's FCCH) that found
  *              a cell or began a sweep, at most one search of each kind a minute; telephony:
  *              fbsb sweep ... sweeps=<k>, the sweeps since the last such line, at most one a
  *              minute (fbsb_sweep())
@@ -241,6 +248,43 @@ static void print_subrange(const char *why) {
 	       "age=%u window=%u-%u %s moves=%lu saved=%u\n", why, s.applied, s.next, s.low, s.high,
 	       s.calibrated, (long)s.offset, s.mean, s.age, s.window_low, s.window_high,
 	       s.camped ? "camped" : "not camped", (unsigned long)s.moves, s.saved);
+}
+
+/* The AFC loop (gsm_l1_afc_track): when the camp starts it, every AFC_TRACK_EVERY_S while camped,
+ * after a large measurement (at most one line in AFC_TRACK_LARGE_S) and in the report. */
+#define AFC_TRACK_EVERY_S 300
+#define AFC_TRACK_LARGE_S 10
+
+static void print_track(const char *why, const struct gsm_l1_afc_track_info *t) {
+	printf("telephony: l1 afc track %s state=%02x afc=%04x base=%ld correction=%ld moved=%ld word=%d "
+	       "samples=%u gain=%u period=%u %s updates=%lu large=%lu\n", why, t->state, t->afc,
+	       (long)t->base, (long)t->correction, (long)(t->correction - t->base), t->x, t->samples,
+	       t->index, t->n, t->held ? "held" : "tracking", (unsigned long)t->updates,
+	       (unsigned long)t->large);
+}
+
+static void afc_track_watch(void) {
+	static uint8_t state;
+	static uint32_t large;
+	static time_t last, last_large;
+	struct gsm_l1_afc_track_info t;
+	time_t now = time(NULL);
+
+	gsm_l1_afc_track(&t);
+	bool camped = t.state == GSM_L1_AFC_TRACK_IDLE;
+
+	if (camped && state != t.state) {
+		last = now;
+		print_track("camp", &t);
+	} else if (t.large != large && now - last_large >= AFC_TRACK_LARGE_S) {
+		large = t.large;
+		last_large = now;
+		print_track("large", &t);
+	} else if (camped && now - last >= AFC_TRACK_EVERY_S) {
+		last = now;
+		print_track("watch", &t);
+	}
+	state = t.state;
 }
 
 static void subrange_watch(void) {
@@ -1525,6 +1569,7 @@ static void *worker(void *arg) {
 		} else if (radio_up) {
 			gsm_l1_work(WORK_MS);
 			subrange_watch();
+			afc_track_watch();
 		} else {
 			usleep(WORK_MS * 1000);
 		}
@@ -1653,6 +1698,10 @@ void l1_report(void) {
 	printf("telephony: l1 tx %s power=%u ta=%u\n", gsm_l1_transmit_on() ? "on" : "off", rx.tx_power,
 	       rx.tx_ta);
 	print_afc("l1", -1);
+	struct gsm_l1_afc_track_info track;
+
+	gsm_l1_afc_track(&track);
+	print_track("now", &track);
 	print_subrange("now");
 	int c10 = rx.temp_dk - 2730;
 

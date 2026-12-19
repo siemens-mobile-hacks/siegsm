@@ -240,6 +240,10 @@ int gsm_l1_subrange_step(int dir) {
 	return l1_subrange_step(dir);
 }
 
+void gsm_l1_afc_track(struct gsm_l1_afc_track_info *out) {
+	l1_afc_track_info(out);
+}
+
 void gsm_l1_afc_trial(int32_t offset) {
 	l1_afc_trial(offset);
 	l1_afc_update();

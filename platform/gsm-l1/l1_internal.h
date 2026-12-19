@@ -40,6 +40,7 @@
 /* Shared words (gsm-l1-dsp.md fact 9). */
 #define L1_W_FCCH_RESULT  89u /* status, start, quality, rms, frequency */
 #define L1_W_SCH_POSITION 103u
+#define L1_W_BLOCK_FREQ   0x90u /* channel 0's frequency estimate, taken with (v & 0x3FFF) + 0x4000 */
 #define L1_W_SCH_RESULT   112u /* metric, status, data low, data high */
 #define L1_W_FRAME_STATUS 0xC0u /* the DSP's per-frame result, the monitor's first slot, taken with bit 15 */
 #define L1_W_MON_INDEX    191u
@@ -722,17 +723,25 @@ void l1_afc_info(int16_t *dc, int32_t *f, uint8_t *status, uint8_t *mode);
 /* gsm_l1_afc_trial(): an offset added to the model's correction from the next l1_afc_update(). */
 void l1_afc_trial(int32_t offset);
 int32_t l1_afc_trial_get(void);
-/* A found FCCH's frequency word added to the correction for the rest of the search (interrupt):
-   the AFCVAL with its output enable to write, or 0 for none; l1_afc_search_get() the sum so far. */
-#define L1_AFC_SEARCH_MAX 4000
-uint16_t l1_afc_search_correct(int16_t freq);
-int32_t l1_afc_search_get(void);
+/*
+ * The AFC loop (l1_afc.c, interrupts; doc/hw/gsm-l1-rf.md fact 45): l1_afc_search_start() when a
+ * search writes the start value; l1_afc_sync() with a found FCCH's frequency word (refused, or
+ * accepted with its SCH); l1_afc_camp_start() when the camp starts, l1_afc_camp_block() with each
+ * received serving-cell block's words 0x90 and 0x8A, l1_afc_camp_frame() every camped frame.
+ * Those returning an AFCVAL return it with the output enable, 0 when there is none to write.
+ */
+void l1_afc_search_start(uint8_t band);
+uint16_t l1_afc_sync(int16_t freq);
+void l1_afc_camp_start(uint8_t band, uint8_t n);
+bool l1_afc_camp_block(uint16_t freq, uint16_t level);
+uint16_t l1_afc_camp_frame(bool held, uint8_t band, uint8_t n);
+void l1_afc_track_info(struct gsm_l1_afc_track_info *out);
 /*
  * The Bright 6PLA's sub-range (l1_afc.c, l1_afc.h): l1_subrange_start() at each radio start once
  * the transceiver is known (thread), before l1_afc_update(); l1_subrange_camp() at every mid-frame
- * interrupt with whether the layer is camped, l1_subrange_measured() for each serving cell block
- * read (interrupt); l1_subrange_save() from gsm_l1_work() (thread) writes a move into EEFULL
- * 5436; gsm_l1_subrange() what the report shows; l1_subrange_step() a move for tests.
+ * interrupt with whether the layer is camped, l1_subrange_measured() for each update of the AFC
+ * loop while camped (interrupt); l1_subrange_save() from gsm_l1_work() (thread) writes a move
+ * into EEFULL 5436; gsm_l1_subrange() what the report shows; l1_subrange_step() a move for tests.
  */
 void l1_subrange_start(void);
 void l1_subrange_camp(bool camped);

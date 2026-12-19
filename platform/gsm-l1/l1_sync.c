@@ -210,6 +210,17 @@ bool gsm_l1_camped(struct gsm_l1_channel *cell, uint8_t *bsic, uint32_t *fn, int
 	return true;
 }
 
+/* A found FCCH's frequency word to the AFC loop; the AFCVAL written, or 0. */
+static uint16_t afc_sync(int16_t freq) {
+	uint16_t afc = l1_afc_sync(freq);
+
+	if (afc) {
+		l1hw_afc_set(afc & 0x7FFFu, true);
+		l1.afc = afc;
+	}
+	return afc;
+}
+
 /* The search again, as the stock's refinement does after a bad SCH; result when the tries
  * are used up. */
 static void fbsb_retry(unsigned int bank, uint8_t result) {
@@ -275,14 +286,8 @@ void l1_sched_fbsb_frame(unsigned int bank) {
 			if (l1_dsp_fcch_done(l1.fcch) && l1.fcch[0] == 2 && !l1_fcch_freq_ok((int16_t)l1.fcch[4])) {
 				/* Too far from the carrier for the SCH (stock A0A6BC22: |freq| > 0x167): the
 				 * stock gives the frequency to its AFC and searches again
-				 * (doc/hw/gsm-l1-rf-bright6pla.md fact 31). */
-				uint16_t afc = l1_afc_search_correct((int16_t)l1.fcch[4]);
-
-				if (afc) {
-					l1hw_afc_set(afc & 0x7FFFu, true);
-					l1.afc = afc;
-				}
-				l1.fbsb_trace[l1.fc_tries].afc = l1.afc;
+				 * (doc/hw/gsm-l1-rf.md facts 37-39). */
+				l1.fbsb_trace[l1.fc_tries].afc = afc_sync((int16_t)l1.fcch[4]);
 				l1.fbsb_trace[l1.fc_tries].start = l1.fcch[1];
 				l1.fbsb_trace[l1.fc_tries].fc_quality = l1.fcch[2];
 				l1.fbsb_trace[l1.fc_tries].fc_freq = (int16_t)l1.fcch[4];
@@ -385,7 +390,11 @@ void l1_sched_fbsb_frame(unsigned int bank) {
 				l1.rx_bursts = 0;
 				(void)l1_dsp_send(L1_CMD_BB_OFF, NULL, 0); /* the FCCH job ends here */
 				l1_dsp_rearm_modulator(l1.cell.band);
+				/* The accepted FCCH's frequency goes to the AFC too (A0A6BC22), then the idle
+				 * camp's loop starts. */
+				l1.fbsb_trace[l1.fc_tries].afc = afc_sync((int16_t)l1.fcch[4]);
 				l1_camp();
+				l1_afc_camp_start(l1.cell.band, l1.si3_period);
 				l1.fbsb_trace[l1.fc_tries].outcome = GSM_L1_FBSB_OK;
 				fbsb_conf(GSM_L1_FBSB_OK);
 				/* The frame after this one is the first the camp's schedule can plan for. */

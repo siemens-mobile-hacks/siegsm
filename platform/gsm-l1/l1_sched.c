@@ -175,6 +175,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			l1.fbsb_ccch_mode = m->fbsb_req.ccch_mode;
 			l1.fbsb_timeout_frames = m->fbsb_req.timeout_frames ? m->fbsb_req.timeout_frames : 20000u;
 			afc_start();
+			l1_afc_search_start(l1.cell.band);
 			l1.fc_tries = 0;
 			memset(l1.fbsb_trace, 0, sizeof(l1.fbsb_trace));
 			l1.sch_tries = 0;
@@ -378,6 +379,14 @@ static void on_mid(int irq, void *arg) {
 	(void)irq;
 	(void)arg;
 	l1_subrange_camp(l1.mode == L1_MODE_CAMP);
+	if (l1.mode == L1_MODE_CAMP) {
+		uint16_t afc = l1_afc_camp_frame(l1.dm || l1_pdch_busy(), l1.cell.band, l1.si3_period);
+
+		if (afc) {
+			l1hw_afc_set(afc & 0x7FFFu, true);
+			l1.afc = afc;
+		}
+	}
 	if (l1.mode == L1_MODE_CAMP && l1.probe.phase <= PROBE_QUEUED) {
 		l1_camp_frame_start();
 		l1_sched_camp_frame(l1.bank ^= 1u);

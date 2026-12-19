@@ -64,6 +64,55 @@ uint16_t l1_afc_value(const struct l1_afc_cal *cal, int32_t f);
 uint16_t l1_afc_curve(const struct l1_afc_cal *cal, int32_t f);
 
 /*
+ * The stock's AFC loop, algorithm 2 (doc/hw/gsm-l1-rf.md facts 36-43): the DSP's frequency words
+ * (the FCCH's word 93 after a search, each received block's word 0x90 while camped: the carrier's
+ * error in Hz) are summed until an update, which moves the correction by
+ * (x * 64 * g1 + integral) / D with D = 64 * (band MHz / 26) and the gains of the state's
+ * schedule. f is in the curve's unit (frequency x 64), like l1_afc_model()'s.
+ */
+#define L1_AFC_TRACK_SEARCH      0x0Bu /* the stock's state for a cell search (gain set 0) */
+#define L1_AFC_TRACK_IDLE        0x0Du /* the idle camp (gain set 1), updated every paging period */
+#define L1_AFC_TRACK_BLOCK_CLAMP 2000  /* a block's word is clamped to this; a sync word is not */
+
+struct l1_afc_track {
+	int32_t f;        /* the correction the last update gave (the stock's S+8) */
+	int32_t integral; /* S+0x40 */
+	int32_t rest;     /* S+0xC: what the last division by D left */
+	int32_t sum;      /* the words since the last update */
+	uint16_t count;
+	int16_t x1, x2;   /* the last two measurements */
+	int16_t k;        /* S+4: the interval the integral is scaled with */
+	int16_t left;     /* updates left at this gain index */
+	uint16_t age;     /* updates since the state's class changed, at most 32000 */
+	uint16_t div;     /* D */
+	int8_t index;     /* the gain index */
+	uint8_t state;    /* L1_AFC_TRACK_* or 0 before the first */
+	uint8_t cls;      /* the state's class (0 the search, 2 the idle camp) */
+	uint8_t set;      /* the gain set */
+	uint8_t n;        /* the idle camp's paging period in multiframes */
+	int16_t x;        /* the last update's measurement (Hz) */
+	uint16_t samples; /* and its number of words */
+};
+
+/* Before a search: the correction back to f (the start value), the integral and the words dropped
+ * (the stock's A0B213A0 and A0BB3F2E). */
+void l1_afc_track_reset(struct l1_afc_track *t, int32_t f);
+/* A state for the cell on band (enum gsm_l1_band); n the paging period (idle camp). class_change
+ * makes it start over as after another class of state (the stock's dedicated and packet ones). */
+void l1_afc_track_enter(struct l1_afc_track *t, uint8_t state, uint8_t band, uint8_t n,
+        bool class_change);
+/* A word from an SCH result's FCCH (as read) or from a received block (clamped). */
+void l1_afc_track_sync(struct l1_afc_track *t, int16_t word);
+void l1_afc_track_block(struct l1_afc_track *t, int16_t word);
+/* The update: the mean of the words since the last one, the schedule's gains; returns the new
+ * correction. k: the interval (frames) since the last update, k_prev the nominal one. */
+int32_t l1_afc_track_update(struct l1_afc_track *t, int16_t k, int16_t k_prev);
+/* Word 0x90 of a block: fresh (not yet taken) and with a usable level word (0x8A), as the stock
+ * takes it; l1_afc_word_taken() the value the stock writes back to mark it. */
+bool l1_afc_word_fresh(uint16_t freq, uint16_t level);
+uint16_t l1_afc_word_taken(uint16_t freq);
+
+/*
  * The Bright 6PLA's crystal sub-range (R7 bits 19:14), the E71 stock's AFC output 2
  * (doc/hw/gsm-l1-rf-bright6pla.md facts 15 and 25-27): EELITE 307 gives the frequency step of one
  * sub-range and a window for the AFCVAL, EEFULL 5436 the sub-ranges allowed, the one the curve

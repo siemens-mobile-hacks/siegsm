@@ -27,7 +27,18 @@ static volatile bool have_temp;
 static volatile int32_t correction;
 static volatile int32_t trial; /* gsm_l1_afc_trial(): added to the correction, for a hardware test */
 static volatile int32_t base_f;  /* the correction the start value came from, the sub-range's included */
-static volatile int32_t search_f; /* l1_afc_search_correct()'s sum since l1_afc_update() */
+
+/* The loop (l1_afc_track.c), run by the frame interrupts: from a search's start on, and while
+ * camped idle; held on a dedicated or the packet channel. */
+static struct l1_afc_track trk;
+static bool trk_held;
+static uint32_t trk_frames; /* since the camp's last update */
+static volatile uint32_t trk_updates, trk_large;
+static volatile int32_t trk_base; /* the correction the search started from */
+static volatile uint16_t trk_afc; /* the AFCVAL with its output enable the loop wrote last, or 0 */
+
+#define TRACK_SEARCH_K 52 /* the search's interval word (the stock's R+6 for state 0x0B) */
+#define TRACK_LARGE    150 /* a measurement this far off (Hz) counts as a large move */
 
 /* The Bright 6PLA's sub-range (l1_afc.h): read at the first radio start that has the chip, then
  * kept across radio starts; a move is saved into EEFULL 5436 +0x12 as the stock saves it (from
@@ -99,28 +110,110 @@ void l1_afc_update(void) {
 	}
 	if (err == 0)
 		have_temp = true;
-	search_f = 0;
 	start = value;
 }
 
-/*
- * Frame interrupt: a found FCCH's frequency word moves the correction by as much, for the rest of
- * this search (doc/hw/gsm-l1-rf-bright6pla.md fact 31). The AFCVAL to write, with the output
- * enable; 0 when the AFC isn't the model's (0x4800 stays) or the move would leave the window.
- */
-uint16_t l1_afc_search_correct(int16_t freq) {
-	if (status != L1_AFC_OK)
-		return 0;
-	int32_t next = search_f + freq;
-
-	if (next > L1_AFC_SEARCH_MAX || next < -L1_AFC_SEARCH_MAX)
-		return 0;
-	search_f = next;
-	return (uint16_t)(l1_afc_value(&cal, base_f + next) | 0x8000u);
+static uint16_t track_apply(int32_t f) {
+	curve_value = l1_afc_curve(&cal, f);
+	trk_afc = (uint16_t)(l1_afc_value(&cal, f) | 0x8000u);
+	trk_updates++;
+	if (trk.x >= TRACK_LARGE || trk.x <= -TRACK_LARGE)
+		trk_large++;
+	return trk_afc;
 }
 
-int32_t l1_afc_search_get(void) {
-	return search_f;
+/* Frame interrupt, when a search starts with the start value written: the stock's state 0x0B on
+ * the cell's band from that value (doc/hw/gsm-l1-rf.md facts 38, 43). */
+void l1_afc_search_start(uint8_t band) {
+	trk_base = base_f;
+	trk_afc = 0;
+	l1_afc_track_reset(&trk, base_f);
+	l1_afc_track_enter(&trk, L1_AFC_TRACK_SEARCH, band, 0, false);
+	if (status == L1_AFC_OK)
+		curve_value = l1_afc_curve(&cal, base_f);
+}
+
+/*
+ * Frame interrupt: a found FCCH's frequency word (refused for being too far off, or accepted with
+ * its SCH decoded), the stock's sync sample and update. The AFCVAL to write with the output
+ * enable; 0 when the AFC isn't the model's (0x4800 stays).
+ */
+uint16_t l1_afc_sync(int16_t freq) {
+	if (status != L1_AFC_OK || trk.state != L1_AFC_TRACK_SEARCH)
+		return 0;
+	l1_afc_track_sync(&trk, freq);
+	return track_apply(l1_afc_track_update(&trk, TRACK_SEARCH_K, TRACK_SEARCH_K));
+}
+
+static uint8_t paging_period(uint8_t n) {
+	return n >= 2 && n <= 9 ? n : 2;
+}
+
+/* Mid-frame interrupt: the camp starts (state 0x0D), with the cell's paging period when known. */
+void l1_afc_camp_start(uint8_t band, uint8_t n) {
+	if (status != L1_AFC_OK)
+		return;
+	l1_afc_track_enter(&trk, L1_AFC_TRACK_IDLE, band, paging_period(n), false);
+	trk_held = false;
+	trk_frames = 0;
+}
+
+/* A received serving-cell block's word 0x90 and level word 0x8A: true when the stock takes it (the
+ * caller marks it taken). */
+bool l1_afc_camp_block(uint16_t freq, uint16_t level) {
+	if (status != L1_AFC_OK || trk.state != L1_AFC_TRACK_IDLE || trk_held ||
+	    !l1_afc_word_fresh(freq, level))
+		return false;
+	l1_afc_track_block(&trk, (int16_t)freq);
+	return true;
+}
+
+/*
+ * Mid-frame interrupt, every frame while camped: held (a dedicated or the packet channel) or the
+ * idle camp's frame; n the cell's paging period as known now. Every 51 n idle frames the update
+ * runs: the AFCVAL to write, else 0.
+ */
+uint16_t l1_afc_camp_frame(bool held, uint8_t band, uint8_t n) {
+	if (status != L1_AFC_OK || trk.state != L1_AFC_TRACK_IDLE)
+		return 0;
+	if (held) {
+		trk_held = true;
+		trk.sum = 0;
+		trk.count = 0;
+		return 0;
+	}
+	if (trk_held) {
+		/* Back from another class of state: the stock starts the idle one over. */
+		l1_afc_track_enter(&trk, L1_AFC_TRACK_IDLE, band, paging_period(n), true);
+		trk_held = false;
+		trk_frames = 0;
+	}
+	trk.n = paging_period(n);
+	int16_t k = (int16_t)(51 * trk.n);
+
+	if (++trk_frames < (uint32_t)k)
+		return 0;
+	trk_frames = 0;
+	uint16_t v = track_apply(l1_afc_track_update(&trk, k, k));
+
+	l1_subrange_measured();
+	return v;
+}
+
+void l1_afc_track_info(struct gsm_l1_afc_track_info *out) {
+	*out = (struct gsm_l1_afc_track_info){
+	        .state = trk.state,
+	        .afc = trk_afc,
+	        .base = trk_base,
+	        .correction = trk.f,
+	        .x = trk.x,
+	        .samples = trk.samples,
+	        .index = (uint8_t)trk.index,
+	        .n = trk.n,
+	        .held = trk_held,
+	        .updates = trk_updates,
+	        .large = trk_large,
+	};
 }
 
 static void sub_load(void) {

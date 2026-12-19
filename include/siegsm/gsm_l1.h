@@ -448,7 +448,7 @@ struct gsm_l1_fbsb_trace {
 	uint16_t gain;       /* the receive gain state of the FCCH search (gsm-l1-rf.md fact 11) */
 	uint16_t fc_quality; /* the FCCH result's quality and frequency words (gsm-l1-dsp.md fact 12) */
 	int16_t fc_freq;
-	uint16_t afc; /* the AFCVAL (with its output enable) written after a result too far off, else 0 */
+	uint16_t afc; /* the AFCVAL (with its output enable) the AFC loop wrote after this try's FCCH, else 0 */
 };
 bool gsm_l1_fbsb_trace(unsigned int attempt, struct gsm_l1_fbsb_trace *out);
 
@@ -522,6 +522,28 @@ const char *gsm_l1_subrange_name(uint8_t status);
  * for the cell searches from now on (0 ends it). The AFC is written when the next search starts.
  */
 void gsm_l1_afc_trial(int32_t offset);
+/*
+ * The AFC loop (doc/hw/gsm-l1-rf.md facts 37-45), for diagnostics: the stock's state (0x0B the
+ * search, 0x0D the idle camp, 0 none yet), the AFCVAL it wrote last with its output enable (0 none
+ * since the search started), the correction the search started from and the loop's now (the
+ * curve's unit), the last update's measurement (the DSP's frequency words' mean, Hz) and its
+ * number of words, the gain index, the paging period it runs at (multiframes), whether a
+ * dedicated or the packet channel holds it, and the updates and large measurements (at least
+ * 150 Hz) since the layer started.
+ */
+#define GSM_L1_AFC_TRACK_SEARCH 0x0Bu
+#define GSM_L1_AFC_TRACK_IDLE   0x0Du
+struct gsm_l1_afc_track_info {
+	uint8_t state;
+	uint16_t afc;
+	int32_t base, correction;
+	int16_t x;
+	uint16_t samples;
+	uint8_t index, n;
+	bool held;
+	uint32_t updates, large;
+};
+void gsm_l1_afc_track(struct gsm_l1_afc_track_info *out);
 enum gsm_l1_temp {
 	GSM_L1_TEMP_OK,
 	GSM_L1_TEMP_NOT_READ,     /* no reading yet */
