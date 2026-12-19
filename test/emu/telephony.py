@@ -171,7 +171,11 @@ def check(log, serial):
 	tx = transmits(log.encode()) is not False
 	if "telephony: l1 start 0" not in log:
 		failures.append("the layer did not start")
-	reports = re.findall(r"^telephony: l1 requests (.*) \| indications (.*)$", log, re.M)
+	# The serial log's last report is the one asked for at the end; the run's output before it
+	# can hold earlier ones (the service logs the report by itself after an event, such as a
+	# transmitter refused at the start).
+	pattern = r"^telephony: l1 requests (.*) \| indications (.*)$"
+	reports = re.findall(pattern, serial, re.M) or re.findall(pattern, log, re.M)
 	if not reports:
 		failures.append("no telephony: l1 requests report")
 	else:
