@@ -172,6 +172,9 @@ enum l1hw_rf_chip {
 	L1HW_RF_BRIGHT6PLA,
 };
 enum l1hw_rf_chip l1hw_rf_chip(void);
+/* The Bright's crystal sub-range (R7 bits 19:14) the next init telegrams carry: layer 1 calls it
+ * after l1hw_rf_board_init() (which starts from the phone's EEFULL 5436). Not used otherwise. */
+void l1hw_rf_subrange_set(uint8_t subrange);
 
 /* R1's MODE field (bits 20:19): the stock's receive windows use 0 and its monitors 3. */
 #define L1HW_RF_MODE_RX 0u

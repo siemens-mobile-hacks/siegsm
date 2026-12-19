@@ -20,9 +20,22 @@ static bool loaded;
 static uint8_t model_buf[L1_AFC_MODEL_SIZE], state_buf[L1_AFC_STATE_SIZE];
 
 static volatile uint16_t start = L1_AFC_DEFAULT;
+static volatile uint16_t curve_value = L1_AFC_DEFAULT; /* the curve's, also in the fixed modes */
 static volatile uint8_t status = L1_AFC_NOT_READ;
 static volatile int16_t temp_dc;
+static volatile bool have_temp;
 static volatile int32_t correction;
+
+/* The Bright 6PLA's sub-range (l1_afc.h): read at the first radio start that has the chip, then
+ * kept across radio starts (not across a restart of the phone: EEFULL is never written). */
+static struct l1_subrange_cal sub_cal;
+static uint8_t sub_status = L1_SUBRANGE_OFF;
+static bool sub_loaded;
+static uint8_t sub_buf[L1_SUBRANGE_RANGE_SIZE];
+static volatile uint16_t sub_applied; /* R7's since this radio start */
+static volatile uint16_t sub_next;    /* for the next radio start */
+static volatile uint32_t sub_moves;
+static struct l1_subrange_track track;
 
 static void read_full(uint32_t id, uint8_t *buf, uint32_t max, struct l1_afc_src *src) {
 	uint32_t len;
@@ -33,8 +46,10 @@ static void read_full(uint32_t id, uint8_t *buf, uint32_t max, struct l1_afc_src
 		*src = (struct l1_afc_src){buf, len, version, true};
 }
 
+static struct l1_afc_src curve;
+
 static void load(void) {
-	struct l1_afc_src model, state, curve = {0};
+	struct l1_afc_src model, state;
 	struct l1hw_cal_block e;
 
 	read_full(L1_AFC_MODEL_ID, model_buf, sizeof(model_buf), &model);
@@ -42,6 +57,7 @@ static void load(void) {
 	int ret = l1hw_cal_eelite(L1_AFC_CURVE_ID, &e);
 
 	/* The curve is 0xDC bytes, never one the index holds inline (a copy that would go away). */
+	curve = (struct l1_afc_src){0};
 	if (ret == 0 && e.data != e.inline_data)
 		curve = (struct l1_afc_src){e.data, e.size, e.version, true};
 	cal_status = l1_afc_parse(&model, &state, &curve, &cal);
@@ -63,10 +79,81 @@ void l1_afc_update(void) {
 		status = L1_AFC_NO_TEMP;
 	} else {
 		correction = l1_afc_model(&cal, temp_dc);
-		value = l1_afc_value(&cal, correction);
+		int32_t f = correction;
+
+		if (sub_status == L1_SUBRANGE_OK)
+			f += l1_subrange_offset(&sub_cal, sub_applied);
+		value = l1_afc_value(&cal, f);
+		curve_value = l1_afc_curve(&cal, f);
 		status = L1_AFC_OK;
 	}
+	if (err == 0)
+		have_temp = true;
 	start = value;
+}
+
+static void sub_load(void) {
+	struct l1hw_cal_block e;
+	struct l1_afc_src step = {0}, range;
+
+	if (l1hw_cal_eelite(L1_SUBRANGE_STEP_ID, &e) == 0)
+		step = (struct l1_afc_src){e.data, e.size, e.version, true};
+	read_full(L1_SUBRANGE_RANGE_ID, sub_buf, sizeof(sub_buf), &range);
+	sub_status = l1_subrange_parse(&step, &range, &curve, &sub_cal);
+	if (sub_status == L1_SUBRANGE_OK)
+		sub_next = sub_cal.start;
+	sub_loaded = true;
+}
+
+void l1_subrange_start(void) {
+	if (l1hw_rf_chip() != L1HW_RF_BRIGHT6PLA) {
+		sub_status = L1_SUBRANGE_OFF;
+		sub_loaded = false;
+	} else {
+		if (!loaded)
+			load();
+		if (!sub_loaded)
+			sub_load();
+	}
+	l1_subrange_reset(&track);
+	if (sub_status != L1_SUBRANGE_OK)
+		return;
+	sub_applied = sub_next;
+	l1hw_rf_subrange_set((uint8_t)sub_applied);
+}
+
+void l1_subrange_camp(bool camped) {
+	if (sub_status == L1_SUBRANGE_OK && status == L1_AFC_OK)
+		l1_subrange_track_camp(&track, camped, curve_value);
+}
+
+void l1_subrange_measured(void) {
+	if (sub_status != L1_SUBRANGE_OK || status != L1_AFC_OK)
+		return;
+	uint16_t next = l1_subrange_update(&track, &sub_cal, sub_next, curve_value, have_temp, temp_dc);
+
+	if (next != sub_next) {
+		sub_next = next;
+		sub_moves++;
+	}
+}
+
+void l1_subrange_info(struct gsm_l1_subrange_info *out) {
+	*out = (struct gsm_l1_subrange_info){
+	        .status = sub_status,
+	        .applied = sub_applied,
+	        .next = sub_next,
+	        .low = sub_cal.low,
+	        .high = sub_cal.high,
+	        .calibrated = sub_cal.calibrated,
+	        .offset = sub_status == L1_SUBRANGE_OK ? l1_subrange_offset(&sub_cal, sub_applied) : 0,
+	        .mean = (uint16_t)(track.mean / 1024),
+	        .age = track.age,
+	        .window_low = sub_cal.window_low,
+	        .window_high = sub_cal.window_high,
+	        .camped = track.camped,
+	        .moves = sub_moves,
+	};
 }
 
 uint16_t l1_afc_start(void) {

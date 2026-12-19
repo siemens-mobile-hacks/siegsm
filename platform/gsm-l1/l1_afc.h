@@ -58,5 +58,66 @@ enum l1_afc_status l1_afc_parse(const struct l1_afc_src *model, const struct l1_
 /* The model's frequency correction at the VCXO temperature dc (0.1 C), in the curve's unit. */
 int32_t l1_afc_model(const struct l1_afc_cal *cal, int16_t dc);
 
-/* The AFCVAL (15 bits, without the output enable) for a correction. */
+/* The AFCVAL (15 bits, without the output enable) for a correction; l1_afc_curve() the curve's
+ * whatever the output mode. */
 uint16_t l1_afc_value(const struct l1_afc_cal *cal, int32_t f);
+uint16_t l1_afc_curve(const struct l1_afc_cal *cal, int32_t f);
+
+/*
+ * The Bright 6PLA's crystal sub-range (R7 bits 19:14), the E71 stock's AFC output 2
+ * (doc/hw/gsm-l1-rf-bright6pla.md facts 15 and 25-27): EELITE 307 gives the frequency step of one
+ * sub-range and a window for the AFCVAL, EEFULL 5436 the sub-ranges allowed, the one the curve
+ * was calibrated at and the one to start at. Every correction is moved by (sub-range − calibrated)
+ * × step before the curve. While camped, the AFCVAL's slow mean is watched: once it has settled
+ * outside the window, the sub-range moves one step toward it, once per radio start.
+ */
+#define L1_SUBRANGE_STEP_ID   307u  /* EELITE, version 1, 12 bytes */
+#define L1_SUBRANGE_RANGE_ID  5436u /* EEFULL, version 1, 20 bytes */
+#define L1_SUBRANGE_STEP_SIZE 12u
+#define L1_SUBRANGE_RANGE_SIZE 20u
+#define L1_SUBRANGE_SETTLED   510u /* the mean's updates before it may move the sub-range */
+#define L1_SUBRANGE_MEAN_DIV  50   /* the mean takes 1/50 of each difference */
+
+enum l1_subrange_status {
+	L1_SUBRANGE_OK,
+	L1_SUBRANGE_OFF,       /* not the Bright 6PLA */
+	L1_SUBRANGE_NO_STEP,   /* EELITE 307 missing or refused */
+	L1_SUBRANGE_NO_RANGE,  /* EEFULL 5436 missing or refused */
+	L1_SUBRANGE_NO_CURVE,  /* EELITE 306 (its reference frequency) missing or refused */
+	L1_SUBRANGE_STATUSES
+};
+
+struct l1_subrange_cal {
+	int32_t step;          /* one sub-range in the curve's unit (frequency x 64) */
+	uint16_t window_low;   /* the AFCVAL window (EELITE 307 +4, +6) */
+	uint16_t window_high;
+	int16_t temp_low_dc;   /* EELITE 307 +8 x 10: the lowest temperature a move takes (0.1 C) */
+	uint16_t low, high;    /* EEFULL 5436 +0C, +0E: the sub-ranges allowed */
+	uint16_t calibrated;   /* +10: the sub-range the curve holds */
+	uint16_t start;        /* +12: the sub-range to start at */
+};
+
+/* EELITE 307, EEFULL 5436 and the curve's EELITE 306 (its u32 reference frequency at 0x0C) with
+ * the stock's checks. */
+enum l1_subrange_status l1_subrange_parse(const struct l1_afc_src *step,
+        const struct l1_afc_src *range, const struct l1_afc_src *curve, struct l1_subrange_cal *cal);
+
+/* What the sub-range adds to a correction: (sub-range − calibrated) × step. */
+int32_t l1_subrange_offset(const struct l1_subrange_cal *cal, uint16_t subrange);
+
+/*
+ * The camp's watch of the AFCVAL. reset at the radio's start; track_camp(true) when a camp starts
+ * (the mean restarts from the value then), camp(false) when it ends; update for every AFC
+ * measurement with the AFCVAL then and the last temperature (have_temp false: none yet). It
+ * returns the sub-range for the next radio start: subrange, or one step from it when it moves.
+ */
+struct l1_subrange_track {
+	int32_t mean;   /* AFCVAL x 1024, after a (re)start the plain AFCVAL, as the stock's */
+	uint16_t age;   /* updates since the (re)start, at most L1_SUBRANGE_SETTLED */
+	bool camped;
+	bool moved;     /* the one move of this radio start is spent */
+};
+void l1_subrange_reset(struct l1_subrange_track *t);
+void l1_subrange_track_camp(struct l1_subrange_track *t, bool camped, uint16_t afcval);
+uint16_t l1_subrange_update(struct l1_subrange_track *t, const struct l1_subrange_cal *cal,
+        uint16_t subrange, uint16_t afcval, bool have_temp, int16_t temp_dc);

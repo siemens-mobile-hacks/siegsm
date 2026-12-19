@@ -719,6 +719,16 @@ void l1_tx_temp_info(int16_t *dk, uint8_t *state, uint8_t *status);
 void l1_afc_update(void);
 uint16_t l1_afc_start(void);
 void l1_afc_info(int16_t *dc, int32_t *f, uint8_t *status, uint8_t *mode);
+/*
+ * The Bright 6PLA's sub-range (l1_afc.c, l1_afc.h): l1_subrange_start() at each radio start once
+ * the transceiver is known (thread), before l1_afc_update(); l1_subrange_camp() at every mid-frame
+ * interrupt with whether the layer is camped, l1_subrange_measured() for each serving cell block
+ * read (interrupt); gsm_l1_subrange() what the report shows.
+ */
+void l1_subrange_start(void);
+void l1_subrange_camp(bool camped);
+void l1_subrange_measured(void);
+void l1_subrange_info(struct gsm_l1_subrange_info *out);
 /* The camp's reporting period starts at fn (l1_camp.c). */
 bool l1_report_period_start(uint32_t fn);
 /* Transmitting allowed (gsm_l1_set_transmit()): the requests that transmit and the TXON window. */

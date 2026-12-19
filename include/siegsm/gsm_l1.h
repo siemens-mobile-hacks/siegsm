@@ -476,6 +476,31 @@ struct gsm_l1_rx_info {
 	uint8_t afc_mode;
 };
 const char *gsm_l1_afc_name(uint8_t status);
+/*
+ * The Bright 6PLA's crystal sub-range (FW89: doc/hw/gsm-l1-rf-bright6pla.md facts 25-27), for
+ * diagnostics: R7's since the radio started and the one the next start takes (they differ once
+ * the camp's watch has moved it), the range allowed, the calibrated one, what the sub-range adds
+ * to the AFC's correction, the watch's AFCVAL mean, its updates, the AFCVAL window, whether the
+ * layer is camped and the moves so far. status: gsm_l1_subrange_name(); everything else is 0
+ * unless it is "ok".
+ */
+enum gsm_l1_subrange_status {
+	GSM_L1_SUBRANGE_OK,
+	GSM_L1_SUBRANGE_OFF, /* not the Bright 6PLA */
+	GSM_L1_SUBRANGE_NO_STEP,
+	GSM_L1_SUBRANGE_NO_RANGE,
+	GSM_L1_SUBRANGE_NO_CURVE,
+};
+struct gsm_l1_subrange_info {
+	uint8_t status; /* enum gsm_l1_subrange_status */
+	uint16_t applied, next, low, high, calibrated;
+	int32_t offset;
+	uint16_t mean, age, window_low, window_high;
+	bool camped;
+	uint32_t moves;
+};
+void gsm_l1_subrange(struct gsm_l1_subrange_info *out);
+const char *gsm_l1_subrange_name(uint8_t status);
 enum gsm_l1_temp {
 	GSM_L1_TEMP_OK,
 	GSM_L1_TEMP_NOT_READ,     /* no reading yet */

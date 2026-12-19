@@ -377,6 +377,7 @@ static void on_frame(int irq, void *arg) {
 static void on_mid(int irq, void *arg) {
 	(void)irq;
 	(void)arg;
+	l1_subrange_camp(l1.mode == L1_MODE_CAMP);
 	if (l1.mode == L1_MODE_CAMP && l1.probe.phase <= PROBE_QUEUED) {
 		l1_camp_frame_start();
 		l1_sched_camp_frame(l1.bank ^= 1u);
@@ -514,6 +515,8 @@ int l1_sched_start(void) {
 	ret = l1hw_rf_board_init();
 	if (ret < 0)
 		return ret;
+	l1_subrange_start();
+	l1_afc_update();
 	l1hw_afc_init();
 	afc_start();
 	l1hw_tpu_init(L1HW_TPU_FRAME_TICKS);

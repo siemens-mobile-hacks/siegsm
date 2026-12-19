@@ -30,6 +30,14 @@
  *              enable), the VCXO temperature and the oscillator model's correction it came from,
  *              EEFULL 5437's output mode (0, 1 the curve; 2, 3 its fixed value)
  *   (debug) telephony: fbsb <arfcn> afc start=... the same, before a search's try lines
+ *   telephony: l1 subrange <start|now|moved, from the next radio start> r7=<n> next=<n>
+ *              range=<n>-<n> calibrated=<n> offset=<n> mean=<n> age=<n> window=<n>-<n>
+ *              <camped|not camped> moves=<n> | l1 subrange <start|now>: <why none>, the Bright
+ *              6PLA's crystal sub-range only (E71): at each radio start, in the report, when the
+ *              camp's watch moves it (the next radio start takes it), and (debug) "watch" every
+ *              10 minutes while camped
+ *   (debug) telephony: dm est chan <hex> arfcn <n> hopping=<n> tsc <n> (transmit on) | dm rel chan <hex>
+ *              (transmit off): a dedicated channel's start and end
  *   telephony: l1 tx temperature=<K>K (<C>C) state=<0-2> <ok|why it is held at 0>, in the report:
  *              the board temperature's last reading and the ramp's temperature state
  *   telephony: l1 unsupported <type>, once per type
@@ -205,6 +213,49 @@ static void print_afc(const char *tag, int arfcn) {
 	printf("afc start=%04x temperature=%s%d.%dC correction=%ld mode=%u %s\n", rx.afc,
 	       dc < 0 ? "-" : "", abs(dc) / 10, abs(dc) % 10, (long)rx.afc_correction, rx.afc_mode,
 	       gsm_l1_afc_name(rx.afc_status));
+}
+
+/* The Bright 6PLA's sub-range (gsm_l1_subrange), on the E71 only: at each radio start, at a
+ * move, in the report, and in debug builds every 10 minutes while camped. */
+#define SUBRANGE_EVERY_S 600
+
+static void print_subrange(const char *why) {
+	struct gsm_l1_subrange_info s;
+
+	gsm_l1_subrange(&s);
+	if (s.status == GSM_L1_SUBRANGE_OFF)
+		return;
+	if (s.status != GSM_L1_SUBRANGE_OK) {
+		printf("telephony: l1 subrange %s: %s\n", why, gsm_l1_subrange_name(s.status));
+		return;
+	}
+	printf("telephony: l1 subrange %s r7=%u next=%u range=%u-%u calibrated=%u offset=%ld mean=%u "
+	       "age=%u window=%u-%u %s moves=%lu\n", why, s.applied, s.next, s.low, s.high,
+	       s.calibrated, (long)s.offset, s.mean, s.age, s.window_low, s.window_high,
+	       s.camped ? "camped" : "not camped", (unsigned long)s.moves);
+}
+
+static void subrange_watch(void) {
+	static uint32_t moves;
+	static time_t last;
+	struct gsm_l1_subrange_info s;
+	time_t now = time(NULL);
+
+	gsm_l1_subrange(&s);
+	if (s.status != GSM_L1_SUBRANGE_OK)
+		return;
+	if (s.moves != moves) {
+		moves = s.moves;
+		last = now;
+		print_subrange("moved, from the next radio start");
+		return;
+	}
+#ifdef SIEGSM_DEBUG
+	if (s.camped && now - last >= SUBRANGE_EVERY_S) {
+		last = now;
+		print_subrange("watch");
+	}
+#endif
 }
 
 /* ---- to layer23 ---- */
@@ -1099,6 +1150,10 @@ static int request(const uint8_t *msg, size_t len) {
 			printf("telephony: tch tn %u tsc %u tch_mode %u\n", chan_nr & 7u, req->tsc & 7u, req->tch_mode);
 		if (gsm_l1_half_rate(chan_nr))
 			printf("telephony: tch/h tn %u sub %u\n", chan_nr & 7u, (chan_nr >> 3) & 1u);
+#ifdef SIEGSM_DEBUG
+		printf("telephony: dm est chan %02x arfcn %u hopping=%u tsc %u (transmit on)\n", chan_nr,
+		       assignment.carrier.arfcn, assignment.count, req->tsc);
+#endif
 		m.type = GSM_L1_DM_EST_REQ;
 		m.dm_est.assignment = assignment;
 		m.dm_est.chan_nr = dm_chan_nr;
@@ -1131,6 +1186,9 @@ static int request(const uint8_t *msg, size_t len) {
 		}
 		m.type = GSM_L1_DM_REL_REQ;
 		m.dm_rel.chan_nr = chan_nr;
+#ifdef SIEGSM_DEBUG
+		printf("telephony: dm rel chan %02x (transmit off)\n", chan_nr);
+#endif
 		/* The request names no channel (layer23's has zeros there): the last one established. */
 		if (gsm_l1_traffic(dm_chan_nr)) {
 			/* the channel's counters as they stand (the layer keeps them until the next one) */
@@ -1412,6 +1470,8 @@ static void radio_on(void) {
 		siegsm_event_radio(true);
 	}
 	printf("telephony: radio on %d\n", ret);
+	if (ret == 0)
+		print_subrange("start");
 	fflush(stdout);
 }
 
@@ -1426,6 +1486,8 @@ static void *worker(void *arg) {
 	pthread_cond_broadcast(&ready);
 	pthread_mutex_unlock(&lock);
 	printf(radio_up ? "telephony: l1 start %d\n" : "telephony: l1 start %d, radio off\n", ret);
+	if (ret == 0 && radio_up)
+		print_subrange("start");
 	fflush(stdout);
 	if (ret != 0)
 		return NULL;
@@ -1441,6 +1503,7 @@ static void *worker(void *arg) {
 				radio_wanted = radio_up;
 		} else if (radio_up) {
 			gsm_l1_work(WORK_MS);
+			subrange_watch();
 		} else {
 			usleep(WORK_MS * 1000);
 		}
@@ -1569,6 +1632,7 @@ void l1_report(void) {
 	printf("telephony: l1 tx %s power=%u ta=%u\n", gsm_l1_transmit_on() ? "on" : "off", rx.tx_power,
 	       rx.tx_ta);
 	print_afc("l1", -1);
+	print_subrange("now");
 	int c10 = rx.temp_dk - 2730;
 
 	printf("telephony: l1 tx temperature=%d.%dK (%s%d.%dC) state=%u %s\n", rx.temp_dk / 10,
