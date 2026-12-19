@@ -1,0 +1,161 @@
+# GSM issues and stock compatibility
+
+Audit of SieGSM `d554d2c` against the [stock GSM reference](stock-gsm.md). Host checks used
+production protocol code with fake SIM, radio or clock operations at the port boundary.
+The stock comparison uses the identified firmware builds and private virtual cells. Network
+acceptance, physical RF performance and behavior on an actual SIM require separate evidence.
+
+## Packet capability uses a fixed band list
+
+**Confirmed in the compiled GMM encoder.** Attach and Routing Area Update both use a fixed
+MS Radio Access Capability with E-GSM as the full entry and DCS1800 as an additional access
+technology. That payload stays the same when the serving band is PCS1900 or GSM850, or when
+board calibration or user settings disable one of the encoded bands. Circuit classmarks and
+scan ranges already use the effective bands. A two-phase Packet Resource Request also uses the
+actual serving band and its power class. This lets a handset present different band and power
+claims during GMM attach and RLC/MAC access. The static capability tests pass because they assert
+the fixed bytes independently of the tests for the serving-band encoder.
+
+Stock E71 and S68 registered on both DCS1800 and PCS1900 virtual cells. That makes the PCS case
+relevant to the surveyed hardware. The decoded stock capability samples in the survey are from
+a DCS1800 cell. For the additional-access-technologies encoding, TS 24.008 §10.5.5.12a requires
+the serving band in the first full entry for an ordinary attach or update. See the
+[GMM encoder](../third_party/osmocom/patches/gmm-ms-capabilities.patch#L154),
+[effective band settings](../third_party/osmocom/port/inproc/l23_bands.h),
+[Packet Resource Request encoder](../third_party/osmocom/port/inproc/l23_packet_access.h),
+[stock band trials](stock-gsm.md#band-checks-and-at-forms) and [TS 24.008][24.008].
+
+**Acceptance.** With only PCS, DCS, P-GSM or GSM850 enabled, decode actual Attach, RA Update
+and Packet Resource Request messages. Confirm that the first full entry and power class follow
+the serving cell and the additional entries follow the effective band mask and encoding rules.
+Keep the GPRS class at 1 until scheduling supports more slots.
+
+## L1CTL acknowledges work that Layer 1 rejected
+
+**Reproduced with queue refusal.** `L1CTL_CCCH_MODE_REQ` ignores the result of `queue()`, returns
+success and sends `L1CTL_CCCH_MODE_CONF` even when `gsm_l1_request()` returns `-ENOBUFS`. Layer 23
+can advance with the requested combined or non-combined layout while Layer 1 retains the old
+layout. The probe observed one success confirmation with a full-ring response. Which paging or
+access window is missed depends on the active layout. See the [CCCH handler](../src/l1.c#L1053),
+[Layer 1 request ring](../platform/gsm-l1/gsm_l1.c#L103) and
+[stock CCCH and RACH requirements](stock-gsm.md#port-the-radio-and-the-sim).
+
+**Reproduced with TBF reconfiguration.** The bridge stores the new packet timeslot, masks and
+uplink assignment fields before it enqueues the change. A rejected TN7 update still changed the
+bridge from TN2 to TN7. An accepted downlink mask for TN2 and TN4 also queued only TN2 while
+retaining the full mask. With separate or multiple allocated slots, RLC/MAC can therefore act on
+an allocation the scheduler cannot run. GPRS class 1 is appropriate for this implementation.
+The bridge still needs a coherent response to an incompatible allocation or a full queue. The
+establish and release paths also update bridge state before submitting their requests, by code
+inspection. See [TBF configuration](../src/l1.c#L1243), [packet establishment](../src/l1.c#L1081),
+[packet release](../src/l1.c#L1118) and [slot selection](../include/siegsm/gsm_l1.h#L71).
+
+**Acceptance.** Force queue rejection on CCCH change, packet establish, reconfiguration and
+release. Verify that confirmation and bridge state follow what Layer 1 accepted. Cover a valid
+single-slot change and the response to a multiple-slot or disjoint allocation under the class 1
+profile. The cause of the earlier on-air packet retries remains open. See
+[FW89 packet evidence][fw89gaps].
+
+## PIN callback can report a successful verification as a failure
+
+**Reproduced with a SIM response.** A successful GSM VERIFY CHV1 with `91 xx` indicates a pending
+proactive command. Osmocom's SIM job handling accepts that status family. SieGSM's higher-level
+callback treats any returned status outside `90 xx` and `98 40` as a wrong PIN. The host probe
+fed `91 0A` and received `SIEGSM_PIN_WRONG` with two reported retries. Layer 23 still received the
+original bytes. The callback estimates retries from a process-global `pin_fails` counter starting
+at zero. The estimate uses local attempts and only clears on the `90 xx` branch.
+Consequently a card with an earlier failed attempt or a replacement SIM can get a misleading
+retry count. Stock EL71 bases its blocked transition on card state. See the
+[PIN callback branch](../src/l1.c#L1211), [public event type](../include/siegsm/siegsm.h#L46) and
+[stock PIN and blocked state][stockpin].
+
+**Acceptance.** Compare the user-facing result with the card and Layer 23 after `90 00`, `91 xx`,
+a wrong PIN, a blocked PIN and a non-CHV card error. Include a card with attempts already spent
+and a replacement card. Source retries from card state when available and represent unknown
+separately from zero.
+
+## Cell broadcast forgets earlier duplicate headers
+
+**Reproduced in the decoder.** Deliver one complete page for broadcast A, then a different topic
+B, then repeat A on the same serving cell. `siegsm_cbch_read()` reports A as the latest message
+again. Duplicate matching uses just `latest`, so B removes A from the suppression history.
+EL71 `cb_find_cached_header` at `A0D9A70E` iterates cached six-byte page headers. The stock's
+whole-page skip decisions use that lookup. See the [duplicate check and assembly](../src/cbch.c#L142)
+and [stock header matching][stockcbch].
+
+**Reproduced coding coverage limit.** A wildcard subscription still drops DCS `0x10` and `0x11`.
+These TS 23.038 cell-broadcast formats carry an in-band language indicator before GSM-7 or UCS-2
+text. `alphabet()` rejects the page before interpretation of its body. This is a standards
+coverage issue. The stock header matcher establishes wildcard filtering, while decoding these
+specific formats in stock remains unverified. See [the DCS switch](../src/cbch.c#L119) and
+[TS 23.038 §5][23.038].
+
+**Acceptance.** Suppress repeated pages across different messages within the appropriate
+broadcast geographical scope. Verify delivery of a new update number and of the same serial on a
+different applicable scope. Decode both in-band language forms and check the subscription's
+language filter and the displayed text.
+
+## Radio lifecycle leaves host resources or status behind
+
+**Clock selection reproduced with port fakes.** `gsm_l1_start()` selects the mixed-signal PLL
+before DSP setup. DSP setup failure, scheduler start failure and successful start followed by
+`gsm_l1_stop()` all leave the port's last clock selection at PLL. The normal stop turns off TPU
+and RF and releases DSP resources. The port receives no corresponding mixed-signal clock release.
+The physical power cost is unmeasured. The clock can be shared with audio, so restoring the idle
+source needs an ownership rule at the host boundary. See the
+[Layer 1 start and stop functions](../platform/gsm-l1/gsm_l1.c#L34) and
+[clock hook](../include/siegsm/port/l1hw.h#L340).
+
+**Worker restart by code inspection.** The public `l1_stop()` sets `stopping`, while `l1_start()`
+starts a detached worker and waits only while the previous `started` value is zero. Neither value
+is reset before a fresh start. After an earlier failure the new call can return the old errno.
+After a stop it can report the previous success while the new worker sees `stopping` and exits.
+The stop API also offers no completion indication to a host preparing to reboot the DSP. The
+radio on/off operations use the running worker, so they have a different lifecycle. See the
+[worker](../src/l1.c#L1418), [start and stop API](../src/l1.c#L1484) and
+[existing DSP recovery question](api.md#10-open-questions).
+
+**Acceptance.** Inject failures before and after clock selection and verify balanced cleanup.
+In a fresh process test start, stop to completion, restart and first-start failure followed by a
+retry. No stale result should cross a worker generation. Include a host with another live DSP or
+clock user.
+
+## SNDCP keeps an obsolete emulator limit in every port
+
+**Confirmed by code inspection.** FW89 calls `osmo_l23_pdp_sndcp()` when the packet interface
+comes up. The helper caps each current SNDCP entity's transmit `N201-U` at 240 octets. The
+comment traces the cap to the emulator's old 251-byte LLC receive limit. That emulator issue
+is listed as fixed upstream. Ports that call the helper still generate extra segments for
+longer payloads when the peer negotiated a larger value. The throughput effect is unmeasured.
+See [SieGSM's cap](../third_party/osmocom/port/inproc/l23_pdp.c),
+[FW89's call site][tun] and [the upstream emulator fix][llcfix].
+
+**Acceptance.** Verify current emulator and private core transfers with long uplink and downlink
+packets. Record the negotiated limit, the actual segment sizes and throughput under the same
+channel conditions.
+
+## Remaining stock features
+
+| Area | Stock reference and current SieGSM boundary |
+|---|---|
+| Multislot and EDGE | E71 v45, EL71 v45 and S75 v47 advertise GPRS and EGPRS class 10. C65, ME75 and S68 advertise GPRS class 10. SieGSM's production packet scheduler runs one PDCH with CS-1 through CS-4 and its GMM claims class 1. Multislot windows, per-slot uplink/RF power and EGPRS coding are separate capabilities to validate across boards. Keep the advertised limits until that work is verified. See [stock packet captures](stock-gsm.md#packet-capability-captures) and [PDCH layer](../platform/gsm-l1/l1_pdch.c). |
+| Packet SMS | The observed stock attaches offer SMS over both dedicated and packet channels. SieGSM delivers SMS through the CS path and advertises only that transport. The GMM patch documents the missing packet SMS SAPI. Preserve the existing RP-ACK and storage contract when checking a packet path. See [GMM network capability](../third_party/osmocom/patches/gmm-ms-capabilities.patch#L121) and [SMS receive bridge](../third_party/osmocom/port/inproc/l23_sms.c#L42). |
+| Speech and circuit data | Stock EL71/S75 offer AMR, EFR, HR and FR. The SieGSM TCH mode table handles FR, EFR and HR with their applicable channel layouts. AMR and circuit data modes are outside that table. Stock S65 documentation includes circuit data and HSCSD, with live stock acceptance still unverified here. Verify AMR on both rate classes and a compatible lab network before advertising it. See [stock speech and data evidence](stock-gsm.md#services-and-implementation-boundaries) and [mode table](../include/siegsm/gsm_l1.h#L166). |
+| USSD, supplementary services and Toolkit | The public USSD API only reports a transaction started by the host, and replies use the digit/`*`/`#` input alphabet. Network-originated sessions and broader text replies are outside that API. `stk.c` implements SET UP MENU and DISPLAY TEXT. Stock `+CUSD`, call forwarding, waiting, and barring entry points are useful comparison anchors. Their presence establishes the interface, with service acceptance and the complete Toolkit profile still unmeasured on each build. See [USSD ownership and input validation](../third_party/osmocom/port/inproc/l23_ussd.c), [Toolkit implementation](../src/stk.c) and [stock services](stock-gsm.md#services-and-implementation-boundaries). |
+| CBCH channel layouts | `cbch_si4()` accepts only serving-carrier, non-hopping subchannel 2 on supported combined and SDCCH/8 timeslots. Existing captures verify specific layouts. Additional subchannels, hopping or off-carrier reception need test cells and verified DSP windows. See [SI4 selection](../src/cbch.c#L98) and [stock CBCH scheduling][stockcbch]. |
+| AFC and SGOLD | This SieGSM revision computes a temperature-based initial AFC value and writes it for search or startup. The stock EL71 feeds frequency estimates into a tracking loop during idle and dedicated operation. Establish residual frequency and timing on hardware. The SGOLD S66 `0602` mask needs its own command and shared-word validation before reusing the SGOLD2 setup. See [current AFC code](../platform/gsm-l1/l1_afc.c#L51), [stock AFC tracking][stockafc] and [S66 DSP][s66dsp]. |
+
+Twelve targeted host tests passed at the audited revision, including band and GMM capabilities,
+packet access, paging and attach, PDCH, TCH, CBCH and USSD. Additional checks injected queue
+refusal and SIM status at L1CTL, supplied synthetic CBCH messages and observed clock selection
+through fake port hooks.
+
+[24.008]: https://www.etsi.org/deliver/etsi_ts/124000_124099/124008/17.09.00_60/ts_124008v170900p.pdf
+[23.038]: https://www.etsi.org/deliver/etsi_ts/123000_123099/123038/18.00.00_60/ts_123038v180000p.pdf#page=13
+[fw89gaps]: https://github.com/siemens-mobile-hacks/FW89/blob/main/doc/research/gsm-gap-list.md#network-regressions
+[stockpin]: https://github.com/siemens-mobile-hacks/FW89/blob/main/doc/hw/gsm-call.md#emergency-number-recognition
+[stockcbch]: https://github.com/siemens-mobile-hacks/FW89/blob/main/doc/hw/gsm-l1.md#block-and-subscription-checks
+[llcfix]: https://github.com/siemens-mobile-hacks/FW89/blob/main/doc/emu-gaps/README.md#fixed-upstream
+[tun]: https://github.com/siemens-mobile-hacks/FW89/blob/main/os/nuttx/siegsm/osmo_tun.c#L439
+[stockafc]: https://github.com/siemens-mobile-hacks/FW89/blob/main/doc/hw/gsm-l1-rf.md#the-afc-loop-from-the-dsps-frequency-word-to-the-afcval-2026-12-19
+[s66dsp]: https://github.com/siemens-mobile-hacks/FW89/blob/main/doc/hw/sgold-s66-dsp.md

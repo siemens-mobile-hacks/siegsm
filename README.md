@@ -84,6 +84,8 @@ class 10. S68 v52, C65 v56 and ME75 advertised GPRS class 10 and omitted EGPRS.
 SieGSM currently advertises GPRS class 1 for its single-slot scheduler.
 Use the stock survey and the [port contract](doc/api.md#44-includesiegsmportl1hwh)
 when bringing up a new board or comparing a network trace.
+[GSM issues and stock compatibility](doc/gsm-issues.md) records current defects,
+the evidence for each, and the stock features still outside the port.
 
 ## Licensing
 

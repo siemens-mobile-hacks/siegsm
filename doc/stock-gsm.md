@@ -14,6 +14,8 @@ and DSP modes, and the implemented scheduler. See [packet capability captures](#
 An AT entry establishes a command interface. A capability IE establishes a statement sent to
 the network. A successful test covers the mode and conditions it exercised. DSP mask, calibration
 and product variant all matter. The examples use a private virtual SIM and virtual networks.
+[GSM issues and stock compatibility](gsm-issues.md) compares this reference with the current
+SieGSM implementation.
 
 ## Port the radio and the SIM
 

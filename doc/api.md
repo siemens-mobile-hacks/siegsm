@@ -322,6 +322,9 @@ change; additions are minor. `CHANGELOG.md` lists every change.
 
 ## 10. Open questions
 
+See [GSM issues and stock compatibility](gsm-issues.md) for verified behavior at
+the radio, SIM and Layer 23 interfaces, including limits of the current lifecycle.
+
 - **Q1 Step mode.** Options: (a) add `siegsm_step()` over `osmo_select_main(1)` and
   `gsm_l1_work(0)`, needing a patched `main.c` split into init and loop; (b) leave threads as the
   only mode. *Recommendation:* (a) in 1.1, with a single-thread POSIX shim as a second reference
