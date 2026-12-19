@@ -224,7 +224,7 @@ struct gsm_l1_msg {
 			uint8_t result; /* enum gsm_l1_fbsb_result */
 			uint8_t bsic;
 			uint32_t fn; /* of the frame after the SCH burst */
-			int16_t freq_err; /* Hz / 10, from the FCCH result */
+			int16_t freq_err; /* Hz, the FCCH result's frequency word */
 			uint32_t probe_token;
 			int8_t probe_carrier; /* 1 detected, 0 absent, -1 interrupted */
 		} fbsb_conf;
@@ -421,7 +421,7 @@ bool gsm_l1_pm_channel(const struct gsm_l1_channel *c);
 
 /*
  * The cell the layer is camped on (after FBSB_REQ's confirmation, until RESET_REQ), with its
- * BSIC, the frame number and the frequency error in Hz / 10 (each pointer may be NULL): false
+ * BSIC, the frame number and the frequency error in Hz (each pointer may be NULL): false
  * in any other state. Not atomically with the frame interrupts.
  */
 bool gsm_l1_camped(struct gsm_l1_channel *cell, uint8_t *bsic, uint32_t *fn, int16_t *freq_err);
@@ -533,6 +533,8 @@ void gsm_l1_afc_trial(int32_t offset);
  */
 #define GSM_L1_AFC_TRACK_SEARCH 0x0Bu
 #define GSM_L1_AFC_TRACK_IDLE   0x0Du
+#define GSM_L1_AFC_TRACK_ACCESS 0x0Eu /* an access, from its first burst */
+#define GSM_L1_AFC_TRACK_DEDICATED 0x10u
 struct gsm_l1_afc_track_info {
 	uint8_t state;
 	uint16_t afc;
@@ -542,6 +544,13 @@ struct gsm_l1_afc_track_info {
 	uint8_t index, n;
 	bool held;
 	uint32_t updates, large;
+	/* The idle camp's downlink timing (doc/hw/gsm-l1.md facts 26-27): the last update's mean
+	 * timing word (TPU ticks) and its number of words, the updates that moved the frame and
+	 * the ticks they moved it by, since the layer started. */
+	int16_t timing;
+	uint16_t timing_samples;
+	uint32_t timing_moves;
+	int32_t timing_moved;
 };
 void gsm_l1_afc_track(struct gsm_l1_afc_track_info *out);
 enum gsm_l1_temp {

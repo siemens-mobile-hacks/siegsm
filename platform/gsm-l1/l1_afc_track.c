@@ -12,7 +12,10 @@
 #define AGE_INTEGRAL 2u /* the integral runs once the age is above this */
 #define DIV_MHZ      26
 #define CLASS_SEARCH 0u
+#define CLASS_CHANNEL 1u /* 0x0E-0x11: an access, a dedicated or the packet channel */
 #define CLASS_IDLE   2u
+#define CHANNEL_SHIFT 0x33 /* F's move entering (−) and leaving (+) class 1 (fact 40) */
+#define HQ_QUALITY   0x140u
 
 struct gain_set {
 	uint8_t n;
@@ -20,12 +23,24 @@ struct gain_set {
 	uint8_t g1[7], g2[7];    /* proportional and integral gains, /64 and /(16 * 64) */
 };
 
-/* doc/hw/gsm-l1-rf.md fact 41: set 0 for the search, set 1 for the idle camp. */
-static const struct gain_set SETS[2] = {
+/* doc/hw/gsm-l1-rf.md fact 41: set 0 the search, set 1 the idle camp, set 2 states 0x0E-0x11. */
+static const struct gain_set SETS[3] = {
         {4, {1, 2, 3, 3}, {1, 2, 2, 254}, {48, 48, 37, 32}, {0, 0, 0, 0}},
         {7, {1, 2, 3, 4, 5, 6, 6}, {2, 5, 7, 10, 10, 32, 254}, {36, 36, 29, 25, 22, 19, 16},
                 {0, 10, 32, 44, 36, 24, 10}},
+        {5, {1, 2, 3, 4, 4}, {2, 3, 16, 20, 254}, {40, 36, 34, 24, 16}, {12, 10, 40, 32, 30}},
 };
+
+/* The state's code (fact 40, A0BB36EA): the gain set and the class. */
+static uint8_t state_set(uint8_t state) {
+	return state <= 0x0Cu ? 0u : state == L1_AFC_TRACK_IDLE ? 1u : 2u;
+}
+
+static uint8_t state_class(uint8_t state) {
+	if (state <= 0x0Cu)
+		return CLASS_SEARCH;
+	return state == L1_AFC_TRACK_IDLE ? CLASS_IDLE : CLASS_CHANNEL;
+}
 
 static const uint16_t BAND_MHZ[4] = {900, 1800, 1900, 850}; /* enum gsm_l1_band */
 
@@ -39,25 +54,34 @@ void l1_afc_track_reset(struct l1_afc_track *t, int32_t f) {
 	t->integral = 0;
 	t->sum = 0;
 	t->count = 0;
+	t->hq = 0;
 }
 
 void l1_afc_track_enter(
         struct l1_afc_track *t, uint8_t state, uint8_t band, uint8_t n, bool class_change) {
-	uint8_t cls = state == L1_AFC_TRACK_IDLE ? CLASS_IDLE : CLASS_SEARCH;
+	uint8_t cls = state_class(state);
 	uint8_t prev = t->state;
 	int cap = 0;
 
-	t->set = state == L1_AFC_TRACK_IDLE ? 1u : 0u;
+	if (prev != 0 && cls != t->cls) {
+		if (cls == CLASS_CHANNEL)
+			t->f = wrap((int64_t)t->f - CHANNEL_SHIFT);
+		else if (t->cls == CLASS_CHANNEL)
+			t->f = wrap((int64_t)t->f + CHANNEL_SHIFT);
+	}
+	t->set = state_set(state);
 	t->div = (uint16_t)(BAND_MHZ[band & 3u] / DIV_MHZ * 64);
 	t->n = n;
 	if (cls == CLASS_SEARCH || cls != t->cls || class_change || prev == 0) {
 		t->integral = 0;
 		t->age = 0;
 		t->left = 0;
-	} else {
+	} else if (state == L1_AFC_TRACK_IDLE) {
 		int base = (prev == 0x0F || prev == 0x11) && t->age > 800 ? 0x0A : 0x0E;
 
 		cap = base - (n < 9 ? n : 9);
+	} else {
+		cap = state >= 0x0Fu && state <= 0x11u ? 3 : 1;
 	}
 	t->cls = cls;
 	t->state = state;
@@ -79,8 +103,11 @@ void l1_afc_track_sync(struct l1_afc_track *t, int16_t word) {
 	t->count++;
 }
 
-void l1_afc_track_block(struct l1_afc_track *t, int16_t word) {
+void l1_afc_track_block(struct l1_afc_track *t, int16_t word, uint16_t quality) {
 	int32_t w = word;
+
+	if (quality >= HQ_QUALITY)
+		t->hq++;
 
 	if (w > L1_AFC_TRACK_BLOCK_CLAMP)
 		w = L1_AFC_TRACK_BLOCK_CLAMP;
@@ -94,11 +121,13 @@ int32_t l1_afc_track_update(struct l1_afc_track *t, int16_t k, int16_t k_prev) {
 	const struct gain_set *s = &SETS[t->set];
 	int32_t x = t->count ? t->sum / t->count : t->sum;
 	int32_t divisor = k_prev;
-	bool reload = false;
+	bool reload = false, measured = true;
+	uint16_t hq = t->hq;
 
 	t->samples = t->count;
 	t->sum = 0;
 	t->count = 0;
+	t->hq = 0;
 	if (t->age < AGE_MAX)
 		t->age++;
 	t->k = k;
@@ -108,6 +137,13 @@ int32_t l1_afc_track_update(struct l1_afc_track *t, int16_t k, int16_t k_prev) {
 	}
 	int idx = t->index;
 
+	/* Callback 1 (A0BB3EFE), states 0x0F and 0x10: no block of high quality, no measurement. */
+	if ((t->state == 0x0Fu || t->state == L1_AFC_TRACK_DEDICATED) && hq == 0) {
+		measured = false;
+		x = 0;
+		if (idx > 2)
+			idx = 2;
+	}
 	if (t->left <= 0 && s->next[idx] != idx) {
 		idx = s->next[idx];
 		reload = true;
@@ -126,6 +162,15 @@ int32_t l1_afc_track_update(struct l1_afc_track *t, int16_t k, int16_t k_prev) {
 			idx = 3;
 			reload = true;
 		}
+	} else if (t->state == 0x0Fu || t->state == 0x11u) {
+		int32_t step = x - t->x2; /* x₋₁, already shifted */
+
+		if (step < 0)
+			step = -step;
+		if ((sum3 > 180 || step > 78) && idx > 2) {
+			idx = 2;
+			reload = true;
+		}
 	}
 	if (reload)
 		t->left = s->dur[idx];
@@ -133,7 +178,11 @@ int32_t l1_afc_track_update(struct l1_afc_track *t, int16_t k, int16_t k_prev) {
 
 	int32_t g1 = s->g1[idx], g2 = s->g2[idx], r;
 
-	if (t->age > AGE_INTEGRAL) {
+	if (!measured) {
+		/* The drift predictor's q (not run: 0 outside 0x0D, 0x0F, 0x11) stands in for I. */
+		t->integral = 0;
+		r = t->rest;
+	} else if (t->age > AGE_INTEGRAL) {
 		t->integral = wrap((int64_t)t->integral + wrap((int64_t)x * 64 * t->k) / divisor);
 		r = wrap((int64_t)t->rest + (int64_t)t->integral * g2 / 16);
 	} else {

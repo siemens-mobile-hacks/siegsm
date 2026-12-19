@@ -101,6 +101,7 @@ static void to_idle(void) {
 	l1.dm_ta = l1.ta_order = 0;
 	clear_dedicated_blocks();
 	l1_cancel_rach();
+	l1.afc_access = false;
 	l1_pdch_reset();
 	l1.cbch_enabled = l1.cbch_reserved = l1.cbch_selected = false;
 	l1.cbch_period = l1.si3_period = 0;
@@ -277,6 +278,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			clear_dedicated_blocks();
 			l1_clear_neighbours();
 			l1.dm = true;
+			l1.afc_access = false;
 			l1_tx_dm_start();
 			/* The receive of the cell's common channels ends here, as the stock's does once it
 			 * has the assignment (T-EL71-IDLE 8.2890 s, before the channel's first receive at
@@ -303,6 +305,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			break;
 		case GSM_L1_DM_REL_REQ:
 			l1.freq_pending = false;
+			l1.afc_access = false;
 			if ((l1.rach_ra & 0xF0u) != 0x70u)
 				l1_cancel_rach();
 			/* End the SDCCH before resuming common-channel reads. TCH uses IDLE
@@ -380,7 +383,10 @@ static void on_mid(int irq, void *arg) {
 	(void)arg;
 	l1_subrange_camp(l1.mode == L1_MODE_CAMP);
 	if (l1.mode == L1_MODE_CAMP) {
-		uint16_t afc = l1_afc_camp_frame(l1.dm || l1_pdch_busy(), l1.cell.band, l1.si3_period);
+		enum l1_afc_phase phase = l1_pdch_busy() ? L1_AFC_PHASE_HELD
+		                          : l1.dm        ? L1_AFC_PHASE_DEDICATED
+		                          : l1.afc_access ? L1_AFC_PHASE_ACCESS : L1_AFC_PHASE_IDLE;
+		uint16_t afc = l1_afc_camp_frame(phase, l1.cell.band, l1.si3_period);
 
 		if (afc) {
 			l1hw_afc_set(afc & 0x7FFFu, true);
@@ -391,6 +397,8 @@ static void on_mid(int irq, void *arg) {
 		l1_camp_frame_start();
 		l1_sched_camp_frame(l1.bank ^= 1u);
 	}
+	if (l1.mode == L1_MODE_CAMP)
+		l1_timing_camp_frame(l1.dm || l1_pdch_busy(), l1.si3_period);
 	if (l1.ind.head != l1.ind_tail_seen && l1.wake)
 		siegsm_sem_post(l1.wake);
 	l1.ind_tail_seen = l1.ind.tail;

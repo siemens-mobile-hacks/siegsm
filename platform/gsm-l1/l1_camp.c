@@ -11,6 +11,7 @@
 
 #include "l1_afc.h"
 #include "l1_internal.h"
+#include "l1_timing.h"
 
 #define BCCH_FIRST 2u /* T3 2-5 */
 #define MF         51u
@@ -77,6 +78,71 @@ bool l1_rach_frame_ok(uint32_t fn) {
 void l1_camp(void) {
 	l1.mode = L1_MODE_CAMP;
 	l1.tsc = l1.bsic & 7u;
+	l1_timing_camp_start();
+}
+
+/* ---- the downlink timing (l1_timing.h): the stock's FUN_a0a78b74 and FUN_a0a78b9c ---- */
+
+#define W_TIMING  0x8Cu /* channel 0's timing word */
+#define W_QUALITY 0x8Fu
+
+static struct l1_timing_track timing;
+static uint32_t timing_frames;
+static int32_t timing_pending; /* ticks still to move a frame by */
+
+void l1_timing_camp_start(void) {
+	uint32_t updates = timing.updates, moves = timing.moves;
+	int32_t moved = timing.moved;
+
+	l1_timing_reset(&timing);
+	timing.updates = updates;
+	timing.moves = moves;
+	timing.moved = moved;
+	timing_frames = 0;
+	timing_pending = 0;
+}
+
+/* A serving-cell block of the idle camp: its timing word with its quality and level checks. */
+static void timing_block_word(void) {
+	uint16_t level = l1hw_dsp_shared_get(0x8Au);
+
+	if (l1.dm || l1.rx_carrier.arfcn != l1.cell.arfcn || l1.rx_carrier.band != l1.cell.band)
+		return;
+	if (level == 0xFFFFu || (level > 0x96Au && level != 0xFF80u))
+		return;
+	(void)l1_timing_sample(&timing, l1_timing_quality(l1hw_dsp_shared_get(W_QUALITY)),
+	                       (int16_t)l1hw_dsp_shared_get(W_TIMING));
+}
+
+/*
+ * Mid-frame interrupt, after the camp's step: every 51 n idle frames (n the paging period) the
+ * update, whose mean moves the frame's end by that many ticks, as the stock's A0984810 does at
+ * its next frame. Held on a dedicated or the packet channel (their own windows move the frame),
+ * and deferred while a CBCH on another timeslot has moved it.
+ */
+void l1_timing_camp_frame(bool held, uint8_t n) {
+	if (held) {
+		timing.sum = 0;
+		timing.count = 0;
+		timing_frames = 0;
+		timing_pending = 0;
+		return;
+	}
+	if (++timing_frames >= 51u * (n >= 2 && n <= 9 ? n : 2u)) {
+		timing_frames = 0;
+		timing_pending += l1_timing_update(&timing);
+	}
+	if (timing_pending && !l1.cbch_shift) {
+		l1hw_tpu_frame_ticks((uint32_t)((int32_t)L1HW_TPU_FRAME_TICKS + timing_pending));
+		timing_pending = 0;
+	}
+}
+
+void l1_timing_info(int16_t *last, uint16_t *samples, uint32_t *moves, int32_t *moved) {
+	*last = timing.last;
+	*samples = timing.samples;
+	*moves = timing.moves;
+	*moved = timing.moved;
 }
 
 /* ---- results of the window that ran last frame (its record is two interrupts old) ---- */
@@ -101,9 +167,9 @@ void l1_read_burst_level(void) {
 static void afc_block_word(void) {
 	uint16_t freq = l1hw_dsp_shared_get(L1_W_BLOCK_FREQ);
 
-	if (l1.dm || l1.rx_carrier.arfcn != l1.cell.arfcn || l1.rx_carrier.band != l1.cell.band)
+	if (!l1.dm && (l1.rx_carrier.arfcn != l1.cell.arfcn || l1.rx_carrier.band != l1.cell.band))
 		return;
-	if (l1_afc_camp_block(freq, l1hw_dsp_shared_get(0x8Au)))
+	if (l1_afc_camp_block(freq, l1hw_dsp_shared_get(0x8Au), l1hw_dsp_shared_get(0x8Fu), l1.dm))
 		l1hw_dsp_shared_set(L1_W_BLOCK_FREQ, l1_afc_word_taken(freq));
 }
 
@@ -124,6 +190,7 @@ static void poll_dl_block(void) {
 		ind.data_ind.fn = l1.rx_fn;
 		l1_read_burst_level();
 		afc_block_word();
+		timing_block_word();
 		ind.data_ind.rx_level = l1.rxlev;
 		ind.data_ind.fire_crc = status & 0x02u ? GSM_L1_CRC_BAD : GSM_L1_CRC_OK; /* bit 1: the block's CRC */
 		const uint8_t *b = ind.data_ind.block;
@@ -425,6 +492,7 @@ void l1_camp_frame_start(void) {
 		if (next == l1.rach_fn) {
 			l1_dsp_rach_words(l1.rach_ra, l1.bsic);
 			l1.rach_pending = false;
+			l1.afc_access = true;
 			l1.tx_kind = L1_TX_RACH;
 			l1.grant_wait = 1084; /* Layer 23 T3126, five seconds rounded up */
 			l1.cbch_selected = false;

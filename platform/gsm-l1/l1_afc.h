@@ -72,6 +72,8 @@ uint16_t l1_afc_curve(const struct l1_afc_cal *cal, int32_t f);
  */
 #define L1_AFC_TRACK_SEARCH      0x0Bu /* the stock's state for a cell search (gain set 0) */
 #define L1_AFC_TRACK_IDLE        0x0Du /* the idle camp (gain set 1), updated every paging period */
+#define L1_AFC_TRACK_ACCESS      0x0Eu /* from the first access burst (set 2), every 51 frames */
+#define L1_AFC_TRACK_DEDICATED   0x10u /* a dedicated channel (gain set 2), every 51 frames */
 #define L1_AFC_TRACK_BLOCK_CLAMP 2000  /* a block's word is clamped to this; a sync word is not */
 
 struct l1_afc_track {
@@ -80,6 +82,7 @@ struct l1_afc_track {
 	int32_t rest;     /* S+0xC: what the last division by D left */
 	int32_t sum;      /* the words since the last update */
 	uint16_t count;
+	uint16_t hq;      /* the block words with quality >= 0x140 (the stock's count at +0x44) */
 	int16_t x1, x2;   /* the last two measurements */
 	int16_t k;        /* S+4: the interval the integral is scaled with */
 	int16_t left;     /* updates left at this gain index */
@@ -87,7 +90,7 @@ struct l1_afc_track {
 	uint16_t div;     /* D */
 	int8_t index;     /* the gain index */
 	uint8_t state;    /* L1_AFC_TRACK_* or 0 before the first */
-	uint8_t cls;      /* the state's class (0 the search, 2 the idle camp) */
+	uint8_t cls;      /* the state's class (0 the search, 1 a channel's, 2 the idle camp) */
 	uint8_t set;      /* the gain set */
 	uint8_t n;        /* the idle camp's paging period in multiframes */
 	int16_t x;        /* the last update's measurement (Hz) */
@@ -101,9 +104,10 @@ void l1_afc_track_reset(struct l1_afc_track *t, int32_t f);
  * makes it start over as after another class of state (the stock's dedicated and packet ones). */
 void l1_afc_track_enter(struct l1_afc_track *t, uint8_t state, uint8_t band, uint8_t n,
         bool class_change);
-/* A word from an SCH result's FCCH (as read) or from a received block (clamped). */
+/* A word from an SCH result's FCCH (as read) or from a received block (clamped; quality the
+ * block's word 0x8F scaled as the stock does, l1_timing_quality()). */
 void l1_afc_track_sync(struct l1_afc_track *t, int16_t word);
-void l1_afc_track_block(struct l1_afc_track *t, int16_t word);
+void l1_afc_track_block(struct l1_afc_track *t, int16_t word, uint16_t quality);
 /* The update: the mean of the words since the last one, the schedule's gains; returns the new
  * correction. k: the interval (frames) since the last update, k_prev the nominal one. */
 int32_t l1_afc_track_update(struct l1_afc_track *t, int16_t k, int16_t k_prev);

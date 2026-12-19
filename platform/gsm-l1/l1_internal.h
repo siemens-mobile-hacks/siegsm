@@ -181,7 +181,8 @@ bool l1_dsp_pdch_dl(uint8_t block[GSM_L1_PDCH_MAX], uint8_t *len, bool *good, bo
 /* Event groups: the stock's numbering (gsm-l1.md fact 13). */
 #define L1_G_FRAME 0u
 #define L1_G_TX    1u  /* the uplink burst */
-#define L1_G_BAND  3u  /* T_OUT8, the RF chip's band bit: group 2 on GSM900 */
+#define L1_G_GSM   2u  /* the band's events: T_OUT8, the band pin */
+#define L1_G_DCS   3u
 #define L1_G_MON   6u  /* the serving cell's monitor */
 #define L1_G_RX    10u
 #define L1_G_NB    11u /* the neighbour monitors */
@@ -516,6 +517,7 @@ struct l1_sched_state {
 
 	/* an access burst to send */
 	volatile bool rach_pending;
+	bool afc_access; /* an access burst went out, no channel or DM_REL since (the AFC's 0x0E) */
 	uint8_t rach_ra;
 	uint32_t rach_fn;
 
@@ -727,15 +729,32 @@ int32_t l1_afc_trial_get(void);
  * The AFC loop (l1_afc.c, interrupts; doc/hw/gsm-l1-rf.md fact 45): l1_afc_search_start() when a
  * search writes the start value; l1_afc_sync() with a found FCCH's frequency word (refused, or
  * accepted with its SCH); l1_afc_camp_start() when the camp starts, l1_afc_camp_block() with each
- * received serving-cell block's words 0x90 and 0x8A, l1_afc_camp_frame() every camped frame.
+ * received block's words 0x90, 0x8A and 0x8F (the serving cell's, or the dedicated channel's),
+ * l1_afc_camp_frame() every camped frame with the phase: the idle camp (0x0D), an access from its
+ * first burst until a channel or DM_REL (0x0E), a dedicated channel (0x10), or held (the packet
+ * channel). The stock's states, gains and 51-frame interval: gsm-l1-rf.md facts 40, 41, 46.
  * Those returning an AFCVAL return it with the output enable, 0 when there is none to write.
  */
 void l1_afc_search_start(uint8_t band);
 uint16_t l1_afc_sync(int16_t freq);
 void l1_afc_camp_start(uint8_t band, uint8_t n);
-bool l1_afc_camp_block(uint16_t freq, uint16_t level);
-uint16_t l1_afc_camp_frame(bool held, uint8_t band, uint8_t n);
+enum l1_afc_phase {
+	L1_AFC_PHASE_IDLE,
+	L1_AFC_PHASE_ACCESS,
+	L1_AFC_PHASE_DEDICATED,
+	L1_AFC_PHASE_HELD,
+};
+bool l1_afc_camp_block(uint16_t freq, uint16_t level, uint16_t quality, bool dedicated);
+uint16_t l1_afc_camp_frame(enum l1_afc_phase phase, uint8_t band, uint8_t n);
 void l1_afc_track_info(struct gsm_l1_afc_track_info *out);
+/*
+ * The idle camp's downlink timing (l1_camp.c, l1_timing.h; doc/hw/gsm-l1.md facts 26-27):
+ * l1_timing_camp_start() when a camp starts, l1_timing_camp_frame() at every camped mid-frame
+ * interrupt after the camp's step (held on a dedicated or the packet channel; n the paging period).
+ */
+void l1_timing_camp_start(void);
+void l1_timing_camp_frame(bool held, uint8_t n);
+void l1_timing_info(int16_t *last, uint16_t *samples, uint32_t *moves, int32_t *moved);
 /*
  * The Bright 6PLA's sub-range (l1_afc.c, l1_afc.h): l1_subrange_start() at each radio start once
  * the transceiver is known (thread), before l1_afc_update(); l1_subrange_camp() at every mid-frame
