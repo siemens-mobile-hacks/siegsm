@@ -402,6 +402,12 @@ void l1_cancel_rach(void) {
 	(void)l1_ring_put(&l1.ind, &conf);
 }
 
+static bool measurement_report(const uint8_t *block) {
+	/* After the two SACCH header bytes: SAPI 0 UI, 18 octets, RR MEAS REP. */
+	static const uint8_t header[] = {0x01, 0x03, 0x49, 0x06, 0x15};
+	return !memcmp(block + 2, header, sizeof(header));
+}
+
 void l1_queue_data(const struct gsm_l1_msg *m) {
 	if (!l1.dm || m->data_req.chan_nr != l1.dm_chan_nr)
 		return;
@@ -410,6 +416,19 @@ void l1_queue_data(const struct gsm_l1_msg *m) {
 		/* DCCH may get an acknowledgement followed by an I frame.
 		 * SACCH can get SAPI 3 signalling while a measurement report
 		 * awaits its turn. Never change words already given to the DSP. */
+		if (slot == &l1.tx_acch) {
+			/* Keep only the newest unsent reading. Give signalling
+			 * the queued position if two requests already arrived. */
+			if (slot->queued && measurement_report(slot->next)) {
+				memcpy(slot->next, m->data_req.block, GSM_L1_BLOCK_BYTES);
+				return;
+			}
+			if (!slot->queued && !slot->written && measurement_report(slot->block) &&
+			    measurement_report(m->data_req.block)) {
+				memcpy(slot->block, m->data_req.block, GSM_L1_BLOCK_BYTES);
+				return;
+			}
+		}
 		if (!slot->queued) {
 			memcpy(slot->next, m->data_req.block, GSM_L1_BLOCK_BYTES);
 			slot->queued = true;

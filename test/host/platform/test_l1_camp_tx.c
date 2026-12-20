@@ -168,9 +168,18 @@ static int check_sacch_signalling(void) {
 	l1 = (struct l1_sched_state){.dm = true, .dm_tch = true, .dm_chan_nr = GSM_L1_CHAN_TCHF};
 	struct gsm_l1_msg m = {.type = GSM_L1_DATA_REQ, .data_req.chan_nr = l1.dm_chan_nr,
 	                       .data_req.link_id = GSM_L1_LINK_SACCH};
-	m.data_req.block[2] = 0x01;
-	m.data_req.block[3] = 0x03; /* SAPI 0 UI */
+	memcpy(m.data_req.block + 2, (uint8_t[]){1, 3, 0x49, 6, 0x15}, 5);
 	l1_queue_data(&m);
+	m.data_req.block[7] = 42;
+	l1_queue_data(&m);
+	if (l1.tx_acch.queued || l1.tx_acch.block[7] != 42)
+		return 1;
+	l1.tx_acch.written = true;
+	m.data_req.block[7] = 43;
+	l1_queue_data(&m);
+	if (!l1.tx_acch.queued || l1.tx_acch.block[7] != 42 || l1.tx_acch.next[7] != 43)
+		return 1;
+	l1.tx_acch.written = false;
 	m.data_req.link_id |= 3;
 	m.data_req.block[2] = 0x0d;
 	m.data_req.block[3] = 0x3f; /* SAPI 3 SABM */
