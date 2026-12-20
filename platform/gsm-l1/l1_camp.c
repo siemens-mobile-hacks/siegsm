@@ -133,9 +133,10 @@ uint32_t gsm_l1_sleep_frames(void) {
 		if (l1.hist[i].serving || l1.hist[i].neighbours)
 			return 0;
 	uint32_t from = l1.fn + 1u;
-	uint32_t block = drx_next(from + DRX_WAKE);
+	uint32_t block = drx_next(from);
 
-	return block == UINT32_MAX ? 0 : block - DRX_WAKE - from;
+	/* A block closer than the wake-up's frames is received awake, not slept over. */
+	return block == UINT32_MAX || block - from <= DRX_WAKE ? 0 : block - DRX_WAKE - from;
 }
 
 void gsm_l1_slept(uint32_t frames) {
