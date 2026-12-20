@@ -66,7 +66,8 @@
 #define L1_DL_FAILED   0x2u
 #define L1_DL_TAKEN    0x3u
 #define L1_DL_BUSY     0x6u
-#define L1_DL_SUSPECT  0x8u /* the low nibble's other value: a block the DSP flagged (bit 1 is the CRC) */
+#define L1_DL_EARLY1   0x4u /* decoded from the block's first burst (gsm-l1-dsp.md fact 61) */
+#define L1_DL_SUSPECT  0x8u /* decoded from its first two bursts (fact 61); bit 1 is the CRC */
 
 /*
  * A thread-context command: blocks until the DSP took it (and returns 0) or -EIO when it refused
@@ -121,6 +122,8 @@ void l1_dsp_rach_words(uint8_t ra, uint8_t bsic);
 /* The next uplink block, in little-endian words. */
 void l1_dsp_ul_block(const uint8_t block[GSM_L1_BLOCK_BYTES]);
 /* The downlink block when a new one arrived; marks it taken. */
+/* The DSP decoded the block from its first 1 or 2 bursts (gsm-l1-dsp.md fact 61). */
+bool l1_dsp_dl_early(unsigned int bursts);
 bool l1_dsp_dl_block(uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int *status,
                      uint8_t *errors);
 
@@ -290,6 +293,14 @@ enum l1_mode {
 	L1_MODE_CAMP,  /* on l1.cell: BCCH, CCCH, dedicated channels */
 };
 
+/* The page mode of the own paging block's messages (TS 44.018 10.5.2.26); "same as before"
+   leaves it as it is. */
+enum l1_page_mode {
+	L1_PAGE_NORMAL,
+	L1_PAGE_EXTENDED, /* the block two paging blocks on is read too */
+	L1_PAGE_REORG,    /* every CCCH block: no DRX */
+};
+
 enum l1_tx_kind {
 	L1_TX_NONE = 0,
 	L1_TX_RACH,
@@ -441,6 +452,17 @@ struct l1_sched_state {
 	bool cbch_reserved, cbch_selected;
 	uint8_t cbch_period, cbch_combined, si3_period, si3_combined;
 	uint16_t cbch_protected_mf;
+	/* DRX (D86, l1_camp.c): with the paging plan (cbch_period, cbch_combined, paging_block and
+	 * paging_extended) only the own paging block is read, and the platform's SCCU sleep runs
+	 * between. */
+	uint16_t paging_block, paging_extended;
+	uint8_t page_mode;    /* enum l1_page_mode, as the own paging block last gave it */
+	uint8_t drx_wake;     /* windows still to go after a sleep: 2 the empty one, 1 the RF init */
+	uint8_t drx_monitors; /* monitor windows still to go after a block */
+	uint32_t drx_win_fn;  /* the frame the window published last runs in */
+	bool drx_win_empty;   /* and whether it carries nothing */
+	uint32_t drx_bcch_fn; /* the start of the BCCH block read last */
+	struct gsm_l1_sleep_info drx_info;
 	uint16_t cbch_shift, grant_wait;
 	uint32_t cbch_skip_fn;
 	uint8_t bsic;
@@ -753,6 +775,7 @@ enum l1_afc_phase {
 };
 bool l1_afc_camp_block(uint16_t freq, uint16_t level, uint16_t quality, bool dedicated);
 uint16_t l1_afc_camp_frame(enum l1_afc_phase phase, uint8_t band, uint8_t n);
+void l1_afc_slept(uint32_t frames); /* as l1_timing_slept() */
 void l1_afc_track_info(struct gsm_l1_afc_track_info *out);
 /*
  * The idle camp's downlink timing (l1_camp.c, l1_timing.h; doc/hw/gsm-l1.md facts 26-27):
@@ -761,6 +784,8 @@ void l1_afc_track_info(struct gsm_l1_afc_track_info *out);
  */
 void l1_timing_camp_start(void);
 void l1_timing_camp_frame(bool held, uint8_t n);
+/* The frames an SCCU sleep skipped count towards the update (one per paging period, slept or not). */
+void l1_timing_slept(uint32_t frames);
 void l1_timing_info(int16_t *last, uint16_t *samples, uint32_t *moves, int32_t *moved);
 /*
  * The Bright 6PLA's sub-range (l1_afc.c, l1_afc.h): l1_subrange_start() at each radio start once

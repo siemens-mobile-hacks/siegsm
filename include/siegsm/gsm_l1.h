@@ -239,6 +239,9 @@ struct gsm_l1_msg {
 			bool paging_update;
 			uint8_t period, combined;
 			uint16_t protected_mf;
+			/* with paging_update, for layer 1's DRX: the own paging block and the one extended
+			   paging adds, multiframe * blocks a multiframe + CCCH block */
+			uint16_t paging_block, paging_extended;
 			uint8_t skip_pages;
 			uint32_t skip_fn; /* nonzero: end this page early, keeping the configuration */
 		} cbch;
@@ -584,6 +587,38 @@ enum gsm_l1_temp {
 };
 const char *gsm_l1_temp_name(uint8_t status);
 void gsm_l1_rx_info(struct gsm_l1_rx_info *out);
+/*
+ * The platform's deep sleep (FW89's SCCU sleep, D86). Camped in idle mode with the paging plan
+ * (GSM_L1_CBCH_REQ's paging_update), layer 1 reads its own paging block only (DRX: TS 45.002
+ * 6.5.3, the block two paging blocks on with extended paging, every block with paging
+ * reorganisation) and a BCCH block every 30 s (TS 45.008 6.6.1), measuring in the frames right
+ * after each block; the frames between carry empty windows. After a sleep it publishes an empty
+ * window, then the RF init, then the block's first receive, as the stock does
+ * (doc/hw/clocks.md fact 39). IRQ masked, from the idle thread:
+ * gsm_l1_sleep_frames(): how many frame interrupts, from the next one on, may go by without
+ * layer 1 (the empty window it published last runs in the next frame); 0 when not now.
+ * gsm_l1_slept(): right after the sleep, the frame interrupts that went by.
+ */
+uint32_t gsm_l1_sleep_frames(void);
+void gsm_l1_slept(uint32_t frames);
+struct gsm_l1_sleep_info {
+	bool drx;          /* reading the own paging block only */
+	bool plan;         /* the paging plan is there and matches the cell's SI3 */
+	uint8_t page_mode; /* 0 normal, 1 extended, 2 reorganisation */
+	uint8_t period;    /* BS_PA_MFRMS of the plan, 0: no plan */
+	uint8_t si3_period; /* BS_PA_MFRMS of the SI3 layer 1 read, 0: none yet */
+	uint16_t block;    /* the own paging block: multiframe * blocks + CCCH block */
+	uint32_t blocks;   /* paging blocks DRX read */
+	uint32_t decoded;  /* own paging blocks decoded with a good CRC (DRX or not) */
+	uint32_t crc_bad;  /* own paging blocks decoded with a bad CRC */
+	uint32_t lost;     /* own paging blocks without a result from the DSP */
+	uint32_t bcch;     /* BCCH blocks DRX read */
+	uint32_t sleeps;   /* gsm_l1_slept() calls */
+	uint32_t frames;   /* the frames they slept */
+	uint32_t early[2]; /* DRX blocks the DSP decoded from their first burst, from their first two */
+};
+void gsm_l1_sleep_info(struct gsm_l1_sleep_info *out);
+
 /* Timing violations since the last radio start. Safe while the radio is off. */
 void gsm_l1_late_counts(uint32_t *frame, uint32_t *mid, uint32_t *commit);
 /* Both readings are zero until the first late INT1. */

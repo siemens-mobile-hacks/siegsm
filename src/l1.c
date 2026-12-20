@@ -1058,6 +1058,8 @@ static int paging_from_l23(const struct osmo_l1ctl_paging *p) {
 	m.cbch.period = p->period;
 	m.cbch.combined = p->combined;
 	m.cbch.protected_mf = p->protected_mf;
+	m.cbch.paging_block = p->block;
+	m.cbch.paging_extended = p->extended;
 	pthread_mutex_lock(&radio_lock);
 	int rc = queue(&m);
 	pthread_mutex_unlock(&radio_lock);

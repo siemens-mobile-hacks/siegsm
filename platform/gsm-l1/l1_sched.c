@@ -105,6 +105,8 @@ static void to_idle(void) {
 	l1_pdch_reset();
 	l1.cbch_enabled = l1.cbch_reserved = l1.cbch_selected = false;
 	l1.cbch_period = l1.si3_period = 0;
+	l1.page_mode = L1_PAGE_NORMAL;
+	l1.drx_wake = l1.drx_monitors = 0;
 	l1.grant_wait = 0;
 	l1.mode = L1_MODE_IDLE;
 }
@@ -193,6 +195,8 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 					l1.cbch_period = m->cbch.period;
 					l1.cbch_combined = m->cbch.combined;
 					l1.cbch_protected_mf = m->cbch.protected_mf;
+					l1.paging_block = m->cbch.paging_block;
+					l1.paging_extended = m->cbch.paging_extended;
 					break;
 				}
 				if (m->cbch.skip_fn) {
@@ -555,10 +559,12 @@ int l1_sched_start(void) {
 	l1hw_tpu_irq_enable(true);
 	l1hw_tpu_mid_irq_enable(true);
 	l1hw_tpu_start();
+	l1hw_sleep_client(gsm_l1_sleep_frames, gsm_l1_slept);
 	return 0;
 }
 
 void l1_sched_stop(void) {
+	l1hw_sleep_client(NULL, NULL);
 	l1hw_tpu_stop();
 	l1hw_tpu_irq_enable(false);
 	l1hw_tpu_mid_irq_enable(false);

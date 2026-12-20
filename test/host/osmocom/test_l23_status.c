@@ -72,7 +72,18 @@ static void check_paging(void) {
 		}
 	}
 	assert(!l23_paging(&phone, true).period);
-	si->bs_ag_blks_res = 1;
+	/* Reserved AGCH blocks: the paging blocks are the ones after them, block zero never one. */
+	unsigned blocks = si->ccch_conf ? 3 : 9;
+	for (unsigned res = 1; res < blocks; res++) {
+		si->bs_ag_blks_res = res;
+		struct osmo_l1ctl_paging p = l23_paging(&phone, false);
+		unsigned count = (blocks - res) * si->pag_mf_periods;
+		unsigned group = 999 % count, extended = (group + 2) % count; /* the IMSI ends in 999 */
+		assert(p.period && !p.protected_mf);
+		assert(p.block == group / (blocks - res) * blocks + res + group % (blocks - res));
+		assert(p.extended == extended / (blocks - res) * blocks + res + extended % (blocks - res));
+	}
+	si->bs_ag_blks_res = blocks;
 	assert(!l23_paging(&phone, false).period);
 	si->bs_ag_blks_res = 0;
 	si->ccch_conf = 2;
@@ -81,6 +92,19 @@ static void check_paging(void) {
 	si->si3 = 0;
 	assert(!l23_paging(&phone, false).period);
 	si->si3 = 1;
+	/* Limited service (no location updating: the receive-only boots) camped normally or on any
+	   cell keeps the plan; normal service on any cell, or another substate, doesn't. */
+	phone.mmlayer.substate = GSM48_MM_SST_LIMITED_SERVICE;
+	assert(l23_paging(&phone, false).period);
+	cs->state = GSM322_C7_CAMPED_ANY_CELL;
+	assert(l23_paging(&phone, false).period);
+	phone.mmlayer.substate = GSM48_MM_SST_NORMAL_SERVICE;
+	assert(!l23_paging(&phone, false).period);
+	phone.mmlayer.substate = GSM48_MM_SST_ATTEMPT_UPDATE;
+	cs->state = GSM322_C3_CAMPED_NORMALLY;
+	assert(!l23_paging(&phone, false).period);
+	phone.mmlayer.substate = GSM48_MM_SST_NORMAL_SERVICE;
+	assert(l23_paging(&phone, false).period);
 	phone.subscr.imsi[3] = '?';
 	assert(!l23_paging(&phone, false).period);
 	strcpy(phone.subscr.imsi, "001010000001000");

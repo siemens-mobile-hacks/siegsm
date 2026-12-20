@@ -381,6 +381,9 @@ enum l1hw_cpu_client {
 	L1HW_CPU_SIM,   /* the SIM exchange */
 };
 void l1hw_cpu_request(enum l1hw_cpu_client client, enum l1hw_cpu_level level);
+/* The platform's deep sleep, with layer 1 as its client (gsm_l1_sleep_frames() and
+ * gsm_l1_slept(), siegsm/gsm_l1.h): given when the scheduler starts, NULLs when it stops. Thread. */
+void l1hw_sleep_client(uint32_t (*frames)(void), void (*slept)(uint32_t frames));
 /* The mixed-signal domain's clock: the PLL (104 MHz, which the modulator's symbol rate needs)
  * or the oscillator (26 MHz). Thread. */
 void l1hw_clock_ms_pll(bool on);

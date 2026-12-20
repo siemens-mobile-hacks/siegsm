@@ -465,8 +465,10 @@ def both_pass(board, name, args):
 		if not tx:
 			if int(inds.get("data_ind", 0)) < 1:
 				failures.append("no block of the cell reached the stack (data_ind=0)")
-		elif int(reqs.get("dm_est", 0)) < 2 or int(inds.get("data_ind", 0)) < 200:
-			# The location update's channel and the call's, and the cell's blocks after them.
+		elif int(reqs.get("dm_est", 0)) < 2 or int(inds.get("data_ind", 0)) < 100:
+			# The location update's channel and the call's, and the cell's blocks after them: in
+			# idle mode only the own paging block once per paging period and the BCCH when due
+			# (DRX, FW89 D86), so about two a second.
 			failures.append(f"layer 1 traffic after the calls too low (dm_est={reqs.get('dm_est')}, "
 			                f"data_ind={inds.get('data_ind')})")
 	for line in log.splitlines():
