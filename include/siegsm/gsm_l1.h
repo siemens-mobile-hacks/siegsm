@@ -652,7 +652,7 @@ struct gsm_l1_pdch_trace {
 	uint32_t rach_fn;     /* the frame the last RACH went out in (the numbering the cell sees) */
 	unsigned int last_status;
 	uint32_t cell_armed, cell_refused, cell_read, cell_lost;
-	uint32_t rach_sent, rach_on_rx;
+	uint32_t rach_sent, rach_on_rx, rach_blocked; /* scheduled, overlapping RX, denied TX window */
 };
 void gsm_l1_pdch_trace(struct gsm_l1_pdch_trace *out);
 

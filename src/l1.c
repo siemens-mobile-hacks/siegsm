@@ -211,14 +211,20 @@ static void cell_block_seen(const struct gsm_l1_msg *ind, uint8_t broadcast_tn) 
 		ia_count++;
 		if (!bad) {
 			kind = 'i';
-			if ((b[7] & 0xf0) == 0x70)
+			if (b[3] & 0x10u) /* Dedicated mode or TBF, T/D flag */
 				printf("telephony: packet assignment fn %u tn %u ref %02x%02x%02x\n",
 				       (unsigned)fn, b[4] & 7u, b[7], b[8], b[9]);
-			else if (!(b[3] & 0x10u))
+			else
 				printf("telephony: circuit assignment fn %u ref %02x%02x%02x\n",
 				       (unsigned)fn, b[7], b[8], b[9]);
 		}
 	}
+	if (ccch && !bad && b[1] == 6 && b[2] == 0x39) /* IMMEDIATE ASSIGNMENT EXTENDED */
+		printf("telephony: extended assignment fn %u refs %02x%02x%02x %02x%02x%02x\n",
+		       (unsigned)fn, b[7], b[8], b[9], b[14], b[15], b[16]);
+	if (ccch && !bad && b[1] == 6 && b[2] == 0x3a) /* IMMEDIATE ASSIGNMENT REJECT */
+		printf("telephony: assignment reject fn %u refs %02x%02x%02x %02x%02x%02x %02x%02x%02x %02x%02x%02x\n",
+		       (unsigned)fn, b[4], b[5], b[6], b[8], b[9], b[10], b[12], b[13], b[14], b[16], b[17], b[18]);
 	if (rel_watch) {
 		printf("telephony: cell fn %u %c %02x %02x %02x %02x %02x %02x %02x %02x\n", (unsigned)fn, kind,
 		       b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]);
@@ -739,7 +745,10 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 			break;
 		}
 #ifdef SIEGSM_DEBUG
-		printf("telephony: rach fn %u ra %02x\n", (unsigned)ind->rach_conf.fn, ind->rach_conf.ra);
+		unsigned int fn = ind->rach_conf.fn;
+		unsigned int t3 = fn % 51u;
+		printf("telephony: rach fn %u ra %02x ref %02x%02x%02x\n", fn, ind->rach_conf.ra,
+		       ind->rach_conf.ra, ((fn / 1326u) % 32u) << 3 | (t3 >> 3), (t3 & 7u) << 5 | (fn % 26u));
 #endif
 		memset(&dl, 0, sizeof(dl));
 		dl.frame_nr = htonl(ind->rach_conf.fn % GSM_L1_HYPERFRAME);
@@ -1769,15 +1778,16 @@ void l1_report(void) {
 	printf("telephony: cell blocks ccch=%lu bcch=%lu bad=%lu ia=%lu\n", (unsigned long)ccch_blocks,
 	       (unsigned long)bcch_blocks, (unsigned long)cell_bad, (unsigned long)ia_count);
 #endif
-	if (pdch_tn != GSM_L1_PDCH_NONE || pdch_blocks) {
-		struct gsm_l1_pdch_trace t;
+	struct gsm_l1_pdch_trace t;
 
-		gsm_l1_pdch_trace(&t);
+	gsm_l1_pdch_trace(&t);
 #ifdef SIEGSM_DEBUG
-		printf("telephony: cell trace armed=%lu refused=%lu read=%lu lost=%lu rach=%lu on_rx=%lu\n",
-		       (unsigned long)t.cell_armed, (unsigned long)t.cell_refused, (unsigned long)t.cell_read,
-		       (unsigned long)t.cell_lost, (unsigned long)t.rach_sent, (unsigned long)t.rach_on_rx);
+	printf("telephony: cell trace armed=%lu refused=%lu read=%lu lost=%lu rach=%lu on_rx=%lu blocked=%lu\n",
+	       (unsigned long)t.cell_armed, (unsigned long)t.cell_refused, (unsigned long)t.cell_read,
+	       (unsigned long)t.cell_lost, (unsigned long)t.rach_sent, (unsigned long)t.rach_on_rx,
+	       (unsigned long)t.rach_blocked);
 #endif
+	if (pdch_tn != GSM_L1_PDCH_NONE || pdch_blocks) {
 		printf("telephony: pdch tn %u ul=%u rach_fn=%lu armed=%lu read=%lu lost=%lu tx=%lu rts=%lu ul_req=%lu blocks=%lu "
 		       "refused=%lu/%lu/%lu rejected=%lu tx_late=%lu tx_full=%lu preempted=%lu control=%lu dummy=%lu tx_busy=%lu@%lu tx_fail=%lu last fn=%lu+%lu status=%04x\n",
 		       pdch_tn, t.uplink, (unsigned long)t.rach_fn, (unsigned long)t.armed,
