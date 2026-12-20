@@ -18,7 +18,8 @@ int l1_modu_check(const struct l1_agc_src *b);
 
 /*
  * MODU_INIT's words for a band (L1HW_RF_GSM900..L1HW_RF_GSM850; any other value takes the default
- * pair, as the stock's does): IOFFS, QOFFS, IAMP, QAMP, GMSK_FREQ, DUMMY 21, IQ_SETUP, UNK8, 8.
+ * pair, as the stock's does): IOFFS, QOFFS, IAMP, QAMP, GMSK_FREQ, DUMMY, IQ_SETUP, UNK8, final constant.
+ * The sixth and ninth words follow the transmitter (gsm-l1-calibration.md fact 41 and addendum).
  */
 void l1_modu_params(const uint8_t block[L1_MODU_SIZE], unsigned int band, bool iq_setup,
-        uint16_t params[L1_MODU_WORDS]);
+        enum l1hw_rf_tx_layout layout, uint16_t params[L1_MODU_WORDS]);

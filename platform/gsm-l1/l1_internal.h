@@ -46,7 +46,7 @@
 #define L1_W_MON_INDEX    191u
 #define L1_W_MON_VALUES   192u
 #define L1_W_RX_REFERENCE    0x57Au
-#define L1_W_RACH         0xC8u /* type, sync, ?, ra, ? */
+#define L1_W_RACH         0xC8u /* type, sync, reserved, ra, bsic */
 #define L1_W_UL_BLOCK     0xCDu /* 23 bytes, little-endian, in 12 words */
 #define L1_W_DL_STATUS    0xDAu
 #define L1_W_DL_BLOCK     0xDBu /* 23 bytes, little-endian, in 12 words */
@@ -117,7 +117,7 @@ void l1_dsp_frame_ack(void);
 int16_t l1_dsp_mon_level(unsigned int m);
 int16_t l1_dsp_camp_level(unsigned int region);
 
-/* Access burst: ra, with the cell's BSIC in the sync word (inference from the stock's values). */
+/* Access burst: eight-bit RA, selector zero, serving BSIC (gsm-l1-dsp.md fact 17). */
 void l1_dsp_rach_words(uint8_t ra, uint8_t bsic);
 /* The next uplink block, in little-endian words. */
 void l1_dsp_ul_block(const uint8_t block[GSM_L1_BLOCK_BYTES]);

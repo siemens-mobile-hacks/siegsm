@@ -140,7 +140,7 @@ int l1_dsp_setup(void) {
 		goto fail;
 	}
 	memcpy(modu, src.data, sizeof(modu));
-	l1_modu_params(modu, 0u, false, modu_first);
+	l1_modu_params(modu, 0u, false, l1hw_rf_tx_layout(), modu_first);
 	for (unsigned int i = 0; i < sizeof(PROFILES) / sizeof(PROFILES[0]) && ret == 0; i++)
 		ret = l1_dsp_cmd(L1_CMD_DEC_INIT, PROFILES[i].params, PROFILES[i].n);
 	if (ret == 0)
@@ -158,7 +158,7 @@ int l1_dsp_setup(void) {
 	if (ret == 0) {
 		uint16_t again[L1_MODU_WORDS];
 
-		l1_modu_params(modu, 0u, true, again);
+		l1_modu_params(modu, 0u, true, l1hw_rf_tx_layout(), again);
 		ret = l1_dsp_cmd(L1_CMD_MODU_INIT, again, L1_MODU_WORDS);
 	}
 	if (ret == 0)
@@ -199,7 +199,7 @@ static uint8_t rearm_step; /* 0: nothing; 1..: the delay, then the commands */
 static const uint8_t REARM_DELAY = 3; /* the stock leaves two frames before its next receive */
 
 void l1_dsp_rearm_modulator(unsigned int band) {
-	l1_modu_params(modu, band, true, rearm_modu);
+	l1_modu_params(modu, band, true, l1hw_rf_tx_layout(), rearm_modu);
 	rearm_step = 1;
 }
 
@@ -326,8 +326,8 @@ int16_t l1_dsp_mon_level(unsigned int monitor) {
 /* In the stock's order (T-EL71-IDLE 8.0859 s): the type word last is the request. */
 void l1_dsp_rach_words(uint8_t ra, uint8_t bsic) {
 	l1hw_dsp_shared_set(L1_W_RACH + 3, ra);
-	l1hw_dsp_shared_set(L1_W_RACH + 4, 0);
-	l1hw_dsp_shared_set(L1_W_RACH + 1, bsic);
+	l1hw_dsp_shared_set(L1_W_RACH + 4, bsic);
+	l1hw_dsp_shared_set(L1_W_RACH + 1, 0);
 	l1hw_dsp_shared_set(L1_W_RACH + 2, 0);
 	l1hw_dsp_shared_set(L1_W_RACH, 1);
 }

@@ -40,7 +40,22 @@ static void check_monitors(void) {
 	}
 }
 
+/* Eight-bit RACH, gsm-l1-dsp.md fact 17. BSIC zero hid a swapped
+ * selector and BSIC in the original access tests. */
+static void check_rach(void) {
+	for (unsigned int bsic = 0; bsic < 64; bsic++) {
+		for (unsigned int ra = 0; ra < 256; ra++) {
+			const uint16_t expected[] = {1, 0, 0, ra, bsic};
+
+			memset(&ram[0xc8], 0xff, sizeof(expected));
+			l1_dsp_rach_words(ra, bsic);
+			assert(memcmp(&ram[0xc8], expected, sizeof(expected)) == 0);
+		}
+	}
+}
+
 int main(void) {
+	check_rach();
 	check_monitors();
 	/* Assignment at TN7 polls frame 3193 before the next TBF on TN2. */
 	assert(l1_pdch_wait_slot(3193, 3202));

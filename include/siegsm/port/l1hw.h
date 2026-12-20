@@ -220,6 +220,7 @@ enum l1hw_rf_tx_layout {
 	L1HW_RF_TX_EL71,
 	L1HW_RF_TX_S75,
 	L1HW_RF_TX_E71,
+	L1HW_RF_TX_S68, /* EL71 events, S68 MODU_INIT */
 };
 enum l1hw_rf_tx_layout l1hw_rf_tx_layout(void);
 #define L1HW_RF_GAIN_RANGE(g) (((g) >> 6) & 3u)
