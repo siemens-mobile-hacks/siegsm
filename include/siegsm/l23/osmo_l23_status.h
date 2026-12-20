@@ -43,6 +43,13 @@ struct l23_status {
  * on that cell, not 0. Returns 0, or -ENOTCONN when no app runs. */
 int osmo_l23_status(struct l23_status *out);
 
+/*
+ * Called on the app's thread after each turn of its loop (a message from layer 1, a timer, a
+ * request from the phone): the state above may have changed. A reader waits for this instead of
+ * polling (services/telephony). The hook must not block. NULL: none.
+ */
+void osmo_l23_set_loop_hook(void (*hook)(void));
+
 /* The packet side's attach (the modem app's state). */
 enum l23_gmm {
 	L23_GMM_NONE = 0, /* no app */

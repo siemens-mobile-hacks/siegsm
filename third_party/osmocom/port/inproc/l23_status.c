@@ -19,12 +19,31 @@
 #include <osmocom/bb/mobile/gsm322.h>
 #include <osmocom/bb/mobile/gsm48_mm.h>
 #include <osmocom/core/linuxlist.h>
+#include <osmocom/core/select.h>
 #include <osmocom/core/timer.h>
 #include <osmocom/core/utils.h>
 #include <osmocom/gsm/gsm23003.h>
 #include <osmocom/gsm/gsm48.h>
 
 #include <siegsm/l23/osmo_l23_status.h>
+
+static void (*volatile loop_hook)(void);
+
+void osmo_l23_set_loop_hook(void (*hook)(void)) {
+	loop_hook = hook;
+}
+
+/* The app's main loop calls this instead of osmo_select_main() (CMakeLists.txt). */
+int osmo_port_select_main(int polling);
+
+int osmo_port_select_main(int polling) {
+	int rc = osmo_select_main(polling);
+	void (*hook)(void) = loop_hook;
+
+	if (hook)
+		hook();
+	return rc;
+}
 
 static uint8_t bars(int dbm) {
 	return dbm >= -75 ? 4 : dbm >= -85 ? 3 : dbm >= -95 ? 2 : dbm >= -105 ? 1 : 0;
