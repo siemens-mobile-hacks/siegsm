@@ -204,26 +204,28 @@ def vlr_problem(phone, text):
 
 def await_service(phones, timeout):
 	deadline = time.monotonic() + timeout
+	previous = {}
 	while True:
+		problems = []
 		for phone in phones:
 			text = read(phone.log)
 			if re.search(r"PANIC|up_assert", text):
 				raise Failure(f"{phone.name}: crash during registration")
-			if not registered(text):
-				reason = "no current handset registration"
-				break
-		else:
-			for phone in phones:
+			reason = "no current handset registration"
+			if registered(text):
 				result = net("vty", "msc", "show subscriber imsi", phone.imsi)
 				if result.returncode:
 					raise Failure(f"{phone.name}: MSC subscriber query failed")
 				reason = vlr_problem(phone, result.stdout)
-				if reason:
-					break
-			else:
-				return
+			if reason:
+				problems.append(f"{phone.name}: {reason}")
+			if phone.name not in previous or previous[phone.name] != reason:
+				print(f"{phone.name}: {reason or 'registered with MSC'}", flush=True)
+				previous[phone.name] = reason
+		if not problems:
+			return
 		if time.monotonic() >= deadline:
-			raise Failure(f"{phone.name}: {reason} before dial")
+			raise Failure(", ".join(problems) + " before dial")
 		time.sleep(1)
 
 

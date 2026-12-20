@@ -286,6 +286,16 @@ class PairSetup(unittest.TestCase):
                      ok + '    New TMSI: 01234567\r\n'):
             self.assertTrue(pair.vlr_problem(phone, text))
 
+    def test_service_reports_both_phones(self):
+        phones = (pair.Phone('paired', 'el71', '1000', None), pair.Phone('paired', 's75', '1001', None))
+        logs = ['', 'telephony: registered 001-01 signal 4\n']
+        with patch.object(pair, 'read', side_effect=logs), patch.object(pair, 'net') as query:
+            query.return_value.returncode = 0
+            query.return_value.stdout = '% No subscriber found'
+            with contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(pair.Failure, 'el71: no current handset.*s75: missing subscriber'):
+                    pair.await_service(phones, 0)
+
     def test_early_clear(self):
         a = pair.Phone('paired', 'el71', '1000', None)
         b = pair.Phone('paired', 's75', '1001', None)
