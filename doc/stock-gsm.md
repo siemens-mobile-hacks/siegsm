@@ -16,6 +16,8 @@ the network. A successful test covers the mode and conditions it exercised. DSP 
 and product variant all matter. The examples use a private virtual SIM and virtual networks.
 [GSM issues and stock compatibility](gsm-issues.md) compares this reference with the current
 SieGSM implementation.
+[Stock microphone routing](microphone.md) gives the board input, audio script and DSP details
+for uplink speech and recording.
 
 ## Port the radio and the SIM
 

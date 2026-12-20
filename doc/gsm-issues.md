@@ -150,6 +150,9 @@ packet access, paging and attach, PDCH, TCH, CBCH and USSD. Additional checks in
 refusal and SIM status at L1CTL, supplied synthetic CBCH messages and observed clock selection
 through fake port hooks.
 
+[Microphone routing and port gaps](microphone.md#siegsm-port-behavior-and-gaps) tracks the
+separate voice input and recorder findings, including FW89's missing S68 handset call route.
+
 [24.008]: https://www.etsi.org/deliver/etsi_ts/124000_124099/124008/17.09.00_60/ts_124008v170900p.pdf
 [23.038]: https://www.etsi.org/deliver/etsi_ts/123000_123099/123038/18.00.00_60/ts_123038v180000p.pdf#page=13
 [fw89gaps]: https://github.com/siemens-mobile-hacks/FW89/blob/main/doc/research/gsm-gap-list.md#network-regressions

@@ -172,6 +172,10 @@ stock S68 v52 advertises GPRS class 10 with the EGPRS fields absent. The
 Ghidra and virtual-cell evidence. Its [packet capability captures](stock-gsm.md#packet-capability-captures)
 identify the exact images and network conditions.
 
+Call microphone routing, bias, gain and mute are host audio responsibilities. See
+[stock microphone routing and SieGSM integration](microphone.md#siegsm-port-behavior-and-gaps)
+for the hardware paths, DSP ownership and verification steps.
+
 The other direction, the host telling layer 1 about the hardware, has one planned entry (Q7):
 when the host's DSP service recovers a hung DSP (reboots it under the audio users and layer 1),
 layer 1 must drop its DSP state and restart its scheduling. That is a stack function the port

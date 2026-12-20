@@ -114,6 +114,9 @@ local two-cell network tools and debug builds for EL71 and S75.
 
 ## Two phones with speech audio
 
+[Microphone routing](doc/microphone.md) covers stock handset, headset and recording
+paths, the host port's duties, and the difference between the two emulator input models.
+
 Set `FW89_ROOT` to the debug FW89 checkout when running outside the submodule.
 Point `PMB887X_EMU` at a launcher using the web fork's native QEMU with the
 `PMB887X_MIC_FILE` model. Install the local Osmocom network programs described
