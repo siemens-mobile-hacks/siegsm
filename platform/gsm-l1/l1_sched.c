@@ -383,6 +383,10 @@ static void on_mid(int irq, void *arg) {
 	(void)arg;
 	l1_subrange_camp(l1.mode == L1_MODE_CAMP);
 	if (l1.mode == L1_MODE_CAMP) {
+		/* An access answered with a packet channel ends there, as DM_EST ends one answered with
+		 * a dedicated channel: after the packet channel the camp is idle again (0x0D), not 0x0E. */
+		if (l1_pdch_busy())
+			l1.afc_access = false;
 		enum l1_afc_phase phase = l1_pdch_busy() ? L1_AFC_PHASE_HELD
 		                          : l1.dm        ? L1_AFC_PHASE_DEDICATED
 		                          : l1.afc_access ? L1_AFC_PHASE_ACCESS : L1_AFC_PHASE_IDLE;
