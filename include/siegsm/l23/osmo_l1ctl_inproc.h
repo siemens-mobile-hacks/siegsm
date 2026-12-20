@@ -44,6 +44,10 @@ int osmo_l1ctl_inproc_rx(const uint8_t *msg, size_t len);
  * stopped and started again (radio off/on). Returns 0 or -ENOTCONN. */
 int osmo_l1ctl_inproc_loss(void);
 
+/* Ring-private TRAFFIC_IND carrying only the reporting channel number. */
+#define INPROC_TCH_PERIOD 0x20u
+void gsm48_rr_tch_period(struct osmocom_ms *ms, uint8_t chan_nr);
+
 /* Ring-private carrier result. A hit still needs real SCH and BCCH. */
 #define INPROC_IDLE_NEIGHBOUR 0x40u
 struct osmo_l1ctl_probe_result {

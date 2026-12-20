@@ -42,7 +42,7 @@ void l1_afc_tx_level(uint8_t pcl) {
 }
 
 static unsigned confirmations;
-static unsigned sacch_reads, sacch_skips, sacch_data;
+static unsigned sacch_reads, sacch_skips, sacch_data, report_periods;
 static uint32_t sacch_fn;
 static unsigned sacch_crc;
 
@@ -80,6 +80,8 @@ bool l1_ring_put(struct l1_ring *r, const struct gsm_l1_msg *m) {
 		sacch_fn = m->data_ind.fn;
 		sacch_crc = m->data_ind.fire_crc;
 	}
+	if (r == &l1.ind && m->type == GSM_L1_TCH_PERIOD_IND && m->tch_period_chan == l1.dm_chan_nr)
+		report_periods++;
 	if (r == &l1.ind && m->type == GSM_L1_NEIGH_PM_IND) {
 		indications++;
 		for (unsigned int i = 0; i < m->neigh_pm_ind.n; i++) {
@@ -198,12 +200,13 @@ static int check_sacch_result(void) {
 			uint32_t fourth = GSM_L1_HYPERFRAME - 104 + 13 * phase + 90;
 			l1 = (struct l1_sched_state){.dm = true, .dm_tch = true, .dm_tn = tn, .dm_chan_nr = nr};
 			l1.tx_acch.pending = true;
-			sacch_reads = sacch_skips = sacch_data = 0;
-			for (l1.fn = fourth - 1; l1.fn <= fourth + 316; l1.fn++) {
+			sacch_reads = sacch_skips = sacch_data = report_periods = 0;
+			for (l1.fn = fourth - 1; l1.fn <= fourth + 327; l1.fn++) {
 				uplink_tch();
 				l1_tch_downlink();
 				unsigned complete = (l1.fn >= fourth + 104) + (l1.fn >= fourth + 208) + (l1.fn >= fourth + 312);
-				if (sacch_skips != (unsigned)(l1.fn >= fourth) + (complete == 3) || sacch_reads != complete ||
+				unsigned reports = (l1.fn >= fourth + 118) + (l1.fn >= fourth + 222) + (l1.fn >= fourth + 326);
+				if (report_periods != reports || sacch_skips != (unsigned)(l1.fn >= fourth) + (complete == 3) || sacch_reads != complete ||
 				    sacch_data != complete || (complete && sacch_fn != fourth + 104 * complete) ||
 				    (complete && (l1.dm_power != 9 || l1.ta_order != 17)) ||
 				    (complete && sacch_crc != (complete == 1 ? GSM_L1_CRC_OK : GSM_L1_CRC_BAD))) {

@@ -33,7 +33,7 @@ char *config_dir = "";
 void mobile_exit(struct osmocom_ms *ms, int force) { assert(0); }
 struct msgb *gsm48_mmevent_msgb_alloc(int msg_type) { assert(0); }
 int gsm48_mmevent_msg(struct osmocom_ms *ms, struct msgb *msg) { assert(0); }
-int gsm_l1_tch_quality(void) { assert(0); }
+int gsm_l1_tch_quality(void) { return 0x32; }
 
 #define SERV 517 /* DCS 1800: no band flag */
 #define NEIGH 512
@@ -313,6 +313,30 @@ static void initial_report(uint8_t channel, bool hopping) {
 		}
 		msgb_free(msg);
 	}
+	assert(llist_empty(&ms->l2_wq.msg_queue));
+	gsm48_rr_tch_period(ms, channel ^ 1);
+	assert(llist_empty(&ms->l2_wq.msg_queue));
+	for (unsigned i = 0; i < 3; i++) {
+		ms->meas.frames = 1;
+		ms->meas.rxlev = 34 + i;
+		gsm48_rr_tch_period(ms, channel);
+		if (!gsm_l1_traffic(channel)) {
+			assert(llist_empty(&ms->l2_wq.msg_queue));
+			break;
+		}
+		struct msgb *msg = msgb_dequeue(&ms->l2_wq.msg_queue);
+		assert(msg && llist_empty(&ms->l2_wq.msg_queue));
+		struct l1ctl_hdr *hdr = (void *)msg->l1h;
+		struct l1ctl_info_ul *ul = (void *)hdr->data;
+		assert(hdr->msg_type == L1CTL_DATA_REQ && ul->chan_nr == channel && ul->link_id == 0x40);
+		const struct gsm48_meas_res *mr = (const void *)(ul->payload + 7);
+		assert(!mr->meas_valid && mr->rxlev_full == 34 + i);
+		assert(mr->rxqual_full == 2 && mr->rxqual_sub == 3);
+		assert(!ms->meas.frames && osmo_timer_pending(&ms->rrlayer.t_meas));
+		msgb_free(msg);
+	}
+	ms->rrlayer.dm_est = 0;
+	gsm48_rr_tch_period(ms, channel);
 	assert(llist_empty(&ms->l2_wq.msg_queue));
 	stop_rr_t_meas(&ms->rrlayer);
 	lapdm_channel_exit(&ms->lapdm_channel);

@@ -1,0 +1,25 @@
+mobile: refresh measurements at the TCH reporting boundary
+
+Against osmocom-bb 168b8c5.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
+@@ -1050,6 +1050,18 @@
+ 		LOGP(DRR, LOGL_INFO, "stopping pending timer T_meas\n");
+ 		osmo_timer_del(&rr->t_meas);
+ 	}
++}
++
++/* Consume the period on the Layer 23 thread, after its downlink blocks.
++ * Rearm the existing one-second timer as a fallback if an indication is lost. */
++void gsm48_rr_tch_period(struct osmocom_ms *ms, uint8_t chan_nr)
++{
++	struct gsm48_rrlayer *rr = &ms->rrlayer;
++
++	if (!rr->dm_est || rr->cd_now.chan_nr != chan_nr || !gsm_l1_traffic(chan_nr))
++		return;
++	stop_rr_t_meas(rr);
++	timeout_rr_meas(rr);
+ }
+ 
+ static void stop_rr_t_starting(struct gsm48_rrlayer *rr)

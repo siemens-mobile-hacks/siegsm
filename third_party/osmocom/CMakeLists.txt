@@ -438,6 +438,7 @@ if(OSMO_PORT STREQUAL "inproc")
 	osmo_mobile_patch(l23_mobile rxqual gsm48_rr.c
 		"${CMAKE_CURRENT_LIST_DIR}/patches/mobile-packet-page.patch"
 		"${CMAKE_CURRENT_LIST_DIR}/patches/mobile-initial-report.patch"
+		"${CMAKE_CURRENT_LIST_DIR}/patches/mobile-tch-period.patch"
 		"${CMAKE_CURRENT_LIST_DIR}/patches/mobile-idle-meas.patch")
 	osmo_mobile_patch(l23_mobile sms gsm411_sms.c)
 	osmo_mobile_patch(l23_mobile ussd gsm480_ss.c)

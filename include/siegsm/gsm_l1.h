@@ -119,6 +119,7 @@ enum gsm_l1_msg_type {
 	GSM_L1_PDCH_DL_IND,
 	GSM_L1_PDCH_RTS_IND,
 	GSM_L1_PDCH_UL_CONF,
+	GSM_L1_TCH_PERIOD_IND,
 };
 
 static inline bool gsm_l1_gsm900_arfcn(uint16_t arfcn) {
@@ -285,6 +286,7 @@ struct gsm_l1_msg {
 			uint8_t chan_nr;
 			uint8_t link_id;
 		} data_conf;
+		uint8_t tch_period_chan; /* TCH_PERIOD_IND: RXQUAL ready for the next SACCH */
 		struct {
 			uint8_t chan_nr;
 			uint8_t link_id;

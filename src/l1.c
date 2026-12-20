@@ -747,6 +747,9 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 		send_l23(L1CTL_RACH_CONF, packet ? INPROC_PACKET_RACH : 0, &dl, sizeof(dl));
 		break;
 	}
+	case GSM_L1_TCH_PERIOD_IND:
+		send_l23(L1CTL_TRAFFIC_IND, INPROC_TCH_PERIOD, &ind->tch_period_chan, 1);
+		break;
 	case GSM_L1_DATA_CONF:
 #ifdef SIEGSM_DEBUG
 		if (trace_sdcch && !(ind->data_conf.link_id & GSM_L1_LINK_SACCH) &&

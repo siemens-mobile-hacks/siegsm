@@ -206,6 +206,13 @@ static int efd_cb(struct osmo_fd *ofd, unsigned int what) {
 			msg->cb[INPROC_RACH_CB] = h->flags & INPROC_PACKET_RACH;
 			h->flags &= ~INPROC_PACKET_RACH;
 		}
+		if (n == sizeof(struct l1ctl_hdr) + 1 && msg->l1h[0] == L1CTL_TRAFFIC_IND &&
+		    msg->l1h[1] == INPROC_TCH_PERIOD) {
+			uint8_t chan_nr = msg->l1h[sizeof(struct l1ctl_hdr)];
+			msgb_free(msg);
+			gsm48_rr_tch_period(rx_ms, chan_nr);
+			continue;
+		}
 		if (n == sizeof(struct l1ctl_hdr) + sizeof(struct osmo_l1ctl_probe_result) &&
 		    msg->l1h[0] == L1CTL_FBSB_CONF && msg->l1h[1] == INPROC_IDLE_NEIGHBOUR) {
 			struct osmo_l1ctl_probe_result r;
