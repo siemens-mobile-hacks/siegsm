@@ -171,8 +171,6 @@ static int channel_steps(const struct l1_txpwr_cal *cal, const struct l1_txpwr_c
 	uint32_t at = (cal->two_sets ? c->set * CHAN_SET : 0u) + c->channel;
 	unsigned int n;
 
-	if (c->channel >= L1_TXPWR_CHANNELS || at >= cal->chan_size)
-		return 0;
 	n = cal->chan[at];
 	if (c->ant_det)
 		n >>= 4;
@@ -188,12 +186,17 @@ int l1_txpwr_ramp(const struct l1_txpwr_cal *cal, uint8_t band, uint8_t pcl,
 
 	if (!cal->ok || band >= TX_BANDS || !cal->apc[band] || pcl >= TX_PCLS)
 		return -EINVAL;
+	/* Never substitute zero correction for an invalid carrier or select a
+	 * different power profile for an out-of-range sensor state. */
+	if (c->channel >= L1_TXPWR_CHANNELS || c->temp > 2 || c->battery > 2 || c->set > 1 ||
+	        (cal->two_sets ? c->set * CHAN_SET : 0u) + c->channel >= cal->chan_size)
+		return -EINVAL;
 	at = (cal->two_sets ? c->set * MAP_SET : 0u) + band * 2u * TX_PCLS + pcl * 2u;
 	if (at + 2u > cal->map_size)
 		return -EINVAL;
 	v = u16(cal->map + at);
-	profile = (MAP_PROFILE(v) + shift(v, c)) & 0xFFFu;
-	if (profile >= cal->profiles)
+	profile = MAP_PROFILE(v) + shift(v, c);
+	if (profile > 0xFFFu || profile >= cal->profiles)
 		return -EINVAL;
 	p = cal->prof + profile * PROFILE_BYTES;
 	out->profile = (uint16_t)profile;

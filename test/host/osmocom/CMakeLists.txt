@@ -39,6 +39,10 @@ if(TARGET osmo_gprs_rlcmac)
 endif()
 
 if(TARGET l23_common)
+	add_executable(test_plmn_bcd test_plmn_bcd.c)
+	target_compile_options(test_plmn_bcd PRIVATE -UNDEBUG)
+	target_link_libraries(test_plmn_bcd PRIVATE osmo_gsm osmo_flags)
+	add_test(NAME osmocom.plmn_bcd COMMAND test_plmn_bcd)
 	add_executable(test_cbch test_cbch.c ../../../src/cbch.c ../../../src/sms.c)
 	target_include_directories(test_cbch PRIVATE ../../../include ../../../src)
 	target_compile_options(test_cbch PRIVATE -Wall -Wextra -Wpedantic -Werror
@@ -54,6 +58,13 @@ if(TARGET l23_common)
 	target_link_options(test_packet_usf PRIVATE -Wl,--gc-sections)
 	target_link_libraries(test_packet_usf PRIVATE osmo_flags osmo_gsm pthread)
 	add_test(NAME osmocom.packet_usf COMMAND test_packet_usf)
+	add_executable(test_l1_bridge test_l1_bridge.c)
+	target_include_directories(test_l1_bridge PRIVATE "${siegsm_inc}" ../../../include
+		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include" "${FW89_OSMOCOM_SRC}/osmocom-bb/include")
+	target_compile_options(test_l1_bridge PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
+	target_link_options(test_l1_bridge PRIVATE -Wl,--gc-sections)
+	target_link_libraries(test_l1_bridge PRIVATE osmo_flags osmo_gsm pthread)
+	add_test(NAME osmocom.l1_bridge COMMAND test_l1_bridge)
 	# Allocation failures (patches/rlcmac-alloc-fail.patch, llc-alloc-fail.patch): RLC/MAC's
 	# patched headers first, as osmo_gprs_rlcmac sees them.
 	get_target_property(rlcmac_inc osmo_gprs_rlcmac INCLUDE_DIRECTORIES)

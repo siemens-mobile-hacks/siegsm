@@ -1,0 +1,21 @@
+Use the same PLMN encoding for routing and location areas, including empty SIM records.
+
+--- a/src/gsm/gsm48.c
++++ b/src/gsm/gsm48.c
+@@ -1471,10 +1471,6 @@
+-	out->digits[0] = ((raid->mcc / 100) % 10) | (((raid->mcc / 10) % 10) << 4);
+-	out->digits[1] = raid->mcc % 10;
+-
+-	if (raid->mnc < 100 && !raid->mnc_3_digits) {
+-		out->digits[1] |= 0xf0;
+-		out->digits[2] = ((raid->mnc / 10) % 10) | ((raid->mnc % 10) << 4);
+-	} else {
+-		out->digits[1] |= (raid->mnc % 10) << 4;
+-		out->digits[2] = ((raid->mnc / 100) % 10) | (((raid->mnc / 10) % 10) << 4);
+-	}
++	const struct osmo_plmn_id plmn = {
++		.mcc = raid->mcc,
++		.mnc = raid->mnc,
++		.mnc_3_digits = raid->mnc_3_digits,
++	};
++	osmo_plmn_to_bcd(out->digits, &plmn);

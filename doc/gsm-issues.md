@@ -162,3 +162,24 @@ separate voice input and recorder findings, including FW89's missing S68 handset
 [tun]: https://github.com/siemens-mobile-hacks/FW89/blob/main/os/nuttx/siegsm/osmo_tun.c#L439
 [stockafc]: https://github.com/siemens-mobile-hacks/FW89/blob/main/doc/hw/gsm-l1-rf.md#the-afc-loop-from-the-dsps-frequency-word-to-the-afcval-2026-12-19
 [s66dsp]: https://github.com/siemens-mobile-hacks/FW89/blob/main/doc/hw/sgold-s66-dsp.md
+
+## Follow-up, 2026-12-19
+
+The original observations above refer to the audited revision. The following
+changes are covered by the host tests and the FW89 virtual-cell comparison.
+
+* `osmocom.l1_bridge` checks that a rejected CCCH change has no confirmation,
+  packet establish, release and TBF state follow successful queue submission,
+  and class 1 rejects multiple or disjoint slots. VERIFY CHV1 status 91 xx
+  now reports success. Retry estimates and non-CHV errors remain open.
+* `osmocom.cbch` checks A/B/A suppression, a changed cell, and in-band
+  language handling for DCS 10 and 11 hex. The history holds 16 complete
+  bulletins per cell. Full geographical-scope and expiry logic remain open.
+* `osmocom.plmn_bcd` covers blank SIM location and routing records as well
+  as two- and three-digit network codes. Decimal recoding of FF FF FF had
+  produced 66 55 61 in both location updating and packet attach.
+* The transmit ramp builder refuses an invalid channel index, a missing
+  correction entry, out-of-range sensor states and a profile shift beyond
+  12 bits. FW89's calibration tests exercise these paths and the dynamic
+  gain and power sweeps. See FW89 doc/research/gsm-rf-comparison.md for
+  the capture procedure, observed deviations and measurement limits.

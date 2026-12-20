@@ -178,16 +178,26 @@ if(OSMO_PORT STREQUAL "inproc")
 		"-Dfork()=(errno=ENOSYS,-1)")
 endif()
 
-set(gsm_src a5.c rxlev_stat.c tlv_parser.c comp128.c comp128v23.c gsm_utils.c rsl.c gsm48.c
+set(gsm_src a5.c rxlev_stat.c tlv_parser.c comp128.c comp128v23.c gsm_utils.c rsl.c
 	gsm48_arfcn_range_encode.c gsm48_ie.c gsm0808.c sysinfo.c gprs_cipher_core.c gprs_rlc.c
 	gsm0480.c abis_nm.c gsm0502.c gsm0411_utils.c gsm0411_smc.c gsm0411_smr.c gsm0414.c lapdm.c
 	kasumi.c gsm29205.c gsm_04_08_gprs.c auth_core.c milenage/aes-encblock.c gea.c
 	milenage/aes-internal.c milenage/aes-internal-enc.c milenage/milenage.c gan.c ipa.c gsm0341.c
-	apn.c tuak/KeccakP-1600-3gpp.c tuak/tuak.c oap.c gsm0808_utils.c gsm23003.c
+	apn.c tuak/KeccakP-1600-3gpp.c tuak/tuak.c oap.c gsm0808_utils.c
 	gsm23236.c mncc.c bts_features.c oap_client.c gsm29118.c gsm48_rest_octets.c cbsp.c gsm48049.c
 	gad.c bsslap.c bssmap_le.c kdf.c iuup.c gsm44021.c gsm44068.c rlp.c gsup.c gsup_sms.c
 	kdf/sha256.c kdf/sha256-internal.c kdf/sha1.c kdf/sha1-internal.c)
 osmo_lib(osmo_gsm "${core}/src/gsm" ${gsm_src})
+function(osmo_patch_gsm file patch)
+	set(src "${core}/src/gsm/${file}")
+	set(diff "${CMAKE_CURRENT_LIST_DIR}/patches/${patch}")
+	add_custom_command(OUTPUT "${gen}/${file}"
+		COMMAND patch -s -o "${gen}/${file}" "${src}" "${diff}"
+		DEPENDS "${src}" "${diff}" VERBATIM)
+	target_sources(osmo_gsm PRIVATE "${gen}/${file}")
+endfunction()
+osmo_patch_gsm(gsm23003.c plmn-unset.patch)
+osmo_patch_gsm(gsm48.c rai-plmn.patch)
 target_include_directories(osmo_gsm PRIVATE "${core}/src/gsm")
 target_link_libraries(osmo_gsm PUBLIC osmo_core osmo_isdn)
 
