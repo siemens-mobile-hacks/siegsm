@@ -149,7 +149,9 @@ governor):
 - **TPU** (`l1hw_tpu_*`): init, start, stop, publishing event banks, RF telegram slots, the PA
   ramp, frame length, counter, late counts, frame and mid-frame interrupts. Types and constants
   `L1HW_TPU_*`, `struct l1hw_tpu_event`.
-- **RF** (`l1hw_rf_*`): channel index ↔ band/ARFCN, receive/transmit telegrams, gain, init
+- **RF** (`l1hw_rf_*`): the transceiver (`l1hw_rf_chip()`: the transmit window's timing;
+  `l1hw_rf_subrange_set()`: the Bright's crystal sub-range for the next init telegrams),
+  channel index ↔ band/ARFCN, receive/transmit telegrams, the end telegrams, gain, init
   telegrams, AM loop, board init/stop. `struct l1hw_rf_channel`, `struct l1hw_rf_init_telegram`.
 - **AFC** (`l1hw_afc_init`, `l1hw_afc_set`).
 - **DSP**: the shared memory words and flags (`l1hw_dsp_shared_*`, `l1hw_dsp_flags*`), and the
@@ -158,7 +160,8 @@ governor):
   (`l1hw_dsp_power_hold/release`), the XRAM the speech path borrows (`l1hw_dsp_xram_claim/release`)
   and the staging words (`l1hw_dsp_staging_*`).
 - **Calibration** read from the phone's own EEPROM partitions: `l1hw_cal_eelite(id, …)`,
-  `l1hw_cal_eefull(id, …)`.
+  `l1hw_cal_eefull(id, …)`; one write, the Bright 6PLA's sub-range into EEFULL 5436 +0x12 the
+  stock's way (`l1hw_cal_eefull_write(id, offset, data, len)`, from `gsm_l1_work()`'s thread).
 - **Board**: `l1hw_agc_enabled()`, `l1hw_antenna_detect()`, `l1hw_tx_second_set()`.
 - **Sensors and clocks**: `l1hw_battery_mv()`, `l1hw_temperature_dk()` with
   `l1hw_temperature_status()`, `l1hw_cpu_request(client, level)`, `l1hw_clock_ms_pll(on)`.

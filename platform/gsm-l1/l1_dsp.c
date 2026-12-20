@@ -350,6 +350,12 @@ static uint8_t block_errors(unsigned int status) {
 	return n > UINT8_MAX ? UINT8_MAX : (uint8_t)n;
 }
 
+bool l1_dsp_dl_early(unsigned int bursts) {
+	if (l1hw_dsp_flags() & 0x0020u)
+		return false;
+	return (l1hw_dsp_shared_get(L1_W_DL_STATUS) & 0x0Fu) == (bursts == 1u ? L1_DL_EARLY1 : L1_DL_SUSPECT);
+}
+
 bool l1_dsp_dl_block(uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int *status,
                      uint8_t *errors) {
 	uint16_t words[12];
@@ -364,7 +370,7 @@ bool l1_dsp_dl_block(uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int *status,
 		l1hw_dsp_shared_set(L1_W_DL_STATUS, (uint16_t)((st & ~0x0Fu) | L1_DL_TAKEN));
 		return true;
 	}
-	if ((st & 0x0Fu) != L1_DL_NEW && (st & 0x0Fu) != L1_DL_SUSPECT)
+	if ((st & 0x0Fu) != L1_DL_NEW && (st & 0x0Fu) != L1_DL_SUSPECT && (st & 0x0Fu) != L1_DL_EARLY1)
 		return false;
 	*errors = block_errors(L1_W_DL_STATUS);
 	l1hw_dsp_shared_read(L1_W_DL_BLOCK, words, 12);

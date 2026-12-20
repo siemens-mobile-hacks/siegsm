@@ -9,7 +9,9 @@
 
 #include <siegsm/port/l1hw.h>
 
+#include "l1_afc.h"
 #include "l1_internal.h"
+#include "l1_timing.h"
 
 #define BCCH_FIRST 2u /* T3 2-5 */
 #define MF         51u
@@ -37,6 +39,126 @@ static unsigned int ccch_block(unsigned int t3, bool combined) {
 		if (in_block(t3, starts[i], MF))
 			return starts[i];
 	return 0xFFu;
+}
+
+/* ---- DRX (D86) ---- */
+
+#define DRX_WAKE        3u    /* frames from the wake to the block: the empty window, the RF init */
+#define DRX_MONITORS    3u    /* monitor windows after a block; the last one's results never come */
+#define DRX_BCCH_FRAMES 6400u /* about 29.5 s: a BCCH block at least every 30 s */
+
+/* The paging plan of layer 23, checked against the cell's SI3 as layer 1 read it since the
+   camp, as l1_cbch_can_preempt() does. */
+static bool drx_plan(void) {
+	unsigned int blocks = l1.cbch_combined ? 3u : 9u;
+
+	return l1.cbch_period >= 2 && l1.cbch_period <= 9 && l1.cbch_period == l1.si3_period &&
+	       l1.cbch_combined == l1.si3_combined &&
+	       l1.ccch_mode == (l1.cbch_combined ? GSM_L1_CCCH_COMBINED : GSM_L1_CCCH_NON_COMBINED) &&
+	       l1.paging_block < blocks * l1.cbch_period && l1.paging_extended < blocks * l1.cbch_period;
+}
+
+static bool drx_active(void) {
+	return l1.mode == L1_MODE_CAMP && l1.have_fn && drx_plan() && l1.page_mode != L1_PAGE_REORG &&
+	       !l1.dm && l1.pdch_tn == GSM_L1_PDCH_NONE && !l1_pdch_busy() && !l1.rach_pending &&
+	       l1.tx_kind == L1_TX_NONE && !l1.grant_wait && l1.probe.phase == PROBE_OFF &&
+	       !l1.cbch_enabled && !l1.cbch_shift && !l1.reset_wait;
+}
+
+/* The start of a paging block of the plan (multiframe * blocks + CCCH block) in the multiframe
+   that starts at mf_fn (TS 45.002 6.5.3), or UINT32_MAX when that multiframe hasn't it. */
+static uint32_t plan_block(uint32_t mf_fn, unsigned int block) {
+	unsigned int blocks = l1.cbch_combined ? 3u : 9u;
+	const uint8_t *starts = l1.cbch_combined ? CCCH_COMBINED : CCCH_NON_COMBINED;
+
+	if ((mf_fn % GSM_L1_HYPERFRAME) / MF % l1.cbch_period != block / blocks)
+		return UINT32_MAX;
+	return mf_fn + starts[block % blocks];
+}
+
+/* Whether the own paging block starts at fn; with extended paging, the one two on too. */
+static bool paging_start(uint32_t fn, bool extended) {
+	uint32_t mf = fn - fn % MF;
+
+	return plan_block(mf, l1.paging_block) == fn ||
+	       (extended && plan_block(mf, l1.paging_extended) == fn);
+}
+
+static bool bcch_due(uint32_t fn) {
+	return fn - l1.drx_bcch_fn >= DRX_BCCH_FRAMES;
+}
+
+/* The first block DRX reads from fn on. */
+static uint32_t drx_next(uint32_t fn) {
+	bool extended = l1.page_mode == L1_PAGE_EXTENDED, bcch = bcch_due(fn);
+	uint32_t best = UINT32_MAX;
+
+	for (uint32_t mf = fn - fn % MF, i = 0; i <= l1.cbch_period + 1u && best == UINT32_MAX;
+	        i++, mf += MF) {
+		uint32_t at[3] = {plan_block(mf, l1.paging_block),
+		        extended ? plan_block(mf, l1.paging_extended) : UINT32_MAX,
+		        bcch ? mf + BCCH_FIRST : UINT32_MAX};
+		for (unsigned int k = 0; k < 3; k++)
+			if (at[k] != UINT32_MAX && at[k] >= fn && at[k] < best)
+				best = at[k];
+	}
+	return best;
+}
+
+/* The page mode of a message on the own paging subchannel (TS 44.018 9.1.18-9.1.22, 9.1.20:
+   the octet after the message type, bits 1-2). */
+static void read_page_mode(const uint8_t *b) {
+	if (b[1] != 0x06u)
+		return;
+	switch (b[2]) {
+		case 0x21: /* paging request type 1 */
+		case 0x22: /* type 2 */
+		case 0x24: /* type 3 */
+		case 0x3F: /* immediate assignment */
+		case 0x39: /* immediate assignment extended */
+		case 0x3A: /* immediate assignment reject */
+			if ((b[3] & 3u) != 3u) /* 3: same as before */
+				l1.page_mode = b[3] & 3u;
+			break;
+		default:
+			break;
+	}
+}
+
+uint32_t gsm_l1_sleep_frames(void) {
+	if (!drx_active() || l1.drx_wake || l1.drx_monitors || l1.rx_bursts || !l1.drx_win_empty ||
+	        l1.drx_win_fn != l1.fn + 1u || l1_dsp_pending())
+		return 0;
+	for (unsigned int i = 0; i < 3; i++)
+		if (l1.hist[i].serving || l1.hist[i].neighbours)
+			return 0;
+	uint32_t from = l1.fn + 1u;
+	uint32_t block = drx_next(from);
+
+	/* A block closer than the wake-up's frames is received awake, not slept over. */
+	return block == UINT32_MAX || block - from <= DRX_WAKE ? 0 : block - DRX_WAKE - from;
+}
+
+void gsm_l1_slept(uint32_t frames) {
+	if (l1.have_fn)
+		l1.fn += frames;
+	for (unsigned int i = 0; i < 3; i++)
+		l1.hist[i].serving = l1.hist[i].neighbours = false;
+	l1.drx_wake = 2;
+	l1_timing_slept(frames);
+	l1_afc_slept(frames);
+	l1.drx_info.sleeps++;
+	l1.drx_info.frames += frames;
+}
+
+void gsm_l1_sleep_info(struct gsm_l1_sleep_info *out) {
+	*out = l1.drx_info;
+	out->drx = drx_active();
+	out->page_mode = l1.page_mode;
+	out->plan = drx_plan();
+	out->period = l1.cbch_period;
+	out->si3_period = l1.si3_period;
+	out->block = l1.paging_block;
 }
 
 /* The SDCCH sub-channel's block starts: SDCCH downlink and uplink (T3), and SACCH (a position
@@ -76,6 +198,75 @@ bool l1_rach_frame_ok(uint32_t fn) {
 void l1_camp(void) {
 	l1.mode = L1_MODE_CAMP;
 	l1.tsc = l1.bsic & 7u;
+	l1_timing_camp_start();
+}
+
+/* ---- the downlink timing (l1_timing.h): the stock's FUN_a0a78b74 and FUN_a0a78b9c ---- */
+
+#define W_TIMING  0x8Cu /* channel 0's timing word */
+#define W_QUALITY 0x8Fu
+
+static struct l1_timing_track timing;
+static uint32_t timing_frames;
+static int32_t timing_pending; /* ticks still to move a frame by */
+
+void l1_timing_camp_start(void) {
+	uint32_t updates = timing.updates, moves = timing.moves;
+	int32_t moved = timing.moved;
+
+	l1_timing_reset(&timing);
+	timing.updates = updates;
+	timing.moves = moves;
+	timing.moved = moved;
+	timing_frames = 0;
+	timing_pending = 0;
+}
+
+/* A serving-cell block of the idle camp: its timing word with its quality and level checks. */
+static void timing_block_word(void) {
+	uint16_t level = l1hw_dsp_shared_get(0x8Au);
+
+	if (l1.dm || l1.rx_carrier.arfcn != l1.cell.arfcn || l1.rx_carrier.band != l1.cell.band)
+		return;
+	if (level == 0xFFFFu || (level > 0x96Au && level != 0xFF80u))
+		return;
+	(void)l1_timing_sample(&timing, l1_timing_quality(l1hw_dsp_shared_get(W_QUALITY)),
+	                       (int16_t)l1hw_dsp_shared_get(W_TIMING));
+}
+
+/*
+ * Mid-frame interrupt, after the camp's step: every 51 n idle frames (n the paging period) the
+ * update, whose mean moves the frame's end by that many ticks, as the stock's A0984810 does at
+ * its next frame. Held on a dedicated or the packet channel (their own windows move the frame),
+ * and deferred while a CBCH on another timeslot has moved it.
+ */
+void l1_timing_camp_frame(bool held, uint8_t n) {
+	if (held) {
+		timing.sum = 0;
+		timing.count = 0;
+		timing_frames = 0;
+		timing_pending = 0;
+		return;
+	}
+	if (++timing_frames >= 51u * (n >= 2 && n <= 9 ? n : 2u)) {
+		timing_frames = 0;
+		timing_pending += l1_timing_update(&timing);
+	}
+	if (timing_pending && !l1.cbch_shift) {
+		l1hw_tpu_frame_ticks((uint32_t)((int32_t)L1HW_TPU_FRAME_TICKS + timing_pending));
+		timing_pending = 0;
+	}
+}
+
+void l1_timing_slept(uint32_t frames) {
+	timing_frames += frames;
+}
+
+void l1_timing_info(int16_t *last, uint16_t *samples, uint32_t *moves, int32_t *moved) {
+	*last = timing.last;
+	*samples = timing.samples;
+	*moves = timing.moves;
+	*moved = timing.moved;
 }
 
 /* ---- results of the window that ran last frame (its record is two interrupts old) ---- */
@@ -95,13 +286,47 @@ void l1_read_burst_level(void) {
 		l1.rxlev = l1_rxlev_of(level);
 }
 
+/* The block's frequency estimate (word 0x90, gsm-l1-rf.md facts 36-37) for the AFC loop: the
+ * serving cell's blocks in the idle camp, taken as the stock takes them and marked taken. */
+static void afc_block_word(void) {
+	uint16_t freq = l1hw_dsp_shared_get(L1_W_BLOCK_FREQ);
+
+	if (!l1.dm && (l1.rx_carrier.arfcn != l1.cell.arfcn || l1.rx_carrier.band != l1.cell.band))
+		return;
+	if (l1_afc_camp_block(freq, l1hw_dsp_shared_get(0x8Au), l1hw_dsp_shared_get(0x8Fu), l1.dm))
+		l1hw_dsp_shared_set(L1_W_BLOCK_FREQ, l1_afc_word_taken(freq));
+}
+
 /* The downlink block, read at the mid-frame interrupt of its fourth burst's frame (the DSP
  * decodes the burst's samples first); given up four frames later. */
-static void poll_dl_block(void) {
+static void poll_dl_block(bool early);
+
+/*
+ * The stock's early end of a block (gsm-l1-dsp.md fact 61): at the mid-frame interrupt of a
+ * BCCH or paging block's first burst, and again of its second, the DSP may have decoded it
+ * already (EL71 FUN_a0a6f770, FUN_a0a6f78a); the block is read then and its other bursts are
+ * left to the air. Otherwise the block is received whole. In DRX only: the stock's idle jobs
+ * 1, 3 and 4 (FUN_a0982436); FW89 reads every block of the awake camp in full as before.
+ */
+static void drx_early_block(void) {
+	uint32_t k = l1.fn - l1.rx_fn;
+
+	if (!l1.rx_bursts || k > 1u || l1.dm || l1.pdch_tn != GSM_L1_PDCH_NONE ||
+	    (l1.rx_chan_nr != GSM_L1_CHAN_CCCH && l1.rx_chan_nr != GSM_L1_CHAN_BCCH) ||
+	    !l1_dsp_dl_early(k + 1u))
+		return;
+	poll_dl_block(true);
+	if (l1.rx_bursts)
+		return;
+	l1.drx_monitors = DRX_MONITORS;
+	l1.drx_info.early[k]++;
+}
+
+static void poll_dl_block(bool early) {
 	struct gsm_l1_msg ind;
 	unsigned int status;
 
-	if (l1.rx_bursts == 0 || l1.fn < l1.rx_fn + BLOCK - 1u)
+	if (l1.rx_bursts == 0 || (!early && l1.fn < l1.rx_fn + BLOCK - 1u))
 		return;
 	memset(&ind, 0, sizeof(ind));
 	if (l1_dsp_dl_block(ind.data_ind.block, &status, &ind.data_ind.num_biterr)) {
@@ -111,6 +336,8 @@ static void poll_dl_block(void) {
 		ind.data_ind.link_id = l1.rx_link_id;
 		ind.data_ind.fn = l1.rx_fn;
 		l1_read_burst_level();
+		afc_block_word();
+		timing_block_word();
 		ind.data_ind.rx_level = l1.rxlev;
 		ind.data_ind.fire_crc = status & 0x02u ? GSM_L1_CRC_BAD : GSM_L1_CRC_OK; /* bit 1: the block's CRC */
 		const uint8_t *b = ind.data_ind.block;
@@ -124,18 +351,47 @@ static void poll_dl_block(void) {
 			l1.si3_period = valid ? (b[11] & 7u) + 2 : 0;
 			l1.si3_combined = b[10] & 1u;
 		}
+		if (l1.rx_chan_nr == GSM_L1_CHAN_CCCH && drx_plan() && paging_start(l1.rx_fn, false)) {
+			if (ind.data_ind.fire_crc == GSM_L1_CRC_OK) {
+				read_page_mode(b);
+				l1.drx_info.decoded++;
+			} else {
+				l1.drx_info.crc_bad++;
+			}
+		}
 		(void)l1_ring_put(&l1.ind, &ind);
 		l1.rx_bursts = 0;
 		l1.pdch_stat.cell_read++;
 		l1.block_read = true; /* the DSP is in its receive state, just after a block (l1_sched.c) */
 		l1hw_dsp_flags_clear(0x0002u); /* the stock's "block taken" (w8 = 2 after each CCH_RX) */
 	} else if (l1.fn >= l1.rx_fn + 2u * BLOCK) {
+		if (l1.rx_chan_nr == GSM_L1_CHAN_CCCH && drx_plan() && paging_start(l1.rx_fn, false))
+			l1.drx_info.lost++;
 		l1.rx_bursts = 0;
 		l1.pdch_stat.cell_lost++;
 	}
 }
 
 #define NEIGH_SAMPLES 8u /* averaged into one NEIGH_PM_IND per cell */
+
+/* The stock's idle rotation (gsm-l1.md fact 30): every round up to six neighbours once each, the
+ * serving cell in every later monitor of the round. */
+#define NB_ROUND_FRAMES 204u
+#define NB_ROUND_MAX    6u
+
+static void nb_round_start(void) {
+	l1.nb_round_left = (uint8_t)(l1.nb_n < NB_ROUND_MAX ? l1.nb_n : NB_ROUND_MAX);
+	l1.nb_round_from = l1.frames;
+}
+
+unsigned int l1_nb_round_take(void) {
+	if (l1.frames - l1.nb_round_from >= NB_ROUND_FRAMES)
+		nb_round_start();
+	unsigned int n = l1.nb_round_left < L1_NB_PER_FRAME ? l1.nb_round_left : L1_NB_PER_FRAME;
+
+	l1.nb_round_left = (uint8_t)(l1.nb_round_left - n);
+	return n;
+}
 
 void l1_clear_neighbours(void) {
 	l1.nb_n = 0;
@@ -152,6 +408,7 @@ void l1_set_neighbours(const struct gsm_l1_msg *m) {
 		return;
 	l1_clear_neighbours();
 	l1.nb_n = m->neigh_pm_req.n;
+	nb_round_start();
 	for (unsigned int i = 0; i < l1.nb_n; i++) {
 		uint16_t slot = m->neigh_pm_req.slots[i];
 
@@ -228,19 +485,28 @@ void l1_collect_monitor(void) {
 		report_neighbours();
 }
 
+/* The serving cell's monitor level, at R2 0x2D and uncalibrated, as before the AGC
+ * (l1_windows.c). */
+static void serving_level(int16_t level) {
+	if (level != L1_LEVEL_NONE && level > 0) {
+		l1.rxlev = l1_rxlev_of(level);
+		l1_afc_serving_level(level);
+	}
+}
+
 void l1_read_monitors(const struct l1_mon_hist *h) {
 	if (h->serving) {
-		/* at R2 0x2D and uncalibrated, as before the AGC (l1_windows.c) */
-		int16_t level = l1_dsp_camp_level(L1_MON_REGION);
-
-		if (level != L1_LEVEL_NONE && level > 0)
-			l1.rxlev = l1_rxlev_of(level);
+		serving_level(l1_dsp_camp_level(L1_MON_REGION));
 	} else if (h->neighbours) {
 		for (unsigned int k = 0; k < L1_NB_PER_FRAME; k++) {
 			unsigned int i = h->nb_slots[k];
 			int16_t level = l1_dsp_camp_level(L1_MON_REGION + k);
 			struct gsm_l1_msg ind;
 
+			if (i == L1_NB_SERVING) {
+				serving_level(level);
+				continue;
+			}
 			if (i >= l1.nb_n || level == L1_LEVEL_NONE || level <= 0)
 				continue;
 			l1.nb[i].sum += l1_rxlev_of(level);
@@ -293,6 +559,12 @@ void l1_cancel_rach(void) {
 	(void)l1_ring_put(&l1.ind, &conf);
 }
 
+static bool measurement_report(const uint8_t *block) {
+	/* After the two SACCH header bytes: SAPI 0 UI, 18 octets, RR MEAS REP. */
+	static const uint8_t header[] = {0x01, 0x03, 0x49, 0x06, 0x15};
+	return !memcmp(block + 2, header, sizeof(header));
+}
+
 void l1_queue_data(const struct gsm_l1_msg *m) {
 	if (!l1.dm || m->data_req.chan_nr != l1.dm_chan_nr)
 		return;
@@ -301,6 +573,19 @@ void l1_queue_data(const struct gsm_l1_msg *m) {
 		/* DCCH may get an acknowledgement followed by an I frame.
 		 * SACCH can get SAPI 3 signalling while a measurement report
 		 * awaits its turn. Never change words already given to the DSP. */
+		if (slot == &l1.tx_acch) {
+			/* Keep only the newest unsent reading. Give signalling
+			 * the queued position if two requests already arrived. */
+			if (slot->queued && measurement_report(slot->next)) {
+				memcpy(slot->next, m->data_req.block, GSM_L1_BLOCK_BYTES);
+				return;
+			}
+			if (!slot->queued && !slot->written && measurement_report(slot->block) &&
+			    measurement_report(m->data_req.block)) {
+				memcpy(slot->block, m->data_req.block, GSM_L1_BLOCK_BYTES);
+				return;
+			}
+		}
 		if (!slot->queued) {
 			memcpy(slot->next, m->data_req.block, GSM_L1_BLOCK_BYTES);
 			slot->queued = true;
@@ -405,13 +690,14 @@ void l1_camp_frame_start(void) {
 		/* A frame may pass between the request and this pass (one skipped under load): the
 		 * current frame takes the burst if it may, else the request waits for a slot; while
 		 * the packet channel holds the DSP, for the first slot after it. */
-		if (l1_pdch_busy())
+		if (l1_pdch_busy() || l1.drx_wake)
 			return;
 		if (next > l1.rach_fn && l1_rach_frame_ok(next))
 			l1.rach_fn = next;
 		if (next == l1.rach_fn) {
 			l1_dsp_rach_words(l1.rach_ra, l1.bsic);
 			l1.rach_pending = false;
+			l1.afc_access = true;
 			l1.tx_kind = L1_TX_RACH;
 			l1.grant_wait = 1084; /* Layer 23 T3126, five seconds rounded up */
 			l1.cbch_selected = false;
@@ -478,6 +764,21 @@ void l1_sched_camp_frame(unsigned int bank) {
 		l1_pdch_window(bank);
 		return;
 	}
+	if (l1.drx_wake) {
+		/* After a sleep (doc/hw/clocks.md fact 39): an empty window, then the RF init. */
+		memset(hist, 0, sizeof(*hist));
+		if (l1.drx_wake-- == 2u) {
+			l1_win_frame(w);
+			l1_win_close(w);
+			l1_publish(bank, w);
+		} else {
+			l1_publish_rf_init(bank, false);
+		}
+		l1.drx_win_fn = next;
+		l1.drx_win_empty = false;
+		return;
+	}
+	bool drx = drx_active();
 	/* Decide before the first burst of the overlapping CCCH block.
 	 * A late subscription cannot interrupt a page already in progress. */
 	if (t3 == 6)
@@ -524,10 +825,29 @@ void l1_sched_camp_frame(unsigned int bank) {
 	}
 	if (l1_pdch_busy())
 		rx = false; /* the packet mode starting: the decoder is the channel's */
+	if (drx)
+		drx_early_block();
 	unsigned int pos = 0; /* the next frame's place in its block */
 
 	if (rx)
 		pos = cls == L1_BLK_SACCH ? block_pos(c102, start, SACCH_MF) : block_pos(t3, start, MF);
+	if (drx && rx) {
+		/* The own paging block and the BCCH when due; a block armed goes on to its end. */
+		if (pos)
+			rx = l1.rx_bursts && l1.rx_fn == next - pos;
+		else if (cls == L1_BLK_PCH)
+			rx = paging_start(next, l1.page_mode == L1_PAGE_EXTENDED);
+		else
+			rx = cls == L1_BLK_BCCH && bcch_due(next);
+		if (rx && pos == 0 && cls == L1_BLK_PCH)
+			l1.drx_info.blocks++;
+		else if (rx && pos == 0)
+			l1.drx_info.bcch++;
+		if (rx && pos == BLOCK - 1u)
+			l1.drx_monitors = DRX_MONITORS;
+	}
+	if (!drx)
+		l1.drx_monitors = 0;
 	if (rach) {
 		/*
 		 * A block starting in the frame of an access burst is left to the air: its CCH_RX, taken at
@@ -545,7 +865,7 @@ void l1_sched_camp_frame(unsigned int bank) {
 
 	(void)l1_cipher_poll();
 	l1_read_monitors(hist);
-	poll_dl_block();
+	poll_dl_block(false);
 	memset(hist, 0, sizeof(*hist));
 
 	/* ---- the next frame's transmit: decided at the frame start (l1_camp_frame_start) ---- */
@@ -556,12 +876,16 @@ void l1_sched_camp_frame(unsigned int bank) {
 
 	/*
 	 * ---- the window ----
-	 * As the stock's idle mode: the BCCH and CCCH frames carry no monitor, the free frames
-	 * measure the neighbours three at a time (or the serving cell when there are none). With a
-	 * dedicated channel every frame measures the serving cell and the neighbours rest (T-EL71-IDLE
-	 * 8.38-8.67 s): the DSP's monitor jobs must be over when the next burst is built at CODON,
-	 * or the modulator reads words of the burst before it is written (gsm-l1.md fact 13).
+	 * As the stock's idle mode: the BCCH and CCCH frames carry no monitor; the free frames of
+	 * each round measure up to six neighbours three at a time, then the serving cell (fact 30).
+	 * With a dedicated channel every frame measures the serving cell and the neighbours rest
+	 * (T-EL71-IDLE 8.38-8.67 s): the DSP's monitor jobs must be over when the next burst is built
+	 * at CODON, or the modulator reads words of the burst before it is written (gsm-l1.md fact 13).
 	 */
+	/* DRX measures in the frames after a block only. */
+	bool mon = !drx || (l1.drx_monitors && !rx);
+	if (drx && mon)
+		l1.drx_monitors--;
 	l1_win_frame(w);
 	if (rx) {
 		if (pos == 0)
@@ -571,18 +895,23 @@ void l1_sched_camp_frame(unsigned int bank) {
 	}
 	if ((tx || rach) && l1_tx_window(carrier))
 		l1_win_tx(w, carrier.band == GSM_L1_BAND_DCS1800, rach ? 0u : l1.dm_ta, !rach);
-	if (l1.dm || pdch || (!rx && !tx && !rach && l1.nb_n == 0)) {
+	bool free_frame = !rx && !tx && !rach && mon; /* DRX: only in the frames after a block */
+	unsigned int nbs = free_frame && !l1.dm && !pdch && l1.nb_n ? l1_nb_round_take() : 0;
+
+	if (l1.dm || pdch || (free_frame && nbs == 0)) {
 		l1_slots_monitor(bank, l1.dm ? l1_dedicated_monitor(tx || rach || pdch) : carrier);
 		l1_win_monitor(w);
 		hist->serving = !l1.dm;
-	} else if (!rx && !tx && !rach) {
+	} else if (nbs) {
 		for (unsigned int k = 0; k < L1_NB_PER_FRAME; k++) {
 			unsigned int i = l1.nb_at % l1.nb_n;
 
-			hist->nb_slots[k] = (uint8_t)i;
-			l1_slots_neighbour(bank, k, l1.nb[i].c);
+			/* A slot past the round's share measures the serving cell, as the stock's do. */
+			hist->nb_slots[k] = k < nbs ? (uint8_t)i : L1_NB_SERVING;
+			l1_slots_neighbour(bank, k, k < nbs ? l1.nb[i].c : carrier);
 			l1_win_neighbour(w, k);
-			l1.nb_at++;
+			if (k < nbs)
+				l1.nb_at++;
 		}
 		hist->neighbours = true;
 	}
@@ -615,7 +944,11 @@ void l1_sched_camp_frame(unsigned int bank) {
 		l1.rx_link_id = link_id;
 		l1.rx_fn = next;
 		l1.rx_bursts = BLOCK;
+		if (cls == L1_BLK_BCCH)
+			l1.drx_bcch_fn = next;
 	}
 
+	l1.drx_win_fn = next;
+	l1.drx_win_empty = !rx && !tx && !rach && !hist->serving && !hist->neighbours;
 	l1_publish(bank, w);
 }

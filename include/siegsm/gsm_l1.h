@@ -119,6 +119,7 @@ enum gsm_l1_msg_type {
 	GSM_L1_PDCH_DL_IND,
 	GSM_L1_PDCH_RTS_IND,
 	GSM_L1_PDCH_UL_CONF,
+	GSM_L1_TCH_PERIOD_IND,
 };
 
 static inline bool gsm_l1_gsm900_arfcn(uint16_t arfcn) {
@@ -224,7 +225,7 @@ struct gsm_l1_msg {
 			uint8_t result; /* enum gsm_l1_fbsb_result */
 			uint8_t bsic;
 			uint32_t fn; /* of the frame after the SCH burst */
-			int16_t freq_err; /* Hz / 10, from the FCCH result */
+			int16_t freq_err; /* Hz, the FCCH result's frequency word */
 			uint32_t probe_token;
 			int8_t probe_carrier; /* 1 detected, 0 absent, -1 interrupted */
 		} fbsb_conf;
@@ -238,6 +239,9 @@ struct gsm_l1_msg {
 			bool paging_update;
 			uint8_t period, combined;
 			uint16_t protected_mf;
+			/* with paging_update, for layer 1's DRX: the own paging block and the one extended
+			   paging adds, multiframe * blocks a multiframe + CCCH block */
+			uint16_t paging_block, paging_extended;
 			uint8_t skip_pages;
 			uint32_t skip_fn; /* nonzero: end this page early, keeping the configuration */
 		} cbch;
@@ -285,6 +289,7 @@ struct gsm_l1_msg {
 			uint8_t chan_nr;
 			uint8_t link_id;
 		} data_conf;
+		uint8_t tch_period_chan; /* TCH_PERIOD_IND: RXQUAL ready for the next SACCH */
 		struct {
 			uint8_t chan_nr;
 			uint8_t link_id;
@@ -394,6 +399,8 @@ void gsm_l1_stop(void);
 int gsm_l1_transmit_check(unsigned int *block_id);
 int gsm_l1_set_transmit(bool on);
 bool gsm_l1_transmit_on(void);
+/* A build that may never transmit, whatever the setting: opt in with SIEGSM_RECEIVE_ONLY. FW89
+ * sets it in no image since 2026-12-18 (its D38, amended: transmit on by default). */
 #ifdef SIEGSM_RECEIVE_ONLY
 #define GSM_L1_RECEIVE_ONLY 1
 #else
@@ -419,7 +426,7 @@ bool gsm_l1_pm_channel(const struct gsm_l1_channel *c);
 
 /*
  * The cell the layer is camped on (after FBSB_REQ's confirmation, until RESET_REQ), with its
- * BSIC, the frame number and the frequency error in Hz / 10 (each pointer may be NULL): false
+ * BSIC, the frame number and the frequency error in Hz (each pointer may be NULL): false
  * in any other state. Not atomically with the frame interrupts.
  */
 bool gsm_l1_camped(struct gsm_l1_channel *cell, uint8_t *bsic, uint32_t *fn, int16_t *freq_err);
@@ -446,6 +453,7 @@ struct gsm_l1_fbsb_trace {
 	uint16_t gain;       /* the receive gain state of the FCCH search (gsm-l1-rf.md fact 11) */
 	uint16_t fc_quality; /* the FCCH result's quality and frequency words (gsm-l1-dsp.md fact 12) */
 	int16_t fc_freq;
+	uint16_t afc; /* the AFCVAL (with its output enable) the AFC loop wrote after this try's FCCH, else 0 */
 };
 bool gsm_l1_fbsb_trace(unsigned int attempt, struct gsm_l1_fbsb_trace *out);
 
@@ -474,8 +482,101 @@ struct gsm_l1_rx_info {
 	int32_t afc_correction;
 	uint8_t afc_status;
 	uint8_t afc_mode;
+	int32_t afc_trial; /* gsm_l1_afc_trial()'s offset, 0 normally */
 };
 const char *gsm_l1_afc_name(uint8_t status);
+/*
+ * The Bright 6PLA's crystal sub-range (FW89: doc/hw/gsm-l1-rf-bright6pla.md facts 25-27), for
+ * diagnostics: R7's since the radio started and the one the next start takes (they differ once
+ * the camp's watch has moved it), the range allowed, the calibrated one, what the sub-range adds
+ * to the AFC's correction, the watch's AFCVAL mean, its updates, the AFCVAL window, whether the
+ * layer is camped and the moves so far. status: gsm_l1_subrange_name(); everything else is 0
+ * unless it is "ok".
+ */
+enum gsm_l1_subrange_status {
+	GSM_L1_SUBRANGE_OK,
+	GSM_L1_SUBRANGE_OFF, /* not the Bright 6PLA */
+	GSM_L1_SUBRANGE_NO_STEP,
+	GSM_L1_SUBRANGE_NO_RANGE,
+	GSM_L1_SUBRANGE_NO_CURVE,
+};
+struct gsm_l1_subrange_info {
+	uint8_t status; /* enum gsm_l1_subrange_status */
+	uint16_t applied, next, low, high, calibrated;
+	int32_t offset;
+	uint16_t mean, age, window_low, window_high;
+	bool camped;
+	uint32_t moves;
+	/* EEFULL 5436 +0x12 as layer 1 last wrote or read it, the writes since the phone started and
+	 * the last write's result (0 or a negative errno, l1hw_cal_eefull_write()) */
+	uint16_t saved;
+	uint32_t saves;
+	int32_t save_err;
+};
+void gsm_l1_subrange(struct gsm_l1_subrange_info *out);
+/*
+ * Moves the sub-range for the next radio start one step up (dir > 0) or down, as the camp's
+ * watch does (it is saved to EEFULL 5436 the same way): for tests and diagnostics. 0, -ERANGE at
+ * the range's end, -ENODEV without the Bright's sub-range.
+ */
+int gsm_l1_subrange_step(int dir);
+/*
+ * The AFC learning takes a sample at the next idle camp update, without its hold-off and
+ * conditions, and writes it into EEFULL 5439 +0x34 as a sample is written (with the same checks):
+ * for tests of that write. 0, -ENODEV when the learning didn't load 5439.
+ */
+int gsm_l1_afc_learn(void);
+const char *gsm_l1_subrange_name(uint8_t status);
+/*
+ * A hardware test of the receiver's frequency (doc/hw/gsm-l1-rf-bright6pla.md, "Hardware test"):
+ * offset, in the oscillator model's units, is added to the model's correction before the curve
+ * for the cell searches from now on (0 ends it). The AFC is written when the next search starts.
+ */
+void gsm_l1_afc_trial(int32_t offset);
+/*
+ * The AFC loop (doc/hw/gsm-l1-rf.md facts 37-45), for diagnostics: the stock's state (0x0B the
+ * search, 0x0D the idle camp, 0 none yet), the AFCVAL it wrote last with its output enable (0 none
+ * since the search started), the correction the search started from and the loop's now (the
+ * curve's unit), the last update's measurement (the DSP's frequency words' mean, Hz) and its
+ * number of words, the gain index, the paging period it runs at (multiframes), whether a
+ * dedicated or the packet channel holds it, and the updates and large measurements (at least
+ * 150 Hz) since the layer started.
+ */
+#define GSM_L1_AFC_TRACK_SEARCH 0x0Bu
+#define GSM_L1_AFC_TRACK_IDLE   0x0Du
+#define GSM_L1_AFC_TRACK_ACCESS 0x0Eu /* an access, from its first burst */
+#define GSM_L1_AFC_TRACK_DEDICATED 0x10u
+struct gsm_l1_afc_track_info {
+	uint8_t state;
+	uint16_t afc;
+	int32_t base, correction;
+	int16_t x;
+	uint16_t samples;
+	uint8_t index, n;
+	bool held;
+	uint32_t updates, large;
+	/* The idle camp's downlink timing (doc/hw/gsm-l1.md facts 26-27): the last update's mean
+	 * timing word (TPU ticks) and its number of words, the updates that moved the frame and
+	 * the ticks they moved it by, since the layer started. */
+	int16_t timing;
+	uint16_t timing_samples;
+	uint32_t timing_moves;
+	int32_t timing_moved;
+	/* The start value the next search takes (the stock's learned A8F1D658, without the trial
+	 * offset; doc/hw/gsm-l1-rf.md fact 47) and its moves since the radio started. */
+	int32_t start;
+	uint32_t start_moves;
+	/* The learning (doc/hw/gsm-l1-rf.md facts 48-49): samples taken since the layer started,
+	 * EEFULL 5439's sample count (+0x35) and fit count (+0x44) in RAM, the last update's
+	 * conditions (0x7FD: all held), the serving level's variability (the stock's A8F1E764), the
+	 * sums' writes into 5439 +0x34 and the last one's result (0 or a negative errno). */
+	uint32_t learn_samples;
+	uint8_t learn_count;
+	uint16_t learn_fits, learn_cond, learn_var;
+	uint32_t learn_saves;
+	int32_t learn_save_err;
+};
+void gsm_l1_afc_track(struct gsm_l1_afc_track_info *out);
 enum gsm_l1_temp {
 	GSM_L1_TEMP_OK,
 	GSM_L1_TEMP_NOT_READ,     /* no reading yet */
@@ -486,6 +587,38 @@ enum gsm_l1_temp {
 };
 const char *gsm_l1_temp_name(uint8_t status);
 void gsm_l1_rx_info(struct gsm_l1_rx_info *out);
+/*
+ * The platform's deep sleep (FW89's SCCU sleep, D86). Camped in idle mode with the paging plan
+ * (GSM_L1_CBCH_REQ's paging_update), layer 1 reads its own paging block only (DRX: TS 45.002
+ * 6.5.3, the block two paging blocks on with extended paging, every block with paging
+ * reorganisation) and a BCCH block every 30 s (TS 45.008 6.6.1), measuring in the frames right
+ * after each block; the frames between carry empty windows. After a sleep it publishes an empty
+ * window, then the RF init, then the block's first receive, as the stock does
+ * (doc/hw/clocks.md fact 39). IRQ masked, from the idle thread:
+ * gsm_l1_sleep_frames(): how many frame interrupts, from the next one on, may go by without
+ * layer 1 (the empty window it published last runs in the next frame); 0 when not now.
+ * gsm_l1_slept(): right after the sleep, the frame interrupts that went by.
+ */
+uint32_t gsm_l1_sleep_frames(void);
+void gsm_l1_slept(uint32_t frames);
+struct gsm_l1_sleep_info {
+	bool drx;          /* reading the own paging block only */
+	bool plan;         /* the paging plan is there and matches the cell's SI3 */
+	uint8_t page_mode; /* 0 normal, 1 extended, 2 reorganisation */
+	uint8_t period;    /* BS_PA_MFRMS of the plan, 0: no plan */
+	uint8_t si3_period; /* BS_PA_MFRMS of the SI3 layer 1 read, 0: none yet */
+	uint16_t block;    /* the own paging block: multiframe * blocks + CCCH block */
+	uint32_t blocks;   /* paging blocks DRX read */
+	uint32_t decoded;  /* own paging blocks decoded with a good CRC (DRX or not) */
+	uint32_t crc_bad;  /* own paging blocks decoded with a bad CRC */
+	uint32_t lost;     /* own paging blocks without a result from the DSP */
+	uint32_t bcch;     /* BCCH blocks DRX read */
+	uint32_t sleeps;   /* gsm_l1_slept() calls */
+	uint32_t frames;   /* the frames they slept */
+	uint32_t early[2]; /* DRX blocks the DSP decoded from their first burst, from their first two */
+};
+void gsm_l1_sleep_info(struct gsm_l1_sleep_info *out);
+
 /* Timing violations since the last radio start. Safe while the radio is off. */
 void gsm_l1_late_counts(uint32_t *frame, uint32_t *mid, uint32_t *commit);
 /* Both readings are zero until the first late INT1. */

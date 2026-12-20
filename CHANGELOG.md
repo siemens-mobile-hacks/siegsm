@@ -24,6 +24,33 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
 - Build: `OSMO_PORT=inproc` (was `nuttx`). Flags `SIEGSM_DEBUG` and `SIEGSM_RECEIVE_ONLY` (were
   `FW89_DEBUG` and `FW89_RAMBOOT`).
 - `osmo_mem_set_heap()` replaces `osmo_mem_test_hooks()` (kept as an alias).
+- `l1hw.h`: added `l1hw_rf_chip()` (HD155153NP or Bright 6PLA; layer 1 times the transmit
+  window by it), `l1hw_rf_end()` and `l1hw_rf_transmit_end()`; `struct l1hw_rf_init_telegram`
+  has a `gap`; `L1HW_RF_INIT_TELEGRAMS` is 19.
+- The Bright 6PLA's crystal sub-range the E71 stock's way: added `l1hw_rf_subrange_set()` (R7 of
+  the next init telegrams), `gsm_l1_subrange()` and `gsm_l1_subrange_name()`; the AFC's
+  correction takes the (sub-range − calibrated) × step offset, and the camp's watch moves the
+  sub-range for the next radio start (EELITE 307, EEFULL 5436, read only). Layer 1 works out the
+  AFC start value after `l1hw_rf_board_init()`, inside `l1_sched_start()`. New lines
+  `telephony: l1 subrange …` and, in debug builds, `telephony: dm est|rel …`.
+- A sub-range move is saved into EEFULL 5436 +0x12 as the stock saves it: added
+  `l1hw_cal_eefull_write()` (called from `gsm_l1_work()`, a thread, only for that field),
+  `gsm_l1_subrange_step()` (a move for tests), and `saved`, `saves`, `save_err` in
+  `struct gsm_l1_subrange_info`. New lines `telephony: l1 subrange saved …` and `… save of …
+  failed`; the subrange line ends with `saved=<n>`.
+- Transmit is on by default in every build: `SIEGSM_RECEIVE_ONLY` is no longer set by FW89's
+  RAM boot (it remains an opt-in flag).
 - Added the POSIX reference port `port/host` (`os.h`, `log.h`, `net.h`). Tests: layer 1's unit
   tests and the hopping test run in the standalone build;
   `tools/check_independent.sh` checks the independence.
+- Idle-mode DRX for the firmware's deep sleep (FW89 D86): `gsm_l1_sleep_frames()` (the frames
+  until layer 1's next event: the own paging block, its extended one in extended paging, the
+  BCCH when due), `gsm_l1_slept()` (the frame number moved on by the frames slept) and
+  `gsm_l1_sleep_info()`; `l1hw_sleep_client()` registers them with the port at the radio's
+  start and NULLs at its stop. Layer 1 reads only those blocks while camped with a paging plan,
+  follows the page mode of its own block, and after a sleep publishes an empty window and the
+  RF initialisation before the block, as the stock.
+- The paging plan (`struct osmo_l1ctl_paging`) gains `block` and `extended` (CCCH block numbers
+  over the paging period), stands with AGCH-reserved blocks (BS_AG_BLKS_RES ≠ 0) and in limited
+  service (no location updating), and `struct gsm_l1_cbch_req` carries `paging_block` and
+  `paging_extended`.

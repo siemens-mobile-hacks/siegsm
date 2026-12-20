@@ -5,6 +5,10 @@
 #include <osmocom/bb/common/osmocom_data.h>
 #define mobile_prim_ntfy_mm_status count_mm_status
 #define l23_vty_ms_notify ignore_notify
+static int record_loci(struct osmocom_ms *ms);
+static int record_rr(struct osmocom_ms *ms, struct msgb *msg);
+#define gsm_subscr_write_loci record_loci
+#define gsm48_rr_downmsg record_rr
 #include "gsm48_mm.c"
 
 void *l23_ctx;
@@ -22,6 +26,45 @@ void mobile_prim_ntfy_mm_status(struct osmocom_ms *ms, int state, int subs, int 
 }
 
 void l23_vty_ms_notify(struct osmocom_ms *ms, const char *fmt, ...) {}
+
+static unsigned writes, completions;
+static uint32_t stored;
+
+static int record_loci(struct osmocom_ms *ms) {
+	assert(ms->subscr.lai.lac == 1);
+	stored = ms->subscr.tmsi;
+	writes++;
+	return 0;
+}
+
+static int record_rr(struct osmocom_ms *ms, struct msgb *msg) {
+	struct gsm48_rr_hdr *rr = (void *)msg->data;
+	struct gsm48_hdr *mm = (void *)(msg->data + sizeof(*rr));
+	assert(rr->msg_type == GSM48_RR_DATA_REQ && !rr->sapi);
+	assert(mm->msg_type == GSM48_MT_MM_TMSI_REALL_COMPL);
+	assert(writes == 1 && stored == ms->subscr.tmsi);
+	completions++;
+	msgb_free(msg);
+	return 0;
+}
+
+static void check_location_accept(const uint8_t *identity, size_t len, uint32_t expected) {
+	const uint8_t header[] = {5, 2, 0, 0xf1, 0x10, 0, 1};
+	struct msgb *msg = msgb_alloc(64, "location accept");
+	msg->l3h = msgb_put(msg, sizeof(header));
+	memcpy(msg->l3h, header, sizeof(header));
+	if (len)
+		memcpy(msgb_put(msg, len), identity, len);
+	phone.subscr.tmsi = 0x12345678;
+	phone.mmlayer.state = GSM48_MM_ST_LOC_UPD_INIT;
+	transitions = writes = completions = 0;
+	assert(gsm48_mm_rx_loc_upd_acc(&phone, msg) == 0);
+	assert(writes == 1 && stored == expected);
+	assert(completions == (len != 0));
+	osmo_timer_del(&phone.mmlayer.t3240);
+	msgb_free(msgb_dequeue(&phone.plmn.event_queue));
+	msgb_free(msg);
+}
 
 int main(void) {
 	struct gsm48_mmlayer *mm = &phone.mmlayer;
@@ -56,5 +99,11 @@ int main(void) {
 		assert(llist_empty(&sim->plmn_na));
 		assert(llist_empty(&phone.plmn.event_queue));
 	}
+	phone.settings.no_lupd = 0;
+	const uint8_t tmsi[] = {0x17, 5, 0xf4, 1, 2, 3, 4};
+	const uint8_t imsi[] = {0x17, 8, 9, 0x10, 0x10, 0, 0, 0, 0, 0x10};
+	check_location_accept(NULL, 0, 0x12345678);
+	check_location_accept(tmsi, sizeof(tmsi), 0x01020304);
+	check_location_accept(imsi, sizeof(imsi), GSM_RESERVED_TMSI);
 	return 0;
 }

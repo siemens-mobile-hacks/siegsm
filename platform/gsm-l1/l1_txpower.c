@@ -79,6 +79,7 @@ static void apply_advance(void) {
 
 void l1_tx_dm_start(void) {
 	l1.tx_report = l1.tx_target = l1.tx_level = l1.dm_power;
+	l1_afc_tx_level(l1_txpwr_pcl(l1.dm_carrier.band, l1.tx_level));
 	apply_advance();
 }
 
@@ -120,8 +121,10 @@ void l1_tx_frame(uint32_t fn) {
 		l1.tx_target = l1.dm_power;
 		apply_advance();
 	}
-	if (step)
+	if (step) {
 		l1.tx_level = l1_txpwr_toward(l1.dm_carrier.band, l1.tx_level, l1.tx_target);
+		l1_afc_tx_level(l1_txpwr_pcl(l1.dm_carrier.band, l1.tx_level));
+	}
 }
 
 bool l1_tx_window(struct gsm_l1_channel c) {

@@ -30,8 +30,19 @@ uint8_t l1_rxlev_of(int16_t level) {
 	return (uint8_t)level;
 }
 
+static unsigned int serving_levels;
+static int16_t serving_last;
+void l1_afc_serving_level(int16_t level) {
+	serving_levels++;
+	serving_last = level;
+}
+
+void l1_afc_tx_level(uint8_t pcl) {
+	(void)pcl;
+}
+
 static unsigned confirmations;
-static unsigned sacch_reads, sacch_skips, sacch_data;
+static unsigned sacch_reads, sacch_skips, sacch_data, report_periods;
 static uint32_t sacch_fn;
 static unsigned sacch_crc;
 
@@ -69,6 +80,8 @@ bool l1_ring_put(struct l1_ring *r, const struct gsm_l1_msg *m) {
 		sacch_fn = m->data_ind.fn;
 		sacch_crc = m->data_ind.fire_crc;
 	}
+	if (r == &l1.ind && m->type == GSM_L1_TCH_PERIOD_IND && m->tch_period_chan == l1.dm_chan_nr)
+		report_periods++;
 	if (r == &l1.ind && m->type == GSM_L1_NEIGH_PM_IND) {
 		indications++;
 		for (unsigned int i = 0; i < m->neigh_pm_ind.n; i++) {
@@ -155,9 +168,18 @@ static int check_sacch_signalling(void) {
 	l1 = (struct l1_sched_state){.dm = true, .dm_tch = true, .dm_chan_nr = GSM_L1_CHAN_TCHF};
 	struct gsm_l1_msg m = {.type = GSM_L1_DATA_REQ, .data_req.chan_nr = l1.dm_chan_nr,
 	                       .data_req.link_id = GSM_L1_LINK_SACCH};
-	m.data_req.block[2] = 0x01;
-	m.data_req.block[3] = 0x03; /* SAPI 0 UI */
+	memcpy(m.data_req.block + 2, (uint8_t[]){1, 3, 0x49, 6, 0x15}, 5);
 	l1_queue_data(&m);
+	m.data_req.block[7] = 42;
+	l1_queue_data(&m);
+	if (l1.tx_acch.queued || l1.tx_acch.block[7] != 42)
+		return 1;
+	l1.tx_acch.written = true;
+	m.data_req.block[7] = 43;
+	l1_queue_data(&m);
+	if (!l1.tx_acch.queued || l1.tx_acch.block[7] != 42 || l1.tx_acch.next[7] != 43)
+		return 1;
+	l1.tx_acch.written = false;
 	m.data_req.link_id |= 3;
 	m.data_req.block[2] = 0x0d;
 	m.data_req.block[3] = 0x3f; /* SAPI 3 SABM */
@@ -187,12 +209,13 @@ static int check_sacch_result(void) {
 			uint32_t fourth = GSM_L1_HYPERFRAME - 104 + 13 * phase + 90;
 			l1 = (struct l1_sched_state){.dm = true, .dm_tch = true, .dm_tn = tn, .dm_chan_nr = nr};
 			l1.tx_acch.pending = true;
-			sacch_reads = sacch_skips = sacch_data = 0;
-			for (l1.fn = fourth - 1; l1.fn <= fourth + 316; l1.fn++) {
+			sacch_reads = sacch_skips = sacch_data = report_periods = 0;
+			for (l1.fn = fourth - 1; l1.fn <= fourth + 327; l1.fn++) {
 				uplink_tch();
 				l1_tch_downlink();
 				unsigned complete = (l1.fn >= fourth + 104) + (l1.fn >= fourth + 208) + (l1.fn >= fourth + 312);
-				if (sacch_skips != (unsigned)(l1.fn >= fourth) + (complete == 3) || sacch_reads != complete ||
+				unsigned reports = (l1.fn >= fourth + 118) + (l1.fn >= fourth + 222) + (l1.fn >= fourth + 326);
+				if (report_periods != reports || sacch_skips != (unsigned)(l1.fn >= fourth) + (complete == 3) || sacch_reads != complete ||
 				    sacch_data != complete || (complete && sacch_fn != fourth + 104 * complete) ||
 				    (complete && (l1.dm_power != 9 || l1.ta_order != 17)) ||
 				    (complete && sacch_crc != (complete == 1 ? GSM_L1_CRC_OK : GSM_L1_CRC_BAD))) {
@@ -471,6 +494,56 @@ static int check_dedicated_monitor(void) {
 	return l1_dedicated_monitor(false).arfcn != 99;
 }
 
+/* FW89 doc/hw/gsm-l1.md fact 30: a round of 204 frames takes min(BA, 6) neighbours, three a
+ * frame, then the serving cell, whose level a neighbour slot reports like the serving monitor. */
+static int check_monitor_round(void) {
+	static const unsigned int want[][4] = {{10, 3, 3, 0}, {6, 3, 3, 0}, {4, 3, 1, 0}, {1, 1, 0, 0}};
+	struct gsm_l1_msg m = {.type = GSM_L1_NEIGH_PM_REQ};
+
+	for (unsigned int t = 0; t < sizeof(want) / sizeof(want[0]); t++) {
+		l1 = (struct l1_sched_state){.frames = UINT32_MAX - 100u};
+		m.neigh_pm_req.n = (uint8_t)want[t][0];
+		for (unsigned int i = 0; i < m.neigh_pm_req.n; i++)
+			m.neigh_pm_req.slots[i] = (uint16_t)(512u + i);
+		l1_set_neighbours(&m);
+		for (unsigned int round = 0; round < 3; round++) {
+			for (unsigned int k = 1; k < 4; k++) {
+				if (l1_nb_round_take() != want[t][k]) {
+					fprintf(stderr, "round %u of %u neighbours: take %u\n", round, want[t][0], k);
+					return 1;
+				}
+				l1.frames++;
+			}
+			while (l1.frames + 3u - (UINT32_MAX - 100u) < 204u * (round + 1u)) {
+				if (l1_nb_round_take())
+					return 1;
+				l1.frames++;
+			}
+			l1.frames += 3u;
+		}
+	}
+	struct l1_mon_hist h = {.neighbours = true, .nb_slots = {0, L1_NB_SERVING, L1_NB_SERVING}};
+	unsigned int reads_before = reads;
+	int16_t sample_before = sample;
+	l1.frames = 0;
+	sample = 30;
+	serving_levels = 0;
+	indications = cells = 0;
+	l1_read_monitors(&h);
+	if (serving_levels || l1.nb[0].count != 1 || l1.rxlev)
+		return 1;
+	l1.frames = 1; /* the other bank: region 4, the fake's L1_LEVEL_NONE for every slot */
+	l1_read_monitors(&h);
+	h.nb_slots[0] = L1_NB_SERVING;
+	l1.frames = 0;
+	l1_read_monitors(&h);
+	int bad = serving_levels != 1 || serving_last != 30 || l1.rxlev != 30 || l1.nb[0].count != 1 ||
+	          cells;
+	reads = reads_before; /* the later checks count their own reads */
+	sample = sample_before;
+	return bad;
+}
+
 /* EL71 preparation schedules A0C804F2, A0C80692 and A0C80832. */
 static int check_facch_schedule(void) {
 	for (unsigned tn = 0; tn < 8; tn++) {
@@ -523,6 +596,7 @@ int main(void) {
 	errors += check_report_snapshot();
 	errors += check_facch_order();
 	errors += check_neighbours();
+	errors += check_monitor_round();
 	errors += check_facch_schedule();
 	l1 = (struct l1_sched_state){.cbch_enabled = true, .cbch_tn = 1,
 	                             .ccch_mode = GSM_L1_CCCH_COMBINED, .pdch_tn = GSM_L1_PDCH_NONE};

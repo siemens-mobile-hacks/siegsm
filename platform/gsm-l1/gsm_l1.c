@@ -60,7 +60,6 @@ int gsm_l1_start(gsm_l1_indication_t cb, void *ctx) {
 	ret = l1_dsp_setup();
 	if (ret < 0)
 		goto fail;
-	l1_afc_update();
 	ret = l1_sched_start();
 	if (ret < 0)
 		goto fail_dsp;
@@ -164,8 +163,13 @@ unsigned int gsm_l1_work(unsigned timeout_ms) {
 		int dk = 0;
 
 		api.temperature_at = siegsm_time_us() + TEMPERATURE_US;
-		l1_tx_temperature(l1hw_temperature_dk(&dk), dk);
+		int err = l1hw_temperature_dk(&dk);
+
+		l1_tx_temperature(err, dk);
+		l1_afc_temperature(err, dk);
 	}
+	l1_subrange_save();
+	l1_afc_learn_save_now();
 	while (!l1_ring_get(&l1.ind, &m)) {
 		uint64_t now = siegsm_time_us();
 
@@ -226,6 +230,43 @@ void gsm_l1_rx_info(struct gsm_l1_rx_info *out) {
 	out->tx_ta = l1.dm_ta;
 	l1_tx_temp_info(&out->temp_dk, &out->temp_state, &out->temp_status);
 	l1_afc_info(&out->afc_dc, &out->afc_correction, &out->afc_status, &out->afc_mode);
+	out->afc_trial = l1_afc_trial_get();
+}
+
+_Static_assert(GSM_L1_SUBRANGE_OFF == (int)L1_SUBRANGE_OFF &&
+               GSM_L1_SUBRANGE_NO_CURVE == (int)L1_SUBRANGE_NO_CURVE, "sub-range statuses");
+
+void gsm_l1_subrange(struct gsm_l1_subrange_info *out) {
+	l1_subrange_info(out);
+}
+
+int gsm_l1_subrange_step(int dir) {
+	return l1_subrange_step(dir);
+}
+
+int gsm_l1_afc_learn(void) {
+	return l1_afc_learn_request();
+}
+
+void gsm_l1_afc_track(struct gsm_l1_afc_track_info *out) {
+	l1_afc_track_info(out);
+}
+
+void gsm_l1_afc_trial(int32_t offset) {
+	l1_afc_trial(offset);
+	l1_afc_update();
+}
+
+const char *gsm_l1_subrange_name(uint8_t status) {
+	static const char *const names[] = {
+	        [L1_SUBRANGE_OK] = "ok",
+	        [L1_SUBRANGE_OFF] = "not this transceiver",
+	        [L1_SUBRANGE_NO_STEP] = "EELITE 307 missing or refused",
+	        [L1_SUBRANGE_NO_RANGE] = "EEFULL 5436 missing or refused",
+	        [L1_SUBRANGE_NO_CURVE] = "EELITE 306 missing or refused",
+	};
+
+	return status < L1_SUBRANGE_STATUSES && names[status] ? names[status] : "?";
 }
 
 const char *gsm_l1_afc_name(uint8_t status) {

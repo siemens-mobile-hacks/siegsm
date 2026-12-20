@@ -1,6 +1,27 @@
 --- a/libosmocore/src/isdn/lapd_core.c
 +++ b/libosmocore/src/isdn/lapd_core.c
-@@ -2095,6 +2095,14 @@
+@@ -988,4 +988,8 @@
+ 	lapd_send_ua(lctx, length, msg->l3h);
+ #endif
++	/* A new sequence space cannot continue a partially received
++	 * message. Retain it on ignored SABMs and contention retries. */
++	msgb_free(dl->rcv_buffer);
++	dl->rcv_buffer = NULL;
+ 	/* set Vs, Vr and Va to 0 */
+ 	dl->v_send = dl->v_recv = dl->v_ack = 0;
+@@ -1709,8 +1713,8 @@
+ 			if (!lctx->more) {
+ 				LOGDL(dl, LOGL_INFO, "message in multiple I frames (last message)\n");
+-				rc = send_dl_l3(PRIM_DL_DATA,
+-					PRIM_OP_INDICATION, lctx,
+-					dl->rcv_buffer);
++				struct msgb *complete = dl->rcv_buffer;
+ 				dl->rcv_buffer = NULL;
++				rc = send_dl_l3(PRIM_DL_DATA, PRIM_OP_INDICATION, lctx,
++					complete);
+ 			} else
+ 				LOGDL(dl, LOGL_INFO, "message in multiple I frames (next message)\n");
+@@ -2095,6 +2099,14 @@
  
  	LOGDL(dl, LOGL_INFO, "perform suspension\n");
  

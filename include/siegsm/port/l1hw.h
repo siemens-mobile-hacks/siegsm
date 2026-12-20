@@ -161,11 +161,27 @@ struct l1hw_rf_channel l1hw_rf_channel(unsigned int index);
  * bands' (the same numbers name a DCS1800 and a PCS1900 channel, so the band is needed). */
 unsigned int l1hw_rf_index(uint8_t band, uint16_t arfcn);
 
+/*
+ * The transceiver the telegrams below are for (FW89: doc/hw/gsm-l1-rf-bright6pla.md): the
+ * HD155153NP (the S68's HD155165BP too) or the E71's Bright 6PLA. Layer 1 takes the transmit
+ * window's timing from it (gsm-l1-rf-bright6pla.md fact 12). Fixed once l1hw_rf_board_init()
+ * returns.
+ */
+enum l1hw_rf_chip {
+	L1HW_RF_HD155153NP,
+	L1HW_RF_BRIGHT6PLA,
+};
+enum l1hw_rf_chip l1hw_rf_chip(void);
+/* The Bright's crystal sub-range (R7 bits 19:14) the next init telegrams carry: layer 1 calls it
+ * after l1hw_rf_board_init() (which starts from the phone's EEFULL 5436). Not used otherwise. */
+void l1hw_rf_subrange_set(uint8_t subrange);
+
 /* R1's MODE field (bits 20:19): the stock's receive windows use 0 and its monitors 3. */
 #define L1HW_RF_MODE_RX 0u
 #define L1HW_RF_MODE_MONITOR 3u
 
-/* Telegrams, as l1hw_tpu_slot() takes them: value << 3 | register address. */
+/* Telegrams, as l1hw_tpu_slot() takes them: value << 3 | register address on the HD155153NP,
+ * register << 20 | value on the Bright. */
 /* R1 for receiving a channel: band, divider, RECEIVE and the stock's TX_OFFSET ranges (fact 6). */
 uint32_t l1hw_rf_receive(uint8_t band, uint16_t arfcn, unsigned int mode);
 /*
@@ -180,6 +196,10 @@ uint32_t l1hw_rf_transmit(uint8_t band, uint16_t arfcn);
  * (one byte). The byte count is l1hw_rf_transmit_aux_bytes(). */
 uint32_t l1hw_rf_transmit_aux(void);
 unsigned int l1hw_rf_transmit_aux_bytes(void);
+/* R4 = 0 (one byte), the end of every window: what l1hw_tpu_slot_disable() sends. */
+uint32_t l1hw_rf_end(void);
+/* The Bright's R6 = 0 (one byte) before the transmit's R4; the HD155153NP's l1hw_rf_end(). */
+uint32_t l1hw_rf_transmit_end(void);
 
 /*
  * Gain state (fact 11): bits 15:8 a signed residual (dB x 8), bits 7:6 the front-end range, bits
@@ -190,24 +210,39 @@ unsigned int l1hw_rf_transmit_aux_bytes(void);
 uint16_t l1hw_rf_gain_initial(void);
 #define L1HW_RF_GAIN_INITIAL l1hw_rf_gain_initial()
 /* The monitor level (quarter dB) of the emulator's cell, -60 dBm, at L1HW_RF_GAIN_INITIAL: 48 on
- * the EL71 and S75, 207 on the S68 (gsm-l1-rf.md fact 14; board-s68.md fact 76). Provisional
- * until the calibration blocks are read. */
+ * the EL71 and S75, 207 on the S68 (gsm-l1-rf.md fact 14; board-s68.md fact 76), 103 on the
+ * E71's Bright 6PLA (FW89: gsm-l1-rf-bright6pla.md fact 22). Provisional until the calibration
+ * blocks are read. */
 int16_t l1hw_rf_level_ref(void);
+/* Whose uplink window the phone's stock uses (FW89: doc/hw/gsm-l1.md fact 28): the EL71's (the
+ * S68's too), the S75's, or the E71's. */
+enum l1hw_rf_tx_layout {
+	L1HW_RF_TX_EL71,
+	L1HW_RF_TX_S75,
+	L1HW_RF_TX_E71,
+};
+enum l1hw_rf_tx_layout l1hw_rf_tx_layout(void);
 #define L1HW_RF_GAIN_RANGE(g) (((g) >> 6) & 3u)
 #define L1HW_RF_GAIN_STEP(g)  ((g) & 0x3Fu)
-/* R2: FRONT_END from the range (0 -> 3, 1 -> 2, 2 -> 0) and the PGA step. */
+/* R2: FRONT_END from the range (0 -> 3, 1 -> 2, 2 -> 0) and the PGA step; two bytes. */
 uint32_t l1hw_rf_gain(uint16_t gain);
-/* The gain telegram of a raw R2 value: bits 5:0 PGA step, bits 7:6 front end (fact 5). */
+/* The gain telegram of a raw HD155153NP R2 value: bits 5:0 PGA step, bits 7:6 front end (fact 5);
+ * the Bright's of the same front end and step. */
 uint32_t l1hw_rf_gain_r2(uint8_t r2);
 
 /* The RF init telegrams of gsm-l1-rf.md fact 8: R1 = 0, R5 = 0x000008, R6 sub-registers 0, 1, 2,
  * then 4-7 with the AM loop's calibration (l1hw_rf_am_loop()), then R7 = 0 (one byte): ten, the
  * stock's. Without the calibration R6 sub-register 4 goes without it and 5-7 not at all: seven. The
- * S68's are eight (board-s68.md fact 74). L1HW_RF_INIT_TELEGRAMS is the most there are. */
-#define L1HW_RF_INIT_TELEGRAMS 10u
+ * S68's are eight (board-s68.md fact 74), the Bright's nineteen (gsm-l1-rf-bright6pla.md fact 8).
+ * L1HW_RF_INIT_TELEGRAMS is the most there are. gap: spacings the init window leaves before the
+ * telegram (the Bright's fifth: three); again: what the init windows after the radio's first
+ * send in its place (the Bright's R4 and R7: R0 = 0; otherwise the telegram). */
+#define L1HW_RF_INIT_TELEGRAMS 19u
 struct l1hw_rf_init_telegram {
 	uint32_t telegram;
 	unsigned int bytes;
+	unsigned int gap;
+	uint32_t again;
 };
 /* The AM loop's four (a, b) pairs of EELITE 27 (gsm-l1-rf.md fact 25), or NULL: none. R6
  * sub-registers 5, 6, 7 and 4 carry pairs 0-3 in telegram bits 16:11 (a) and 19:17 (b). Not on the S68. */
@@ -299,6 +334,15 @@ int l1hw_cal_eelite(uint32_t id, struct l1hw_cal_block *block);
 /* An EEFULL block copied into buf (at most max bytes): its length and version. 0, -ENOENT or
  * -EINVAL. Thread. */
 int l1hw_cal_eefull(uint32_t id, uint8_t *buf, uint32_t max, uint32_t *len, uint8_t *version);
+/*
+ * Writes len bytes at offset of EEFULL block id's data (after its version byte) the stock's way:
+ * a new copy of the whole block, the old one marked obsolete, read back and checked. Layer 1
+ * writes only the Bright 6PLA's sub-range, block 5436 at 0x12, 2 bytes (the owner's exception to
+ * "EEFULL is never written"). 0, or a negative errno (-ENOENT no such block, -ENOSPC no room
+ * without the stock's clean-up, -EINVAL a layout the port doesn't know, -EIO the flash). Thread,
+ * never from an interrupt; may take milliseconds.
+ */
+int l1hw_cal_eefull_write(uint32_t id, uint32_t offset, const uint8_t *data, uint32_t len);
 
 /* ---- Board ---------------------------------------------------------------------------------- */
 
@@ -337,6 +381,9 @@ enum l1hw_cpu_client {
 	L1HW_CPU_SIM,   /* the SIM exchange */
 };
 void l1hw_cpu_request(enum l1hw_cpu_client client, enum l1hw_cpu_level level);
+/* The platform's deep sleep, with layer 1 as its client (gsm_l1_sleep_frames() and
+ * gsm_l1_slept(), siegsm/gsm_l1.h): given when the scheduler starts, NULLs when it stops. Thread. */
+void l1hw_sleep_client(uint32_t (*frames)(void), void (*slept)(uint32_t frames));
 /* The mixed-signal domain's clock: the PLL (104 MHz, which the modulator's symbol rate needs)
  * or the oscillator (26 MHz). Thread. */
 void l1hw_clock_ms_pll(bool on);

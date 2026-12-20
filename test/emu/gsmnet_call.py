@@ -1,29 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""A call on the Osmocom network: the traffic channel of platform/gsm-l1 (l1_tch.c).
+"""Exercise FR assignment, a local MNCC answer and release with one handset.
 
-The emulator's built-in cell takes no calls (CM SERVICE REJECT), so the Osmocom network of
-tools/gsmnet/gsmnet.py is started (one cell, full-rate speech) and the debug image (with its
-Osmocom stack, as every image, D66) boots against it with the emulator's virtual SIM
-(IMSI 001010000001000). Once registered, `fw89 call dial 1001` makes the network assign a TCH/F:
-the image must take it (ASSIGNMENT COMPLETE: the SABM on the fast associated control channel and
-the network's UA), carry blocks both ways on it (and, when it lasts a period, on the slow one), and
-take the network's CHANNEL RELEASE back to idle and a new registration. The network ends the call
-itself: its MSC does not put calls through to its own subscribers here, so the call lasts about a
-second, with the channel established all the same. The serial log must show
-  - "telephony: tch tn N": the assignment reached the layer;
-  - "telephony: tch ul facch: 01 3f 01" (the SABM) and a "telephony: tch dl facch" line with the
-    network's "01 73 01" (UA);
-  - "telephony: tch end facch=<n>/<n> sacch=<n>/<n> bad=0": the channel released with no block
-    the DSP flagged, then "telephony: registered" again (the SACCH's 480 ms period is longer than
-    such a call often is, so its counts are reported, not required);
-and the BSC's log must have no "Assignment failed" for the call while the MSC's has "Assignment
-done". The network's ports are fixed, so the test runs alone. Exits 77 ("skip") without the Osmocom sources, the network's programs or the
-fullflash.
-
-  test/emu/gsmnet_call.py --board el71 --name INSTANCE [--no-build]
-The flash is emu_prepare's: build/check-gsmnet-call-el71/flash.bin (an instance's directory is
-cleared at its start, so it does not live there).
+Run alone with gsmnet stopped. The handset dials 1001 and hangs up after
+CONNECT ACK. Require the FACCH SABM and UA, MSC assignment completion,
+a clean DSP release and a new registration indication after TCH teardown.
 """
 import argparse
 import os
@@ -31,6 +12,8 @@ import re
 import shutil
 import subprocess
 import sys
+import time
+import gsmnet_mncc
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
@@ -64,6 +47,31 @@ def count(pattern, text):
 	return len(re.findall(pattern, text, re.M))
 
 
+def wait_call(serial, offset, endpoint, timeout=90):
+	"""Read only this call, even when registration was printed before dialling."""
+	deadline = time.monotonic() + timeout
+	while time.monotonic() < deadline:
+		text = read(serial, offset)
+		if endpoint.failure or endpoint.released.is_set() or re.search(
+		        r"telephony: (?:call ended|tch end)|PANIC|up_assert", text):
+			return False
+		if endpoint.connected.is_set() and "telephony: call outgoing active 1001" in text:
+			return True
+		time.sleep(0.1)
+	return False
+
+
+def assignment_complete(msc):
+	# "Assignment done in unexpected CC state" is an error in OsmoMSC 1.16.
+	return ("Assignment Complete: RAN:" in msc and
+	        "Assignment done in unexpected CC state" not in msc)
+
+
+def returned_to_idle(text):
+	end = re.search(r"^telephony: tch end .*", text, re.M)
+	return bool(end and re.search(r"^telephony: registered 001-01 signal [1-9]", text[end.end():], re.M))
+
+
 def run(board, inst, no_build):
 	# inst: the instance's name; its flash is outside the instance's directory, which
 	# emu.py start clears
@@ -76,31 +84,46 @@ def run(board, inst, no_build):
 	                  cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT).returncode:
 		return ["flash failed"]
 	failures = []
-	# The network: ours to stop only if this run started it.
-	started = net("status").returncode != 0
-	if started:
-		r = net("start", "--cells", "1", "--codecs", "fr")
-		print(f"gsmnet: {r.stdout.strip().splitlines()[-1] if r.stdout.strip() else r.returncode}")
-		if r.returncode != 0:
-			return [f"the Osmocom network did not start: {r.stdout.strip()[-200:]}"]
+	if net("status").returncode == 0:
+		return ["run alone with gsmnet stopped (requires the test's MNCC socket)"]
+	r = net("start", "--cells", "1", "--codecs", "fr", "--mncc")
+	print(f"gsmnet: {r.stdout.strip().splitlines()[-1] if r.stdout.strip() else r.returncode}")
+	if r.returncode != 0:
+		return [f"the Osmocom network did not start: {r.stdout.strip()[-200:]}"]
 	logs = ROOT / "build/gsmnet/logs"
+	endpoint = gsmnet_mncc.AnsweringEndpoint()
+	connected = started = False
 	try:
-		net("subscriber", IMSI)
+		endpoint.start(logs.parent)
+		connected = True
+		if net("subscriber", IMSI).returncode:
+			return ["could not provision the caller"]
 		r = emu("start", inst, "--device", f"siemens-{board}", "--flash", str(flash), "--serial",
 		        "--gsm", "trxmux", "--sim-imsi", IMSI)
 		if r.returncode != 0:
 			return [f"the emulator did not start: {r.stdout.strip()[-200:]}"]
-		if emu("wait", inst, "--serial", r"telephony: registered", "--timeout", 600).returncode != 0:
+		started = True
+		if emu("wait", inst, "--serial", r"telephony: registered 001-01 signal [1-9]", "--timeout", 600).returncode != 0:
 			return ["no 'telephony: registered' on the Osmocom network"]
 		serial = ROOT / "build/run" / inst / "serial.log"
 		offset = serial.stat().st_size
 		net_offsets = {n: (logs / f"{n}.log").stat().st_size for n in ("bsc", "msc")}
-		emu("serial", inst, "--send", "fw89 call dial 1001\r", "--expect", "call dial", "--timeout", 10)
-		if emu("wait", inst, "--serial", r"telephony: tch end", "--timeout", 180).returncode != 0:
-			failures.append("no 'telephony: tch end' after dialling: the traffic channel was not established "
-			                "or not released")
-		if emu("wait", inst, "--serial", r"telephony: registered 001-01 signal [1-9]", "--timeout", 600).returncode != 0:
-			failures.append("no new registration after the call")
+		if emu("serial", inst, "--send", "fw89 call dial 1001\r", "--expect", "fw89: call dial 0",
+		       "--timeout", 10).returncode:
+			failures.append("dial command failed")
+		elif not wait_call(serial, offset, endpoint):
+			failures.append("call did not reach active with MNCC CONNECT ACK")
+		elif emu("serial", inst, "--send", "fw89 call hangup\r", "--expect", "fw89: call hangup 0",
+		         "--timeout", 10).returncode:
+			failures.append("hangup command failed")
+		else:
+			deadline = time.monotonic() + 90
+			while time.monotonic() < deadline:
+				if endpoint.released.is_set() and returned_to_idle(read(serial, offset)):
+					break
+				time.sleep(0.2)
+			else:
+				failures.append("missing MNCC release or registration after TCH teardown")
 		text = read(serial, offset)
 		for line in text.splitlines():
 			if re.search(r"telephony: (call|tch)", line):
@@ -112,24 +135,30 @@ def run(board, inst, no_build):
 		if not re.search(r"^telephony: tch dl facch fn \d+ crc 0: 01 73 01 ", text, re.M):
 			failures.append("no UA received on the traffic channel: the assignment was not acknowledged")
 		end = re.search(r"^telephony: tch end (.*)$", text, re.M)
-		if end:
+		if not end:
+			failures.append("no traffic channel release")
+		else:
 			print(f"{board}: telephony: tch end {end.group(1)}")
 			m = re.search(r"bad=(\d+)", end.group(1))
 			if not m or m.group(1) != "0":
 				failures.append("a block the DSP flagged on the traffic channel")
-		if "telephony: call ended" not in text:
-			failures.append("no 'telephony: call ended'")
+		if "telephony: call ended (cause 16)" not in text:
+			failures.append("no normal call clearing")
 		if re.search(r"assert|panic|stack overflow|Data abort|Prefetch abort", text):
 			failures.append("a crash line in the log")
 		bsc, msc = (read(logs / f"{n}.log", net_offsets[n]) for n in ("bsc", "msc"))
-		if "Assignment done" not in msc:
-			failures.append("the MSC's log has no 'Assignment done'")
+		if not assignment_complete(msc):
+			failures.append("the MSC did not confirm a successful assignment")
 		if re.search(r"[Aa]ssignment (failed|Failure)", bsc + msc):
 			failures.append("the network reports an assignment failure")
 		(logs.parent / f"{inst}-call.txt").write_text(text)
 	finally:
-		emu("stop", inst)
-		if started:
+		try:
+			if started:
+				emu("stop", inst)
+			if connected:
+				endpoint.close()
+		finally:
 			net("stop")
 	return failures
 

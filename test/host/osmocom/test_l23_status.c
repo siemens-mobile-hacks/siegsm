@@ -72,7 +72,18 @@ static void check_paging(void) {
 		}
 	}
 	assert(!l23_paging(&phone, true).period);
-	si->bs_ag_blks_res = 1;
+	/* Reserved AGCH blocks: the paging blocks are the ones after them, block zero never one. */
+	unsigned blocks = si->ccch_conf ? 3 : 9;
+	for (unsigned res = 1; res < blocks; res++) {
+		si->bs_ag_blks_res = res;
+		struct osmo_l1ctl_paging p = l23_paging(&phone, false);
+		unsigned count = (blocks - res) * si->pag_mf_periods;
+		unsigned group = 999 % count, extended = (group + 2) % count; /* the IMSI ends in 999 */
+		assert(p.period && !p.protected_mf);
+		assert(p.block == group / (blocks - res) * blocks + res + group % (blocks - res));
+		assert(p.extended == extended / (blocks - res) * blocks + res + extended % (blocks - res));
+	}
+	si->bs_ag_blks_res = blocks;
 	assert(!l23_paging(&phone, false).period);
 	si->bs_ag_blks_res = 0;
 	si->ccch_conf = 2;
@@ -81,11 +92,88 @@ static void check_paging(void) {
 	si->si3 = 0;
 	assert(!l23_paging(&phone, false).period);
 	si->si3 = 1;
+	/* Limited service (no location updating: the receive-only boots) camped normally or on any
+	   cell keeps the plan; normal service on any cell, or another substate, doesn't. */
+	phone.mmlayer.substate = GSM48_MM_SST_LIMITED_SERVICE;
+	assert(l23_paging(&phone, false).period);
+	cs->state = GSM322_C7_CAMPED_ANY_CELL;
+	assert(l23_paging(&phone, false).period);
+	phone.mmlayer.substate = GSM48_MM_SST_NORMAL_SERVICE;
+	assert(!l23_paging(&phone, false).period);
+	phone.mmlayer.substate = GSM48_MM_SST_ATTEMPT_UPDATE;
+	cs->state = GSM322_C3_CAMPED_NORMALLY;
+	assert(!l23_paging(&phone, false).period);
+	phone.mmlayer.substate = GSM48_MM_SST_NORMAL_SERVICE;
+	assert(l23_paging(&phone, false).period);
 	phone.subscr.imsi[3] = '?';
 	assert(!l23_paging(&phone, false).period);
 	strcpy(phone.subscr.imsi, "001010000001000");
 	cs->selected = 0;
 	assert(!l23_paging(&phone, false).period);
+}
+
+static struct l23_status status(void) {
+	struct l23_status s;
+	assert(osmo_l23_status(&s) == 0);
+	return s;
+}
+
+/* A camp whose location updates fail: the level stays the cell's through each attempt, and the
+   registration says whether an attempt failed yet. */
+static void check_camped(void) {
+	struct gsm48_mmlayer *mm = &phone.mmlayer;
+	struct gsm322_cellsel *cs = &phone.cellsel;
+
+	phone.subscr.sim_pin_required = false;
+	phone.subscr.sim_valid = true;
+	cs->selected = 1;
+	cs->sel_arfcn = 42;
+	cs->rla_c_dbm = -70;
+	mm->state = GSM48_MM_ST_MM_IDLE;
+	mm->substate = GSM48_MM_SST_LOC_UPD_NEEDED;
+	struct l23_status s = status();
+	assert(s.registration == L23_UNREGISTERED && s.signal == 4 && s.update == L23_UPDATE_PENDING);
+	/* The attempt: the cell unselected while the connection is set up. */
+	mm->state = GSM48_MM_ST_WAIT_RR_CONN_LUPD;
+	cs->selected = 0;
+	s = status();
+	assert(s.signal == 4 && s.update == L23_UPDATE_PENDING);
+	/* Released: T3211 runs, the cell is synced again and has no level yet. */
+	mm->state = GSM48_MM_ST_MM_IDLE;
+	mm->substate = GSM48_MM_SST_ATTEMPT_UPDATE;
+	mm->start_t3211 = 1;
+	cs->selected = 1;
+	cs->rla_c_dbm = -128;
+	s = status();
+	assert(s.signal == 4 && s.update == L23_UPDATE_FAILED);
+	/* The next attempt: still failed until a registration. */
+	mm->start_t3211 = 0;
+	mm->state = GSM48_MM_ST_WAIT_RR_CONN_LUPD;
+	s = status();
+	assert(s.signal == 4 && s.update == L23_UPDATE_FAILED);
+	/* Another cell without a level yet: no bars from the old one. */
+	mm->state = GSM48_MM_ST_MM_IDLE;
+	cs->sel_arfcn = 43;
+	assert(status().signal == 0);
+	cs->rla_c_dbm = -90;
+	assert(status().signal == 2);
+	/* Registered: the failure is forgotten. */
+	mm->substate = GSM48_MM_SST_NORMAL_SERVICE;
+	s = status();
+	assert((s.registration == L23_REGISTERED || s.registration == L23_ROAMING) &&
+	       s.update == L23_UPDATE_NONE);
+	mm->substate = GSM48_MM_SST_LOC_UPD_NEEDED;
+	assert(status().update == L23_UPDATE_PENDING);
+	/* Rejected: limited service. */
+	mm->substate = GSM48_MM_SST_LIMITED_SERVICE;
+	assert(status().update == L23_UPDATE_FAILED);
+	/* Searching drops the kept level. */
+	mm->substate = GSM48_MM_SST_PLMN_SEARCH;
+	cs->selected = 0;
+	assert(status().signal == 0);
+	mm->state = GSM48_MM_ST_WAIT_RR_CONN_LUPD;
+	mm->substate = GSM48_MM_SST_LOC_UPD_NEEDED;
+	assert(status().signal == 0);
 }
 
 int main(void) {
@@ -129,5 +217,6 @@ int main(void) {
 	assert(registration() == L23_OFF);
 	phone.subscr.sim_pin_required = true;
 	assert(registration() == L23_PIN_REQUIRED);
+	check_camped();
 	return 0;
 }

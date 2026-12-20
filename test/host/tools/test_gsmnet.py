@@ -27,6 +27,8 @@ else:
     emu = None
 import gsmnet  # noqa: E402
 import gsmnet_sms  # noqa: E402
+import gsmnet_pair as pair  # noqa: E402
+import gsmnet_call  # noqa: E402
 import gsmnet_audio  # noqa: E402
 import gsmnet_cbch  # noqa: E402
 import gsmnet_access  # noqa: E402
@@ -182,6 +184,44 @@ class EmuOptions(unittest.TestCase):
         self.assertTrue(Path(args[5]).is_absolute())
 
 
+class MuxTiming(unittest.TestCase):
+    def capture(self, events):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'mux.pcap'
+            with path.open('wb') as f:
+                f.write(gsmtap.pcap_header()[:20] + struct.pack('<I', 1))
+                for i, (client, tn, fn) in enumerate(events):
+                    if tn is None:
+                        src, dst = client, 5750
+                        msg = b'F' + struct.pack('!I', fn)
+                    else:
+                        src, dst = 5750, client
+                        msg = b'D' + struct.pack('!BI', 0x10 | tn, fn) + bytes(149)
+                    data = bytearray(gsmtap.wrap(msg, ('127.0.0.1', src)))
+                    struct.pack_into('!H', data, 22, dst)
+                    frame = bytes(12) + b'\x08\x00' + data
+                    f.write(struct.pack('<IIII', i, 0, len(frame), len(frame)) + frame)
+            self.assertEqual(list(gsmtap.read_pcap(path)), [])
+            return list(gsmtap.mux_reuse(path, 2))
+
+    def test_wrap(self):
+        end = gsmtap.HYPERFRAME
+        events = [(4000, None, end-3), (4000, 2, end-1), (4000, 2, 63),
+                  (4000, None, end-3), (4000, None, end-4), (4000, None, 0)]
+        self.assertEqual(self.capture(events), [(4000, end-1, 63, end-3, 0, 5000)])
+
+    def test_scope(self):
+        events = [(4000, None, 1), (4001, None, 1), (4000, 2, 10), (4001, 2, 74),
+                  (4000, 3, 74), (4000, None, 10), (4000, 2, 74), (4000, None, 11),
+                  (4000, 2, 138), (4001, None, 12)]
+        self.assertEqual(self.capture(events), [])
+
+    def test_invalid_frame(self):
+        events = [(4000, None, 1), (4000, 2, 5), (4000, 2, gsmtap.HYPERFRAME+69),
+                  (4000, None, 2)]
+        self.assertEqual(self.capture(events), [])
+
+
 class Gsmtap(unittest.TestCase):
     def test_summary_names_messages(self):
         si3 = bytes([0x49, 0x06, 0x1b]) + b'\x2b' * 20
@@ -264,6 +304,115 @@ TEMPLATES = {
     'osmo-stp.cfg': 'cs7 instance 0\n', 'osmo-hlr.cfg': 'hlr\n', 'osmo-mgw.cfg': 'mgcp\n',
     'osmo-cbc.cfg': 'cbc\n',
 }
+
+
+class PairSetup(unittest.TestCase):
+    def test_current_service(self):
+        ok = 'telephony: registered 001-01 signal 4 number +123\r\n'
+        lost = 'telephony: unregistered 001-01 signal 4 (registering)\r\n'
+        self.assertTrue(pair.registered(lost + ok))
+        self.assertFalse(pair.registered(ok + lost))
+        self.assertFalse(pair.registered(ok.replace('signal 4', 'signal 0')))
+
+    def test_subscriber(self):
+        phone = pair.Phone('paired', 's75', '1001', None)
+        ok = (f'    IMSI: {phone.imsi}\r\n    MSISDN: 1001\r\n    Flags: \r\n'
+              '      IMSI detached:   false\r\n      Location conf. in HLR:  true\r\n'
+              '      Conf. by radio contact:   true\r\n')
+        self.assertIsNone(pair.vlr_problem(phone, ok))
+        for text in ('% No subscriber found', ok.replace('1001', '1000'), ok.replace('false', 'true'),
+                     ok + '    New TMSI: 01234567\r\n'):
+            self.assertTrue(pair.vlr_problem(phone, text))
+
+    def test_service_reports_both_phones(self):
+        phones = (pair.Phone('paired', 'el71', '1000', None), pair.Phone('paired', 's75', '1001', None))
+        logs = ['', 'telephony: registered 001-01 signal 4\n']
+        with patch.object(pair, 'read', side_effect=logs), patch.object(pair, 'net') as query:
+            query.return_value.returncode = 0
+            query.return_value.stdout = '% No subscriber found'
+            with contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(pair.Failure, 'el71: no current handset.*s75: missing subscriber'):
+                    pair.await_service(phones, 0)
+
+    def test_clear_after_alerting(self):
+        phone = pair.Phone('paired', 'el71', '1000', None)
+        active = 'telephony: call outgoing active 1001'
+        ended = 'telephony: call ended (cause 18) 1001'
+        log = 'telephony: call outgoing alerting 1001\r\n' + ended + '\r\n' + active
+        with patch.object(pair, 'read', return_value=log), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(pair.Failure, 'cause 18.*outgoing active'):
+                phone.await_line(active)
+            self.assertEqual(phone.await_line(r'telephony: call ended \(cause 18\) 1001').group(), ended)
+
+    def test_early_clear(self):
+        a = pair.Phone('paired', 'el71', '1000', None)
+        b = pair.Phone('paired', 's75', '1001', None)
+        with patch.object(pair, 'read', side_effect=['', 'telephony: call ended (cause 18) 1001\r\n']):
+            with self.assertRaisesRegex(pair.Failure, 'cause 18.*before s75 rang'):
+                b.await_line('telephony: call incoming', caller=a)
+
+
+class SingleCall(unittest.TestCase):
+    def setUp(self):
+        self.endpoint = mncc.AnsweringEndpoint()
+        self.sent = []
+        self.endpoint.send = lambda kind, ref, *args: self.sent.append((kind, ref))
+
+    def message(self, kind, ref=7, number=b'1001'):
+        packet = bytearray(mncc.HELLO[2])
+        struct.pack_into('=II', packet, 0, kind, ref)
+        packet[120:124] = number
+        self.endpoint.message(packet)
+
+    def test_local_answer(self):
+        self.message(mncc.SETUP_IND)
+        self.assertEqual(self.sent, [(mncc.PROCEEDING, 7)])
+        self.message(mncc.COMPLETE_IND)
+        self.assertFalse(self.endpoint.connected.is_set())
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as mgw:
+            mgw.bind(('127.0.0.1', 0))
+            packet = bytearray(mncc.HELLO[2])
+            struct.pack_into('=IIH', packet, 0, mncc.RTP_CREATE, 7, socket.AF_INET)
+            struct.pack_into('!H', packet, 10, mgw.getsockname()[1])
+            packet[12:16] = socket.inet_aton('127.0.0.1')
+            self.addCleanup(self.endpoint.disconnect)
+            self.endpoint.message(packet)
+            self.assertEqual(next(iter(self.endpoint.media)).getpeername(), mgw.getsockname())
+        self.assertEqual(self.sent, [(mncc.PROCEEDING, 7), (mncc.RTP_CONNECT, 7),
+                                     (mncc.ALERT_REQ, 7), (mncc.SETUP_RSP, 7)])
+        self.message(mncc.COMPLETE_IND, 8)
+        self.assertFalse(self.endpoint.connected.is_set())
+        self.message(mncc.COMPLETE_IND)
+        self.assertTrue(self.endpoint.connected.is_set())
+        self.message(mncc.DISC_IND)
+        self.assertEqual(self.sent[-1], (mncc.REL_REQ, 7))
+        self.assertFalse(self.endpoint.released.is_set())
+        self.message(mncc.REL_CNF)
+        self.assertTrue(self.endpoint.released.is_set())
+
+    def test_wrong_destination(self):
+        with self.assertRaises(ValueError):
+            self.message(mncc.SETUP_IND, number=b'1002')
+        self.assertFalse(self.sent)
+
+    def test_failed_call(self):
+        self.message(mncc.SETUP_IND)
+        self.message(mncc.REJ_IND)
+        with patch.object(gsmnet_call, 'read', return_value='telephony: call outgoing active 1001'):
+            self.assertFalse(gsmnet_call.wait_call(None, 0, self.endpoint, 1))
+
+    def test_assignment_result(self):
+        error = 'Assignment done in unexpected CC state: 0'
+        success = 'Assignment Complete: RAN: GSM, CN: GSM'
+        self.assertFalse(gsmnet_call.assignment_complete(error))
+        self.assertFalse(gsmnet_call.assignment_complete(success + '\n' + error))
+        self.assertTrue(gsmnet_call.assignment_complete(success))
+
+    def test_registration_after_teardown(self):
+        registration = 'telephony: registered 001-01 signal 4\n'
+        end = 'telephony: tch end facch=3/3 sacch=1/1 bad=0\n'
+        self.assertFalse(gsmnet_call.returned_to_idle(registration + end))
+        self.assertTrue(gsmnet_call.returned_to_idle(registration + end + registration))
 
 
 class CallMedia(unittest.TestCase):
@@ -441,6 +590,21 @@ class CallMedia(unittest.TestCase):
 
 
 class SmsDelivery(unittest.TestCase):
+    def test_release_to_idle(self):
+        release = "Received 'RR_REL_IND' from RR in state MM connection active (sapi 3)\r\n"
+        registered = 'telephony: registered 001-01 signal 4\n'
+        for state in ('wait for network command', 'MM connection active'):
+            idle = f'DMM INFO new state {state} -> MM IDLE, normal service\n'
+            self.assertRegex(release + 'another line\n' + idle, gsmnet_sms.SMS_RELEASE)
+            self.assertNotRegex(release + idle.replace('normal', 'limited'), gsmnet_sms.SMS_RELEASE)
+        retry = release + registered + release.replace('RR_REL_IND', 'RR_EST_IND')
+        self.assertNotRegex(retry, gsmnet_sms.SMS_RELEASE)
+        self.assertNotRegex(retry + release, gsmnet_sms.SMS_RELEASE)
+        self.assertRegex(retry + release + registered, gsmnet_sms.SMS_RELEASE)
+        self.assertRegex(release + registered, gsmnet_sms.SMS_RELEASE)
+        self.assertNotRegex(registered + release, gsmnet_sms.SMS_RELEASE)
+        self.assertNotRegex(release.replace('sapi 3', 'sapi 0') + registered, gsmnet_sms.SMS_RELEASE)
+
     def test_acknowledged(self):
         with tempfile.TemporaryDirectory() as d, patch.object(gsmnet_sms, 'SMS_DB', Path(d) / 'sms.db'):
             conn = sqlite3.connect(gsmnet_sms.SMS_DB)

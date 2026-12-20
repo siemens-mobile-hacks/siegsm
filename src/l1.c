@@ -28,15 +28,51 @@
  *   telephony: l1 afc start=<hex> temperature=<C>C correction=<n> mode=<0-3> <ok|why it stays
  *              4800>, in the report: the AFCVAL written for the last search (bit 15 the output
  *              enable), the VCXO temperature and the oscillator model's correction it came from,
- *              EEFULL 5437's output mode (0, 1 the curve; 2, 3 its fixed value)
+ *              EEFULL 5437's output mode (0, 1 the curve; 2, 3 its fixed value); " trial=<n>"
+ *              while a hardware test's offset is added to the correction (gsm_l1_afc_trial())
  *   (debug) telephony: fbsb <arfcn> afc start=... the same, before a search's try lines
+ *   telephony: l1 afc track <camp|access|dedicated|large|watch|now> state=<0b|0d|0e|10> afc=<hex>
+ *              base=<n> correction=<n>
+ *              moved=<n> word=<Hz> samples=<n> gain=<n> period=<n> <tracking|held> updates=<n>
+ *              large=<n> timing=<ticks>/<n> frame_moves=<n> frame_moved=<ticks> start=<n>
+ *              start_moves=<n> learn=<samples>/<count>/<fits> learn_cond=<hex>
+ *              level_var=<n>: the AFC loop
+ *              (doc/hw/gsm-l1-rf.md facts 45-46): when a camp starts it, when an access or a
+ *              dedicated channel enters its state (0x0E, 0x10), after a measurement of
+ *              150 Hz or more (at most one line in 10 s), every 5 minutes while camped, and in
+ *              the report; afc the AFCVAL it wrote last, base the correction the
+ *              search started from, moved how far the loop has taken it, word and samples the
+ *              last update's mean frequency word and its count; timing the camp's last downlink
+ *              timing update (the mean timing word, TPU ticks, / its count), frame_moves and
+ *              frame_moved the updates that moved a frame and by how many ticks in all
+ *              (doc/hw/gsm-l1.md facts 26-27); start the correction the next search starts
+ *              from and start_moves how often the learning moved it (gsm-l1-rf.md fact 47);
+ *              learn the learning's samples since the start, EEFULL 5439's sample and fit counts,
+ *              learn_cond its last conditions (7fd: a sample could be taken), level_var the
+ *              serving level's variability (200-900, a sample needs 312 or less; fact 49)
+ *   telephony: l1 afc learn saved eefull 5439 +0x34 count=<n> fits=<n> | l1 afc learn save
+ *              failed <-errno>: a sample's sums written into the EEPROM as the stock writes them,
+ *              or why not (-EINVAL: the block isn't as FW89 read or last wrote it, nothing
+ *              written; -EIO: it didn't read back; later saves are then refused)
+ *   telephony: l1 subrange <start|now|moved, from the next radio start> r7=<n> next=<n>
+ *              range=<n>-<n> calibrated=<n> offset=<n> mean=<n> age=<n> window=<n>-<n>
+ *              <camped|not camped> moves=<n> saved=<n> | l1 subrange <start|now>: <why none>, the Bright
+ *              6PLA's crystal sub-range only (E71): at each radio start, in the report, when the
+ *              camp's watch moves it (the next radio start takes it), and (debug) "watch" every
+ *              10 minutes while camped
+ *   telephony: l1 subrange saved eefull 5436 +0x12 = <n> | l1 subrange save of <n> failed
+ *              <-errno>: a move written into the EEPROM as the stock writes it (the phone's next
+ *              start takes it too), or why not (the move still applies at the next radio start)
+ *   (debug) telephony: dm est chan <hex> arfcn <n> hopping=<n> tsc <n> (transmit on) | dm rel chan <hex>
+ *              (transmit off): a dedicated channel's start and end
  *   telephony: l1 tx temperature=<K>K (<C>C) state=<0-2> <ok|why it is held at 0>, in the report:
  *              the board temperature's last reading and the ramp's temperature state
  *   telephony: l1 unsupported <type>, once per type
  *   telephony: l1 receive only: request <gsm_l1 type> refused, once per type (RAM boot)
  *   telephony: tch tn <n> tsc <n> tch_mode <n> | telephony: tch end facch=<n>/<n> sacch=<n>/<n>
  *              bad=<n> ta=<n> fn=<n>
- *   (debug) telephony: fbsb <arfcn> fn=<n> result=<n> try=<n> ... per try of a search that found
+ *   (debug) telephony: fbsb <arfcn> fn=<n> result=<n> try=<n> ... [afc=<hex>] per try of a search
+ *              (afc: the AFCVAL the AFC loop wrote after the try's FCCH) that found
  *              a cell or began a sweep, at most one search of each kind a minute; telephony:
  *              fbsb sweep ... sweeps=<k>, the sweeps since the last such line, at most one a
  *              minute (fbsb_sweep())
@@ -202,9 +238,120 @@ static void print_afc(const char *tag, int arfcn) {
 	printf("telephony: %s ", tag);
 	if (arfcn >= 0)
 		printf("%d ", arfcn);
-	printf("afc start=%04x temperature=%s%d.%dC correction=%ld mode=%u %s\n", rx.afc,
+	printf("afc start=%04x temperature=%s%d.%dC correction=%ld mode=%u %s", rx.afc,
 	       dc < 0 ? "-" : "", abs(dc) / 10, abs(dc) % 10, (long)rx.afc_correction, rx.afc_mode,
 	       gsm_l1_afc_name(rx.afc_status));
+	if (rx.afc_trial)
+		printf(" trial=%ld", (long)rx.afc_trial);
+	printf("\n");
+}
+
+/* The Bright 6PLA's sub-range (gsm_l1_subrange), on the E71 only: at each radio start, at a
+ * move, in the report, and in debug builds every 10 minutes while camped. */
+#define SUBRANGE_EVERY_S 600
+
+static void print_subrange(const char *why) {
+	struct gsm_l1_subrange_info s;
+
+	gsm_l1_subrange(&s);
+	if (s.status == GSM_L1_SUBRANGE_OFF)
+		return;
+	if (s.status != GSM_L1_SUBRANGE_OK) {
+		printf("telephony: l1 subrange %s: %s\n", why, gsm_l1_subrange_name(s.status));
+		return;
+	}
+	printf("telephony: l1 subrange %s r7=%u next=%u range=%u-%u calibrated=%u offset=%ld mean=%u "
+	       "age=%u window=%u-%u %s moves=%lu saved=%u\n", why, s.applied, s.next, s.low, s.high,
+	       s.calibrated, (long)s.offset, s.mean, s.age, s.window_low, s.window_high,
+	       s.camped ? "camped" : "not camped", (unsigned long)s.moves, s.saved);
+}
+
+/* The AFC loop (gsm_l1_afc_track): when the camp starts it, every AFC_TRACK_EVERY_S while camped,
+ * after a large measurement (at most one line in AFC_TRACK_LARGE_S) and in the report. */
+#define AFC_TRACK_EVERY_S 300
+#define AFC_TRACK_LARGE_S 10
+
+static void print_track(const char *why, const struct gsm_l1_afc_track_info *t) {
+	printf("telephony: l1 afc track %s state=%02x afc=%04x base=%ld correction=%ld moved=%ld word=%d "
+	       "samples=%u gain=%u period=%u %s updates=%lu large=%lu timing=%d/%u frame_moves=%lu "
+	       "frame_moved=%ld start=%ld start_moves=%lu learn=%lu/%u/%u learn_cond=%03x level_var=%u\n", why, t->state, t->afc, (long)t->base, (long)t->correction,
+	       (long)(t->correction - t->base), t->x, t->samples, t->index, t->n,
+	       t->held ? "held" : "tracking", (unsigned long)t->updates, (unsigned long)t->large,
+	       t->timing, t->timing_samples, (unsigned long)t->timing_moves, (long)t->timing_moved,
+	       (long)t->start, (unsigned long)t->start_moves, (unsigned long)t->learn_samples,
+	       t->learn_count, t->learn_fits, t->learn_cond, t->learn_var);
+}
+
+static void afc_track_watch(void) {
+	static uint8_t state;
+	static uint32_t large, learn_saves;
+	static int32_t learn_save_err;
+	static time_t last, last_large;
+	struct gsm_l1_afc_track_info t;
+	time_t now = time(NULL);
+
+	gsm_l1_afc_track(&t);
+	bool camped = t.state == GSM_L1_AFC_TRACK_IDLE;
+
+	if (t.learn_saves != learn_saves) {
+		learn_saves = t.learn_saves;
+		printf("telephony: l1 afc learn saved eefull 5439 +0x34 count=%u fits=%u\n", t.learn_count,
+		       t.learn_fits);
+	}
+	if (t.learn_save_err != learn_save_err) {
+		learn_save_err = t.learn_save_err;
+		if (t.learn_save_err)
+			printf("telephony: l1 afc learn save failed %ld\n", (long)t.learn_save_err);
+	}
+
+	if (camped && state != t.state) {
+		last = now;
+		print_track("camp", &t);
+	} else if (state != t.state &&
+	           (t.state == GSM_L1_AFC_TRACK_ACCESS || t.state == GSM_L1_AFC_TRACK_DEDICATED)) {
+		print_track(t.state == GSM_L1_AFC_TRACK_ACCESS ? "access" : "dedicated", &t);
+	} else if (t.large != large && now - last_large >= AFC_TRACK_LARGE_S) {
+		large = t.large;
+		last_large = now;
+		print_track("large", &t);
+	} else if (camped && now - last >= AFC_TRACK_EVERY_S) {
+		last = now;
+		print_track("watch", &t);
+	}
+	state = t.state;
+}
+
+static void subrange_watch(void) {
+	static uint32_t moves, saves;
+	static int32_t save_err;
+	static time_t last;
+	struct gsm_l1_subrange_info s;
+	time_t now = time(NULL);
+
+	gsm_l1_subrange(&s);
+	if (s.status != GSM_L1_SUBRANGE_OK)
+		return;
+	if (s.saves != saves) {
+		saves = s.saves;
+		printf("telephony: l1 subrange saved eefull 5436 +0x12 = %u\n", s.saved);
+	}
+	if (s.save_err != save_err) {
+		save_err = s.save_err;
+		if (s.save_err)
+			printf("telephony: l1 subrange save of %u failed %ld\n", s.next, (long)s.save_err);
+	}
+	if (s.moves != moves) {
+		moves = s.moves;
+		last = now;
+		print_subrange("moved, from the next radio start");
+		return;
+	}
+#ifdef SIEGSM_DEBUG
+	if (s.camped && now - last >= SUBRANGE_EVERY_S) {
+		last = now;
+		print_subrange("watch");
+	}
+#endif
 }
 
 /* ---- to layer23 ---- */
@@ -436,8 +583,8 @@ static void send_fbsb_conf(const struct gsm_l1_channel *cell, uint8_t bsic, uint
 	memset(&m, 0, sizeof(m));
 	m.dl.band_arfcn = htons(band_arfcn_of(cell->band, cell->arfcn));
 	m.dl.frame_nr = htonl(fn % GSM_L1_HYPERFRAME);
-	/* Hz / 10 from the layer, Hz to layer23, clamped to what the field carries */
-	m.sb.initial_freq_err = htons(freq_err > 3200 ? 3200 : freq_err < -3200 ? -3200 : freq_err * 10);
+	/* Hz, as OsmocomBB's layer 1 gives it (ANGLE_TO_FREQ); the FCCH word is Hz already */
+	m.sb.initial_freq_err = htons((uint16_t)freq_err);
 	m.sb.result = result == GSM_L1_FBSB_OK ? 0 : result == GSM_L1_FBSB_NOT_FOUND ? 1 : 2;
 	m.sb.bsic = bsic;
 	send_l23(L1CTL_FBSB_CONF, 0, &m, sizeof(m));
@@ -570,11 +717,14 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 			if (!gsm_l1_fbsb_trace(i, &tr))
 				break;
 			printf("telephony: fbsb %u fn=%u result=%u try=%u gain=%04x start=%u q=%u f=%d tick=%u "
-			       "counter=%u late=%u count=%u reads=%u pos=%d sch=%04x,%04x outcome=%u\n",
+			       "counter=%u late=%u count=%u reads=%u pos=%d sch=%04x,%04x outcome=%u",
 			       ind->fbsb_conf.cell.arfcn, (unsigned)ind->fbsb_conf.fn,
 			       (unsigned)ind->fbsb_conf.result, i, tr.gain, tr.start, tr.fc_quality, tr.fc_freq,
 			       tr.tick, tr.counter, tr.late, tr.count, tr.reads, tr.position, tr.result[0],
 			       tr.result[1], tr.outcome);
+			if (tr.afc)
+				printf(" afc=%04x", tr.afc);
+			printf("\n");
 		}
 #endif
 		break;
@@ -597,6 +747,9 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 		send_l23(L1CTL_RACH_CONF, packet ? INPROC_PACKET_RACH : 0, &dl, sizeof(dl));
 		break;
 	}
+	case GSM_L1_TCH_PERIOD_IND:
+		send_l23(L1CTL_TRAFFIC_IND, INPROC_TCH_PERIOD, &ind->tch_period_chan, 1);
+		break;
 	case GSM_L1_DATA_CONF:
 #ifdef SIEGSM_DEBUG
 		if (trace_sdcch && !(ind->data_conf.link_id & GSM_L1_LINK_SACCH) &&
@@ -905,6 +1058,8 @@ static int paging_from_l23(const struct osmo_l1ctl_paging *p) {
 	m.cbch.period = p->period;
 	m.cbch.combined = p->combined;
 	m.cbch.protected_mf = p->protected_mf;
+	m.cbch.paging_block = p->block;
+	m.cbch.paging_extended = p->extended;
 	pthread_mutex_lock(&radio_lock);
 	int rc = queue(&m);
 	pthread_mutex_unlock(&radio_lock);
@@ -1106,6 +1261,10 @@ static int request(const uint8_t *msg, size_t len) {
 			printf("telephony: tch tn %u tsc %u tch_mode %u\n", chan_nr & 7u, req->tsc & 7u, req->tch_mode);
 		if (gsm_l1_half_rate(chan_nr))
 			printf("telephony: tch/h tn %u sub %u\n", chan_nr & 7u, (chan_nr >> 3) & 1u);
+#ifdef SIEGSM_DEBUG
+		printf("telephony: dm est chan %02x arfcn %u hopping=%u tsc %u (transmit on)\n", chan_nr,
+		       assignment.carrier.arfcn, assignment.count, req->tsc);
+#endif
 		m.type = GSM_L1_DM_EST_REQ;
 		m.dm_est.assignment = assignment;
 		m.dm_est.chan_nr = dm_chan_nr;
@@ -1141,6 +1300,9 @@ static int request(const uint8_t *msg, size_t len) {
 		}
 		m.type = GSM_L1_DM_REL_REQ;
 		m.dm_rel.chan_nr = chan_nr;
+#ifdef SIEGSM_DEBUG
+		printf("telephony: dm rel chan %02x (transmit off)\n", chan_nr);
+#endif
 		/* The request names no channel (layer23's has zeros there): the last one established. */
 		if (gsm_l1_traffic(dm_chan_nr)) {
 			/* the channel's counters as they stand (the layer keeps them until the next one) */
@@ -1430,6 +1592,8 @@ static void radio_on(void) {
 		siegsm_event_radio(true);
 	}
 	printf("telephony: radio on %d\n", ret);
+	if (ret == 0)
+		print_subrange("start");
 	fflush(stdout);
 }
 
@@ -1444,6 +1608,8 @@ static void *worker(void *arg) {
 	pthread_cond_broadcast(&ready);
 	pthread_mutex_unlock(&lock);
 	printf(radio_up ? "telephony: l1 start %d\n" : "telephony: l1 start %d, radio off\n", ret);
+	if (ret == 0 && radio_up)
+		print_subrange("start");
 	fflush(stdout);
 	if (ret != 0)
 		return NULL;
@@ -1459,6 +1625,8 @@ static void *worker(void *arg) {
 				radio_wanted = radio_up;
 		} else if (radio_up) {
 			gsm_l1_work(WORK_MS);
+			subrange_watch();
+			afc_track_watch();
 		} else {
 			usleep(WORK_MS * 1000);
 		}
@@ -1587,6 +1755,11 @@ void l1_report(void) {
 	printf("telephony: l1 tx %s power=%u ta=%u\n", gsm_l1_transmit_on() ? "on" : "off", rx.tx_power,
 	       rx.tx_ta);
 	print_afc("l1", -1);
+	struct gsm_l1_afc_track_info track;
+
+	gsm_l1_afc_track(&track);
+	print_track("now", &track);
+	print_subrange("now");
 	int c10 = rx.temp_dk - 2730;
 
 	printf("telephony: l1 tx temperature=%d.%dK (%s%d.%dC) state=%u %s\n", rx.temp_dk / 10,

@@ -436,7 +436,10 @@ if(OSMO_PORT STREQUAL "inproc")
 	osmo_mobile_patch(l23_mobile dtmf mnccms.c)
 	target_include_directories(l23_mobile PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../include")
 	osmo_mobile_patch(l23_mobile rxqual gsm48_rr.c
-		"${CMAKE_CURRENT_LIST_DIR}/patches/mobile-packet-page.patch")
+		"${CMAKE_CURRENT_LIST_DIR}/patches/mobile-packet-page.patch"
+		"${CMAKE_CURRENT_LIST_DIR}/patches/mobile-initial-report.patch"
+		"${CMAKE_CURRENT_LIST_DIR}/patches/mobile-tch-period.patch"
+		"${CMAKE_CURRENT_LIST_DIR}/patches/mobile-idle-meas.patch")
 	osmo_mobile_patch(l23_mobile sms gsm411_sms.c)
 	osmo_mobile_patch(l23_mobile ussd gsm480_ss.c)
 else()
@@ -505,7 +508,8 @@ if(OSMO_PORT STREQUAL "inproc")
 	# patches/modem-tun-alloc.patch: a packet for the TUN without a msgb is dropped.
 	osmo_l23_patch(l23_gprs modem tun-alloc sndcp.c)
 	target_include_directories(l23_gprs PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../include")
-	target_sources(l23_gprs PRIVATE "${modem}/grr.c" "${modem}/vty.c" "${inproc}/l23_gprs.c")
+	target_sources(l23_gprs PRIVATE "${modem}/grr.c" "${modem}/vty.c" "${inproc}/l23_gprs.c"
+		"${inproc}/l23_state.c")
 	# The patched header comes first.
 	target_include_directories(l23_gprs BEFORE PRIVATE "${patched}/src/host/layer23/include")
 	target_include_directories(l23_gprs PUBLIC "${l23}/include")
@@ -543,8 +547,10 @@ if(OSMO_PORT STREQUAL "inproc")
 	osmo_lib(l23_both_main "${main_patched}/src/host/layer23/src/mobile" main.c)
 	# Its stderr log target is set up by the port's wrapper (osmo_port.c): plain lines for the
 	# serial console.
+	# Each turn of its loop ends in the port's hook (osmo_l23_set_loop_hook()), so the phone
+	# reads the app's state when it may have changed instead of polling it.
 	target_compile_definitions(l23_both_main PRIVATE main=osmo_both_main
-		osmo_init_logging2=osmo_port_init_logging)
+		osmo_init_logging2=osmo_port_init_logging osmo_select_main=osmo_port_select_main)
 	target_link_libraries(l23_both_main PUBLIC l23_mobile l23_gprs)
 else()
 	add_executable(osmo_mobile "${l23}/src/mobile/main.c")

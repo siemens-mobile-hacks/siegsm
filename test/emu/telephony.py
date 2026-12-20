@@ -24,7 +24,7 @@ Then GSM service and GPRS in one boot, each step after the one before: the locat
 the SIM's number ("Updating LOCI", "telephony: registered ... number"), the GPRS attach and the
 PDP context ("Attach success", "Rx SM Activate PDP Context Accept", the TUN with an address), a
 page by address over GPRS from a server of the test on the host ("browser: loaded
-http://10.0.2.2:<port>/", port 18099 on the EL71, 18098 on the S75), a call ("telephony: call
+http://10.0.2.2:<port>/", port 18099 on the EL71, 18098 on the S75, 18096 on the E71), a call ("telephony: call
 outgoing dialing 1000": the network assigns it a dedicated channel, RR_EST_CNF and CM SERVICE
 REQUEST, and the built-in cell rejects it), the page again over GPRS after the call, and About
 with the SIM's number (test/emu/<board>/goldens/telephony-about.png). The cell's GSMTAP copy of
@@ -171,7 +171,11 @@ def check(log, serial):
 	tx = transmits(log.encode()) is not False
 	if "telephony: l1 start 0" not in log:
 		failures.append("the layer did not start")
-	reports = re.findall(r"^telephony: l1 requests (.*) \| indications (.*)$", log, re.M)
+	# The serial log's last report is the one asked for at the end; the run's output before it
+	# can hold earlier ones (the service logs the report by itself after an event, such as a
+	# transmitter refused at the start).
+	pattern = r"^telephony: l1 requests (.*) \| indications (.*)$"
+	reports = re.findall(pattern, serial, re.M) or re.findall(pattern, log, re.M)
 	if not reports:
 		failures.append("no telephony: l1 requests report")
 	else:
@@ -253,14 +257,14 @@ def pin_pass(board, name, flash):
 	return failures
 
 
-HTTP_PORTS = {"el71": 18099, "s75": 18098, "s68": 18097}  # check.sh runs the boards at once
+HTTP_PORTS = {"el71": 18099, "s75": 18098, "s68": 18097, "e71": 18096}  # check.sh runs the boards at once
 LOADED = re.compile(rb"browser: (loaded|failed) [^\r\n]*\r?\n")
 
 
 def both_pass(board, name, args):
 	"""One boot: GSM service and GPRS data together (D64)."""
 	sys.path.insert(0, str(ROOT / "test/emu"))
-	from uidemo import Phone, emu_ok
+	from uidemo import Phone, boot_screen_gone, emu_ok
 
 	inst = name
 	failures = []
@@ -307,6 +311,10 @@ def both_pass(board, name, args):
 		if not emu_ok("serial", inst, "--send", r"fw89 test-cfg hold=1\r", "--expect", r"test-cfg: OK",
 		              "--timeout", 20):
 			return ["no \"test-cfg: OK\""]
+		# The keys (the call's Done, END, *#06#) must not land on the boot screen or on "Battery
+		# low", which hold=1 would keep over every screen.
+		if not boot_screen_gone(inst):
+			return ["the boot screen or \"Battery low\" stays up"]
 
 		def await_(pattern, what, timeout, start=0):
 			m = phone.wait(re.compile(pattern.encode()), start, timeout=timeout)
@@ -391,7 +399,11 @@ def both_pass(board, name, args):
 			return failures
 		# *#06# opens About from Home regardless of the installed apps.
 		# The initial selection is Device (2/10), Phone number is 6/10.
-		if err := phone.command("test-cfg trace=1 hold=1"):
+		# About's golden: the fixed clock, date, build date and commit and the status bar's battery,
+		# as the other About tests have them.
+		if err := phone.command("test-cfg trace=1 hold=1 clock=14:41 date=2026-12-06 build=fixed"):
+			return failures + [err]
+		if err := phone.command("ui-status batt=76 charging=0"):
 			return failures + [err]
 		start = phone.size()
 		for key in ("star", "hash", "0", "6", "hash"):
@@ -453,8 +465,10 @@ def both_pass(board, name, args):
 		if not tx:
 			if int(inds.get("data_ind", 0)) < 1:
 				failures.append("no block of the cell reached the stack (data_ind=0)")
-		elif int(reqs.get("dm_est", 0)) < 2 or int(inds.get("data_ind", 0)) < 200:
-			# The location update's channel and the call's, and the cell's blocks after them.
+		elif int(reqs.get("dm_est", 0)) < 2 or int(inds.get("data_ind", 0)) < 100:
+			# The location update's channel and the call's, and the cell's blocks after them: in
+			# idle mode only the own paging block once per paging period and the BCCH when due
+			# (DRX, FW89 D86), so about two a second.
 			failures.append(f"layer 1 traffic after the calls too low (dm_est={reqs.get('dm_est')}, "
 			                f"data_ind={inds.get('data_ind')})")
 	for line in log.splitlines():
@@ -465,7 +479,7 @@ def both_pass(board, name, args):
 
 def main():
 	parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-	parser.add_argument("--board", action="append", choices=["el71", "s75", "s68"])
+	parser.add_argument("--board", action="append", choices=["el71", "e71", "s75", "s68"])
 	parser.add_argument("--name", default="telephony", help="instance name prefix")
 	parser.add_argument("--seconds", type=float, default=120, help="emulator seconds per board")
 	parser.add_argument("--no-build", action="store_true")

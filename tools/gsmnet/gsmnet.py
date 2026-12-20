@@ -168,6 +168,8 @@ def render(opts, run):
     if opts['auth_required']:
         msc = replace_line(msc, r'authentication optional', 'authentication required')
     if opts.get('mncc'):
+        # OsmoMSC reports the negotiated codecs on successful assignment at DCC INFO.
+        msc = 'log stderr\n logging filter all 1\n logging level cc info\n' + msc
         msc += f'\nmsc\n mncc external {run / "mncc.sock"}\n'
     configs['msc'] = msc
 

@@ -1,0 +1,61 @@
+mobile: the idle measurement evaluated with the blocks received, not on a timer
+
+In idle mode the serving cell's level was averaged and handed to cell selection
+(gsm322_meas()) by a 1 s timer of its own, which woke the phone between its paging
+blocks. Idle, the evaluation now runs when a block comes in at least a second after the
+last one: as often as before when blocks come every second or more often, else with each
+block. Dedicated mode keeps the timer (the measurement reports).
+
+Against osmocom-bb 168b8c5, after mobile-rxqual.patch and mobile-packet-page.patch.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
+@@ -792,6 +792,8 @@
+  */
+ 
+ /* special timer to monitor measurements */
++static struct timespec idle_meas_due;
++
+ static void timeout_rr_meas(void *arg)
+ {
+ 	struct gsm48_rrlayer *rr = arg;
+@@ -843,9 +845,30 @@
+ 
+ restart:
+ 	meas->frames = meas->snr = meas->berr = meas->rxlev = 0;
++	/* Idle: the next evaluation comes with the first block received a second from now
++	 * (gsm48_rr_unit_data_ind()), so the phone wakes only for its paging blocks. */
++	if (rr->state == GSM48_RR_ST_IDLE && !rr->dm_est) {
++		osmo_clock_gettime(CLOCK_MONOTONIC, &idle_meas_due);
++		idle_meas_due.tv_sec++;
++		return;
++	}
+ 	start_rr_t_meas(rr, 1, 0);
+ }
+ 
++/* Idle: the measurement's evaluation when a block comes in and it is due. */
++static void idle_meas_check(struct gsm48_rrlayer *rr)
++{
++	struct timespec now;
++
++	if (rr->state != GSM48_RR_ST_IDLE || rr->dm_est || osmo_timer_pending(&rr->t_meas))
++		return;
++	osmo_clock_gettime(CLOCK_MONOTONIC, &now);
++	if (now.tv_sec < idle_meas_due.tv_sec ||
++	    (now.tv_sec == idle_meas_due.tv_sec && now.tv_nsec < idle_meas_due.tv_nsec))
++		return;
++	timeout_rr_meas(rr);
++}
++
+ /* special timer to assign / handover when starting time is reached */
+ static void timeout_rr_t_starting(void *arg)
+ {
+@@ -6304,6 +6327,8 @@
+ 	int ind_ta = -1, ind_tx_power = -1;
+ 	uint8_t ch_type, ch_subch, ch_ts;
+ 
++	idle_meas_check(rr);
++
+ 	DEBUGP(DRSL, "RSLms UNIT DATA IND chan_nr=0x%02x link_id=0x%02x\n",
+ 		rllh->chan_nr, rllh->link_id);
+ 

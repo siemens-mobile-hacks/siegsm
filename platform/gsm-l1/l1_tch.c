@@ -230,6 +230,12 @@ void l1_tch_downlink(void) {
 		}
 	}
 	l1_tch_measure(l1.fn, facch, l1hw_dsp_shared_get(L1_W_SPEECH_ERRORS), sacch);
+	/* The partial period at activation has no measurement. After the first
+	 * complete SACCH the new quality is ready eleven frames before the write. */
+	if (l1.tch_sacch_started && l1.fn % SACCH_MF == 13u * traffic_phase()) {
+		struct gsm_l1_msg ind = {.type = GSM_L1_TCH_PERIOD_IND, .tch_period_chan = l1.dm_chan_nr};
+		(void)l1_ring_put(&l1.ind, &ind);
+	}
 }
 
 /* TS 45.003, FACCH/H mapping. The six traffic bursts can straddle

@@ -101,9 +101,12 @@ static void to_idle(void) {
 	l1.dm_ta = l1.ta_order = 0;
 	clear_dedicated_blocks();
 	l1_cancel_rach();
+	l1.afc_access = false;
 	l1_pdch_reset();
 	l1.cbch_enabled = l1.cbch_reserved = l1.cbch_selected = false;
 	l1.cbch_period = l1.si3_period = 0;
+	l1.page_mode = L1_PAGE_NORMAL;
+	l1.drx_wake = l1.drx_monitors = 0;
 	l1.grant_wait = 0;
 	l1.mode = L1_MODE_IDLE;
 }
@@ -174,6 +177,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			l1.cell = m->fbsb_req.cell;
 			l1.fbsb_ccch_mode = m->fbsb_req.ccch_mode;
 			l1.fbsb_timeout_frames = m->fbsb_req.timeout_frames ? m->fbsb_req.timeout_frames : 20000u;
+			l1_afc_search_start(l1.cell.band);
 			afc_start();
 			l1.fc_tries = 0;
 			memset(l1.fbsb_trace, 0, sizeof(l1.fbsb_trace));
@@ -191,6 +195,8 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 					l1.cbch_period = m->cbch.period;
 					l1.cbch_combined = m->cbch.combined;
 					l1.cbch_protected_mf = m->cbch.protected_mf;
+					l1.paging_block = m->cbch.paging_block;
+					l1.paging_extended = m->cbch.paging_extended;
 					break;
 				}
 				if (m->cbch.skip_fn) {
@@ -276,6 +282,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			clear_dedicated_blocks();
 			l1_clear_neighbours();
 			l1.dm = true;
+			l1.afc_access = false;
 			l1_tx_dm_start();
 			/* The receive of the cell's common channels ends here, as the stock's does once it
 			 * has the assignment (T-EL71-IDLE 8.2890 s, before the channel's first receive at
@@ -302,6 +309,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			break;
 		case GSM_L1_DM_REL_REQ:
 			l1.freq_pending = false;
+			l1.afc_access = false;
 			if ((l1.rach_ra & 0xF0u) != 0x70u)
 				l1_cancel_rach();
 			/* End the SDCCH before resuming common-channel reads. TCH uses IDLE
@@ -377,10 +385,28 @@ static void on_frame(int irq, void *arg) {
 static void on_mid(int irq, void *arg) {
 	(void)irq;
 	(void)arg;
+	l1_subrange_camp(l1.mode == L1_MODE_CAMP);
+	if (l1.mode == L1_MODE_CAMP) {
+		/* An access answered with a packet channel ends there, as DM_EST ends one answered with
+		 * a dedicated channel: after the packet channel the camp is idle again (0x0D), not 0x0E. */
+		if (l1_pdch_busy())
+			l1.afc_access = false;
+		enum l1_afc_phase phase = l1_pdch_busy() ? L1_AFC_PHASE_HELD
+		                          : l1.dm        ? L1_AFC_PHASE_DEDICATED
+		                          : l1.afc_access ? L1_AFC_PHASE_ACCESS : L1_AFC_PHASE_IDLE;
+		uint16_t afc = l1_afc_camp_frame(phase, l1.cell.band, l1.si3_period);
+
+		if (afc) {
+			l1hw_afc_set(afc & 0x7FFFu, true);
+			l1.afc = afc;
+		}
+	}
 	if (l1.mode == L1_MODE_CAMP && l1.probe.phase <= PROBE_QUEUED) {
 		l1_camp_frame_start();
 		l1_sched_camp_frame(l1.bank ^= 1u);
 	}
+	if (l1.mode == L1_MODE_CAMP)
+		l1_timing_camp_frame(l1.dm || l1_pdch_busy(), l1.si3_period);
 	if (l1.ind.head != l1.ind_tail_seen && l1.wake)
 		siegsm_sem_post(l1.wake);
 	l1.ind_tail_seen = l1.ind.tail;
@@ -508,11 +534,15 @@ int l1_sched_start(void) {
 
 	boot_frames = 0;
 	l1.mode = L1_MODE_OFF;
+	l1.rf_init_sent = false;
 	l1_agc_load();
 	l1_tx_load();
 	ret = l1hw_rf_board_init();
 	if (ret < 0)
 		return ret;
+	l1_subrange_start();
+	l1_afc_radio_start();
+	l1_afc_update();
 	l1hw_afc_init();
 	afc_start();
 	l1hw_tpu_init(L1HW_TPU_FRAME_TICKS);
@@ -529,10 +559,12 @@ int l1_sched_start(void) {
 	l1hw_tpu_irq_enable(true);
 	l1hw_tpu_mid_irq_enable(true);
 	l1hw_tpu_start();
+	l1hw_sleep_client(gsm_l1_sleep_frames, gsm_l1_slept);
 	return 0;
 }
 
 void l1_sched_stop(void) {
+	l1hw_sleep_client(NULL, NULL);
 	l1hw_tpu_stop();
 	l1hw_tpu_irq_enable(false);
 	l1hw_tpu_mid_irq_enable(false);

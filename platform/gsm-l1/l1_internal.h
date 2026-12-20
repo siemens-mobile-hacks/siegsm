@@ -40,6 +40,7 @@
 /* Shared words (gsm-l1-dsp.md fact 9). */
 #define L1_W_FCCH_RESULT  89u /* status, start, quality, rms, frequency */
 #define L1_W_SCH_POSITION 103u
+#define L1_W_BLOCK_FREQ   0x90u /* channel 0's frequency estimate, taken with (v & 0x3FFF) + 0x4000 */
 #define L1_W_SCH_RESULT   112u /* metric, status, data low, data high */
 #define L1_W_FRAME_STATUS 0xC0u /* the DSP's per-frame result, the monitor's first slot, taken with bit 15 */
 #define L1_W_MON_INDEX    191u
@@ -65,7 +66,8 @@
 #define L1_DL_FAILED   0x2u
 #define L1_DL_TAKEN    0x3u
 #define L1_DL_BUSY     0x6u
-#define L1_DL_SUSPECT  0x8u /* the low nibble's other value: a block the DSP flagged (bit 1 is the CRC) */
+#define L1_DL_EARLY1   0x4u /* decoded from the block's first burst (gsm-l1-dsp.md fact 61) */
+#define L1_DL_SUSPECT  0x8u /* decoded from its first two bursts (fact 61); bit 1 is the CRC */
 
 /*
  * A thread-context command: blocks until the DSP took it (and returns 0) or -EIO when it refused
@@ -120,6 +122,8 @@ void l1_dsp_rach_words(uint8_t ra, uint8_t bsic);
 /* The next uplink block, in little-endian words. */
 void l1_dsp_ul_block(const uint8_t block[GSM_L1_BLOCK_BYTES]);
 /* The downlink block when a new one arrived; marks it taken. */
+/* The DSP decoded the block from its first 1 or 2 bursts (gsm-l1-dsp.md fact 61). */
+bool l1_dsp_dl_early(unsigned int bursts);
 bool l1_dsp_dl_block(uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int *status,
                      uint8_t *errors);
 
@@ -170,14 +174,18 @@ bool l1_dsp_pdch_dl(uint8_t block[GSM_L1_PDCH_MAX], uint8_t *len, bool *good, bo
 #define L1_SLOT_TX_POWER    6u /* then R3, three bytes */
 #define L1_SLOT_NB_CHANNEL  7u /* monitors k = 0..2: R1 at 7 + k */
 #define L1_SLOT_NB_GAIN     10u /* and R2 at 10 + k */
+#define L1_SLOT_TX_R6       13u /* the Bright's R6 = 0 before the transmit's R4 */
 #define L1_SLOT_TX_R4       14u /* R4 = 0 ends a receive and a transmit */
 #define L1_SLOT_RX_END      14u
-#define L1_SLOT_RF_INIT     0u /* the RF init telegrams: slots 0-6, 0-7 on the S68 (gsm-l1-rf.md fact 8) */
+/* The RF init telegrams: slots 0-6, 0-7 on the S68 (gsm-l1-rf.md fact 8), 0-18 on the Bright
+ * (gsm-l1-rf-bright6pla.md fact 8). */
+#define L1_SLOT_RF_INIT     0u
 
 /* Event groups: the stock's numbering (gsm-l1.md fact 13). */
 #define L1_G_FRAME 0u
 #define L1_G_TX    1u  /* the uplink burst */
-#define L1_G_BAND  3u  /* T_OUT8, the RF chip's band bit: group 2 on GSM900 */
+#define L1_G_GSM   2u  /* the band's events: T_OUT8, the band pin */
+#define L1_G_DCS   3u
 #define L1_G_MON   6u  /* the serving cell's monitor */
 #define L1_G_RX    10u
 #define L1_G_NB    11u /* the neighbour monitors */
@@ -283,6 +291,14 @@ enum l1_mode {
 	L1_MODE_SCAN,  /* the power scan */
 	L1_MODE_FBSB,  /* FCCH and SCH on l1.cell */
 	L1_MODE_CAMP,  /* on l1.cell: BCCH, CCCH, dedicated channels */
+};
+
+/* The page mode of the own paging block's messages (TS 44.018 10.5.2.26); "same as before"
+   leaves it as it is. */
+enum l1_page_mode {
+	L1_PAGE_NORMAL,
+	L1_PAGE_EXTENDED, /* the block two paging blocks on is read too */
+	L1_PAGE_REORG,    /* every CCCH block: no DRX */
 };
 
 enum l1_tx_kind {
@@ -420,6 +436,7 @@ struct l1_sched_state {
 	unsigned int sch_reads; /* interrupts since the SCH frame was cut */
 	unsigned int sch_wait;  /* interrupts before a late SCH window goes out */
 	bool fc_sent;
+	bool rf_init_sent; /* an RF init window went out since the start: later ones send .again */
 	uint16_t fcch[5];
 	uint16_t fc_tick;
 	uint16_t sch[4];
@@ -435,6 +452,17 @@ struct l1_sched_state {
 	bool cbch_reserved, cbch_selected;
 	uint8_t cbch_period, cbch_combined, si3_period, si3_combined;
 	uint16_t cbch_protected_mf;
+	/* DRX (D86, l1_camp.c): with the paging plan (cbch_period, cbch_combined, paging_block and
+	 * paging_extended) only the own paging block is read, and the platform's SCCU sleep runs
+	 * between. */
+	uint16_t paging_block, paging_extended;
+	uint8_t page_mode;    /* enum l1_page_mode, as the own paging block last gave it */
+	uint8_t drx_wake;     /* windows still to go after a sleep: 2 the empty one, 1 the RF init */
+	uint8_t drx_monitors; /* monitor windows still to go after a block */
+	uint32_t drx_win_fn;  /* the frame the window published last runs in */
+	bool drx_win_empty;   /* and whether it carries nothing */
+	uint32_t drx_bcch_fn; /* the start of the BCCH block read last */
+	struct gsm_l1_sleep_info drx_info;
 	uint16_t cbch_shift, grant_wait;
 	uint32_t cbch_skip_fn;
 	uint8_t bsic;
@@ -511,6 +539,7 @@ struct l1_sched_state {
 
 	/* an access burst to send */
 	volatile bool rach_pending;
+	bool afc_access; /* an access burst went out, no channel or DM_REL since (the AFC's 0x0E) */
 	uint8_t rach_ra;
 	uint32_t rach_fn;
 
@@ -523,6 +552,8 @@ struct l1_sched_state {
 		uint8_t count;
 	} nb[L1_NB_MAX];
 	unsigned int nb_at;
+	uint8_t nb_round_left;  /* the idle round's neighbour measurements still to take */
+	uint32_t nb_round_from; /* the frame the round started */
 	struct l1_due_monitor {
 		uint32_t due;
 		uint8_t slot;
@@ -608,6 +639,10 @@ struct gsm_l1_channel l1_dedicated_monitor(bool transmitting);
 void l1_collect_monitor(void);
 void l1_set_neighbours(const struct gsm_l1_msg *m);
 void l1_read_monitors(const struct l1_mon_hist *h); /* TS0's uplink is a RACH frame in this configuration */
+/* A free frame's neighbours in the idle round (up to three; 0 once the round has measured its
+ * share: the frame measures the serving cell). */
+unsigned int l1_nb_round_take(void);
+#define L1_NB_SERVING UINT8_MAX /* in nb_slots: the slot measured the serving cell */
 /* EL71 decoder selector 5, doc/hw/gsm-l1.md. For TN0 SDCCH/4
  * the scheduler arms the next burst on T3=31, four times per 408 frames. */
 static inline bool l1_cbch_frame(uint32_t next, unsigned int first) {
@@ -715,6 +750,65 @@ void l1_tx_temp_info(int16_t *dk, uint8_t *state, uint8_t *status);
 void l1_afc_update(void);
 uint16_t l1_afc_start(void);
 void l1_afc_info(int16_t *dc, int32_t *f, uint8_t *status, uint8_t *mode);
+/* gsm_l1_afc_trial(): an offset added to the model's correction from the next l1_afc_update(). */
+void l1_afc_trial(int32_t offset);
+int32_t l1_afc_trial_get(void);
+/*
+ * The AFC loop (l1_afc.c, interrupts; doc/hw/gsm-l1-rf.md fact 45): l1_afc_search_start() when a
+ * search writes the start value; l1_afc_sync() with a found FCCH's frequency word (refused, or
+ * accepted with its SCH); l1_afc_camp_start() when the camp starts, l1_afc_camp_block() with each
+ * received block's words 0x90, 0x8A and 0x8F (the serving cell's, or the dedicated channel's),
+ * l1_afc_camp_frame() every camped frame with the phase: the idle camp (0x0D), an access from its
+ * first burst until a channel or DM_REL (0x0E), a dedicated channel (0x10), or held (the packet
+ * channel). The stock's states, gains and 51-frame interval: gsm-l1-rf.md facts 40, 41, 46.
+ * Those returning an AFCVAL return it with the output enable, 0 when there is none to write.
+ */
+void l1_afc_radio_start(void);
+void l1_afc_search_start(uint8_t band);
+uint16_t l1_afc_sync(int16_t freq);
+void l1_afc_camp_start(uint8_t band, uint8_t n);
+enum l1_afc_phase {
+	L1_AFC_PHASE_IDLE,
+	L1_AFC_PHASE_ACCESS,
+	L1_AFC_PHASE_DEDICATED,
+	L1_AFC_PHASE_HELD,
+};
+bool l1_afc_camp_block(uint16_t freq, uint16_t level, uint16_t quality, bool dedicated);
+uint16_t l1_afc_camp_frame(enum l1_afc_phase phase, uint8_t band, uint8_t n);
+void l1_afc_slept(uint32_t frames); /* as l1_timing_slept() */
+void l1_afc_track_info(struct gsm_l1_afc_track_info *out);
+/*
+ * The idle camp's downlink timing (l1_camp.c, l1_timing.h; doc/hw/gsm-l1.md facts 26-27):
+ * l1_timing_camp_start() when a camp starts, l1_timing_camp_frame() at every camped mid-frame
+ * interrupt after the camp's step (held on a dedicated or the packet channel; n the paging period).
+ */
+void l1_timing_camp_start(void);
+void l1_timing_camp_frame(bool held, uint8_t n);
+/* The frames an SCCU sleep skipped count towards the update (one per paging period, slept or not). */
+void l1_timing_slept(uint32_t frames);
+void l1_timing_info(int16_t *last, uint16_t *samples, uint32_t *moves, int32_t *moved);
+/*
+ * The Bright 6PLA's sub-range (l1_afc.c, l1_afc.h): l1_subrange_start() at each radio start once
+ * the transceiver is known (thread), before l1_afc_update(); l1_subrange_camp() at every mid-frame
+ * interrupt with whether the layer is camped, l1_subrange_measured() for each update of the AFC
+ * loop while camped (interrupt); l1_subrange_save() from gsm_l1_work() (thread) writes a move
+ * into EEFULL 5436; gsm_l1_subrange() what the report shows; l1_subrange_step() a move for tests.
+ */
+void l1_subrange_start(void);
+void l1_subrange_camp(bool camped);
+void l1_subrange_measured(void);
+void l1_subrange_save(void);
+/* The AFC learning (l1_afc.c, gsm-l1-rf.md facts 48-49): l1_afc_temperature() with the thread's
+ * 30 s reading (the model again), l1_afc_serving_level() with each serving-cell monitor reading
+ * of the camp (interrupt), l1_afc_learn_save_now() from gsm_l1_work() (a sample's EEFULL write). */
+void l1_afc_temperature(int err, int dk);
+void l1_afc_serving_level(int16_t level);
+void l1_afc_learn_save_now(void);
+/* The uplink's power control level whenever it is set or stepped (the drift predictor's index). */
+void l1_afc_tx_level(uint8_t pcl);
+int l1_subrange_step(int dir);
+int l1_afc_learn_request(void);
+void l1_subrange_info(struct gsm_l1_subrange_info *out);
 /* The camp's reporting period starts at fn (l1_camp.c). */
 bool l1_report_period_start(uint32_t fn);
 /* Transmitting allowed (gsm_l1_set_transmit()): the requests that transmit and the TXON window. */
