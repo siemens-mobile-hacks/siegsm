@@ -334,6 +334,16 @@ class PairSetup(unittest.TestCase):
                 with self.assertRaisesRegex(pair.Failure, 'el71: no current handset.*s75: missing subscriber'):
                     pair.await_service(phones, 0)
 
+    def test_clear_after_alerting(self):
+        phone = pair.Phone('paired', 'el71', '1000', None)
+        active = 'telephony: call outgoing active 1001'
+        ended = 'telephony: call ended (cause 18) 1001'
+        log = 'telephony: call outgoing alerting 1001\r\n' + ended + '\r\n' + active
+        with patch.object(pair, 'read', return_value=log), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(pair.Failure, 'cause 18.*outgoing active'):
+                phone.await_line(active)
+            self.assertEqual(phone.await_line(r'telephony: call ended \(cause 18\) 1001').group(), ended)
+
     def test_early_clear(self):
         a = pair.Phone('paired', 'el71', '1000', None)
         b = pair.Phone('paired', 's75', '1001', None)

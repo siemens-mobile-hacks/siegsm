@@ -27,6 +27,9 @@ PERIOD = 104  # SACCH on TCH/F, 480 ms
 HYPERFRAME = 26 * 51 * 2048
 
 
+CALL_END = re.compile(r"telephony: call ended [^\r\n]*")
+
+
 class Failure(Exception):
 	pass
 
@@ -118,17 +121,20 @@ class Phone:
 		while time.monotonic() < deadline:
 			text = read(self.log, self.pos)
 			match = re.search(pattern, text)
+			if "telephony: call" in pattern:
+				ended = CALL_END.search(text)
+				if ended and (not match or ended.start() < match.start()):
+					raise Failure(f"{self.name}: {ended.group()} while waiting for {pattern}, see {self.log}")
 			if match:
 				print(self.board, match.group().strip(), flush=True)
 				return match
 			if caller:
-				ended = re.search(r"telephony: call ended [^\r\n]*", read(caller.log, caller.pos))
+				ended = CALL_END.search(read(caller.log, caller.pos))
 				if ended:
 					raise Failure(f"{caller.board}: {ended.group()} before {self.board} rang")
 			if "call outgoing dialing" in pattern and "telephony: dial refused" in text:
 				raise Failure(f"{self.board}: dial refused, see {self.log}")
-			before_release = "telephony: call" in pattern
-			if re.search(r"PANIC|up_assert", text) or (before_release and "telephony: call ended" in text):
+			if re.search(r"PANIC|up_assert", text):
 				break
 			time.sleep(0.2)
 		raise Failure(f"{self.name}: expected {pattern}, see {self.log}")
@@ -286,11 +292,14 @@ def call(caller, receiver, folder, seconds, *, centre=False, dtmf=False, connect
 		while True:
 			log = read(caller.log, caller.pos)
 			events = re.findall(r"telephony: dtmf (start|stop|rejected)", log)
+			ended = CALL_END.search(log)
+			if ended:
+				raise Failure(f"{caller.name}: {ended.group()} during DTMF, got {events}")
 			if events == expected:
 				print(f"{caller.board}: DTMF {events}", flush=True)
 				break
 			if (events != expected[:len(events)] or time.monotonic() > deadline or
-			        "telephony: call ended" in log or "PANIC" in log):
+			        "PANIC" in log):
 				raise Failure(f"{caller.name}: expected DTMF {expected}, got {events}")
 			time.sleep(0.2)
 	starts = {p: p.wav.stat().st_size for p in phones if p.microphone}
