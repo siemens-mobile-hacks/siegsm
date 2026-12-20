@@ -177,8 +177,8 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			l1.cell = m->fbsb_req.cell;
 			l1.fbsb_ccch_mode = m->fbsb_req.ccch_mode;
 			l1.fbsb_timeout_frames = m->fbsb_req.timeout_frames ? m->fbsb_req.timeout_frames : 20000u;
-			afc_start();
 			l1_afc_search_start(l1.cell.band);
+			afc_start();
 			l1.fc_tries = 0;
 			memset(l1.fbsb_trace, 0, sizeof(l1.fbsb_trace));
 			l1.sch_tries = 0;
@@ -387,6 +387,10 @@ static void on_mid(int irq, void *arg) {
 	(void)arg;
 	l1_subrange_camp(l1.mode == L1_MODE_CAMP);
 	if (l1.mode == L1_MODE_CAMP) {
+		/* An access answered with a packet channel ends there, as DM_EST ends one answered with
+		 * a dedicated channel: after the packet channel the camp is idle again (0x0D), not 0x0E. */
+		if (l1_pdch_busy())
+			l1.afc_access = false;
 		enum l1_afc_phase phase = l1_pdch_busy() ? L1_AFC_PHASE_HELD
 		                          : l1.dm        ? L1_AFC_PHASE_DEDICATED
 		                          : l1.afc_access ? L1_AFC_PHASE_ACCESS : L1_AFC_PHASE_IDLE;
@@ -537,6 +541,7 @@ int l1_sched_start(void) {
 	if (ret < 0)
 		return ret;
 	l1_subrange_start();
+	l1_afc_radio_start();
 	l1_afc_update();
 	l1hw_afc_init();
 	afc_start();

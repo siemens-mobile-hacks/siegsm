@@ -552,6 +552,8 @@ struct l1_sched_state {
 		uint8_t count;
 	} nb[L1_NB_MAX];
 	unsigned int nb_at;
+	uint8_t nb_round_left;  /* the idle round's neighbour measurements still to take */
+	uint32_t nb_round_from; /* the frame the round started */
 	struct l1_due_monitor {
 		uint32_t due;
 		uint8_t slot;
@@ -637,6 +639,10 @@ struct gsm_l1_channel l1_dedicated_monitor(bool transmitting);
 void l1_collect_monitor(void);
 void l1_set_neighbours(const struct gsm_l1_msg *m);
 void l1_read_monitors(const struct l1_mon_hist *h); /* TS0's uplink is a RACH frame in this configuration */
+/* A free frame's neighbours in the idle round (up to three; 0 once the round has measured its
+ * share: the frame measures the serving cell). */
+unsigned int l1_nb_round_take(void);
+#define L1_NB_SERVING UINT8_MAX /* in nb_slots: the slot measured the serving cell */
 /* EL71 decoder selector 5, doc/hw/gsm-l1.md. For TN0 SDCCH/4
  * the scheduler arms the next burst on T3=31, four times per 408 frames. */
 static inline bool l1_cbch_frame(uint32_t next, unsigned int first) {
@@ -757,6 +763,7 @@ int32_t l1_afc_trial_get(void);
  * channel). The stock's states, gains and 51-frame interval: gsm-l1-rf.md facts 40, 41, 46.
  * Those returning an AFCVAL return it with the output enable, 0 when there is none to write.
  */
+void l1_afc_radio_start(void);
 void l1_afc_search_start(uint8_t band);
 uint16_t l1_afc_sync(int16_t freq);
 void l1_afc_camp_start(uint8_t band, uint8_t n);
@@ -791,7 +798,16 @@ void l1_subrange_start(void);
 void l1_subrange_camp(bool camped);
 void l1_subrange_measured(void);
 void l1_subrange_save(void);
+/* The AFC learning (l1_afc.c, gsm-l1-rf.md facts 48-49): l1_afc_temperature() with the thread's
+ * 30 s reading (the model again), l1_afc_serving_level() with each serving-cell monitor reading
+ * of the camp (interrupt), l1_afc_learn_save_now() from gsm_l1_work() (a sample's EEFULL write). */
+void l1_afc_temperature(int err, int dk);
+void l1_afc_serving_level(int16_t level);
+void l1_afc_learn_save_now(void);
+/* The uplink's power control level whenever it is set or stepped (the drift predictor's index). */
+void l1_afc_tx_level(uint8_t pcl);
 int l1_subrange_step(int dir);
+int l1_afc_learn_request(void);
 void l1_subrange_info(struct gsm_l1_subrange_info *out);
 /* The camp's reporting period starts at fn (l1_camp.c). */
 bool l1_report_period_start(uint32_t fn);

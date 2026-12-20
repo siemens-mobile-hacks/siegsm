@@ -518,6 +518,12 @@ void gsm_l1_subrange(struct gsm_l1_subrange_info *out);
  * the range's end, -ENODEV without the Bright's sub-range.
  */
 int gsm_l1_subrange_step(int dir);
+/*
+ * The AFC learning takes a sample at the next idle camp update, without its hold-off and
+ * conditions, and writes it into EEFULL 5439 +0x34 as a sample is written (with the same checks):
+ * for tests of that write. 0, -ENODEV when the learning didn't load 5439.
+ */
+int gsm_l1_afc_learn(void);
 const char *gsm_l1_subrange_name(uint8_t status);
 /*
  * A hardware test of the receiver's frequency (doc/hw/gsm-l1-rf-bright6pla.md, "Hardware test"):
@@ -554,6 +560,19 @@ struct gsm_l1_afc_track_info {
 	uint16_t timing_samples;
 	uint32_t timing_moves;
 	int32_t timing_moved;
+	/* The start value the next search takes (the stock's learned A8F1D658, without the trial
+	 * offset; doc/hw/gsm-l1-rf.md fact 47) and its moves since the radio started. */
+	int32_t start;
+	uint32_t start_moves;
+	/* The learning (doc/hw/gsm-l1-rf.md facts 48-49): samples taken since the layer started,
+	 * EEFULL 5439's sample count (+0x35) and fit count (+0x44) in RAM, the last update's
+	 * conditions (0x7FD: all held), the serving level's variability (the stock's A8F1E764), the
+	 * sums' writes into 5439 +0x34 and the last one's result (0 or a negative errno). */
+	uint32_t learn_samples;
+	uint8_t learn_count;
+	uint16_t learn_fits, learn_cond, learn_var;
+	uint32_t learn_saves;
+	int32_t learn_save_err;
 };
 void gsm_l1_afc_track(struct gsm_l1_afc_track_info *out);
 enum gsm_l1_temp {
