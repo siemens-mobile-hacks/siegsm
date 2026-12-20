@@ -61,6 +61,14 @@ def rlc_ul_block(bsn, data, lis=(), countdown=15):
 
 
 class Supervisor(unittest.TestCase):
+    def test_missing_sctp_preserves_logs(self):
+        with patch.object(gsmnet, 'read_pid', return_value=None), \
+                patch.object(socket, 'socket', side_effect=OSError(93, 'Protocol not supported')), \
+                patch.object(gsmnet.shutil, 'rmtree') as remove:
+            with self.assertRaisesRegex(gsmnet.NetError, 'OsmoMSC requires SCTP'):
+                gsmnet.start({})
+            remove.assert_not_called()
+
     @unittest.skipUnless(sys.platform.startswith('linux'), "requires procfs")
     def test_ignore_reused_pid(self):
         import os

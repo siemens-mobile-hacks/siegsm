@@ -386,6 +386,12 @@ def start(opts):
     pid = read_pid()
     if pid and alive(pid):
         raise NetError(f'already running (supervisor pid {pid}); stop it first')
+    # HLR and BSC can both answer VTY requests after the MSC has exited.
+    # Check its M3UA transport before removing logs or launching services.
+    try:
+        socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_SCTP).close()
+    except OSError as e:
+        raise NetError(f'OsmoMSC requires SCTP (CONFIG_IP_SCTP): {e}') from e
     busy = busy_ports(opts)
     if busy:
         raise NetError('ports in use, probably by another Osmocom network on this machine: '
