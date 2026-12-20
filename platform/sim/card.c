@@ -38,6 +38,9 @@
 
 static siegsm_mutex_t lock;
 static bool lock_ready, up;
+/* A successful PPS can still overrun during a long T=0 response. Keep the
+ * fast negotiation budget across recovery resets until the next start. */
+static uint8_t pps_tries;
 static volatile bool resetting;
 static unsigned int etu_us;
 static struct sim_status status;
@@ -314,7 +317,6 @@ static int attempt(struct sim_atr *atr, uint8_t *tries, bool *extra) {
  * stock's PPS counter grants it (doc/hw/sim.md fact 24). */
 static int power_up(struct sim_atr *atr) {
 	unsigned int attempts = SIM_ATTEMPTS;
-	uint8_t tries = 0;
 	int ret = -ETIMEDOUT;
 
 	simhw_init();
@@ -332,7 +334,7 @@ static int power_up(struct sim_atr *atr) {
 			return -ECANCELED;
 		}
 		status.attempts = (uint8_t)(i + 1u);
-		ret = attempt(atr, &tries, &extra);
+		ret = attempt(atr, &pps_tries, &extra);
 		if (ret == 0)
 			break;
 		if (extra)
@@ -364,6 +366,7 @@ int sim_start(struct sim_atr *atr) {
 		return 0;
 	}
 	status.starts++;
+	pps_tries = 0;
 	exchange(true);
 	ret = power_up(atr);
 	/* A card started again after a failure: where layer23 left it (sim_apdu's recovery). */
@@ -679,8 +682,8 @@ static int recover(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max, i
 		if (r == 0 && !resetting)
 			r = transfer(apdu, len, resp, max);
 		siegsm_log(r < 0 ? SIEGSM_LOG_WARN : SIEGSM_LOG_INFO,
-		        "sim: reset after %d, path %04x/%04x/%04x ef %04x%s, again %d: %d", ret,
-		        sel_df[0], sel_df[1], sel_df[2], sel_ef, chv1_known ? " chv1" : "", n, r);
+		        "sim: reset after %d, path %04x/%04x/%04x ef %04x%s, again %d: %d, ETU %u", ret,
+		        sel_df[0], sel_df[1], sel_df[2], sel_ef, chv1_known ? " chv1" : "", n, r, status.etu);
 		if (r >= 0) {
 			status.recoveries++;
 			return r;

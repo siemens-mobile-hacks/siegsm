@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: MIT
+/* A card that accepts fast PPS but overruns partway through READ BINARY. */
+#include <assert.h>
+#include <errno.h>
+#include <string.h>
+
+#include <siegsm/port/l1hw.h>
+#include <siegsm/port/log.h>
+#include <siegsm/port/os.h>
+#include <siegsm/port/simhw.h>
+#include <siegsm/sim.h>
+
+static const uint8_t atr[] = {0x3b, 0x10, 0x94};
+static const uint8_t read_cmd[] = {0xa0, 0xb0, 0, 0, 2};
+static const uint8_t reply[] = {0xb0, 1, 2, 0x90, 0};
+static uint8_t tx[5];
+static unsigned int sent, received, starts;
+static enum simhw_rate rate;
+
+int simhw_activate(void) {
+	starts++;
+	sent = received = 0;
+	rate = SIMHW_RATE_372;
+	return 0;
+}
+
+int simhw_send(uint8_t byte, uint32_t timeout_us, bool answered) {
+	(void)timeout_us;
+	assert(sent < sizeof(tx));
+	tx[sent++] = byte;
+	if (answered) {
+		received = 0;
+		if (tx[0] != 0xff)
+			assert(sent == sizeof(read_cmd) && !memcmp(tx, read_cmd, sent));
+	}
+	return 0;
+}
+
+int simhw_receive(uint8_t *byte, uint32_t timeout_us) {
+	(void)timeout_us;
+	if (!sent) {
+		assert(received < sizeof(atr));
+		*byte = atr[received++];
+	} else if (tx[0] == 0xff) {
+		assert(received < sent);
+		*byte = tx[received++];
+		if (received == sent)
+			sent = 0;
+	} else {
+		if (rate == SIMHW_RATE_64 && received == 2)
+			return -EIO;
+		assert(received < sizeof(reply));
+		*byte = reply[received++];
+	}
+	return 0;
+}
+
+void simhw_rate(enum simhw_rate r) {
+	assert(r == (starts == 3 ? SIMHW_RATE_372 : SIMHW_RATE_64));
+	rate = r;
+}
+
+unsigned int simhw_rate_clocks(enum simhw_rate r) { return r == SIMHW_RATE_64 ? 64 : 372; }
+unsigned int simhw_etu_us(void) { return rate == SIMHW_RATE_64 ? 20 : 115; }
+void simhw_diag(struct simhw_diag *d) { *d = (struct simhw_diag){0}; }
+void simhw_counters(struct simhw_counters *c) { *c = (struct simhw_counters){0}; }
+unsigned int simhw_parity_errors(void) { return 0; }
+uint32_t simhw_stat(void) { return 0; }
+uint32_t simhw_ris(void) { return 0; }
+void simhw_init(void) {}
+void simhw_off(void) {}
+void simhw_inverse(bool inverse) { assert(!inverse); }
+void simhw_error_signal(bool on) { (void)on; }
+void siegsm_mutex_init(siegsm_mutex_t *m) { (void)m; }
+void siegsm_mutex_lock(siegsm_mutex_t *m) { (void)m; }
+void siegsm_mutex_unlock(siegsm_mutex_t *m) { (void)m; }
+siegsm_irqstate_t siegsm_irq_save(void) { return 0; }
+void siegsm_irq_restore(siegsm_irqstate_t s) { (void)s; }
+uint64_t siegsm_time_us(void) { return 0; }
+void siegsm_msleep(uint32_t ms) { (void)ms; }
+void siegsm_log(enum siegsm_log_level l, const char *fmt, ...) { (void)l; (void)fmt; }
+void l1hw_cpu_request(enum l1hw_cpu_client c, enum l1hw_cpu_level l) { (void)c; (void)l; }
+
+int main(void) {
+	struct sim_atr card;
+	struct sim_status status;
+	uint8_t data[4];
+
+	assert(sim_start(&card) == 0 && starts == 1);
+	assert(sim_apdu(read_cmd, sizeof(read_cmd), data, sizeof(data)) == 4);
+	assert(!memcmp(data, reply + 1, sizeof(data)));
+	sim_status(&status);
+	assert(starts == 3 && status.etu == 372 && status.recoveries == 1);
+	sim_stop();
+	assert(sim_start(&card) == 0 && starts == 4 && rate == SIMHW_RATE_64);
+	return 0;
+}
