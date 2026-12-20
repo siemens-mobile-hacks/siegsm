@@ -22,6 +22,12 @@ def delivered():
 	return int(match.group(1))
 
 
+# MT can return directly from an active MM connection. Only count an
+# idle indication following this link release, never a pre-send registration.
+SMS_RELEASE = (r'RR_REL_IND[^\n]*sapi 3\b(?=[\s\S]*?(?:'
+               r'new state (?:wait for network command|MM connection active) -> MM IDLE, normal service'
+               r'|telephony: registered 001-01 signal [1-9]))')
+
 NAME = 'FWTEST'
 SMS_DB = ROOT / 'build/gsmnet/sms.db'
 
@@ -112,9 +118,7 @@ def exchange(sender, receiver, text, parts, *, in_call=False):
 			time.sleep(0.5)
 	else:
 		for phone in (sender, receiver):
-			phone.await_line(r'RR_REL_IND.*sapi 3')
-			phone.await_line(r'new state wait for network command -> MM IDLE, normal service|'
-			                 r'telephony: registered 001-01 signal [1-9]')
+			phone.await_line(SMS_RELEASE)
 	acknowledged(after, sender.number, receiver.number, parts)
 	if delivered() - before < parts:
 		raise Failure('MSC did not confirm mobile-terminated SMS delivery')

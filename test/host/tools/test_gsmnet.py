@@ -505,6 +505,17 @@ class CallMedia(unittest.TestCase):
 
 
 class SmsDelivery(unittest.TestCase):
+    def test_release_to_idle(self):
+        release = "Received 'RR_REL_IND' from RR in state MM connection active (sapi 3)\r\n"
+        registered = 'telephony: registered 001-01 signal 4\n'
+        for state in ('wait for network command', 'MM connection active'):
+            idle = f'DMM INFO new state {state} -> MM IDLE, normal service\n'
+            self.assertRegex(release + 'another line\n' + idle, gsmnet_sms.SMS_RELEASE)
+            self.assertNotRegex(release + idle.replace('normal', 'limited'), gsmnet_sms.SMS_RELEASE)
+        self.assertRegex(release + registered, gsmnet_sms.SMS_RELEASE)
+        self.assertNotRegex(registered + release, gsmnet_sms.SMS_RELEASE)
+        self.assertNotRegex(release.replace('sapi 3', 'sapi 0') + registered, gsmnet_sms.SMS_RELEASE)
+
     def test_acknowledged(self):
         with tempfile.TemporaryDirectory() as d, patch.object(gsmnet_sms, 'SMS_DB', Path(d) / 'sms.db'):
             conn = sqlite3.connect(gsmnet_sms.SMS_DB)
