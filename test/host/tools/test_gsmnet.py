@@ -203,6 +203,33 @@ class Gsmtap(unittest.TestCase):
         self.assertIn('LAPDm UA [MM Location Updating Request]', text)
         self.assertIn('MM CM Service Reject', text)
 
+    def test_external_gprs_coding_and_padding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pcap = Path(tmp) / 'bts.pcap'
+            for size, usable in [(23, 23), (34, 33), (40, 39), (54, 53)]:
+                with self.subTest(size=size), pcap.open('wb') as f:
+                    f.write(gsmtap.pcap_header()[:20] + struct.pack('<I', 1))
+                    first = bytes(range(usable - 7))
+                    block = b'\x04\x01\x01' + bytes(4) + first + b'\xee' * (size - usable)
+                    last = (b'\x00\x00\x02\x0d' + b'end').ljust(size, b'\x2b')
+                    for data in [block, block, last]:
+                        tap = gsmtap_frame(0x0d, data, uplink=True, ts=7)
+                        frame = bytes(12) + b'\x08\x00' + gsmtap.wrap(tap, ('127.0.0.1', 40000))
+                        f.write(struct.pack('<IIII', 1, 0, len(frame), len(frame)) + frame)
+                    f.flush()
+                    self.assertEqual(len(list(gsmtap.read_pcap(pcap))), 3)
+                    self.assertEqual([d for _, d in gsmtap.uplink_llc_frames(pcap)], [first + b'end'])
+
+    def test_interleaved_cells(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'cells.pcap'
+            blocks = [(512, rlc_ul_block(0, b'a' * 20)), (517, rlc_ul_block(0, b'b' * 20))]
+            last = rlc_ul_block(1, b'z', lis=[(1, 0)], countdown=0)
+            blocks.extend([(517, last), (512, last)])
+            write_pcap(path, [gsmtap_frame(0x0d, b, arfcn=a, uplink=True) for a, b in blocks])
+            self.assertEqual([d for _, d in gsmtap.uplink_llc_frames(path)],
+                             [b'b' * 20 + b'z', b'a' * 20 + b'z'])
+
     def test_uplink_llc_reassembly_and_xid(self):
         xid = bytes([0x03, 0xfb, 0x16, 0x05, 0xf0, 0xaa, 0xbb, 0xcc])
         big = bytes([0x03, 0xc0, 0x05]) + bytes(range(30))
