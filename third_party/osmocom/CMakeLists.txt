@@ -283,7 +283,7 @@ set(sndcp_patched_files "${rlcmac_patched}/src/sndcp/sndcp.c")
 set(rlcmac_patch_cmds)
 set(rlcmac_patches)
 foreach(p rlcmac-n3104-freed-tbf rlcmac-t3168-single-block rlcmac-starting-time rlcmac-assigned-usf rlcmac-final-ack-no-poll gmm-ms-capabilities
-		rlcmac-dl-ass-no-copy rlcmac-gprs-sns rlcmac-dl-ass-aborts-access rlcmac-packet-page
+		rlcmac-dl-ass-no-copy rlcmac-gprs-sns rlcmac-dl-ass-aborts-access rlcmac-match-before-pdch rlcmac-packet-page
 		rlcmac-packet-access rlcmac-alloc-fail llc-alloc-fail sndcp-alloc-fail)
 	set(patch "${CMAKE_CURRENT_LIST_DIR}/patches/${p}.patch")
 	list(APPEND rlcmac_patches "${patch}")

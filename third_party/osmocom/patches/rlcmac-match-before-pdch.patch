@@ -1,0 +1,187 @@
+Establish PDCH only after finding a local TBF waiting for uplink access
+or a matching downlink TLLI. Foreign downlink assignments are routine on
+a shared CCCH. Retuning before the lookup strands our pending access.
+
+--- a/src/rlcmac/rlcmac.c
++++ b/src/rlcmac/rlcmac.c
+@@ -204,84 +204,10 @@
+ 	return gprs_rlcmac_prim_call_down_cb(rlcmac_prim);
+ }
+ 
+-static int gprs_rlcmac_handle_ccch_imm_ass_ul_tbf(uint8_t ts_nr, uint32_t fn, const struct gsm48_imm_ass *ia, const IA_RestOctets_t *iaro)
+-{
+-	int rc = -ENOENT;
+-	struct gprs_rlcmac_entity *gre;
+-	struct gprs_rlcmac_ul_tbf *ul_tbf;
+-	struct tbf_ul_ass_ev_rx_ccch_imm_ass_ctx d = {
+-		.fn = fn,
+-		.ts_nr = ts_nr,
+-		.ia = ia,
+-		.iaro = iaro
+-	};
+-
+-	llist_for_each_entry(gre, &g_rlcmac_ctx->gre_list, entry) {
+-		ul_tbf = gre->ul_tbf;
+-		if (!ul_tbf)
+-			continue;
+-		if (!gprs_rlcmac_tbf_ul_ass_wait_ccch_imm_ass(ul_tbf))
+-			continue;
+-		rc = osmo_fsm_inst_dispatch(ul_tbf->ul_ass_fsm.fi,
+-					    GPRS_RLCMAC_TBF_UL_ASS_EV_RX_CCCH_IMM_ASS,
+-					    &d);
+-		break;
+-	}
+-	return rc;
+-}
+-
+-static int gprs_rlcmac_handle_ccch_imm_ass_dl_tbf(uint8_t ts_nr, uint32_t fn, const struct gsm48_imm_ass *ia, const IA_RestOctets_t *iaro)
+-{
+-	int rc;
+-	struct gprs_rlcmac_entity *gre;
+-	const Packet_Downlink_ImmAssignment_t *pkdlass;
+-	struct tbf_start_ev_rx_ccch_imm_ass_ctx ev_data;
+-
+-	if (iaro->UnionType == 1) {
+-		/* TODO */
+-		return -ENOENT;
+-	}
+-
+-	pkdlass = &iaro->u.hh.u.UplinkDownlinkAssignment.ul_dl.Packet_Downlink_ImmAssignment;
+-
+-	gre = gprs_rlcmac_find_entity_by_tlli(pkdlass->TLLI);
+-	if (!gre) {
+-		LOGRLCMAC(LOGL_NOTICE, "Got IMM_ASS (DL_TBF) for unknown TLLI=0x%08x\n", pkdlass->TLLI);
+-		return -ENOENT;
+-	}
+-
+-	ev_data = (struct tbf_start_ev_rx_ccch_imm_ass_ctx) {
+-		.ts_nr = ts_nr,
+-		.fn = fn,
+-		.ia = ia,
+-		.iaro = iaro,
+-	};
+-	rc = gprs_rlcmac_tbf_start_from_ccch(&gre->dl_tbf_dl_ass_fsm, &ev_data);
+-	return rc;
+-}
+-
+-int gprs_rlcmac_handle_ccch_imm_ass(const struct gsm48_imm_ass *ia, uint32_t fn)
+-{
+-	int rc;
+-	uint8_t ch_type, ch_subch, ch_ts;
+-	IA_RestOctets_t iaro;
+-	const uint8_t *iaro_raw = ((uint8_t *)ia) + sizeof(*ia) + ia->mob_alloc_len;
+-	size_t iaro_raw_len = GSM_MACBLOCK_LEN - (sizeof(*ia) + ia->mob_alloc_len);
++static int establish_pdch(uint8_t ch_ts, const struct gsm48_imm_ass *ia)
++{
+ 	struct osmo_gprs_rlcmac_prim *prim;
+-
+-	rc = rsl_dec_chan_nr(ia->chan_desc.chan_nr, &ch_type, &ch_subch, &ch_ts);
+-	if (rc != 0) {
+-		LOGRLCMAC(LOGL_ERROR, "rsl_dec_chan_nr(chan_nr=0x%02x) failed\n",
+-			  ia->chan_desc.chan_nr);
+-		return rc;
+-	}
+-
+-	/* TS 44.018 10.5.2.16 IA Rest Octets */
+-	rc = osmo_gprs_rlcmac_decode_imm_ass_ro(&iaro, iaro_raw, iaro_raw_len);
+-	if (rc != 0) {
+-		LOGRLCMAC(LOGL_ERROR, "Failed to decode IA Rest Octets IE\n");
+-		return rc;
+-	}
++	int rc;
+ 
+ 	prim = gprs_rlcmac_prim_alloc_l1ctl_pdch_est_req(ch_ts,
+ 							 ia->chan_desc.h0.tsc,
+@@ -317,6 +243,92 @@
+ 	rc = gprs_rlcmac_prim_call_down_cb(prim);
+ 	if (rc != 0) {
+ 		LOGRLCMAC(LOGL_ERROR, "PDCH channel establishment failed\n");
++		return rc;
++	}
++
++	return 0;
++}
++
++static int gprs_rlcmac_handle_ccch_imm_ass_ul_tbf(uint8_t ts_nr, uint32_t fn, const struct gsm48_imm_ass *ia, const IA_RestOctets_t *iaro)
++{
++	int rc = -ENOENT;
++	struct gprs_rlcmac_entity *gre;
++	struct gprs_rlcmac_ul_tbf *ul_tbf;
++	struct tbf_ul_ass_ev_rx_ccch_imm_ass_ctx d = {
++		.fn = fn,
++		.ts_nr = ts_nr,
++		.ia = ia,
++		.iaro = iaro
++	};
++
++	llist_for_each_entry(gre, &g_rlcmac_ctx->gre_list, entry) {
++		ul_tbf = gre->ul_tbf;
++		if (!ul_tbf)
++			continue;
++		if (!gprs_rlcmac_tbf_ul_ass_wait_ccch_imm_ass(ul_tbf))
++			continue;
++		rc = establish_pdch(ts_nr, ia);
++		if (rc != 0)
++			return rc;
++		rc = osmo_fsm_inst_dispatch(ul_tbf->ul_ass_fsm.fi,
++					    GPRS_RLCMAC_TBF_UL_ASS_EV_RX_CCCH_IMM_ASS,
++					    &d);
++		break;
++	}
++	return rc;
++}
++
++static int gprs_rlcmac_handle_ccch_imm_ass_dl_tbf(uint8_t ts_nr, uint32_t fn, const struct gsm48_imm_ass *ia, const IA_RestOctets_t *iaro)
++{
++	int rc;
++	struct gprs_rlcmac_entity *gre;
++	const Packet_Downlink_ImmAssignment_t *pkdlass;
++	struct tbf_start_ev_rx_ccch_imm_ass_ctx ev_data;
++
++	if (iaro->UnionType == 1) {
++		/* TODO */
++		return -ENOENT;
++	}
++
++	pkdlass = &iaro->u.hh.u.UplinkDownlinkAssignment.ul_dl.Packet_Downlink_ImmAssignment;
++
++	gre = gprs_rlcmac_find_entity_by_tlli(pkdlass->TLLI);
++	if (!gre)
++		return -ENOENT;
++
++	rc = establish_pdch(ts_nr, ia);
++	if (rc != 0)
++		return rc;
++
++	ev_data = (struct tbf_start_ev_rx_ccch_imm_ass_ctx) {
++		.ts_nr = ts_nr,
++		.fn = fn,
++		.ia = ia,
++		.iaro = iaro,
++	};
++	rc = gprs_rlcmac_tbf_start_from_ccch(&gre->dl_tbf_dl_ass_fsm, &ev_data);
++	return rc;
++}
++
++int gprs_rlcmac_handle_ccch_imm_ass(const struct gsm48_imm_ass *ia, uint32_t fn)
++{
++	int rc;
++	uint8_t ch_type, ch_subch, ch_ts;
++	IA_RestOctets_t iaro;
++	const uint8_t *iaro_raw = ((uint8_t *)ia) + sizeof(*ia) + ia->mob_alloc_len;
++	size_t iaro_raw_len = GSM_MACBLOCK_LEN - (sizeof(*ia) + ia->mob_alloc_len);
++
++	rc = rsl_dec_chan_nr(ia->chan_desc.chan_nr, &ch_type, &ch_subch, &ch_ts);
++	if (rc != 0) {
++		LOGRLCMAC(LOGL_ERROR, "rsl_dec_chan_nr(chan_nr=0x%02x) failed\n",
++			  ia->chan_desc.chan_nr);
++		return rc;
++	}
++
++	/* TS 44.018 10.5.2.16 IA Rest Octets */
++	rc = osmo_gprs_rlcmac_decode_imm_ass_ro(&iaro, iaro_raw, iaro_raw_len);
++	if (rc != 0) {
++		LOGRLCMAC(LOGL_ERROR, "Failed to decode IA Rest Octets IE\n");
+ 		return rc;
+ 	}
+ 

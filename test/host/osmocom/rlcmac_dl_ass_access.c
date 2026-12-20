@@ -199,6 +199,14 @@ int main(int argc, char **argv) {
 		return 1;
 	}
 
+	/* Another MS gets a downlink assignment while we await our own.
+	 * Stay on CCCH, including for the single-block cases below. */
+	memcpy(dl, ia_dl_tbf, sizeof(dl));
+	dl[13] ^= 1; /* inside the TLLI */
+	prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_ccch_data_ind(0, dl);
+	(void)osmo_gprs_rlcmac_prim_lower_up(prim);
+	OSMO_ASSERT(pdch_ests == 0 && releases == 0 && dl_tfi == -1 && rach_reqs == 1);
+
 	if (argc == 2 && !strcmp(argv[1], "boundary")) {
 		boundary();
 		return 0;

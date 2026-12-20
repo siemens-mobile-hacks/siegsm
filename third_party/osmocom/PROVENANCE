@@ -55,6 +55,7 @@ src/gmm/gmm_pdu.c:
   rlcmac-gprs-sns.patch            the RLC block store and window arrays sized for GPRS's
                                    sequence space (a 14 KB block store per TBF, not 115 KB);
                                    GPRS only: EDGE needs it sized per TBF instead (D77 note)
+  rlcmac-match-before-pdch.patch   stay on CCCH for other mobiles’ assignments
   rlcmac-dl-ass-aborts-access.patch  a downlink TBF assigned during the packet access aborts the
                                    access (TS 44.018 3.5.2.1.2; the UL TBF waited for its CCCH
                                    assignment for ever, the MS on the PDCH with nothing to send)
