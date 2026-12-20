@@ -183,3 +183,37 @@ changes are covered by the host tests and the FW89 virtual-cell comparison.
   12 bits. FW89's calibration tests exercise these paths and the dynamic
   gain and power sweeps. See FW89 doc/research/gsm-rf-comparison.md for
   the capture procedure, observed deviations and measurement limits.
+
+## EL71 field test, 2026-12-20
+
+The 38-second boot in the device log used FW89 f1e97b12 and SieGSM 3947f8e.
+It ended with a shutdown request. The following findings concern this capture only.
+
+* The SIM accepted 64 clocks per ETU. GET RESPONSE stopped after 15 bytes and
+  an 80-byte READ BINARY stopped after 65. Recovery SELECTs failed. The receiver
+  recorded 34 hardware overruns, zero software ring overruns. The source of
+  the service delay remains unknown. Each recovery used to restart the fast
+  PPS budget. The driver now keeps that budget across resets, reaching the
+  372-clock fallback after two fast activations. A fresh start resets the
+  budget. The reset log includes the resulting ETU. The driver test injects
+  partial reads and checks the complete response, recovery count and next start.
+* During packet access, the phone switched to a PDCH on a downlink assignment
+  at frame 419650 before checking the recipient. RLC/MAC then reported an
+  unknown TLLI. No uplink blocks were requested before release. RLC/MAC now
+  checks for a local downlink recipient or pending uplink access before
+  requesting the channel. The host test sends a foreign assignment before
+  valid downlink and single-block uplink assignments.
+* Six circuit and three packet RACH confirmations had no matching request
+  reference among the logged assignments. The first circuit attempt failed
+  before the packet channel switch. The capture ended during the second.
+  A local confirmation precedes the TX window decision and cannot establish
+  reception at the base station. Earlier logs omit extended assignments and
+  rejects. The debug trace now shows their references, the expected reference
+  for each request and a blocked TX window count in the cell report even
+  before PDCH use. The T/D flag distinguishes packet and circuit assignments.
+
+On the next handset run, check whether a successful read follows fallback,
+compare request references with grants and rejects, and check the change in
+the blocked count across access. If no window is blocked and no grant or
+reject matches, a corresponding test cell trace is needed to tell whether
+the cell decoded the access burst. No RF parameters changed in this fix.
