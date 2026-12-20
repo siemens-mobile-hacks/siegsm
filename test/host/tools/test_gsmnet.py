@@ -27,6 +27,7 @@ else:
     emu = None
 import gsmnet  # noqa: E402
 import gsmnet_sms  # noqa: E402
+import gsmnet_call  # noqa: E402
 import gsmnet_audio  # noqa: E402
 import gsmnet_cbch  # noqa: E402
 import gsmnet_access  # noqa: E402
@@ -264,6 +265,64 @@ TEMPLATES = {
     'osmo-stp.cfg': 'cs7 instance 0\n', 'osmo-hlr.cfg': 'hlr\n', 'osmo-mgw.cfg': 'mgcp\n',
     'osmo-cbc.cfg': 'cbc\n',
 }
+
+
+class SingleCall(unittest.TestCase):
+    def setUp(self):
+        self.endpoint = mncc.AnsweringEndpoint()
+        self.sent = []
+        self.endpoint.send = lambda kind, ref, *args: self.sent.append((kind, ref))
+
+    def message(self, kind, ref=7, number=b'1001'):
+        packet = bytearray(mncc.HELLO[2])
+        struct.pack_into('=II', packet, 0, kind, ref)
+        packet[120:124] = number
+        self.endpoint.message(packet)
+
+    def test_local_answer(self):
+        self.message(mncc.SETUP_IND)
+        self.assertEqual(self.sent, [(mncc.PROCEEDING, 7)])
+        self.message(mncc.COMPLETE_IND)
+        self.assertFalse(self.endpoint.connected.is_set())
+        with patch.object(self.endpoint, 'attach') as attach:
+            self.message(mncc.RTP_CREATE)
+            attach.assert_called_once()
+        self.endpoint.media[socket.socket(socket.AF_INET, socket.SOCK_DGRAM)] = 7
+        self.addCleanup(self.endpoint.disconnect)
+        self.assertEqual(self.sent, [(mncc.PROCEEDING, 7), (mncc.ALERT_REQ, 7), (mncc.SETUP_RSP, 7)])
+        self.message(mncc.COMPLETE_IND, 8)
+        self.assertFalse(self.endpoint.connected.is_set())
+        self.message(mncc.COMPLETE_IND)
+        self.assertTrue(self.endpoint.connected.is_set())
+        self.message(mncc.DISC_IND)
+        self.assertEqual(self.sent[-1], (mncc.REL_REQ, 7))
+        self.assertFalse(self.endpoint.released.is_set())
+        self.message(mncc.REL_CNF)
+        self.assertTrue(self.endpoint.released.is_set())
+
+    def test_wrong_destination(self):
+        with self.assertRaises(ValueError):
+            self.message(mncc.SETUP_IND, number=b'1002')
+        self.assertFalse(self.sent)
+
+    def test_failed_call(self):
+        self.message(mncc.SETUP_IND)
+        self.message(mncc.REJ_IND)
+        with patch.object(gsmnet_call, 'read', return_value='telephony: call outgoing active 1001'):
+            self.assertFalse(gsmnet_call.wait_call(None, 0, self.endpoint, 1))
+
+    def test_assignment_result(self):
+        error = 'Assignment done in unexpected CC state: 0'
+        success = 'Assignment Complete: RAN: GSM, CN: GSM'
+        self.assertFalse(gsmnet_call.assignment_complete(error))
+        self.assertFalse(gsmnet_call.assignment_complete(success + '\n' + error))
+        self.assertTrue(gsmnet_call.assignment_complete(success))
+
+    def test_registration_after_teardown(self):
+        registration = 'telephony: registered 001-01 signal 4\n'
+        end = 'telephony: tch end facch=3/3 sacch=1/1 bad=0\n'
+        self.assertFalse(gsmnet_call.returned_to_idle(registration + end))
+        self.assertTrue(gsmnet_call.returned_to_idle(registration + end + registration))
 
 
 class CallMedia(unittest.TestCase):

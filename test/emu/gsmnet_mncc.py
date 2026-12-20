@@ -285,3 +285,34 @@ class Controller:
         elif kind in (REL_IND, REJ_IND):
             self.send(DISC_REQ, peer, packet)
             self.disconnect()
+
+
+class AnsweringEndpoint(Controller):
+    """Answer 1001 locally for the single-handset FR assignment test."""
+    def __init__(self):
+        super().__init__()
+        self.ref = None
+        self.connected = threading.Event()
+
+    def message(self, packet):
+        if len(packet) != HELLO[2]:
+            raise ValueError(f'unexpected MNCC packet size {len(packet)}')
+        kind, ref = struct.unpack_from('=II', packet)
+        if kind == SETUP_IND:
+            if self.ref is not None or packet[120:125] != b'1001\0':
+                raise ValueError('expected a single call to 1001')
+            self.ref = ref
+            self.send(PROCEEDING, ref)
+        elif ref == self.ref:
+            if kind == RTP_CREATE and not self.media:
+                # OsmoMSC acknowledges the assignment with the local MGW address.
+                self.attach(ref, packet)
+                self.send(ALERT_REQ, ref)
+                self.send(SETUP_RSP, ref)
+            elif kind == COMPLETE_IND and self.media:
+                self.connected.set()
+            elif kind == DISC_IND:
+                self.send(REL_REQ, ref, packet)
+            elif kind in (REL_IND, REL_CNF, REJ_IND):
+                self.disconnect()
+                self.released.set()
