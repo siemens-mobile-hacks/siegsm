@@ -1,0 +1,19 @@
+mobile: queue the first measurement report on the new channel
+
+Against osmocom-bb 168b8c5.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
+@@ -4021,5 +4021,4 @@
+ 	stop_rr_t_meas(rr);
+ 	start_rr_t_meas(rr, 1, 0);
+-	gsm48_rr_tx_meas_rep(ms);
+ 
+ 	/* establish */
+@@ -4049,4 +4048,6 @@
+ 			rr->cipher_type + 1, subscr->key, 8);
+ 
++	/* DM_EST clears both transmit queues. Queue the new SACCH block afterwards. */
++	gsm48_rr_tx_meas_rep(ms);
+ 	return 0;
+ }

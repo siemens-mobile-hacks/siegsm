@@ -150,7 +150,8 @@ if(TARGET l23_common)
 	add_executable(test_l23_bands test_l23_bands.c "${l23}/src/mobile/gsm48_mm.c")
 	# Drive the private classmark encoder with the same patches as the phone.
 	osmo_mobile_patch(test_l23_bands rxqual gsm48_rr.c
-		"${sms_root}/third_party/osmocom/patches/mobile-packet-page.patch")
+		"${sms_root}/third_party/osmocom/patches/mobile-packet-page.patch"
+		"${sms_root}/third_party/osmocom/patches/mobile-initial-report.patch")
 	set(rr_dir "${CMAKE_CURRENT_BINARY_DIR}/gen/patched-rxqual/src/host/layer23/src/mobile")
 	set_source_files_properties("${rr_dir}/gsm48_rr.c" PROPERTIES HEADER_FILE_ONLY ON)
 	target_include_directories(test_l23_bands PRIVATE "${inproc}" "${siegsm_inc}" "${rr_dir}"

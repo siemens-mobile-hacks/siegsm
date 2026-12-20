@@ -283,6 +283,42 @@ static void idle_neighbour_failed(bool combined) {
 	talloc_free(ms);
 }
 
+static void initial_report(uint8_t channel, bool hopping) {
+	camped();
+	searching_serving();
+	ms->rrlayer.ms = ms;
+	lapdm_channel_init(&ms->lapdm_channel, LAPDM_MODE_MS);
+	lapdm_channel_set_l1(&ms->lapdm_channel, l1ctl_ph_prim_cb, ms);
+	struct gsm48_rr_cd *cd = &ms->rrlayer.cd_now;
+	*cd = (struct gsm48_rr_cd){.chan_nr = channel, .arfcn = SERV, .h = hopping,
+	                           .ind_tx_power = 7, .ind_ta = 3};
+	uint16_t ma[] = {SERV, NEIGH};
+	assert(!gsm48_rr_activate_channel(ms, cd, ma, 2));
+
+	const uint8_t order[] = {L1CTL_PARAM_REQ, L1CTL_DM_EST_REQ, L1CTL_DATA_REQ};
+	for (unsigned i = 0; i < sizeof(order); i++) {
+		struct msgb *msg = msgb_dequeue(&ms->l2_wq.msg_queue);
+		assert(msg);
+		struct l1ctl_hdr *hdr = (void *)msg->l1h;
+		assert(hdr->msg_type == order[i]);
+		struct l1ctl_info_ul *ul = (void *)hdr->data;
+		if (hdr->msg_type == L1CTL_DATA_REQ) {
+			assert(ul->chan_nr == channel && ul->link_id == 0x40);
+			assert(msgb_l1len(msg) >= sizeof(*hdr) + sizeof(*ul) + 23);
+			const uint8_t *block = ul->payload;
+			assert(block[0] == 7 && block[1] == 3);
+			assert(block[5] == GSM48_PDISC_RR && block[6] == GSM48_MT_RR_MEAS_REP);
+			const struct gsm48_meas_res *mr = (const void *)(block + 7);
+			assert(mr->meas_valid == 1); /* No samples yet. */
+		}
+		msgb_free(msg);
+	}
+	assert(llist_empty(&ms->l2_wq.msg_queue));
+	stop_rr_t_meas(&ms->rrlayer);
+	lapdm_channel_exit(&ms->lapdm_channel);
+	talloc_free(ms);
+}
+
 int main(void) {
 	struct log_info log = {0};
 
@@ -301,6 +337,9 @@ int main(void) {
 	incoming_page(true, false);
 	incoming_page(false, true);
 	incoming_page(true, true);
+	initial_report(0x0a, false);
+	initial_report(0x0a, true);
+	initial_report(0x20, false);
 	packet_access();
 	camped();
 	ms->rrlayer.dm_est = 1;
