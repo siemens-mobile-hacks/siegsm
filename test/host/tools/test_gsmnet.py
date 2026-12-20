@@ -61,6 +61,14 @@ def rlc_ul_block(bsn, data, lis=(), countdown=15):
 
 
 class Supervisor(unittest.TestCase):
+    def test_sctp_without_listener(self):
+        with patch.object(gsmnet, 'read_pid', return_value=None), patch.object(socket, 'socket') as sock:
+            probe = sock.return_value.__enter__.return_value
+            probe.listen.side_effect = OSError(38, 'Function not implemented')
+            with self.assertRaisesRegex(gsmnet.NetError, 'OsmoMSC requires SCTP'):
+                gsmnet.start({})
+            probe.bind.assert_called_once_with(('127.0.0.1', 0))
+
     def test_missing_sctp_preserves_logs(self):
         with patch.object(gsmnet, 'read_pid', return_value=None), \
                 patch.object(socket, 'socket', side_effect=OSError(93, 'Protocol not supported')), \
@@ -297,7 +305,7 @@ class Gsmtap(unittest.TestCase):
 
 
 TEMPLATES = {
-    'osmo-bsc-bts.cfg': ' bts @CELL@\n  gprs mode gprs\n  trx 0\n   arfcn @ARFCN@\n'
+    'osmo-bsc-bts.cfg': ' bts @CELL@\n  base_station_id_code 0\n  gprs mode gprs\n  trx 0\n   arfcn @ARFCN@\n'
                         '   timeslot 0\n    phys_chan_config CCCH+SDCCH4\n'
                         '   timeslot 1\n    phys_chan_config SDCCH8+CBCH\n'
                         '   timeslot 2\n    phys_chan_config DYNAMIC/OSMOCOM\n'
@@ -675,6 +683,11 @@ class Render(unittest.TestCase):
         self.assertIn('base-port local 6709', cfg['bts1'])
         self.assertEqual(gsmnet.element_order(argv)[:3], ['stp', 'hlr', 'mgw'])
         self.assertIn('--cells', argv['trxmux'])
+
+    def test_bsic(self):
+        for code in (0, 47, 63):
+            _, cfg = self.render(bsic=code)
+            self.assertEqual(cfg['bsc'].count(f'  base_station_id_code {code}\n'), 2)
 
     def test_fixed_half_rate(self):
         for fixed in (False, True):

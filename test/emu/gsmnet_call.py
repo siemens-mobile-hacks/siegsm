@@ -86,7 +86,8 @@ def run(board, inst, no_build):
 	failures = []
 	if net("status").returncode == 0:
 		return ["run alone with gsmnet stopped (requires the test's MNCC socket)"]
-	r = net("start", "--cells", "1", "--codecs", "fr", "--mncc")
+	# Nonzero NCC and BCC expose a swapped BSIC and sync selector in RACH.
+	r = net("start", "--cells", "1", "--bsic", "47", "--codecs", "fr", "--mncc")
 	print(f"gsmnet: {r.stdout.strip().splitlines()[-1] if r.stdout.strip() else r.returncode}")
 	if r.returncode != 0:
 		return [f"the Osmocom network did not start: {r.stdout.strip()[-200:]}"]
@@ -106,6 +107,8 @@ def run(board, inst, no_build):
 		if emu("wait", inst, "--serial", r"telephony: registered 001-01 signal [1-9]", "--timeout", 600).returncode != 0:
 			return ["no 'telephony: registered' on the Osmocom network"]
 		serial = ROOT / "build/run" / inst / "serial.log"
+		if not re.search(r"telephony: serving arfcn 512 bsic 47\b", read(serial)):
+			failures.append("missing synchronization to the BSIC 47 test cell")
 		offset = serial.stat().st_size
 		net_offsets = {n: (logs / f"{n}.log").stat().st_size for n in ("bsc", "msc")}
 		if emu("serial", inst, "--send", "fw89 call dial 1001\r", "--expect", "fw89: call dial 0",
@@ -165,7 +168,7 @@ def run(board, inst, no_build):
 
 def main():
 	parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-	parser.add_argument("--board", action="append", choices=["el71"])
+	parser.add_argument("--board", action="append", choices=["el71", "e71"])
 	parser.add_argument("--name", default="gsmnet-call")
 	parser.add_argument("--no-build", action="store_true")
 	args, _ = parser.parse_known_args()

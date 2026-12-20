@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Osmocom GSM/GPRS network for pmb887x-emu, run from native Osmocom packages.
 
-  gsmnet.py start [--cells N] [--a5 0|1|3] [--codecs amr,efr,fr] [--egprs] [--no-gprs-ciphering]
+  gsmnet.py start [--cells N] [--bsic N] [--a5 0|1|3] [--codecs amr,efr,fr] [--egprs] [--no-gprs-ciphering]
                   [--auth-required] [--trxmux-port P] [--sgsn PATH]
   gsmnet.py stop
   gsmnet.py status
@@ -124,6 +124,9 @@ def render(opts, run):
     blocks = ''
     for cell in range(opts['cells']):
         block = template('osmo-bsc-bts.cfg', cell_values(cell))
+        if opts.get('bsic') is not None:
+            block = replace_line(block, r'base_station_id_code \d+',
+                                 f'base_station_id_code {opts["bsic"]}')
         if opts.get('cbch_unreserved'):
             # Keep both test IMSIs' protected paging positions distinct and
             # leave a four-block window despite the 8-MF broadcast cycle.
@@ -389,7 +392,9 @@ def start(opts):
     # HLR and BSC can both answer VTY requests after the MSC has exited.
     # Check its M3UA transport before removing logs or launching services.
     try:
-        socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_SCTP).close()
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_SCTP) as probe:
+            probe.bind(('127.0.0.1', 0))
+            probe.listen(1)
     except OSError as e:
         raise NetError(f'OsmoMSC requires SCTP (CONFIG_IP_SCTP): {e}') from e
     busy = busy_ports(opts)
@@ -476,6 +481,8 @@ def main():
     sub = ap.add_subparsers(dest='cmd', required=True)
     p = sub.add_parser('start')
     p.add_argument('--cells', type=int, default=2, help='one cell per phone (default 2)')
+    p.add_argument('--bsic', type=int, choices=range(64), metavar='N',
+                   help='base station identity code for each cell (0..63, default from template)')
     p.add_argument('--a5', choices=('0', '1', '3'), default='0',
                    help='strongest A5 cipher allowed on the air (default 0: none)')
     p.add_argument('--codecs', default='fr',
@@ -520,7 +527,7 @@ def main():
             bad = [c for c in codecs if c not in CODECS]
             if bad or not codecs:
                 raise NetError(f'bad --codecs {a.codecs!r}: choose from {",".join(CODECS)}')
-            start({'cells': a.cells, 'a5': a.a5, 'codecs': codecs, 'egprs': a.egprs,
+            start({'cells': a.cells, 'bsic': a.bsic, 'a5': a.a5, 'codecs': codecs, 'egprs': a.egprs,
                    'fixed_hr': a.fixed_hr, 'cbch_unreserved': a.cbch_unreserved,
                    'cbch_combined': a.cbch_combined, 'cbch_tn': a.cbch_tn, 'mncc': a.mncc, 'trace_meas': a.trace_meas,
                    'two_phase': a.two_phase, 'trace_pcu': a.trace_pcu,

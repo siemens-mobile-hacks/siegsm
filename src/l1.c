@@ -150,6 +150,20 @@ static uint32_t rel_fn;
 static uint32_t last_cell_fn;
 static char last_cell_kind;
 static uint32_t ccch_blocks, bcch_blocks, cell_bad, ia_count;
+static uint32_t pages, packet_grants, last_page_fn;
+static bool page_unlogged;
+static uint32_t packet_refs[3];
+static unsigned int packet_next;
+
+/* Busy cells can rotate both device logs in minutes. Sample unrelated
+ * traffic, but retain replies to the last three packet access bursts. */
+static bool trace_packet_grant(const uint8_t *ref) {
+	uint32_t value = (uint32_t)ref[0] << 16 | (uint32_t)ref[1] << 8 | ref[2];
+
+	packet_grants++;
+	return packet_grants <= 8 || packet_grants % 128 == 0 || rel_watch ||
+	       value == packet_refs[0] || value == packet_refs[1] || value == packet_refs[2];
+}
 
 /* Observe only LAPDm metadata. A channel confirmation covers a
  * scheduled uplink block and does not establish reception by the BTS. */
@@ -204,17 +218,23 @@ static void cell_block_seen(const struct gsm_l1_msg *ind, uint8_t broadcast_tn) 
 		if (broadcast_tn && fn % 51u == 6 && fn % 408u < 204)
 			printf("telephony: cbch pch fn %u tn %u\n", (unsigned)fn, broadcast_tn);
 		if ((b[2] == 0x21 && ((b[5] & 7u) || b[6] == 0x17)) ||
-		    b[2] == 0x22 || b[2] == 0x24)
-			printf("telephony: ccch page fn %u\n", (unsigned)fn);
+		    b[2] == 0x22 || b[2] == 0x24) {
+			pages++;
+			last_page_fn = fn;
+			page_unlogged = pages > 8 && pages % 128 != 0;
+			if (!page_unlogged)
+				printf("telephony: ccch page fn %u\n", (unsigned)fn);
+		}
 	}
 	if (ccch && b[2] == 0x3f) { /* IMMEDIATE ASSIGNMENT */
 		ia_count++;
 		if (!bad) {
 			kind = 'i';
-			if (b[3] & 0x10u) /* Dedicated mode or TBF, T/D flag */
-				printf("telephony: packet assignment fn %u tn %u ref %02x%02x%02x\n",
-				       (unsigned)fn, b[4] & 7u, b[7], b[8], b[9]);
-			else
+			if (b[3] & 0x10u) { /* Dedicated mode or TBF, T/D flag */
+				if (trace_packet_grant(b + 7))
+					printf("telephony: packet assignment fn %u tn %u ref %02x%02x%02x\n",
+					       (unsigned)fn, b[4] & 7u, b[7], b[8], b[9]);
+			} else
 				printf("telephony: circuit assignment fn %u ref %02x%02x%02x\n",
 				       (unsigned)fn, b[7], b[8], b[9]);
 		}
@@ -716,6 +736,10 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 		 * finds none, each at most once a minute (fbsb_sweep()); the rest is in the sweep line. */
 		if (!fbsb_sweep(ind->fbsb_conf.cell.arfcn, ind->fbsb_conf.result))
 			break;
+		if (ind->fbsb_conf.result == 0) {
+			printf("telephony: serving arfcn %u bsic %u\n", ind->fbsb_conf.cell.arfcn, ind->fbsb_conf.bsic);
+			page_unlogged = false;
+		}
 		print_afc("fbsb", ind->fbsb_conf.cell.arfcn);
 		for (unsigned int i = 0; i < 8u; i++) {
 			struct gsm_l1_fbsb_trace tr;
@@ -747,8 +771,17 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 #ifdef SIEGSM_DEBUG
 		unsigned int fn = ind->rach_conf.fn;
 		unsigned int t3 = fn % 51u;
-		printf("telephony: rach fn %u ra %02x ref %02x%02x%02x\n", fn, ind->rach_conf.ra,
-		       ind->rach_conf.ra, ((fn / 1326u) % 32u) << 3 | (t3 >> 3), (t3 & 7u) << 5 | (fn % 26u));
+		unsigned int ra = ind->rach_conf.ra;
+		unsigned int ref = (ra << 16) | (((fn / 1326u) % 32u) << 11) | (t3 << 5) | (fn % 26u);
+		if ((ra & 0xf0u) == 0x70u) {
+			packet_refs[packet_next] = ref;
+			packet_next = (packet_next + 1u) % 3u;
+		}
+		if (page_unlogged && (ra & 0xe0u) == 0x80u) {
+			printf("telephony: ccch page fn %u\n", (unsigned)last_page_fn);
+			page_unlogged = false;
+		}
+		printf("telephony: rach fn %u ra %02x ref %06x\n", fn, ra, ref);
 #endif
 		memset(&dl, 0, sizeof(dl));
 		dl.frame_nr = htonl(ind->rach_conf.fn % GSM_L1_HYPERFRAME);
@@ -1775,8 +1808,9 @@ void l1_report(void) {
 	       rx.temp_dk % 10, c10 < 0 ? "-" : "", abs(c10) / 10, abs(c10) % 10, rx.temp_state,
 	       gsm_l1_temp_name(rx.temp_status));
 #ifdef SIEGSM_DEBUG
-	printf("telephony: cell blocks ccch=%lu bcch=%lu bad=%lu ia=%lu\n", (unsigned long)ccch_blocks,
-	       (unsigned long)bcch_blocks, (unsigned long)cell_bad, (unsigned long)ia_count);
+	printf("telephony: cell blocks ccch=%lu bcch=%lu bad=%lu ia=%lu pages=%lu packet=%lu\n",
+	       (unsigned long)ccch_blocks, (unsigned long)bcch_blocks, (unsigned long)cell_bad,
+	       (unsigned long)ia_count, (unsigned long)pages, (unsigned long)packet_grants);
 #endif
 	struct gsm_l1_pdch_trace t;
 

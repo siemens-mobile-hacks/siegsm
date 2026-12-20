@@ -217,3 +217,41 @@ compare request references with grants and rejects, and check the change in
 the blocked count across access. If no window is blocked and no grant or
 reject matches, a corresponding test cell trace is needed to tell whether
 the cell decoded the access burst. No RF parameters changed in this fix.
+
+## E71 and EL71 access follow-up, 2026-12-20
+
+The E71 log pair starts about 197 seconds after boot and ends at
+shutdown around 331 seconds. No SIM startup is visible. Of 2,407
+lines, 1,390 are page notices and 798 are assignments. None of the
+19 RACH confirmations matches a logged assignment, even when looking
+for the same access byte in the following 320 frames. Six location
+updates end in a local RR release. Each of the 65 failed PDCH
+establishment messages immediately follows an assignment with request
+byte 0x7f. These are consistent with the premature channel request
+fixed after the EL71 test. The E71 trace lacks the recipient and
+cannot establish ownership of those assignments.
+
+The eight-bit access command had the serving BSIC and the sequence
+selector interchanged. Both are zero on the original Osmocom test
+cell. The stock EL71 and E71 write the serving BSIC at DSP word 0xCC
+and selector zero at 0xC9. The correction applies to circuit and
+packet access. On an isolated BSIC 47 cell the previous EL71 image
+failed to obtain a grant, while the corrected image registered and
+reached an outgoing call. Neither handset log identifies the live
+cell's BSIC, so this result does not establish the sole cause on air.
+
+The debug trace now prints the serving BSIC, counts pages and packet
+grants, and samples the first eight and every 128th of each to retain
+boot history. It preserves recent packet request matches, circuit
+grants, extended assignments, rejects, the last page before a paging
+response and packet grants in the release observation window. The
+sampling affects logging only.
+
+A second independent fault affected E71. With the access word
+layout corrected, the E71 still used EL71 modulator constants and
+sent valid access bursts 3.25 symbols early. Stock E71 v45 registered
+on that cell at half a symbol early. Restoring the E71 MODU_INIT
+constants moved FW89 to a quarter-symbol early. It registered,
+completed an outgoing full-rate call with normal clearing, returned
+to idle and attached to GPRS. The S75 and S68 ninth parameter also
+differs from EL71 in stock and now follows the transmitter layout.
