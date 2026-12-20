@@ -284,12 +284,17 @@ class SingleCall(unittest.TestCase):
         self.assertEqual(self.sent, [(mncc.PROCEEDING, 7)])
         self.message(mncc.COMPLETE_IND)
         self.assertFalse(self.endpoint.connected.is_set())
-        with patch.object(self.endpoint, 'attach') as attach:
-            self.message(mncc.RTP_CREATE)
-            attach.assert_called_once()
-        self.endpoint.media[socket.socket(socket.AF_INET, socket.SOCK_DGRAM)] = 7
-        self.addCleanup(self.endpoint.disconnect)
-        self.assertEqual(self.sent, [(mncc.PROCEEDING, 7), (mncc.ALERT_REQ, 7), (mncc.SETUP_RSP, 7)])
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as mgw:
+            mgw.bind(('127.0.0.1', 0))
+            packet = bytearray(mncc.HELLO[2])
+            struct.pack_into('=IIH', packet, 0, mncc.RTP_CREATE, 7, socket.AF_INET)
+            struct.pack_into('!H', packet, 10, mgw.getsockname()[1])
+            packet[12:16] = socket.inet_aton('127.0.0.1')
+            self.addCleanup(self.endpoint.disconnect)
+            self.endpoint.message(packet)
+            self.assertEqual(next(iter(self.endpoint.media)).getpeername(), mgw.getsockname())
+        self.assertEqual(self.sent, [(mncc.PROCEEDING, 7), (mncc.RTP_CONNECT, 7),
+                                     (mncc.ALERT_REQ, 7), (mncc.SETUP_RSP, 7)])
         self.message(mncc.COMPLETE_IND, 8)
         self.assertFalse(self.endpoint.connected.is_set())
         self.message(mncc.COMPLETE_IND)
