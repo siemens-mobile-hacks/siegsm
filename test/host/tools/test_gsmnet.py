@@ -27,6 +27,7 @@ else:
     emu = None
 import gsmnet  # noqa: E402
 import gsmnet_sms  # noqa: E402
+import gsmnet_pair as pair  # noqa: E402
 import gsmnet_call  # noqa: E402
 import gsmnet_audio  # noqa: E402
 import gsmnet_cbch  # noqa: E402
@@ -265,6 +266,32 @@ TEMPLATES = {
     'osmo-stp.cfg': 'cs7 instance 0\n', 'osmo-hlr.cfg': 'hlr\n', 'osmo-mgw.cfg': 'mgcp\n',
     'osmo-cbc.cfg': 'cbc\n',
 }
+
+
+class PairSetup(unittest.TestCase):
+    def test_current_service(self):
+        ok = 'telephony: registered 001-01 signal 4 number +123\r\n'
+        lost = 'telephony: unregistered 001-01 signal 4 (registering)\r\n'
+        self.assertTrue(pair.registered(lost + ok))
+        self.assertFalse(pair.registered(ok + lost))
+        self.assertFalse(pair.registered(ok.replace('signal 4', 'signal 0')))
+
+    def test_subscriber(self):
+        phone = pair.Phone('paired', 's75', '1001', None)
+        ok = (f'    IMSI: {phone.imsi}\r\n    MSISDN: 1001\r\n    Flags: \r\n'
+              '      IMSI detached:   false\r\n      Location conf. in HLR:  true\r\n'
+              '      Conf. by radio contact:   true\r\n')
+        self.assertIsNone(pair.vlr_problem(phone, ok))
+        for text in ('% No subscriber found', ok.replace('1001', '1000'), ok.replace('false', 'true'),
+                     ok + '    New TMSI: 01234567\r\n'):
+            self.assertTrue(pair.vlr_problem(phone, text))
+
+    def test_early_clear(self):
+        a = pair.Phone('paired', 'el71', '1000', None)
+        b = pair.Phone('paired', 's75', '1001', None)
+        with patch.object(pair, 'read', side_effect=['', 'telephony: call ended (cause 18) 1001\r\n']):
+            with self.assertRaisesRegex(pair.Failure, 'cause 18.*before s75 rang'):
+                b.await_line('telephony: call incoming', caller=a)
 
 
 class SingleCall(unittest.TestCase):

@@ -113,7 +113,7 @@ class Phone:
 			raise Failure(f"{self.board}: unexpected handset commands ({counts})")
 		print(f"{self.board}: handset {counts}", flush=True)
 
-	def await_line(self, pattern, timeout=90):
+	def await_line(self, pattern, timeout=90, *, caller=None):
 		deadline = time.monotonic() + timeout
 		while time.monotonic() < deadline:
 			text = read(self.log, self.pos)
@@ -121,6 +121,10 @@ class Phone:
 			if match:
 				print(self.board, match.group().strip(), flush=True)
 				return match
+			if caller:
+				ended = re.search(r"telephony: call ended [^\r\n]*", read(caller.log, caller.pos))
+				if ended:
+					raise Failure(f"{caller.board}: {ended.group()} before {self.board} rang")
 			if "call outgoing dialing" in pattern and "telephony: dial refused" in text:
 				raise Failure(f"{self.board}: dial refused, see {self.log}")
 			before_release = "telephony: call" in pattern
@@ -178,25 +182,65 @@ def reserve_first_subslot():
 			time.sleep(0.1)
 
 
+def registered(text):
+	events = re.findall(r"telephony: (\w+) [^\r\n]*? signal (\d+)", text)
+	return bool(events and events[-1][0] == "registered" and int(events[-1][1]) > 0)
+
+
+def vlr_problem(phone, text):
+	# A handset can accept its TMSI but lose the link before the MSC
+	# receives REALLOCATION COMPLETE. Do not dump authentication data.
+	fields = dict(re.findall(r"(?m)^[ \t]*([^:\r\n]+):[ \t]*([^\r\n]*)", text))
+	if fields.get("IMSI") != phone.imsi or fields.get("MSISDN") != phone.number:
+		return "missing subscriber or wrong number"
+	if "New TMSI" in fields:
+		return "TMSI reallocation pending"
+	for key, value in (("IMSI detached", "false"), ("Location conf. in HLR", "true"),
+	                   ("Conf. by radio contact", "true")):
+		if fields.get(key) != value:
+			return f"{key} is not {value}"
+	return None
+
+
+def await_service(phones, timeout):
+	deadline = time.monotonic() + timeout
+	while True:
+		for phone in phones:
+			text = read(phone.log)
+			if re.search(r"PANIC|up_assert", text):
+				raise Failure(f"{phone.name}: crash during registration")
+			if not registered(text):
+				reason = "no current handset registration"
+				break
+		else:
+			for phone in phones:
+				result = net("vty", "msc", "show subscriber imsi", phone.imsi)
+				if result.returncode:
+					raise Failure(f"{phone.name}: MSC subscriber query failed")
+				reason = vlr_problem(phone, result.stdout)
+				if reason:
+					break
+			else:
+				return
+		if time.monotonic() >= deadline:
+			raise Failure(f"{phone.name}: {reason} before dial")
+		time.sleep(1)
+
+
 def dial(caller, receiver, folder):
 	print(f"{caller.board} -> {receiver.board}", flush=True)
 	phones = (caller, receiver)
-	for phone in phones:
-		phone.await_line(r"telephony: registered 001-01 signal [1-9]", timeout=420)
-		phone.pos = phone.log.stat().st_size
+	await_service(phones, 420)
 	if caller.hr_subslot == 1:
 		reserve_first_subslot()
 	caller.press(*receiver.number)
 	caller.shot(folder, "dial")
-	# The first registration can have expired during the other phone's bootstrap.
+	await_service(phones, 90)
 	for phone in phones:
-		events = re.findall(r"telephony: (\w+) [^\r\n]* signal [0-9]", read(phone.log))
-		if events and events[-1] != "registered":
-			phone.pos = phone.log.stat().st_size
-			phone.await_line(r"telephony: registered 001-01 signal [1-9]")
+		phone.pos = phone.log.stat().st_size
 	caller.press("f3")
 	caller.await_line(f"telephony: call outgoing dialing {receiver.number}")
-	receiver.await_line(f"telephony: call incoming incoming {caller.number}")
+	receiver.await_line(f"telephony: call incoming incoming {caller.number}", caller=caller)
 	caller.await_line(f"telephony: call outgoing alerting {receiver.number}")
 	receiver.shot(folder, "ringing")
 
