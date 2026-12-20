@@ -512,6 +512,10 @@ class SmsDelivery(unittest.TestCase):
             idle = f'DMM INFO new state {state} -> MM IDLE, normal service\n'
             self.assertRegex(release + 'another line\n' + idle, gsmnet_sms.SMS_RELEASE)
             self.assertNotRegex(release + idle.replace('normal', 'limited'), gsmnet_sms.SMS_RELEASE)
+        retry = release + registered + release.replace('RR_REL_IND', 'RR_EST_IND')
+        self.assertNotRegex(retry, gsmnet_sms.SMS_RELEASE)
+        self.assertNotRegex(retry + release, gsmnet_sms.SMS_RELEASE)
+        self.assertRegex(retry + release + registered, gsmnet_sms.SMS_RELEASE)
         self.assertRegex(release + registered, gsmnet_sms.SMS_RELEASE)
         self.assertNotRegex(registered + release, gsmnet_sms.SMS_RELEASE)
         self.assertNotRegex(release.replace('sapi 3', 'sapi 0') + registered, gsmnet_sms.SMS_RELEASE)

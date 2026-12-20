@@ -24,7 +24,9 @@ def delivered():
 
 # MT can return directly from an active MM connection. Only count an
 # idle indication following this link release, never a pre-send registration.
-SMS_RELEASE = (r'RR_REL_IND[^\n]*sapi 3\b(?=[\s\S]*?(?:'
+SMS_RELEASE = (r'RR_REL_IND[^\n]*sapi 3\b'
+               r'(?![\s\S]*?RR_(?:EST|REL)_IND[^\n]*sapi 3\b)'
+               r'(?=[\s\S]*?(?:'
                r'new state (?:wait for network command|MM connection active) -> MM IDLE, normal service'
                r'|telephony: registered 001-01 signal [1-9]))')
 
@@ -116,10 +118,12 @@ def exchange(sender, receiver, text, parts, *, in_call=False):
 		deadline = time.monotonic() + 30
 		while delivered() - before < parts and time.monotonic() < deadline:
 			time.sleep(0.5)
-	else:
+	acknowledged(after, sender.number, receiver.number, parts)
+	if not in_call:
+		# The MSC may retry on a second link after the first one was
+		# released. Wait for that delivery to finish before reversing roles.
 		for phone in (sender, receiver):
 			phone.await_line(SMS_RELEASE)
-	acknowledged(after, sender.number, receiver.number, parts)
 	if delivered() - before < parts:
 		raise Failure('MSC did not confirm mobile-terminated SMS delivery')
 
