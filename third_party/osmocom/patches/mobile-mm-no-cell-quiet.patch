@@ -15,6 +15,8 @@ subscriber. The bridge can release the radio or queue SIM reinsertion.
 With location updating disabled, enter limited service directly. The
 home PLMN cannot be forbidden, so selecting idle again recurses.
 
+Resolve the new mobile identity before queuing a single SIM LOCI update.
+
 Against osmocom-bb 168b8c5.
 
 --- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
@@ -56,7 +58,53 @@ Against osmocom-bb 168b8c5.
 +		return 0;
 +	}
 
-@@ -5055,7 +5063,8 @@
+@@ -2613,4 +2621,5 @@
+ 	struct tlv_parsed tp;
+ 	struct msgb *nmsg;
++	bool reallocated = false;
+ 
+ 	if (payload_len < sizeof(*lai)) {
+@@ -2649,7 +2658,4 @@
+ 	/* set the status in the sim to updated */
+ 	new_sim_ustate(subscr, GSM_SIM_U1_UPDATED);
+-
+-	/* store LOCI on sim */
+-	gsm_subscr_write_loci(ms);
+ 
+ 	/* set last registered PLMN */
+@@ -2686,9 +2692,5 @@
+ 				subscr->tmsi, subscr->tmsi);
+ 
+-			/* store LOCI on sim */
+-			gsm_subscr_write_loci(ms);
+-
+-			/* send TMSI REALLOCATION COMPLETE */
+-			gsm48_mm_tx_tmsi_reall_cpl(ms);
++			reallocated = true;
+ 			break;
+ 		case GSM_MI_TYPE_IMSI:
+@@ -2696,9 +2698,5 @@
+ 			subscr->tmsi = GSM_RESERVED_TMSI;
+ 
+-			/* store LOCI on sim */
+-			gsm_subscr_write_loci(ms);
+-
+-			/* send TMSI REALLOCATION COMPLETE */
+-			gsm48_mm_tx_tmsi_reall_cpl(ms);
++			reallocated = true;
+ 			break;
+ 		default:
+@@ -2707,4 +2705,9 @@
+ 		}
+ 	}
++
++	/* Queue one consistent LAI and identity before acknowledging. */
++	gsm_subscr_write_loci(ms);
++	if (reallocated)
++		gsm48_mm_tx_tmsi_reall_cpl(ms);
+ 
+ 	/* send message to PLMN search process */
+@@ -5055,7 +5058,8 @@
 
  	if (mm->state == GSM48_MM_ST_MM_IDLE) {
  		if (msg_type != GSM48_MM_EVENT_SYSINFO)
@@ -66,7 +114,7 @@ Against osmocom-bb 168b8c5.
  				"state MM IDLE, %s\n", ms->name,
  				get_mmevent_name(msg_type),
  				gsm48_mm_substate_names[mm->substate]);
-@@ -5071,7 +5078,8 @@
+@@ -5071,7 +5073,8 @@
  		 && ((1 << mm->substate) & eventstatelist[i].substates))
  			break;
  	if (i == EVENTSLLEN) {
