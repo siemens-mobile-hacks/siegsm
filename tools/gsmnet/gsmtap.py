@@ -4,6 +4,7 @@
 
   gsmtap.py capture OUT.pcap [--port 4729] [--seconds S] [--pidfile FILE]
   gsmtap.py summary IN.pcap [--messages]
+  gsmtap.py mux LOOPBACK.pcap --tn 2
   gsmtap.py llc IN.pcap
   gsmtap.py ip NETDEV.pcap
 
@@ -104,7 +105,7 @@ def capture(out, port, seconds, pidfile):
     print(f'gsmtap: {count} frames in {out}')
 
 
-def gsmtap_packets(path):
+def udp_packets(path):
     """Little-endian microsecond PCAP from capture() or tcpdump -i lo."""
     with open(path, 'rb') as f:
         header = f.read(24)
@@ -118,15 +119,60 @@ def gsmtap_packets(path):
             if frame[12:14] != b'\x08\x00':
                 continue
             frame = frame[14:]
-        if len(frame) < 44 or frame[0] >> 4 != 4 or frame[9] != 17:
+        if len(frame) < 28 or frame[0] >> 4 != 4 or frame[9] != 17:
             continue
         off = (frame[0] & 15) * 4
-        if off < 20 or len(frame) < off + 24:
+        if off < 20 or len(frame) < off + 8:
             continue
-        port, size = struct.unpack_from('!HH', frame, off + 2)
-        if port != GSMTAP_PORT or size < 24 or off + size > len(frame):
-            continue
-        yield t, frame[off + 8:off + size]
+        src, dst, size = struct.unpack_from('!HHH', frame, off)
+        if 8 <= size <= len(frame) - off:
+            yield t, src, dst, frame[off + 8:off + size]
+
+
+def gsmtap_packets(path):
+    for t, _, dst, payload in udp_packets(path):
+        if dst == GSMTAP_PORT and len(payload) >= 16:
+            yield t, payload
+
+
+HYPERFRAME = 26 * 51 * 2048
+# gsm-osmotrx.c in pmb887x-emu dd0ab6e4fe stores 64 frames per timeslot.
+DOWNLINK_FRAMES = 64
+
+
+def mux_reuse(path, tn, port=5750):
+    """Pairs of downlink FNs sharing a slot while the first is ahead of the last F.
+    The mux sends D and the emulator sends F. These are socket timestamps,
+    not the emulator's actual buffer writes or radio reads. Use a loopback
+    capture from one network run. Discard the tail after the final F.
+    """
+    downlink = b'D' + bytes((0x10 | tn,))
+    complete, slots, pending = {}, {}, {}
+    for t, src, dst, msg in udp_packets(path):
+        if dst == port and len(msg) == 5 and msg[:1] == b'F':
+            fn = int.from_bytes(msg[1:], 'big')
+            if fn >= HYPERFRAME:
+                continue
+            if src in complete:
+                prev, start = complete[src]
+                advance = (fn - prev) % HYPERFRAME
+                if not 0 < advance < HYPERFRAME // 2:
+                    continue
+                for old, new in pending.pop(src, []):
+                    yield src, old, new, prev, fn, (t - start) * 1000
+            complete[src] = fn, t
+        elif src == port and dst in complete and len(msg) == 155 and msg[:2] == downlink:
+            fn = int.from_bytes(msg[2:6], 'big')
+            if fn >= HYPERFRAME:
+                continue
+            key = dst, fn % DOWNLINK_FRAMES
+            old = slots.get(key)
+            slots[key] = fn
+            if old is None or (fn - old) % HYPERFRAME != DOWNLINK_FRAMES:
+                continue
+            lead = (fn - complete[dst][0]) % HYPERFRAME
+            if DOWNLINK_FRAMES < lead < HYPERFRAME // 2:
+                pending.setdefault(dst, []).append((old, fn))
 
 
 def read_pcap(path):
@@ -318,6 +364,10 @@ def main():
     p = sub.add_parser('summary')
     p.add_argument('pcap')
     p.add_argument('--messages', action='store_true')
+    p = sub.add_parser('mux', help='possible downlink slot reuse in a loopback trxmux capture')
+    p.add_argument('pcap')
+    p.add_argument('--tn', type=int, choices=range(8), required=True)
+    p.add_argument('--port', type=int, default=5750)
     for cmd in ('llc', 'ip'):
         sub.add_parser(cmd).add_argument('pcap')
     a = ap.parse_args()
@@ -325,6 +375,10 @@ def main():
         capture(a.out, a.port, a.seconds, a.pidfile)
     elif a.cmd == 'summary':
         summary(a.pcap, a.messages)
+    elif a.cmd == 'mux':
+        print('client_port,tn,earlier_fn,later_fn,previous_complete,next_complete,gap_ms')
+        for client, old, new, prev, following, ms in mux_reuse(a.pcap, a.tn, a.port):
+            print(f'{client},{a.tn},{old},{new},{prev},{following},{ms:.3f}')
     elif a.cmd == 'llc':
         llc(a.pcap)
     else:

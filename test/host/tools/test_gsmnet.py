@@ -184,6 +184,44 @@ class EmuOptions(unittest.TestCase):
         self.assertTrue(Path(args[5]).is_absolute())
 
 
+class MuxTiming(unittest.TestCase):
+    def capture(self, events):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'mux.pcap'
+            with path.open('wb') as f:
+                f.write(gsmtap.pcap_header()[:20] + struct.pack('<I', 1))
+                for i, (client, tn, fn) in enumerate(events):
+                    if tn is None:
+                        src, dst = client, 5750
+                        msg = b'F' + struct.pack('!I', fn)
+                    else:
+                        src, dst = 5750, client
+                        msg = b'D' + struct.pack('!BI', 0x10 | tn, fn) + bytes(149)
+                    data = bytearray(gsmtap.wrap(msg, ('127.0.0.1', src)))
+                    struct.pack_into('!H', data, 22, dst)
+                    frame = bytes(12) + b'\x08\x00' + data
+                    f.write(struct.pack('<IIII', i, 0, len(frame), len(frame)) + frame)
+            self.assertEqual(list(gsmtap.read_pcap(path)), [])
+            return list(gsmtap.mux_reuse(path, 2))
+
+    def test_wrap(self):
+        end = gsmtap.HYPERFRAME
+        events = [(4000, None, end-3), (4000, 2, end-1), (4000, 2, 63),
+                  (4000, None, end-3), (4000, None, end-4), (4000, None, 0)]
+        self.assertEqual(self.capture(events), [(4000, end-1, 63, end-3, 0, 5000)])
+
+    def test_scope(self):
+        events = [(4000, None, 1), (4001, None, 1), (4000, 2, 10), (4001, 2, 74),
+                  (4000, 3, 74), (4000, None, 10), (4000, 2, 74), (4000, None, 11),
+                  (4000, 2, 138), (4001, None, 12)]
+        self.assertEqual(self.capture(events), [])
+
+    def test_invalid_frame(self):
+        events = [(4000, None, 1), (4000, 2, 5), (4000, 2, gsmtap.HYPERFRAME+69),
+                  (4000, None, 2)]
+        self.assertEqual(self.capture(events), [])
+
+
 class Gsmtap(unittest.TestCase):
     def test_summary_names_messages(self):
         si3 = bytes([0x49, 0x06, 0x1b]) + b'\x2b' * 20
