@@ -185,6 +185,9 @@ void l1_afc_learn_level(struct l1_afc_learn *l, uint16_t v);
 /* At an update, before it, with its measurement x (Hz) and the frames since the last (A0BB2FCA):
  * true when a sample changed the sums (the stock then writes rec[0..15] to 5439 +0x34). */
 bool l1_afc_learn_update(struct l1_afc_learn *l, int32_t x, uint32_t frames);
+/* The update's sample step without its hold-off and conditions: a test's sample
+ * (gsm_l1_afc_learn). */
+void l1_afc_learn_take(struct l1_afc_learn *l);
 /* After an update, with its new correction (FUN_a0bb2db8). */
 void l1_afc_learn_after(struct l1_afc_learn *l, int32_t f);
 

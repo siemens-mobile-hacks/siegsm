@@ -515,6 +515,12 @@ void gsm_l1_subrange(struct gsm_l1_subrange_info *out);
  * the range's end, -ENODEV without the Bright's sub-range.
  */
 int gsm_l1_subrange_step(int dir);
+/*
+ * The AFC learning takes a sample at the next idle camp update, without its hold-off and
+ * conditions, and writes it into EEFULL 5439 +0x34 as a sample is written (with the same checks):
+ * for tests of that write. 0, -ENODEV when the learning didn't load 5439.
+ */
+int gsm_l1_afc_learn(void);
 const char *gsm_l1_subrange_name(uint8_t status);
 /*
  * A hardware test of the receiver's frequency (doc/hw/gsm-l1-rf-bright6pla.md, "Hardware test"):

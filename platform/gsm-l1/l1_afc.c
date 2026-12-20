@@ -54,6 +54,8 @@ static volatile uint16_t trk_afc; /* the AFCVAL with its output enable the loop 
 static struct l1_afc_learn lrn;
 static bool lrn_ready;
 static uint8_t lrn_saved[L1_AFC_LEARN_LEN];   /* 5439 +0x34 as loaded or last written */
+/* gsm_l1_afc_learn(): a sample at the next idle update */
+static volatile bool lrn_take;
 static uint8_t lrn_pending[L1_AFC_LEARN_LEN];
 static volatile bool lrn_dirty;
 static uint32_t lrn_saves;
@@ -274,10 +276,24 @@ static void learn_update(uint8_t state, uint32_t frames) {
 	lrn_have_level = false;
 	int32_t x = trk.count ? trk.sum / trk.count : 0;
 
-	if (l1_afc_learn_update(&lrn, x, frames)) {
+	bool took = l1_afc_learn_update(&lrn, x, frames);
+
+	if (!took && lrn_take && state == L1_AFC_TRACK_IDLE) {
+		l1_afc_learn_take(&lrn);
+		took = true;
+	}
+	if (took) {
+		lrn_take = false;
 		memcpy(lrn_pending, lrn.rec, L1_AFC_LEARN_LEN);
 		lrn_dirty = true;
 	}
+}
+
+int l1_afc_learn_request(void) {
+	if (!lrn_ready)
+		return -ENODEV;
+	lrn_take = true;
+	return 0;
 }
 
 /*

@@ -30,6 +30,17 @@ uint8_t l1_rxlev_of(int16_t level) {
 	return (uint8_t)level;
 }
 
+static unsigned int serving_levels;
+static int16_t serving_last;
+void l1_afc_serving_level(int16_t level) {
+	serving_levels++;
+	serving_last = level;
+}
+
+void l1_afc_tx_level(uint8_t pcl) {
+	(void)pcl;
+}
+
 static unsigned confirmations;
 static unsigned sacch_reads, sacch_skips, sacch_data;
 static uint32_t sacch_fn;
@@ -471,6 +482,56 @@ static int check_dedicated_monitor(void) {
 	return l1_dedicated_monitor(false).arfcn != 99;
 }
 
+/* FW89 doc/hw/gsm-l1.md fact 30: a round of 204 frames takes min(BA, 6) neighbours, three a
+ * frame, then the serving cell, whose level a neighbour slot reports like the serving monitor. */
+static int check_monitor_round(void) {
+	static const unsigned int want[][4] = {{10, 3, 3, 0}, {6, 3, 3, 0}, {4, 3, 1, 0}, {1, 1, 0, 0}};
+	struct gsm_l1_msg m = {.type = GSM_L1_NEIGH_PM_REQ};
+
+	for (unsigned int t = 0; t < sizeof(want) / sizeof(want[0]); t++) {
+		l1 = (struct l1_sched_state){.frames = UINT32_MAX - 100u};
+		m.neigh_pm_req.n = (uint8_t)want[t][0];
+		for (unsigned int i = 0; i < m.neigh_pm_req.n; i++)
+			m.neigh_pm_req.slots[i] = (uint16_t)(512u + i);
+		l1_set_neighbours(&m);
+		for (unsigned int round = 0; round < 3; round++) {
+			for (unsigned int k = 1; k < 4; k++) {
+				if (l1_nb_round_take() != want[t][k]) {
+					fprintf(stderr, "round %u of %u neighbours: take %u\n", round, want[t][0], k);
+					return 1;
+				}
+				l1.frames++;
+			}
+			while (l1.frames + 3u - (UINT32_MAX - 100u) < 204u * (round + 1u)) {
+				if (l1_nb_round_take())
+					return 1;
+				l1.frames++;
+			}
+			l1.frames += 3u;
+		}
+	}
+	struct l1_mon_hist h = {.neighbours = true, .nb_slots = {0, L1_NB_SERVING, L1_NB_SERVING}};
+	unsigned int reads_before = reads;
+	int16_t sample_before = sample;
+	l1.frames = 0;
+	sample = 30;
+	serving_levels = 0;
+	indications = cells = 0;
+	l1_read_monitors(&h);
+	if (serving_levels || l1.nb[0].count != 1 || l1.rxlev)
+		return 1;
+	l1.frames = 1; /* the other bank: region 4, the fake's L1_LEVEL_NONE for every slot */
+	l1_read_monitors(&h);
+	h.nb_slots[0] = L1_NB_SERVING;
+	l1.frames = 0;
+	l1_read_monitors(&h);
+	int bad = serving_levels != 1 || serving_last != 30 || l1.rxlev != 30 || l1.nb[0].count != 1 ||
+	          cells;
+	reads = reads_before; /* the later checks count their own reads */
+	sample = sample_before;
+	return bad;
+}
+
 /* EL71 preparation schedules A0C804F2, A0C80692 and A0C80832. */
 static int check_facch_schedule(void) {
 	for (unsigned tn = 0; tn < 8; tn++) {
@@ -523,6 +584,7 @@ int main(void) {
 	errors += check_report_snapshot();
 	errors += check_facch_order();
 	errors += check_neighbours();
+	errors += check_monitor_round();
 	errors += check_facch_schedule();
 	l1 = (struct l1_sched_state){.cbch_enabled = true, .cbch_tn = 1,
 	                             .ccch_mode = GSM_L1_CCCH_COMBINED, .pdch_tn = GSM_L1_PDCH_NONE};

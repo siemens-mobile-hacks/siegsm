@@ -617,6 +617,10 @@ struct gsm_l1_channel l1_dedicated_monitor(bool transmitting);
 void l1_collect_monitor(void);
 void l1_set_neighbours(const struct gsm_l1_msg *m);
 void l1_read_monitors(const struct l1_mon_hist *h); /* TS0's uplink is a RACH frame in this configuration */
+/* A free frame's neighbours in the idle round (up to three; 0 once the round has measured its
+ * share: the frame measures the serving cell). */
+unsigned int l1_nb_round_take(void);
+#define L1_NB_SERVING UINT8_MAX /* in nb_slots: the slot measured the serving cell */
 /* EL71 decoder selector 5, doc/hw/gsm-l1.md. For TN0 SDCCH/4
  * the scheduler arms the next burst on T3=31, four times per 408 frames. */
 static inline bool l1_cbch_frame(uint32_t next, unsigned int first) {
@@ -778,6 +782,7 @@ void l1_afc_learn_save_now(void);
 /* The uplink's power control level whenever it is set or stepped (the drift predictor's index). */
 void l1_afc_tx_level(uint8_t pcl);
 int l1_subrange_step(int dir);
+int l1_afc_learn_request(void);
 void l1_subrange_info(struct gsm_l1_subrange_info *out);
 /* The camp's reporting period starts at fn (l1_camp.c). */
 bool l1_report_period_start(uint32_t fn);

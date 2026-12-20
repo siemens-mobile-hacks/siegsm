@@ -171,7 +171,11 @@ bool l1_afc_learn_update(struct l1_afc_learn *l, int32_t x, uint32_t frames) {
 	}
 	if (l->cond != L1_AFC_LEARN_MASK)
 		return false;
+	l1_afc_learn_take(l);
+	return true;
+}
 
+void l1_afc_learn_take(struct l1_afc_learn *l) {
 	uint8_t *r = l->rec;
 	uint16_t dt = (uint16_t)(l->dc - l->ref_dc);
 	int32_t dev = trunc_div(l->c_sum, 4) * 16 - l->f;
@@ -192,7 +196,6 @@ bool l1_afc_learn_update(struct l1_afc_learn *l, int32_t x, uint32_t frames) {
 			put16(r + R_FITS, (uint16_t)(get16(r + R_FITS) + 1u));
 	}
 	l->samples++;
-	return true;
 }
 
 void l1_afc_learn_after(struct l1_afc_learn *l, int32_t f) {
