@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""GSMTAP capture and summary for the emulator's built-in cell (--gsm-gsmtap).
+"""GSMTAP capture and summary for the emulator and external Osmocom cells.
 
   gsmtap.py capture OUT.pcap [--port 4729] [--seconds S] [--pidfile FILE]
   gsmtap.py summary IN.pcap [--messages]
@@ -10,7 +10,7 @@
 capture writes every GSMTAP datagram to a pcap (IPv4/UDP to port 4729, link type RAW) that
 Wireshark decodes; it stops after S seconds or on SIGTERM/SIGINT. summary counts the frames per
 GSMTAP type, channel and direction, and with --messages also per layer-3 message. llc reassembles
-the phone's uplink LLC frames from CS-1 PDTCH blocks and decodes XID parameters. ip lists the
+the phone's uplink LLC frames from CS-1 through CS-4 PDTCH blocks and decodes XID parameters. ip lists the
 packets of a QEMU filter-dump of the built-in cell's netdev (`-- -object
 filter-dump,id=d,netdev=gsm-net,file=F`).
 """
@@ -104,15 +104,34 @@ def capture(out, port, seconds, pidfile):
     print(f'gsmtap: {count} frames in {out}')
 
 
-def read_pcap(path):
+def gsmtap_packets(path):
+    """Little-endian microsecond PCAP from capture() or tcpdump -i lo."""
     with open(path, 'rb') as f:
-        data = f.read()
-    pos = 24
-    while pos + 16 <= len(data):
-        incl = struct.unpack_from('<I', data, pos + 8)[0]
-        frame = data[pos + 16:pos + 16 + incl]
-        pos += 16 + incl
-        yield frame[28:]
+        header = f.read(24)
+    if len(header) != 24 or header[:4] != b'\xd4\xc3\xb2\xa1':
+        raise ValueError('expected little-endian PCAP with microsecond timestamps')
+    link = struct.unpack_from('<I', header, 20)[0]
+    if link not in (LINKTYPE_RAW, 1):
+        raise ValueError(f'unsupported PCAP link type {link}')
+    for t, frame in read_pcap_times(path):
+        if link == 1:
+            if frame[12:14] != b'\x08\x00':
+                continue
+            frame = frame[14:]
+        if len(frame) < 44 or frame[0] >> 4 != 4 or frame[9] != 17:
+            continue
+        off = (frame[0] & 15) * 4
+        if off < 20 or len(frame) < off + 24:
+            continue
+        port, size = struct.unpack_from('!HH', frame, off + 2)
+        if port != GSMTAP_PORT or size < 24 or off + size > len(frame):
+            continue
+        yield t, frame[off + 8:off + size]
+
+
+def read_pcap(path):
+    for _, packet in gsmtap_packets(path):
+        yield packet
 
 
 def l3_name(l3):
@@ -189,36 +208,44 @@ def read_pcap_times(path):
         pos += 16 + incl
 
 
-CS1_BLOCK_BYTES = 23
+# CS-2/3/4 have a final partial octet outside the RLC byte stream.
+RLC_BYTES = {23: 23, 34: 33, 40: 39, 54: 53}
 XID_NAMES = {0: 'Version', 1: 'IOV-UI', 2: 'IOV-I', 3: 'T200', 4: 'N200', 5: 'N201-U',
              6: 'N201-I', 7: 'mD', 8: 'mU', 9: 'kD', 10: 'kU', 11: 'L3', 12: 'Reset'}
 
 
 def uplink_llc_frames(path):
-    """(time, frame) of every uplink LLC frame in CS-1 RLC data blocks; retransmitted blocks are
+    """(time, frame) of every uplink LLC frame in GPRS RLC data blocks; retransmitted blocks are
     skipped, so a frame of a retransmitted TBF may appear twice."""
-    seen, llc, t0 = set(), b'', None
-    for t, frame in read_pcap_times(path):
-        g = frame[28:]
+    seen, partial, t0 = set(), {}, None
+    for t, g in gsmtap_packets(path):
         t0 = t0 if t0 is not None else t
         if len(g) < 16 or g[12] != 0x0d or not struct.unpack_from('!H', g, 4)[0] & UPLINK:
             continue
         p = g[g[1] * 4:]
-        if p[0] >> 6 or len(p) < CS1_BLOCK_BYTES or p[:CS1_BLOCK_BYTES] in seen:
+        if len(p) not in RLC_BYTES or p[0] >> 6:
             continue
-        seen.add(p[:CS1_BLOCK_BYTES])
+        p = p[:RLC_BYTES[len(p)]]
+        # A multislot TBF can span timeslots. Separate cells and uplink TFIs.
+        key = (g[4:6], (p[1] >> 1) & 31)
+        if (key, p) in seen:
+            continue
+        seen.add((key, p))
+        llc = partial.pop(key, b'')
         countdown, tlli, ext, off, lis = (p[0] >> 2) & 15, p[1] & 1, p[2] & 1, 3, []
-        while not ext:
+        while not ext and off < len(p):
             lis.append((p[off] >> 2, (p[off] >> 1) & 1))
             ext = p[off] & 1
             off += 1
         if tlli:
             off += 4
+        if not ext or off + sum(li for li, _ in lis) > len(p):
+            continue
         if not lis:
-            llc += p[off:CS1_BLOCK_BYTES]
+            llc += p[off:]
         for i, (li, more) in enumerate(lis):
             if li == 0:
-                llc += p[off:CS1_BLOCK_BYTES]
+                llc += p[off:]
                 break
             llc += p[off:off + li]
             off += li
@@ -227,10 +254,11 @@ def uplink_llc_frames(path):
             if not more:
                 break
             if i == len(lis) - 1:
-                llc += p[off:CS1_BLOCK_BYTES]
+                llc += p[off:]
         if countdown == 0 and llc:
             yield t - t0, llc
-            llc = b''
+        elif llc:
+            partial[key] = llc
 
 
 def llc(path):

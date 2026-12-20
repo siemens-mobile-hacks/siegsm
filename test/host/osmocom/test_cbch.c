@@ -93,9 +93,44 @@ static void pages(void) {
 	cbch_si3(si3);
 	assert(siegsm_cbch_read(1, &out) == -ENOENT);
 	page(0x11, 50, 0x48, 7, 'F');
+	page(0x11, 51, 0x48, 8, 'G');
+	page(0x11, 50, 0x48, 7, 'F');
+	assert(!siegsm_cbch_read(1, &out) && out.id == 51);
+	si3[4]++;
+	cbch_si3(si3);
+	page(0x11, 50, 0x48, 7, 'F');
 	assert(!siegsm_cbch_read(1, &out));
 	cbch_reset();
 	assert(siegsm_cbch_read(1, &out) == -ENOENT);
+}
+
+static void language(void) {
+	uint8_t b[23] = {0x30, 0, 1, 0, 62, 0x10, 0x11};
+	struct siegsm_sms_data text;
+	uint8_t tsc;
+
+	assert(cbch_si4(si4, 512, &tsc));
+	assert(!siegsm_sms_encode("de\rTest\r\r\r\r\r\r\r\r\r\r\r", &text));
+	memcpy(b + 7, text.data, 16);
+	cbch_block(32, true, b);
+	assert(siegsm_cbch_read(1, &out) == -ENOENT);
+	assert(!siegsm_sms_encode("en\rTest\r\r\r\r\r\r\r\r\r\r\r", &text));
+	memcpy(b + 7, text.data, 16);
+	b[9] ^= 1;
+	cbch_block(32, true, b);
+	assert(siegsm_cbch_read(1, &out) == -ENOENT);
+	b[9] ^= 1;
+	cbch_block(32, true, b);
+	assert(!siegsm_cbch_read(1, &out) && !strcmp(out.text, "Test"));
+	b[5] = 0x11;
+	b[8] &= 0x3f;
+	for (unsigned i = 9; i < 23; i += 2) {
+		b[i] = 0;
+		b[i + 1] = i == 9 ? 'Z' : '\r';
+	}
+	cbch_block(32, true, b);
+	assert(!siegsm_cbch_read(1, &out) && !strcmp(out.text, "Z"));
+	cbch_reset();
 }
 
 static void blocks(void) {
@@ -172,6 +207,7 @@ static void blocks(void) {
 int main(void) {
 	config();
 	pages();
+	language();
 	blocks();
 	return 0;
 }

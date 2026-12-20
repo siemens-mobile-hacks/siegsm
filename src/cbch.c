@@ -22,6 +22,18 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static struct siegsm_cbch_filter subscriptions[SIEGSM_CBCH_FILTERS];
 static unsigned subscribed;
 static struct bulletin assembling, latest;
+/* Remember complete bulletins only so interrupted pages can be received again. */
+static struct {
+	uint16_t id, serial;
+	uint8_t dcs, total;
+} delivered[16];
+static unsigned cursor;
+
+static void forget(void) {
+	assembling.total = latest.total = 0;
+	memset(delivered, 0, sizeof(delivered));
+	cursor = 0;
+}
 static struct {
 	uint32_t next_fn;
 	uint8_t next, index, header[6];
@@ -33,7 +45,7 @@ static uint8_t cell[7]; /* SI3 cell identity and LAI */
 
 static void reset(void) {
 	partial.next = 0;
-	assembling.total = latest.total = 0;
+	forget();
 	enabled = false;
 }
 
@@ -53,7 +65,7 @@ void cbch_si3(const uint8_t b[23]) {
 	pthread_mutex_lock(&lock);
 	if (have_cell && memcmp(cell, b + 3, sizeof(cell))) {
 		partial.next = 0;
-		assembling.total = latest.total = 0;
+		forget();
 	}
 	memcpy(cell, b + 3, sizeof(cell));
 	have_cell = true;
@@ -131,7 +143,30 @@ static bool accepts(uint16_t id, uint8_t dcs) {
 	return false;
 }
 
+/* TS 23.038 section 5. The first two septets are the ISO 639 code even
+ * for UCS-2. Translate it to the same filter bits as DCS groups 0 and 2. */
+static bool accepts_page(const uint8_t *h) {
+	uint16_t id = h[2] << 8 | h[3];
+	if (h[4] != 0x10 && h[4] != 0x11)
+		return accepts(id, h[4]);
+	static const char codes[][3] = {
+		"de", "en", "it", "fr", "es", "nl", "sv", "da", "pt", "fi", "no", "el", "tr", "hu", "pl",
+		"", "cs", "he", "ar", "ru", "is"
+	};
+	uint8_t a = h[6] & 127, b = ((h[6] >> 7) | (h[7] << 1)) & 127;
+	if (a < 'a' || a > 'z' || b < 'a' || b > 'z')
+		return false;
+	if (h[4] == 0x10 && (((h[7] >> 6) | (h[8] << 2)) & 127) != '\r')
+		return false;
+	for (unsigned i = 0; i < sizeof(codes) / sizeof(codes[0]); i++)
+		if (a == codes[i][0] && b == codes[i][1])
+			return accepts(id, i < 16 ? i : i + 16);
+	return accepts(id, h[4]); /* only wildcard subscriptions */
+}
+
 static int alphabet(uint8_t dcs) {
+	if (dcs == 0x10 || dcs == 0x11)
+		return dcs == 0x10 ? 0 : 8;
 	if (dcs < 16 || (dcs >> 4) == 2 || (dcs & 0xfc) == 0xf0 || (dcs & 0xec) == 0x40)
 		return 0;
 	if ((dcs & 0xec) == 0x48)
@@ -157,6 +192,11 @@ static void finish_page(void) {
 	assembling.received |= 1u << partial.index;
 	if (assembling.received == (1u << assembling.total) - 1u) {
 		latest = assembling;
+		delivered[cursor].id = latest.id;
+		delivered[cursor].serial = latest.serial;
+		delivered[cursor].dcs = latest.dcs;
+		delivered[cursor].total = latest.total;
+		cursor = (cursor + 1) % (sizeof(delivered) / sizeof(delivered[0]));
 		assembling.total = 0;
 	}
 }
@@ -173,7 +213,11 @@ static int receive(uint32_t fn, bool good, const uint8_t *b) {
 		unsigned pages = h[5] & 15;
 		if (!page || page > pages)
 			return 0;
-		if (!accepts(h[2] << 8 | h[3], h[4]) || matches(&latest, h))
+		for (unsigned i = 0; i < sizeof(delivered) / sizeof(delivered[0]); i++)
+			if (delivered[i].total == pages && delivered[i].dcs == h[4] &&
+			    delivered[i].serial == (h[0] << 8 | h[1]) && delivered[i].id == (h[2] << 8 | h[3]))
+				return pages - page;
+		if (!accepts_page(h))
 			return pages - page;
 		if (alphabet(h[4]) < 0)
 			return 0;
@@ -220,7 +264,11 @@ int siegsm_cbch_read(unsigned page, struct siegsm_cbch_page *out) {
 	struct page p = latest.page[page - 1];
 	pthread_mutex_unlock(&lock);
 	int coding = alphabet(out->dcs);
-	int rc = siegsm_sms_decode(coding, coding ? p.len : p.len * 8 / 7, p.data, p.len, out->text);
+	unsigned skip = out->dcs == 0x11 ? 2 : 0;
+	int rc = siegsm_sms_decode(coding, coding ? p.len - skip : p.len * 8 / 7,
+	        p.data + skip, p.len - skip, out->text);
+	if (!rc && out->dcs == 0x10)
+		memmove(out->text, out->text + 3, strlen(out->text + 3) + 1);
 	if (!rc) {
 		size_t n = strlen(out->text);
 		while (n && out->text[n - 1] == '\r')

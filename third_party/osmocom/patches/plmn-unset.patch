@@ -1,0 +1,20 @@
+Preserve the all-FF PLMN of an uninitialized SIM location record.
+osmo_plmn_from_bcd treats each F digit as 15 and the MNC filler as
+a two-digit marker. Passing those integers through decimal conversion
+creates a spurious 66 55 61 PLMN in the Location Updating Request.
+
+--- a/src/gsm/gsm23003.c
++++ b/src/gsm/gsm23003.c
+@@ -513,4 +513,10 @@
+ void osmo_plmn_to_bcd(uint8_t *bcd_dst, const struct osmo_plmn_id *plmn)
+ {
+-	uint8_t bcd[3];
+-
++	uint8_t bcd[3];
++
++	/* The unique decode of ff ff ff: MCC 15*111, two-digit MNC 15*11. */
++	if (plmn->mcc == 15 * 111 && plmn->mnc == 15 * 11 && !plmn->mnc_3_digits) {
++		memset(bcd_dst, 0xff, 3);
++		return;
++	}
++
