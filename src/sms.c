@@ -314,3 +314,46 @@ int stk_string(unsigned coding, const uint8_t *data, size_t n, char *text, size_
 	*p = 0;
 	return 0;
 }
+
+/* The coding of alpha identifiers and menu items, TS 11.11 annex B: GSM characters one per
+ * octet, UCS-2 after 80, or characters of one half page after 81 and 82. An octet that means
+ * nothing shows as U+FFFD, so that one label does not cost the rest of a menu. */
+int stk_alpha(const uint8_t *data, size_t n, char *text, size_t space) {
+	unsigned kind = n && data[0] >= 0x80 && data[0] <= 0x82 ? data[0] : 0;
+	uint32_t base = 0;
+	char *p = text;
+
+	if (kind == 0x80)
+		return stk_string(8, data + 1, (n - 1) & ~(size_t)1, text, space);
+	if (!space)
+		return -E2BIG;
+	if (kind) {
+		size_t head = kind == 0x81 ? 3 : 4;
+		if (n < head) {
+			n = 0;
+		} else {
+			base = kind == 0x81 ? (uint32_t)data[2] << 7 & 0x7f80 :
+			                      (uint32_t)data[2] << 8 | data[3];
+			n = data[1] < n - head ? data[1] : n - head;
+			data += head;
+		}
+	}
+	while (!kind && n && data[n - 1] == 0xff)
+		n--;
+	bool esc = false;
+	for (size_t i = 0; i < n; i++) {
+		if (!esc && data[i] == 27) {
+			esc = true;
+			continue;
+		}
+		if ((size_t)(p - text) + 3 >= space)
+			return -E2BIG;
+		uint32_t c = data[i] < 128 ? character(esc, data[i]) : base + (data[i] & 127u);
+		if (data[i] >= 128 && (!kind || !c || c > 0xffff || (c >= 0xd800 && c < 0xe000)))
+			c = 0xfffd;
+		p = append(p, c);
+		esc = false;
+	}
+	*p = 0;
+	return 0;
+}

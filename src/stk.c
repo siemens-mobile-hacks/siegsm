@@ -7,6 +7,7 @@
 #include <siegsm/stk.h>
 
 int stk_string(unsigned coding, const uint8_t *data, size_t n, char *text, size_t space);
+int stk_alpha(const uint8_t *data, size_t n, char *text, size_t space);
 
 struct cursor {
 	const uint8_t *p;
@@ -71,13 +72,7 @@ static int parse(struct cursor raw, struct siegsm_menu *menu, char *text, uint8_
 				menu->ids[menu->count++] = *v.p++;
 				v.n--;
 			}
-			unsigned dcs = 4;
-			if (v.n && v.p[0] == 0x80) {
-				v.p++;
-				v.n--;
-				dcs = 8;
-			}
-			int rc = stk_string(dcs, v.p, v.n, menu->strings + used, STK_TEXT - used);
+			int rc = stk_alpha(v.p, v.n, menu->strings + used, STK_TEXT - used);
 			if (rc)
 				return rc;
 			used += strlen(menu->strings + used) + 1;

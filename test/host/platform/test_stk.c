@@ -41,7 +41,45 @@ static int exchange(const uint8_t *cmd, size_t len, uint8_t *out, size_t cap) {
 	return 2;
 }
 
+static const uint8_t *fetched;
+static size_t fetched_len;
+
+static int fetch(const uint8_t *cmd, size_t len, uint8_t *out, size_t cap) {
+	(void)len;
+	assert(cap >= fetched_len + 2);
+	size_t n = cmd[1] == 0x12 ? fetched_len : 0;
+	memcpy(out, fetched, n);
+	out[n] = cmd[1] == 0x10 ? 0x91 : 0x90;
+	out[n + 1] = cmd[1] == 0x10 ? fetched_len : 0;
+	return n + 2;
+}
+
+/* The codings of TS 11.11 annex B side by side, and items that cannot be read. */
+static void labels(void) {
+	static const uint8_t cmd[] = {0xd0, 68, 0x81,3,1,0x25,0, 0x82,2,0x81,0x82,
+	        0x85,8,0x81,4,8,0x9c,0xb5,0xbd,0xce,'!',
+	        0x8f,8,1,0x82,3,4,0x10,0x84,0xb0,' ',
+	        0x8f,6,2,0x80,4,0x14,4,0x30,
+	        0x8f,5,3,'O','k',0xff,0xff,
+	        0x8f,4,4,'A',0xc4,'B',
+	        0x8f,3,5,0x81,9,
+	        0x8f,6,6,0x81,200,8,0x9c,'!',
+	        0x8f,5,7,0x82,1,0xd8,0};
+	struct siegsm_menu m;
+	uint8_t raw[sizeof(cmd)];
+	memcpy(raw, cmd, sizeof(cmd));
+	raw[1] = sizeof(cmd) - 2;
+	fetched = raw;
+	fetched_len = sizeof(raw);
+	assert(!siegsm_menu_load(fetch, &m) && m.count == 7);
+	const char *want[] = {"Фд ", "Да", "Ok", "A\xef\xbf\xbd" "B", "", "М!", ""};
+	assert(!strcmp(m.strings, "Меню"));
+	for (unsigned i = 0; i < 7; i++)
+		assert(m.ids[i] == i + 1 && !strcmp(m.strings + m.labels[i], want[i]));
+}
+
 int main(void) {
+	labels();
 	struct siegsm_menu m;
 	char text[STK_TEXT];
 	uint8_t details[3];
