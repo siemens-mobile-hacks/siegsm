@@ -178,7 +178,7 @@ static void tx_end(struct tx_buf *b, const struct tx_ticks *t, uint16_t txoff) {
  * transmitter's ramp. A normal burst adds T_OUT12 and the ADC readings
  * in group 15 and runs 0x1E0 ticks longer.
  */
-static void tx_events(struct l1_win *w, bool dcs1800, bool normal) {
+static void tx_events(struct l1_win *w, bool high_band, bool normal) {
 	enum l1hw_rf_tx_layout layout = l1hw_rf_tx_layout();
 	const struct tx_ticks *t = layout == L1HW_RF_TX_E71 ? &TX_E71
 	                         : layout == L1HW_RF_TX_S75 ? &TX_S75 : &TX_EL71;
@@ -193,7 +193,7 @@ static void tx_events(struct l1_win *w, bool dcs1800, bool normal) {
 		TX(L1HW_TPU_SET, L1_G_ADC, t->adc, ADC);
 	TX(L1HW_TPU_SET, L1_G_TX, t->codon, DEC(L1HW_TPU_CODON));
 	TX(L1HW_TPU_SET, L1_G_TX, t->tout8_gsm - 0x14u, TRIG25);
-	if (dcs1800) {
+	if (high_band) {
 		TX(L1HW_TPU_CLEAR, L1_G_DCS, t->tout8_dcs, TOUT(8));
 		TX(L1HW_TPU_SET, L1_G_DCS, t->band_dcs, TOUT(3));
 	} else {
@@ -220,13 +220,13 @@ static void tx_events(struct l1_win *w, bool dcs1800, bool normal) {
 /* Transmitting not allowed (gsm_l1.h): the requests that transmit are refused already; no TXON
  * either way. The timing advance is an ADVANCE event of eight ticks a bit earlier ahead of the
  * burst and one of 0 after it (gsm-l1.md fact 29). */
-void l1_win_tx(struct l1_win *w, bool dcs1800, unsigned int timing_advance, bool normal) {
+void l1_win_tx(struct l1_win *w, bool high_band, unsigned int timing_advance, bool normal) {
 	uint16_t earlier = (uint16_t)((0u - (timing_advance & 0x3Fu) * 8u) & 0x7FFFu);
 
 	if (!l1_tx_allowed)
 		return;
 	l1_win_add(w, L1HW_TPU_ADVANCE, L1_G_TX, earlier, 0);
-	tx_events(w, dcs1800, normal);
+	tx_events(w, high_band, normal);
 	l1_win_add(w, L1HW_TPU_ADVANCE, L1_G_TX, 0, 0);
 }
 

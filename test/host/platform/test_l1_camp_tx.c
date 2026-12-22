@@ -674,6 +674,8 @@ int main(void) {
 			errors += check_power_period(mode, tn);
 	errors += check_rach_slots();
 	errors += check_sleep_request();
+	errors += !l1_high_band(GSM_L1_BAND_DCS1800) || !l1_high_band(GSM_L1_BAND_PCS1900) ||
+	          l1_high_band(GSM_L1_BAND_GSM900) || l1_high_band(GSM_L1_BAND_GSM850);
 	for (int traffic = 0; traffic < 2; traffic++) {
 		l1 = (struct l1_sched_state){
 		        .dm = true, .dsp_ready = true, .dm_tch = traffic, .dm_sub = 2, .dm_tn = 2};

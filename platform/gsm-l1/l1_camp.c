@@ -897,7 +897,7 @@ void l1_sched_camp_frame(unsigned int bank) {
 		l1_win_rx(w);
 	}
 	if ((tx || rach) && l1_tx_window(carrier))
-		l1_win_tx(w, carrier.band == GSM_L1_BAND_DCS1800, rach ? 0u : l1.dm_ta, !rach);
+		l1_win_tx(w, l1_high_band(carrier.band), rach ? 0u : l1.dm_ta, !rach);
 	else if (rach)
 		l1.pdch_stat.rach_blocked++;
 	bool free_frame = !rx && !tx && !rach && mon; /* DRX: only in the frames after a block */

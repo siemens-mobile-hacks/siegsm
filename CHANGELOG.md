@@ -62,3 +62,4 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
   `l1_pin_tries()` and `SIEGSM_PIN_ERROR`; `pin_result` gives 0 tries when they are unknown.
 - SIM Toolkit menus read all three UCS-2 label codings of TS 11.11 annex B, and one unreadable
   label no longer costs the menu.
+- PCS 1900 transmits through the high bands' window group, as the stock does.

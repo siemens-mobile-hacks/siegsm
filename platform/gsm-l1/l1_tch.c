@@ -368,7 +368,7 @@ bool l1_tch_frame_step(unsigned int bank) {
 		l1_win_rx(w);
 		l1_slots_transmit(bank, l1.dm_carrier);
 		if (l1_tx_window(l1.dm_carrier))
-			l1_win_tx(w, l1.dm_carrier.band == GSM_L1_BAND_DCS1800, l1.dm_ta, true);
+			l1_win_tx(w, l1_high_band(l1.dm_carrier.band), l1.dm_ta, true);
 	}
 	if (on) {
 		l1_slots_monitor(bank, l1_dedicated_monitor(false));

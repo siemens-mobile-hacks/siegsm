@@ -482,7 +482,7 @@ void l1_pdch_window(unsigned int bank) {
 		l1_win_rx(w);
 		if (tx && l1_tx_window(l1.pdch_carrier)) {
 			l1_slots_transmit(bank, l1.pdch_carrier);
-			l1_win_tx(w, l1.pdch_carrier.band == GSM_L1_BAND_DCS1800, l1.dm_ta, true);
+			l1_win_tx(w, l1_high_band(l1.pdch_carrier.band), l1.dm_ta, true);
 		}
 		l1_slots_monitor(bank, l1.pdch_carrier);
 		l1_win_monitor(w);

@@ -220,7 +220,12 @@ void l1_win_monitor(struct l1_win *w);
  * third overlap an uplink burst: no neighbours in a frame that transmits). */
 void l1_win_neighbour(struct l1_win *w, unsigned int k);
 /* An uplink burst (access or normal), moved by the timing advance. */
-void l1_win_tx(struct l1_win *w, bool dcs1800, unsigned int timing_advance, bool normal);
+/* The transmit window's band group: the stock's group 3 is DCS 1800's and PCS 1900's, group 2 both
+ * low bands' (gsm-l1.md fact 31). */
+static inline bool l1_high_band(uint8_t band) {
+	return band == GSM_L1_BAND_DCS1800 || band == GSM_L1_BAND_PCS1900;
+}
+void l1_win_tx(struct l1_win *w, bool high_band, unsigned int timing_advance, bool normal);
 
 /* The sync windows, published with the stock's group enables. */
 enum l1_fcch_step {
