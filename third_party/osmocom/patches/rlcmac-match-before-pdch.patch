@@ -92,7 +92,7 @@ a shared CCCH. Retuning before the lookup strands our pending access.
  
  	prim = gprs_rlcmac_prim_alloc_l1ctl_pdch_est_req(ch_ts,
  							 ia->chan_desc.h0.tsc,
-@@ -317,6 +243,92 @@
+@@ -317,6 +243,98 @@
  	rc = gprs_rlcmac_prim_call_down_cb(prim);
  	if (rc != 0) {
  		LOGRLCMAC(LOGL_ERROR, "PDCH channel establishment failed\n");
@@ -170,6 +170,12 @@ a shared CCCH. Retuning before the lookup strands our pending access.
 +	IA_RestOctets_t iaro;
 +	const uint8_t *iaro_raw = ((uint8_t *)ia) + sizeof(*ia) + ia->mob_alloc_len;
 +	size_t iaro_raw_len = GSM_MACBLOCK_LEN - (sizeof(*ia) + ia->mob_alloc_len);
++
++	if (ia->mob_alloc_len > GSM_MACBLOCK_LEN - sizeof(*ia)) {
++		LOGRLCMAC(LOGL_ERROR, "Mobile Allocation of %u octets in an Immediate Assignment\n",
++			  ia->mob_alloc_len);
++		return -EINVAL;
++	}
 +
 +	rc = rsl_dec_chan_nr(ia->chan_desc.chan_nr, &ch_type, &ch_subch, &ch_ts);
 +	if (rc != 0) {

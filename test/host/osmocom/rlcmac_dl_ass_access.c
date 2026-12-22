@@ -12,6 +12,7 @@
  * Before the patch the access's UL TBF stayed waiting for its CCCH assignment, the ACK/NACK
  * asked for nothing, and the MS sat on the PDCH for ever.
  */
+#include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -206,6 +207,15 @@ int main(int argc, char **argv) {
 	prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_ccch_data_ind(0, dl);
 	(void)osmo_gprs_rlcmac_prim_lower_up(prim);
 	OSMO_ASSERT(pdch_ests == 0 && releases == 0 && dl_tfi == -1 && rach_reqs == 1);
+
+	/* A Mobile Allocation longer than the block: refused before its rest octets are looked for. */
+	for (unsigned len = 12; len < 256; len++) {
+		memcpy(dl, ia_dl_tbf, sizeof(dl));
+		dl[11] = (uint8_t)len;
+		prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_ccch_data_ind(0, dl);
+		OSMO_ASSERT(osmo_gprs_rlcmac_prim_lower_up(prim) == -EINVAL);
+		OSMO_ASSERT(pdch_ests == 0 && dl_tfi == -1);
+	}
 
 	if (argc == 2 && !strcmp(argv[1], "boundary")) {
 		boundary();
