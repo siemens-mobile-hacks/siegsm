@@ -5,6 +5,12 @@
 static int refusal;
 static unsigned confirmations, requests, verified;
 static struct gsm_l1_msg last;
+static unsigned replayed, status_reads;
+static uint8_t verify_sw[2] = {0x91, 10};
+static int card_tries = 3, verify_len = 2;
+static enum siegsm_pin_result told;
+static uint8_t told_tries;
+static struct gsm_l1_channel camped = {.band = GSM_L1_BAND_DCS1800, .arfcn = 600};
 
 int gsm_l1_request(const struct gsm_l1_msg *req) {
 	requests++;
@@ -14,20 +20,46 @@ int gsm_l1_request(const struct gsm_l1_msg *req) {
 
 int osmo_l1ctl_inproc_rx(const uint8_t *msg, size_t len) {
 	assert(len >= sizeof(struct l1ctl_hdr));
+	if (msg[0] == L1CTL_DATA_IND) {
+		replayed++;
+		return 0;
+	}
+	if (msg[0] == L1CTL_RESET_CONF || msg[0] == L1CTL_FBSB_CONF)
+		return 0;
 	assert(msg[0] == L1CTL_CCCH_MODE_CONF || msg[0] == L1CTL_SIM_CONF);
 	confirmations++;
 	return 0;
 }
 
 int gsm_l1_sim(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max) {
-	assert(apdu && len == 13 && max >= 2);
-	resp[0] = 0x91;
-	resp[1] = 10;
-	return 2;
+	assert(apdu && max >= 2);
+	if (apdu[1] == 0x20) {
+		assert(len == 13);
+		memcpy(resp, verify_sw, 2);
+		return verify_len;
+	}
+	if (apdu[1] == 0xa4) {
+		memcpy(resp, (uint8_t[]){0x9f, 22}, 2);
+		return 2;
+	}
+	/* STATUS and GET RESPONSE: the MF, with CHV1's counter in the 19th octet. */
+	assert(len == 5 && apdu[4] == 22 && max >= 24);
+	status_reads += apdu[1] == 0xf2;
+	if (card_tries < 0) {
+		memcpy(resp, (uint8_t[]){0x6d, 0}, 2);
+		return 2;
+	}
+	memset(resp, 0, 24);
+	resp[4] = 0x3f;
+	resp[6] = 1;
+	resp[18] = 0x80 | card_tries;
+	resp[22] = 0x90;
+	return 24;
 }
 
 void siegsm_event_pin_result(enum siegsm_pin_result result, uint8_t tries) {
-	assert(result == SIEGSM_PIN_OK && !tries);
+	told = result;
+	told_tries = tries;
 	verified++;
 }
 
@@ -41,6 +73,66 @@ static int submit(uint8_t type, const void *data, size_t n) {
 	assert(n + sizeof(struct l1ctl_hdr) <= sizeof(buf));
 	memcpy(buf + sizeof(struct l1ctl_hdr), data, n);
 	return request(buf, n + sizeof(struct l1ctl_hdr));
+}
+
+static void verify(uint8_t sw1, uint8_t sw2, enum siegsm_pin_result want, uint8_t tries) {
+	uint8_t pin[13] = {0xa0, 0x20, 0, 1, 8};
+	verify_sw[0] = sw1;
+	verify_sw[1] = sw2;
+	(void)submit(L1CTL_SIM_REQ, pin, sizeof(pin));
+	assert(told == want && told_tries == tries);
+}
+
+/* The count is the card's own, not three at every start. */
+static void pin_counter(void) {
+	pin_tries = -1;
+	card_tries = 1;
+	assert(l1_pin_tries() == -1);
+	assert(!submit(L1CTL_SIM_REQ, (uint8_t[]){0xa0, 0xa4, 0, 0, 2, 0x3f, 0}, 7));
+	assert(!submit(L1CTL_SIM_REQ, (uint8_t[]){0xa0, 0xc0, 0, 0, 22}, 5));
+	assert(l1_pin_tries() == 1);
+	card_tries = 2;
+	verify(0x98, 4, SIEGSM_PIN_WRONG, 2);
+	assert(status_reads == 1 && l1_pin_tries() == 2);
+	card_tries = -1; /* no STATUS: the count is unknown, not guessed */
+	verify(0x98, 4, SIEGSM_PIN_WRONG, 0);
+	assert(l1_pin_tries() == -1);
+	card_tries = 0;
+	verify(0x98, 4, SIEGSM_PIN_BLOCKED, 0);
+	verify(0x98, 0x40, SIEGSM_PIN_BLOCKED, 0);
+	assert(l1_pin_tries() == 0);
+	card_tries = 3;
+	verify(0x90, 0, SIEGSM_PIN_OK, 0);
+	assert(l1_pin_tries() == 3);
+	/* The card did not judge the PIN: nothing is counted. */
+	verify(0x6f, 0, SIEGSM_PIN_ERROR, 0);
+	verify_len = -EIO;
+	verify(0x6f, 0, SIEGSM_PIN_ERROR, 0);
+	assert(l1_pin_tries() == 3);
+}
+
+/* A held reset is answered with the camped cell's own system information only. */
+static void resync(unsigned want) {
+	struct l1ctl_reset reset = {.type = L1CTL_RES_T_FULL};
+	struct l1ctl_fbsb_req search = {.band_arfcn = htons(band_arfcn_of(camped.band, camped.arfcn))};
+	replayed = 0;
+	assert(!submit(L1CTL_RESET_REQ, &reset, sizeof(reset)));
+	assert(!submit(L1CTL_FBSB_REQ, &search, sizeof(search)));
+	assert(replayed == want);
+}
+
+static void system_information(void) {
+	struct gsm_l1_msg si = {.type = GSM_L1_DATA_IND, .data_ind = {.chan_nr = 0x80, .cell = camped}};
+	si_keep(0, &si);
+	si_keep(3, &si);
+	resync(2);
+	si.data_ind.cell.arfcn++;
+	si_keep(1, &si);
+	resync(2);
+	si_keep(0, &si);
+	resync(1);
+	si_forget();
+	resync(0);
 }
 
 int main(void) {
@@ -86,7 +178,9 @@ int main(void) {
 	assert(pdch_tn == GSM_L1_PDCH_NONE && !ul_slotmask);
 	uint8_t pin[13] = {0xa0, 0x20, 0, 1, 8};
 	assert(!submit(L1CTL_SIM_REQ, pin, sizeof(pin)));
-	assert(verified == 1 && confirmations == 2);
+	assert(verified == 1 && confirmations == 2 && told == SIEGSM_PIN_OK && !told_tries);
+	pin_counter();
+	system_information();
 	return 0;
 }
 
@@ -96,11 +190,11 @@ bool gsm_l1_pm_channel(const struct gsm_l1_channel *c) {
 }
 
 bool gsm_l1_camped(struct gsm_l1_channel *cell, uint8_t *bsic, uint32_t *fn, int16_t *freq_err) {
-	(void)cell;
+	*cell = camped;
 	(void)bsic;
 	(void)fn;
 	(void)freq_err;
-	abort();
+	return true;
 }
 
 void gsm_l1_pdch_trace(struct gsm_l1_pdch_trace *out) {

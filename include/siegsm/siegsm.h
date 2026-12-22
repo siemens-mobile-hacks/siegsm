@@ -47,6 +47,7 @@ enum siegsm_pin_result {
 	SIEGSM_PIN_OK,
 	SIEGSM_PIN_WRONG,
 	SIEGSM_PIN_BLOCKED,
+	SIEGSM_PIN_ERROR, /* no verdict: the card did not answer or refused the command */
 };
 
 /*
@@ -58,7 +59,7 @@ struct siegsm_config {
 	void *ctx;            /* passed to every callback */
 	/* Layer 1 was switched on (registration starts again) or off (no service). */
 	void (*radio)(void *ctx, bool on);
-	/* The SIM answered a PIN verification; tries left after a wrong one. */
+	/* The SIM answered a PIN verification; tries left after a wrong one, 0 unknown. */
 	void (*pin_result)(void *ctx, enum siegsm_pin_result result, uint8_t tries);
 };
 

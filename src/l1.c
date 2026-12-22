@@ -83,6 +83,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -125,7 +126,7 @@ static bool resource_request(const uint8_t *block, unsigned len) {
 static unsigned int pm_parts; /* power scan parts in flight: layer23 is told "done" at the end */
 /* The traffic with layer23, by message, for the report. */
 static uint32_t reqs[11], inds[7], sims;
-static unsigned pin_fails; /* wrong PINs since the SIM last asked */
+static atomic_int pin_tries = -1; /* CHV1 attempts left as the card last said, -1 unknown */
 static uint8_t reset_type; /* the reset type layer23 last asked for, echoed in the confirmation */
 static uint32_t sched_resets; /* scheduler resets, confirmed without touching the layer */
 /* A full reset while camped, held for the FBSB_REQ that follows (the cell the layer is on). */
@@ -432,6 +433,8 @@ static uint16_t band_arfcn_of(uint8_t band, uint16_t arfcn) {
  */
 static struct gsm_l1_msg si_cache[4];
 static bool si_have[4];
+/* The worker fills the cache, layer23's thread replays it. Nothing is called with this held. */
+static pthread_mutex_t si_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static unsigned int si_index(uint8_t type) {
 	switch (type) {
@@ -443,11 +446,31 @@ static unsigned int si_index(uint8_t type) {
 	}
 }
 
-static void replay_bcch(uint32_t fn) {
+static void si_forget(void) {
+	pthread_mutex_lock(&si_lock);
+	memset(si_have, 0, sizeof(si_have));
+	pthread_mutex_unlock(&si_lock);
+}
+
+static void si_keep(unsigned int i, const struct gsm_l1_msg *ind) {
+	pthread_mutex_lock(&si_lock);
+	si_cache[i] = *ind;
+	si_have[i] = true;
+	pthread_mutex_unlock(&si_lock);
+}
+
+static void replay_bcch(const struct gsm_l1_channel *cell, uint32_t fn) {
 	for (unsigned int i = 0; i < 4; i++) {
-		if (!si_have[i])
+		struct gsm_l1_msg m;
+
+		pthread_mutex_lock(&si_lock);
+		bool have = si_have[i] && si_cache[i].data_ind.cell.band == cell->band &&
+		            si_cache[i].data_ind.cell.arfcn == cell->arfcn;
+		if (have)
+			m = si_cache[i];
+		pthread_mutex_unlock(&si_lock);
+		if (!have)
 			continue;
-		struct gsm_l1_msg m = si_cache[i];
 
 		m.data_ind.fn = fn;
 		send_dl(L1CTL_DATA_IND, &m);
@@ -725,6 +748,8 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 #endif
 			break;
 		}
+		/* A new search: another cell may use the same channel. */
+		si_forget();
 		cbch_active = false;
 		cbch_resync();
 		send_fbsb_conf(&ind->fbsb_conf.cell, ind->fbsb_conf.bsic, ind->fbsb_conf.fn,
@@ -835,8 +860,7 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 			unsigned int i = si_index(ind->data_ind.block[2]);
 
 			if (i < 4) {
-				si_cache[i] = *ind;
-				si_have[i] = true;
+				si_keep(i, ind);
 				if (i == 1)
 					cbch_si3(ind->data_ind.block);
 				else if (i == 2)
@@ -1076,6 +1100,39 @@ static uint16_t pm_from, pm_to; /* the stack's last scan */
 
 static int request(const uint8_t *msg, size_t len);
 
+int l1_pin_tries(void) {
+	return pin_tries;
+}
+
+/* CHV1's counter in the answer to a SELECT of the MF or a DF, or to STATUS (TS 11.11 9.2.1). */
+static void note_pin_tries(const uint8_t *cmd, size_t n, const uint8_t *resp, int r) {
+	static uint8_t before;
+	bool directory = n == 5 && cmd[0] == 0xa0 &&
+	                 (cmd[1] == 0xf2 || (cmd[1] == 0xc0 && before == 0xa4));
+
+	if (directory && r >= 22 + 2 && (resp[r - 2] == 0x90 || resp[r - 2] == 0x91) &&
+	    (resp[6] == 1 || resp[6] == 2))
+		pin_tries = resp[18] & 0x0f;
+	before = n >= 2 ? cmd[1] : 0;
+}
+
+static enum siegsm_pin_result pin_answer(uint8_t sw1, uint8_t sw2) {
+	static const uint8_t status[] = {0xa0, 0xf2, 0x00, 0x00, 22};
+	uint8_t resp[22 + 2];
+
+	if (sw1 == 0x90 || sw1 == 0x91) {
+		pin_tries = 3;
+		return SIEGSM_PIN_OK;
+	}
+	if (sw1 != 0x98 || (sw2 != 0x04 && sw2 != 0x40))
+		return SIEGSM_PIN_ERROR;
+	pin_tries = sw2 == 0x40 ? 0 : -1;
+	if (sw2 == 0x04)
+		note_pin_tries(status, sizeof(status), resp,
+		               gsm_l1_sim(status, sizeof(status), resp, sizeof(resp)));
+	return pin_tries == 0 ? SIEGSM_PIN_BLOCKED : SIEGSM_PIN_WRONG;
+}
+
 static int probe_from_l23(uint16_t serving, uint16_t target, uint32_t token) {
 	struct gsm_l1_msg m = {.type = GSM_L1_FBSB_REQ};
 	struct gsm_l1_channel cell;
@@ -1237,7 +1294,7 @@ static int request(const uint8_t *msg, size_t len) {
 			held_resets = 0;
 			(void)gsm_l1_camped(&held_cell, &held_bsic, &fn, &held_freq_err);
 			send_fbsb_conf(&held_cell, held_bsic, fn, held_freq_err, GSM_L1_FBSB_OK);
-			replay_bcch(fn);
+			replay_bcch(&held_cell, fn);
 			held_resyncs++;
 			return 0;
 		}
@@ -1429,27 +1486,15 @@ static int request(const uint8_t *msg, size_t len) {
 		sims++;
 		r = gsm_l1_sim(p, n, resp, sizeof(resp));
 
-		/* The card's answer to the user's PIN (TELEPHONY_EVT_PIN): VERIFY CHV1 is
-		 * A0 20 00 01, and its status word ends the response. The card does not say how
-		 * many tries are left (11.11's "no access" is flat), so they are counted as
-		 * layer23 does: three per PIN request, less one for every wrong one. */
-		if (n >= 5 && p[0] == 0xA0 && p[1] == 0x20 && p[2] == 0x00 && p[3] == 0x01 && r >= 2) {
-			uint8_t sw1 = resp[r - 2], sw2 = resp[r - 1];
-			enum siegsm_pin_result result;
-			uint8_t tries = 0;
+		if (r > 0)
+			note_pin_tries(p, n, resp, r);
+		/* The answer to VERIFY CHV1. */
+		if (n >= 5 && p[0] == 0xA0 && p[1] == 0x20 && p[2] == 0x00 && p[3] == 0x01) {
+			enum siegsm_pin_result result = r >= 2 ? pin_answer(resp[r - 2], resp[r - 1]) :
+			                                         SIEGSM_PIN_ERROR;
+			int tries = pin_tries;
 
-			if (sw1 == 0x90 || sw1 == 0x91) {
-				pin_fails = 0;
-				result = SIEGSM_PIN_OK;
-			} else if (sw1 == 0x98 && sw2 == 0x40) {
-				result = SIEGSM_PIN_BLOCKED;
-			} else {
-				if (pin_fails < 3)
-					pin_fails++;
-				tries = (uint8_t)(3u - pin_fails);
-				result = SIEGSM_PIN_WRONG;
-			}
-			siegsm_event_pin_result(result, tries);
+			siegsm_event_pin_result(result, result == SIEGSM_PIN_WRONG && tries > 0 ? tries : 0);
 		}
 		send_l23(L1CTL_SIM_CONF, 0, resp, r > 0 ? (size_t)r : 0);
 		return r > 0 ? 0 : r;

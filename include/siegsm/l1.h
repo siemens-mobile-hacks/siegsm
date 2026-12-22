@@ -19,6 +19,8 @@ int l1_radio_set(bool on);
 /* Before l1_start(): off keeps layer 1 down from the start (GSM off, the user's setting). */
 void l1_radio_initial(bool on);
 bool l1_radio_on(void);
+/* PIN attempts left as the card last said (0 blocked), -1 when it has not. Any thread. */
+int l1_pin_tries(void);
 /* Requests layer23 sent that the layer's queue had no room for. */
 uint32_t l1_dropped(void);
 /* Prints the traffic with layer23 by message: "telephony: l1 requests ... | indications ...". */

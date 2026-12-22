@@ -58,3 +58,7 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
   ones to U+FFFD, unknown extension codes by the default table, 8-bit data as dots and ASCII.
   Added `siegsm_sms_coding()`. The USSD, cell broadcast and SIM Toolkit texts decode the same way.
 - Added `osmo_l23_sms_memory_available()`: RP-SMMA after a message was refused for lack of memory.
+- PIN attempts come from the card (SELECT, STATUS), not from a count of three: added
+  `l1_pin_tries()` and `SIEGSM_PIN_ERROR`; `pin_result` gives 0 tries when they are unknown.
+- SIM Toolkit menus read all three UCS-2 label codings of TS 11.11 annex B, and one unreadable
+  label no longer costs the menu.
