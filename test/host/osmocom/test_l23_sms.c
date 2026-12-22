@@ -19,9 +19,10 @@
 LLIST_HEAD(ms_list);
 static struct osmocom_ms phone;
 static struct osmo_fd *wake;
-static int errors, submissions, result;
+static int errors, submissions, notices, result;
 static bool enabled = true;
-static struct gsm_sms sms;
+static struct gsm_sms sms, memory;
+static int wait_s;
 static struct osmo_timer_list *timer;
 
 #define CHECK(expr) do { if (!(expr)) { \
@@ -51,8 +52,9 @@ void osmo_timer_setup(struct osmo_timer_list *t, void (*cb)(void *), void *data)
 }
 
 void osmo_timer_schedule(struct osmo_timer_list *t, int sec, int usec) {
-	CHECK(!timer && sec == 0 && usec > 0);
+	CHECK(!timer && (sec == 0) == (usec > 0));
 	timer = t;
+	wait_s = sec;
 }
 
 static void tick(void) {
@@ -64,10 +66,15 @@ static void tick(void) {
 }
 
 struct gsm_sms *sms_alloc(void) {
-	return &sms;
+	return notices < 0 ? &memory : &sms;
 }
 
 int gsm411_tx_sms_submit(struct osmocom_ms *ms, const char *sca, struct gsm_sms *msg) {
+	if (!sca) {
+		CHECK(ms == &phone && msg == &memory);
+		notices = -notices;
+		return 0;
+	}
 	CHECK(ms == &phone && msg == &sms && !strcmp(sca, "+1234"));
 	submissions++;
 	return 0;
@@ -122,6 +129,34 @@ int main(void) {
 	for (int i = 0; timer && i < 150; i++)
 		tick();
 	CHECK(result == -ETIMEDOUT && !timer && submissions == 2);
+
+	/* RP-SMMA: a send waits for its answer, a failure is repeated once after 30 s. */
+	phone.mmlayer.state = GSM48_MM_ST_MM_IDLE;
+	notices = -1;
+	CHECK(osmo_l23_sms_memory_available() == 0);
+	dispatch();
+	CHECK(notices == 1 && submissions == 2);
+	CHECK(osmo_l23_sms_send(1, "1002", &part) == 0);
+	dispatch();
+	CHECK(submissions == 2);
+	osmo_l23_sms_report(&memory, 41);
+	CHECK(timer && wait_s == 30);
+	struct osmo_timer_list *retry = timer;
+	timer = NULL;
+	dispatch();
+	CHECK(submissions == 3);
+	notices = -2;
+	retry->cb(retry->data);
+	dispatch();
+	CHECK(notices == -2); /* the send is under way */
+	osmo_l23_sms_report(&sms, 0);
+	CHECK(result == 0);
+	dispatch();
+	CHECK(notices == 2);
+	osmo_l23_sms_report(&memory, 41);
+	CHECK(!timer);
+	dispatch();
+	CHECK(notices == 2 && submissions == 3);
 	close(wake->fd);
 	return errors ? 1 : 0;
 }

@@ -30,6 +30,13 @@ static l23_sms_allowed_fn allowed_fn;
 static struct osmo_timer_list release_timer;
 static unsigned waits;
 
+/* RP-SMMA. notice is the relay's handle on it while it waits for the answer. */
+#define MEMORY_RETRY_S 30 /* TRAM, TS 24.011 section 10: 25 to 35 seconds */
+static bool memory_due, memory_repeated;
+static struct gsm_sms *notice;
+static uint8_t notice_ref;
+static struct osmo_timer_list memory_timer;
+
 void osmo_l23_sms_callbacks(l23_sms_receive_fn receive, l23_sms_result_fn result,
         l23_sms_allowed_fn allowed) {
 	pthread_mutex_lock(&lock);
@@ -57,27 +64,54 @@ static void finish(int result) {
 	pending = 0;
 	active = NULL;
 	l23_sms_result_fn done = result_fn;
+	if (memory_due)
+		(void)eventfd_write(wake_fd, 1);
 	pthread_mutex_unlock(&lock);
 	if (id && done)
 		done(id, result);
 }
 
+static void memory_done(int result) {
+	pthread_mutex_lock(&lock);
+	notice = NULL;
+	memory_due = false;
+	if (result && !memory_repeated) {
+		memory_repeated = true;
+		osmo_timer_schedule(&memory_timer, MEMORY_RETRY_S, 0);
+	}
+	if (pending)
+		(void)eventfd_write(wake_fd, 1);
+	pthread_mutex_unlock(&lock);
+}
+
 void osmo_l23_sms_report(struct gsm_sms *sms, uint8_t cause) {
 	if (sms && sms == active)
 		finish(cause);
+	else if (sms && sms == notice)
+		memory_done(cause);
+}
+
+static void failed(int result) {
+	if (pending)
+		finish(result);
+	else
+		memory_done(result);
 }
 
 static void dispatch(void *unused) {
 	(void)unused;
 	pthread_mutex_lock(&lock);
 	l23_sms_allowed_fn allowed = allowed_fn;
+	bool idle = !active && !notice && (pending || memory_due);
 	pthread_mutex_unlock(&lock);
+	if (!idle)
+		return;
 	if (!allowed || !allowed()) {
-		finish(-EPERM);
+		failed(-EPERM);
 		return;
 	}
 	if (llist_empty(&ms_list)) {
-		finish(-ENOTCONN);
+		failed(-ENOTCONN);
 		return;
 	}
 	struct osmocom_ms *ms = llist_first_entry(&ms_list, struct osmocom_ms, entity);
@@ -85,9 +119,21 @@ static void dispatch(void *unused) {
 	 * T3240 (10 seconds) to finish. Never retry a submitted TPDU. */
 	if (ms->mmlayer.state == GSM48_MM_ST_WAIT_NETWORK_CMD) {
 		if (++waits > 120)
-			finish(-ETIMEDOUT);
+			failed(-ETIMEDOUT);
 		else
 			osmo_timer_schedule(&release_timer, 0, 100000);
+		return;
+	}
+	if (!pending) {
+		struct gsm_sms *sms = sms_alloc();
+		if (!sms) {
+			memory_done(-ENOMEM);
+			return;
+		}
+		sms->msg_ref = notice_ref++;
+		notice = sms;
+		if (gsm411_tx_sms_submit(ms, NULL, sms) < 0 && notice)
+			memory_done(-EIO);
 		return;
 	}
 	const char *sca = ms->subscr.sms_sca[0] ? ms->subscr.sms_sca : ms->settings.sms_sca;
@@ -125,12 +171,38 @@ static int submit(struct osmo_fd *ofd, unsigned what) {
 	return 0;
 }
 
+static void memory_retry(void *unused) {
+	(void)unused;
+	pthread_mutex_lock(&lock);
+	memory_due = true;
+	(void)eventfd_write(wake_fd, 1);
+	pthread_mutex_unlock(&lock);
+}
+
+int osmo_l23_sms_memory_available(void) {
+	int ret = 0;
+	pthread_mutex_lock(&lock);
+	if (wake_fd < 0) {
+		ret = -ENOTCONN;
+	} else if (!memory_due) {
+		memory_due = true;
+		memory_repeated = false;
+		if (eventfd_write(wake_fd, 1) != 0) {
+			ret = -errno;
+			memory_due = false;
+		}
+	}
+	pthread_mutex_unlock(&lock);
+	return ret;
+}
+
 void osmo_l23_sms_init(void) {
 	pthread_mutex_lock(&lock);
 	if (wake_fd < 0) {
 		int fd = eventfd(0, EFD_NONBLOCK);
 		if (fd >= 0) {
 			osmo_timer_setup(&release_timer, dispatch, NULL);
+			osmo_timer_setup(&memory_timer, memory_retry, NULL);
 			osmo_fd_setup(&wake, fd, OSMO_FD_READ, submit, NULL, 0);
 			if (osmo_fd_register(&wake) == 0)
 				wake_fd = fd;

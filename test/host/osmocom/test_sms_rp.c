@@ -27,8 +27,9 @@ static int store_result;
 static uint8_t cause;
 static uint32_t ref = 42;
 static uint8_t ti = 8;
-static bool submitting;
+static bool submitting, notifying;
 static unsigned unrelated;
+static uint8_t memory_ref;
 static int interrupted;
 static const uint8_t deliver[] = {
 	0x09, 1, 23, 1, 0xfe, 2, 0x91, 0x21, 0, 16,
@@ -44,7 +45,8 @@ const char *get_mmxx_name(int value) { return "test"; }
 
 void mobile_prim_ntfy_sms_new(struct osmocom_ms *ms, struct gsm_sms *sms) { assert(0); }
 void mobile_prim_ntfy_sms_status(struct osmocom_ms *ms, struct gsm_sms *sms, uint8_t rc) {
-	assert(submitting && ms == phone && sms->msg_ref == 23 && rc == cause);
+	assert(submitting && ms == phone && rc == cause);
+	assert(sms->msg_ref == (notifying ? memory_ref : 23));
 }
 
 struct msgb *gsm48_mmxx_msgb_alloc(int type, uint32_t ref, uint8_t ti, uint8_t sapi) {
@@ -71,7 +73,7 @@ int gsm48_mmxx_downmsg(struct osmocom_ms *ms, struct msgb *msg) {
 	} else if (submitting) {
 		assert(h->ref == ref && h->transaction_id == ti);
 		if (h->msg_type == GSM48_MMSMS_REL_REQ) {
-			assert(events++ == 4);
+			assert(events++ == (notifying ? 3 : 4));
 		} else {
 			assert(h->msg_type == GSM48_MMSMS_DATA_REQ);
 			const uint8_t *p = msg->l3h;
@@ -88,7 +90,11 @@ int gsm48_mmxx_downmsg(struct osmocom_ms *ms, struct msgb *msg) {
 				msgb_free(msg);
 				return 0;
 			}
-			if (events == 1) {
+			if (events == 1 && notifying) {
+				/* CP-DATA with the two octets of RP-SMMA */
+				assert(msgb_l3len(msg) == 5 && p[1] == 1 && p[2] == 2 && p[3] == 6);
+				memory_ref = p[4];
+			} else if (events == 1) {
 				assert(msgb_l3len(msg) == 21 && p[1] == 1 && p[2] == 18);
 				assert(p[3] == 0 && p[4] == 23 && p[10] == 10);
 				assert(p[11] == 0x21 && p[12] == 23 && p[19] == 1 && p[20] == 'A');
@@ -191,6 +197,26 @@ static void submit(uint8_t expected, int failure) {
 	assert(events == 5 && llist_empty(&phone->trans_list));
 }
 
+/* The same relay procedure as a message, without a message. */
+static void memory(uint8_t error) {
+	events = 0;
+	submitting = notifying = true;
+	cause = error;
+	assert(!osmo_l23_sms_memory_available());
+	osmo_select_main(1);
+	assert(events == 1);
+	feed(GSM48_MMSMS_EST_CNF, NULL, 0);
+	assert(events == 2);
+	uint8_t pd = 0x89 | (ti << 4);
+	feed(GSM48_MMSMS_DATA_IND, (uint8_t[]){pd, 4}, 2);
+	if (error)
+		feed(GSM48_MMSMS_DATA_IND, (uint8_t[]){pd, 1, 4, 5, memory_ref, 1, error}, 7);
+	else
+		feed(GSM48_MMSMS_DATA_IND, (uint8_t[]){pd, 1, 2, 3, memory_ref}, 5);
+	assert(events == 4 && llist_empty(&phone->trans_list));
+	notifying = false;
+}
+
 int main(void) {
 	struct log_info log = {0};
 	osmo_init_logging2(NULL, &log);
@@ -209,6 +235,9 @@ int main(void) {
 	submit(GSM411_RP_CAUSE_MO_SMS_REJECTED, GSM48_MMSMS_ERR_IND);
 	submit(GSM411_RP_CAUSE_MO_SMS_REJECTED, GSM48_MMSMS_REL_IND);
 	submit(GSM411_RP_CAUSE_MO_TEMP_FAIL, 0);
+	submit(0, 0);
+	memory(0);
+	memory(GSM411_RP_CAUSE_MO_TEMP_FAIL);
 	submit(0, 0);
 	return 0;
 }

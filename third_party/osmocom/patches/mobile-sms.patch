@@ -1,4 +1,4 @@
-mobile: deliver the service centre and original TPDU to the phone store before RP-ACK and report send results
+mobile: deliver the service centre and original TPDU to the phone store before RP-ACK, report send results and send RP-SMMA
 
 Against osmocom-bb 168b8c5. The desktop store and text conversion remain host-only.
 
@@ -43,7 +43,17 @@ Against osmocom-bb 168b8c5. The desktop store and text conversion remain host-on
 +		return gsm411_send_rp_error(trans, rph->msg_ref, GSM411_RP_CAUSE_INV_MAND_INF);
  	if (rpud_len)
  		rp_ud = &rph->data[1+src_len+1+dst_len+1];
-@@ -783,7 +794,9 @@
+@@ -685,3 +696,9 @@
+ 	msg = gsm411_msgb_alloc();
+ 
++	/* RP-SMMA has no addresses and no TPDU. */
++	if (!sms_sca) {
++		gsm411_push_rp_header(msg, GSM411_MT_RP_SMMA_MO, sms->msg_ref);
++		return gsm411_smr_send(&trans->sms.smr_inst, GSM411_SM_RL_DATA_REQ, msg);
++	}
++
+ 	/* no orig Address */
+@@ -783,7 +800,9 @@
  	case GSM411_MMSMS_REL_REQ:
  		LOGP(DLSMS, LOGL_INFO, "Got MMSMS_REL_REQ, destroying "
  			"transaction.\n");
@@ -55,7 +65,7 @@ Against osmocom-bb 168b8c5. The desktop store and text conversion remain host-on
 +		trans_free(trans);
  		break;
  	default:
-@@ -853,4 +866,24 @@
+@@ -853,4 +872,24 @@
  	case GSM411_MNSMS_DATA_IND:
  		LOGP(DLSMS, LOGL_INFO, "MNSMS-DATA/EST-IND\n");
 +		/* CP has acknowledged the envelope. Keep the MO relay and
