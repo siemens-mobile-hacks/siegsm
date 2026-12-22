@@ -46,8 +46,8 @@ static size_t fetched_len;
 
 static int fetch(const uint8_t *cmd, size_t len, uint8_t *out, size_t cap) {
 	(void)len;
-	assert(cap >= fetched_len + 2);
 	size_t n = cmd[1] == 0x12 ? fetched_len : 0;
+	assert(cap >= n + 2);
 	memcpy(out, fetched, n);
 	out[n] = cmd[1] == 0x10 ? 0x91 : 0x90;
 	out[n + 1] = cmd[1] == 0x10 ? fetched_len : 0;
@@ -64,7 +64,7 @@ static void labels(void) {
 	        0x8f,4,4,'A',0xc4,'B',
 	        0x8f,3,5,0x81,9,
 	        0x8f,6,6,0x81,200,8,0x9c,'!',
-	        0x8f,5,7,0x82,1,0xd8,0};
+	        0x8f,6,7,0x82,1,0xd8,0,0x80};
 	struct siegsm_menu m;
 	uint8_t raw[sizeof(cmd)];
 	memcpy(raw, cmd, sizeof(cmd));
@@ -72,7 +72,7 @@ static void labels(void) {
 	fetched = raw;
 	fetched_len = sizeof(raw);
 	assert(!siegsm_menu_load(fetch, &m) && m.count == 7);
-	const char *want[] = {"Фд ", "Да", "Ok", "A\xef\xbf\xbd" "B", "", "М!", ""};
+	const char *want[] = {"Др ", "Да", "Ok", "A\xef\xbf\xbd" "B", "", "М!", "\xef\xbf\xbd"};
 	assert(!strcmp(m.strings, "Меню"));
 	for (unsigned i = 0; i < 7; i++)
 		assert(m.ids[i] == i + 1 && !strcmp(m.strings + m.labels[i], want[i]));
