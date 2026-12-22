@@ -22,5 +22,15 @@ struct siegsm_sms_data {
 int siegsm_sms_split(const char *text, uint16_t ref, struct siegsm_sms_data *out);
 int siegsm_sms_length(const char *text, unsigned *used, unsigned *limit);
 int siegsm_sms_encode(const char *text, struct siegsm_sms_data *out);
+
+/* How TP-DCS codes the text (TS 23.038 section 4). Every value has a meaning. */
+enum siegsm_sms_coding {
+	SIEGSM_SMS_GSM7, /* TP-UDL counts septets, in the other two octets */
+	SIEGSM_SMS_DATA, /* 8-bit data, or compressed text */
+	SIEGSM_SMS_UCS2,
+};
+enum siegsm_sms_coding siegsm_sms_coding(uint8_t dcs);
+/* Any well-formed payload decodes. An unpaired surrogate or NUL becomes U+FFFD and an
+ * unprintable octet of data a dot. -EINVAL for a length that does not fit. */
 int siegsm_sms_decode(uint8_t dcs, unsigned udl, const uint8_t *data, size_t bytes,
         char text[SIEGSM_SMS_TEXT]);

@@ -167,7 +167,7 @@ int main(void) {
 	assert(siegsm_ussd_decode(0x48, answer, 1, text) == -EINVAL);
 	assert(siegsm_ussd_decode(0x48, answer, 162, text) == -EINVAL);
 	assert(siegsm_ussd_decode(0x44, answer, 2, text) == -ENOTSUP);
-	assert(siegsm_ussd_decode(0x48, (uint8_t[]){0xd8,0}, 2, text) == -EILSEQ);
+	assert(siegsm_ussd_decode(0x48, (uint8_t[]){0xd8,0}, 2, text) == 0 && !strcmp(text, "\xef\xbf\xbd"));
 	const uint8_t padded[] = {0x31,0xd9,0x8c,0x56,0xb3,0xdd,0x1a};
 	assert(!siegsm_ussd_decode(15, padded, sizeof(padded), text));
 	assert(!strcmp(text, "1234567"));

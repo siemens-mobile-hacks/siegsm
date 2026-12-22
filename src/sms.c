@@ -164,14 +164,19 @@ int siegsm_sms_split(const char *text, uint16_t ref, struct siegsm_sms_data *out
 	return (int)count;
 }
 
-static char *append(char *p, uint16_t c) {
+static char *append(char *p, uint32_t c) {
 	if (c < 128) {
 		*p++ = (char)c;
 	} else {
 		if (c < 2048) {
 			*p++ = (char)(0xc0 | (c >> 6));
 		} else {
-			*p++ = (char)(0xe0 | (c >> 12));
+			if (c < 0x10000) {
+				*p++ = (char)(0xe0 | (c >> 12));
+			} else {
+				*p++ = (char)(0xf0 | (c >> 18));
+				*p++ = (char)(0x80 | ((c >> 12) & 63));
+			}
 			*p++ = (char)(0x80 | ((c >> 6) & 63));
 		}
 		*p++ = (char)(0x80 | (c & 63));
@@ -179,46 +184,80 @@ static char *append(char *p, uint16_t c) {
 	return p;
 }
 
-static int decode(bool ucs, unsigned udl, const uint8_t *data, char *text) {
+/* A code point from UTF-16BE. NUL ends our strings, so it shows as U+FFFD like
+ * an unpaired surrogate. */
+static uint32_t utf16(const uint8_t *data, unsigned len, unsigned *used) {
+	uint32_t c = (uint32_t)(data[0] << 8 | data[1]);
+	*used = 2;
+	if (c >= 0xd800 && c < 0xdc00 && len >= 4 && (data[2] & 0xfc) == 0xdc) {
+		*used = 4;
+		return 0x10000 + ((c & 0x3ff) << 10 | (uint32_t)(data[2] & 3) << 8 | data[3]);
+	}
+	return !c || (c >= 0xd800 && c < 0xe000) ? 0xfffd : c;
+}
+
+/* TS 23.038 6.2.1.1: an extension code outside the table shows the character
+ * of the default table, a second escape a space. */
+static uint16_t character(bool escaped, unsigned code) {
+	uint16_t c = escaped && extension[code] ? extension[code] : alphabet[code];
+	return c ? c : ' ';
+}
+
+static void decode(bool ucs, unsigned udl, const uint8_t *data, char *text) {
 	char *p = text;
 	bool escaped = false;
-	for (unsigned i = 0; i < udl; i++) {
-		uint16_t c;
+	for (unsigned i = 0, used = 1; i < udl; i += used) {
 		if (ucs) {
-			c = (uint16_t)((data[i] << 8) | data[i + 1]);
-			i++;
-		} else {
-			unsigned bit = 7 * i, off = bit / 8, shift = bit % 8;
-			unsigned value = data[off] >> shift;
-			if (shift > 1)
-				value |= data[off + 1] << (8 - shift);
-			value &= 127;
-			if (!escaped && value == 27) {
-				escaped = true;
-				continue;
-			}
-			c = escaped ? extension[value] : alphabet[value];
-			escaped = false;
+			p = append(p, utf16(data + i, udl - i, &used));
+			continue;
 		}
-		if (!c || (c >= 0xd800 && c <= 0xdfff))
-			return -EILSEQ;
-		p = append(p, c);
+		unsigned bit = 7 * i, off = bit / 8, shift = bit % 8;
+		unsigned value = data[off] >> shift;
+		if (shift > 1)
+			value |= data[off + 1] << (8 - shift);
+		value &= 127;
+		if (!escaped && value == 27) {
+			escaped = true;
+			continue;
+		}
+		p = append(p, character(escaped, value));
+		escaped = false;
 	}
 	*p = 0;
-	return escaped ? -EILSEQ : 0;
+}
+
+/* TS 23.038 section 4. Reserved codings count as the default alphabet and
+ * compressed text as data, since its length is in octets too. */
+enum siegsm_sms_coding siegsm_sms_coding(uint8_t dcs) {
+	unsigned group = dcs >> 4, alphabet_bits = (dcs >> 2) & 3;
+	if (group < 8) {
+		if (dcs & 0x20)
+			return SIEGSM_SMS_DATA;
+		return alphabet_bits == 1 ? SIEGSM_SMS_DATA :
+		        alphabet_bits == 2 ? SIEGSM_SMS_UCS2 : SIEGSM_SMS_GSM7;
+	}
+	if (group == 14)
+		return SIEGSM_SMS_UCS2;
+	return group == 15 && (dcs & 4) ? SIEGSM_SMS_DATA : SIEGSM_SMS_GSM7;
 }
 
 int siegsm_sms_decode(uint8_t dcs, unsigned udl, const uint8_t *data, size_t bytes,
         char text[SIEGSM_SMS_TEXT]) {
 	if (!text || !data)
 		return -EINVAL;
-	bool ucs = (dcs & 0xfc) == 0x18 || dcs == 8 || (dcs & 0xf0) == 0xe0;
-	if (!ucs && dcs != 0 && (dcs & 0xfc) != 0x10 && (dcs & 0xfc) != 0xf0 &&
-	        (dcs & 0xe0) != 0xc0)
-		return -ENOTSUP;
-	if (udl > 160 || (ucs && (udl > 140 || udl % 2)) || bytes < (ucs ? udl : (7 * udl + 7) / 8))
+	enum siegsm_sms_coding coding = siegsm_sms_coding(dcs);
+	bool octets = coding != SIEGSM_SMS_GSM7;
+	if (udl > (octets ? 140 : 160) || (coding == SIEGSM_SMS_UCS2 && udl % 2) ||
+	        bytes < (octets ? udl : (7 * udl + 7) / 8))
 		return -EINVAL;
-	return decode(ucs, udl, data, text);
+	if (coding == SIEGSM_SMS_DATA) {
+		for (unsigned i = 0; i < udl; i++)
+			text[i] = data[i] == '\n' || (data[i] >= 32 && data[i] < 127) ? (char)data[i] : '.';
+		text[udl] = 0;
+		return 0;
+	}
+	decode(octets, udl, data, text);
+	return 0;
 }
 
 int siegsm_ussd_decode(uint8_t dcs, const uint8_t *data, size_t bytes,
@@ -230,9 +269,7 @@ int siegsm_ussd_decode(uint8_t dcs, const uint8_t *data, size_t bytes,
 		return -ENOTSUP;
 	if (ucs && bytes % 2)
 		return -EINVAL;
-	int rc = decode(ucs, ucs ? bytes : bytes * 8 / 7, data, text);
-	if (rc)
-		return rc;
+	decode(ucs, ucs ? bytes : bytes * 8 / 7, data, text);
 
 	/* TS 23.038 section 6.1.2.3.1. Strip the CR used as padding. */
 	size_t len = strlen(text);
@@ -255,7 +292,8 @@ int stk_string(unsigned coding, const uint8_t *data, size_t n, char *text, size_
 			return -EINVAL;
 		if (units * 3 >= space)
 			return -E2BIG;
-		return decode(coding != 0, units, data, text);
+		decode(coding != 0, units, data, text);
+		return 0;
 	}
 	if (coding != 4)
 		return -ENOTSUP;
@@ -268,14 +306,11 @@ int stk_string(unsigned coding, const uint8_t *data, size_t n, char *text, size_
 			esc = true;
 			continue;
 		}
-		uint16_t c = esc ? extension[data[i]] : alphabet[data[i]];
-		esc = false;
-		if (!c)
-			return -EILSEQ;
 		if ((size_t)(p - text) + 3 >= space)
 			return -E2BIG;
-		p = append(p, c);
+		p = append(p, character(esc, data[i]));
+		esc = false;
 	}
 	*p = 0;
-	return esc ? -EILSEQ : 0;
+	return 0;
 }

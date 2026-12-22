@@ -54,3 +54,7 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
   over the paging period), stands with AGCH-reserved blocks (BS_AG_BLKS_RES ≠ 0) and in limited
   service (no location updating), and `struct gsm_l1_cbch_req` carries `paging_block` and
   `paging_extended`.
+- `siegsm_sms_decode()` decodes every well-formed payload: surrogate pairs to UTF-8, unpaired
+  ones to U+FFFD, unknown extension codes by the default table, 8-bit data as dots and ASCII.
+  Added `siegsm_sms_coding()`. The USSD, cell broadcast and SIM Toolkit texts decode the same way.
+- Added `osmo_l23_sms_memory_available()`: RP-SMMA after a message was refused for lack of memory.
