@@ -71,6 +71,14 @@ int l1_dsp_tch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], bool facch, uint16_t *error
 	return ++sacch_reads == 1 ? 1 : sacch_reads == 2 ? -1 : 0;
 }
 
+bool l1_dsp_pending(void) {
+	return false;
+}
+
+bool l1_pdch_busy(void) {
+	return false;
+}
+
 static int drops;
 bool l1_ring_put(struct l1_ring *r, const struct gsm_l1_msg *m) {
 	if (r == &l1.ind && m->type == GSM_L1_DATA_CONF && m->data_conf.chan_nr == l1.dm_chan_nr)
@@ -314,6 +322,24 @@ static int check_sync_rules(void) {
 	errors += l1_after_sch_ticks(0x257) - l1_after_sch_ticks(0x256) != 1;
 	errors += l1_after_sch_ticks(-11) - l1_after_sch_ticks(-60) != 49;
 	return errors;
+}
+
+/* A request queued since the last frame interrupt keeps the next ones coming. */
+static int check_sleep_request(void) {
+	struct gsm_l1_msg slots[4];
+
+	l1 = (struct l1_sched_state){.mode = L1_MODE_CAMP, .have_fn = true, .fn = 1000,
+	        .ccch_mode = GSM_L1_CCCH_COMBINED, .cbch_period = 9, .cbch_combined = 1,
+	        .si3_period = 9, .si3_combined = 1, .pdch_tn = GSM_L1_PDCH_NONE,
+	        .tx_kind = L1_TX_NONE, .drx_win_empty = true, .drx_win_fn = 1001,
+	        .drx_bcch_fn = 1000, .req = {.slot = slots, .size = 4}};
+	if (!gsm_l1_sleep_frames())
+		return 1;
+	l1.req.head = 1;
+	if (gsm_l1_sleep_frames())
+		return 1;
+	l1.req.tail = 1;
+	return !gsm_l1_sleep_frames();
 }
 
 static int check_rach_slots(void) {
@@ -647,6 +673,7 @@ int main(void) {
 		for (unsigned tn = 0; tn < (mode == 0 ? 4u : 8u); tn++)
 			errors += check_power_period(mode, tn);
 	errors += check_rach_slots();
+	errors += check_sleep_request();
 	for (int traffic = 0; traffic < 2; traffic++) {
 		l1 = (struct l1_sched_state){
 		        .dm = true, .dsp_ready = true, .dm_tch = traffic, .dm_sub = 2, .dm_tn = 2};

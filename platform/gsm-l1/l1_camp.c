@@ -129,6 +129,9 @@ uint32_t gsm_l1_sleep_frames(void) {
 	if (!drx_active() || l1.drx_wake || l1.drx_monitors || l1.rx_bursts || !l1.drx_win_empty ||
 	        l1.drx_win_fn != l1.fn + 1u || l1_dsp_pending())
 		return 0;
+	/* Only the frame interrupt drains the requests: one just queued must not sleep. */
+	if (l1.req.head != l1.req.tail)
+		return 0;
 	for (unsigned int i = 0; i < 3; i++)
 		if (l1.hist[i].serving || l1.hist[i].neighbours)
 			return 0;
