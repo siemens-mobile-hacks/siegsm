@@ -33,6 +33,10 @@
 #define ANSWER_US     2000000u
 #define BYTE_US       20000u
 #define WORK_MAX_US   10000000u
+/* The whole exchange, whatever the card asks for: a full wait before and after the data, and
+ * the data. A card may repeat its procedure byte once there is nothing left to transfer. */
+#define EXCHANGE_MAX_US 30000000u
+#define IDLE_ACKS_MAX   4u
 /* doc/hw/sim.md fact 9: 20 ticks of 4.615 ms between attempts. */
 #define RETRY_MS      92u
 
@@ -464,7 +468,7 @@ static void apdu_failed(const uint8_t *apdu, int ret, enum apdu_step step, size_
 static int transfer(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max) {
 	uint64_t work_start, now, start;
 	size_t out = 0;
-	unsigned int tx_rem, rx_rem, nulls = 0;
+	unsigned int tx_rem, rx_rem, nulls = 0, idle = 0;
 	enum apdu_step step = STEP_HEADER;
 	uint8_t ins, b, sw1, sw2;
 	int ret, last = -1;
@@ -494,6 +498,11 @@ static int transfer(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max) 
 			if (now - work_start < WORK_MAX_US)
 				continue;
 			ret = -ETIMEDOUT;
+			goto out;
+		}
+		if ((b == ins || b == (uint8_t)~ins) &&
+		    ((!tx_rem && !rx_rem && ++idle > IDLE_ACKS_MAX) || now - start >= EXCHANGE_MAX_US)) {
+			ret = -EIO;
 			goto out;
 		}
 		if (b == ins) {

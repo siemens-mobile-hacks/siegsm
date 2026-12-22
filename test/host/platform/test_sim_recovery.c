@@ -16,6 +16,10 @@ static const uint8_t reply[] = {0xb0, 1, 2, 0x90, 0};
 static uint8_t tx[5];
 static unsigned int sent, received, starts;
 static enum simhw_rate rate;
+/* A card that never gets past its procedure byte: that byte, or a script with a time a byte. */
+static uint8_t stuck;
+static uint64_t now, byte_time;
+static const uint8_t *script;
 
 int simhw_activate(void) {
 	starts++;
@@ -26,7 +30,8 @@ int simhw_activate(void) {
 
 int simhw_send(uint8_t byte, uint32_t timeout_us, bool answered) {
 	(void)timeout_us;
-	assert(sent < sizeof(tx));
+	if (sent == sizeof(tx))
+		sent = 0; /* the next command */
 	tx[sent++] = byte;
 	if (answered) {
 		received = 0;
@@ -47,6 +52,15 @@ int simhw_receive(uint8_t *byte, uint32_t timeout_us) {
 		if (received == sent)
 			sent = 0;
 	} else {
+		now += byte_time;
+		if (stuck) {
+			*byte = stuck;
+			return 0;
+		}
+		if (script) {
+			*byte = script[received++];
+			return 0;
+		}
 		if (rate == SIMHW_RATE_64 && received == 2)
 			return -EIO;
 		assert(received < sizeof(reply));
@@ -56,7 +70,7 @@ int simhw_receive(uint8_t *byte, uint32_t timeout_us) {
 }
 
 void simhw_rate(enum simhw_rate r) {
-	assert(r == (starts == 3 ? SIMHW_RATE_372 : SIMHW_RATE_64));
+	assert(script || stuck || r == (starts == 3 ? SIMHW_RATE_372 : SIMHW_RATE_64));
 	rate = r;
 }
 
@@ -76,7 +90,7 @@ void siegsm_mutex_lock(siegsm_mutex_t *m) { (void)m; }
 void siegsm_mutex_unlock(siegsm_mutex_t *m) { (void)m; }
 siegsm_irqstate_t siegsm_irq_save(void) { return 0; }
 void siegsm_irq_restore(siegsm_irqstate_t s) { (void)s; }
-uint64_t siegsm_time_us(void) { return 0; }
+uint64_t siegsm_time_us(void) { return now; }
 void siegsm_msleep(uint32_t ms) { (void)ms; }
 void siegsm_log(enum siegsm_log_level l, const char *fmt, ...) { (void)l; (void)fmt; }
 void l1hw_cpu_request(enum l1hw_cpu_client c, enum l1hw_cpu_level l) { (void)c; (void)l; }
@@ -93,5 +107,25 @@ int main(void) {
 	assert(starts == 3 && status.etu == 372 && status.recoveries == 1);
 	sim_stop();
 	assert(sim_start(&card) == 0 && starts == 4 && rate == SIMHW_RATE_64);
+
+	/* Slow but valid: 9 s of null bytes, one data byte at a time, INS once more at the end. */
+	static const uint8_t slow[] = {0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60,
+	                               0x4f, 1, 0x4f, 2, 0xb0, 0x90, 0};
+	script = slow;
+	byte_time = 1000000;
+	assert(sim_apdu(read_cmd, sizeof(read_cmd), data, sizeof(data)) == 4);
+	assert(!memcmp(data, reply + 1, sizeof(data)));
+	/* INS or its complement for ever: an error, not a held lock. */
+	script = NULL;
+	byte_time = 200;
+	for (unsigned i = 0; i < 2; i++) {
+		uint64_t from = now;
+		stuck = i ? 0x4f : 0xb0;
+		assert(sim_apdu(read_cmd, sizeof(read_cmd), data, sizeof(data)) == -EIO);
+		assert(now - from < 1000000);
+		stuck = 0;
+		sim_stop();
+		assert(sim_start(&card) == 0);
+	}
 	return 0;
 }
