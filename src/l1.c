@@ -24,7 +24,7 @@
  *              block <id> ..., in the report: the receive gains from the phone's EELITE or
  *              nominal ones, the serving cell's gain state and level
  *   telephony: l1 tx <on|off> power=<pcl> ta=<ta>, in the report: transmitting allowed, the
- *              dedicated channel's ordered power level (not applied yet) and timing advance
+ *              dedicated channel's ordered power level and timing advance
  *   telephony: l1 afc start=<hex> temperature=<C>C correction=<n> mode=<0-3> <ok|why it stays
  *              4800>, in the report: the AFCVAL written for the last search (bit 15 the output
  *              enable), the VCXO temperature and the oscillator model's correction it came from,
@@ -68,7 +68,7 @@
  *   telephony: l1 tx temperature=<K>K (<C>C) state=<0-2> <ok|why it is held at 0>, in the report:
  *              the board temperature's last reading and the ramp's temperature state
  *   telephony: l1 unsupported <type>, once per type
- *   telephony: l1 receive only: request <gsm_l1 type> refused, once per type (RAM boot)
+ *   telephony: l1 receive only: request <gsm_l1 type> refused, once per type (transmitting off)
  *   telephony: tch tn <n> tsc <n> tch_mode <n> | telephony: tch end facch=<n>/<n> sacch=<n>/<n>
  *              bad=<n> ta=<n> fn=<n>
  *   (debug) telephony: fbsb <arfcn> fn=<n> result=<n> try=<n> ... [afc=<hex>] per try of a search

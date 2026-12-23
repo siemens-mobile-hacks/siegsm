@@ -6,7 +6,7 @@
  *   socket.c            osmo_sock_*: fail with -ENOTSUP (the address helpers the modem uses
  *                       are kept). The users are optional: GSMTAP, the MNCC and TCH data
  *                       sockets, SAP (remote SIM), statsd. The modem's TUN is the
- *                       firmware's (siegsm/port/net.h).
+ *                       firmware's (osmo_tundev, <osmocom/core/tun.h>).
  *   telnet_interface.c  no telnet VTY. The configuration file is still read through the VTY,
  *                       whose command tables are freed once it is read.
  *   stats_tcp.c         no TCP statistics.

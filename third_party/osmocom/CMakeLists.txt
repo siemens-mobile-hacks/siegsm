@@ -11,7 +11,7 @@
 #   SIEGSM_OSMO_PORT_DIR  with inproc, the firmware's Osmocom port directory (doc/api.md 4.1):
 #                     config.h, and optionally prefix.h (included before every Osmocom source),
 #                     include/ (header shims) and sources.cmake (sets SIEGSM_OSMO_PORT_SOURCES,
-#                     linked into osmo_core: the TUN of siegsm/port/net.h, libc gaps)
+#                     linked into osmo_core: the TUN of <osmocom/core/tun.h>, libc gaps)
 #
 # Targets (static libraries): osmo_talloc, osmo_core, osmo_gsm (with osmo_gsm_algos linked
 # whole), osmo_vty, osmo_codec, osmo_isdn, osmo_gprs_{common,csn1,rlcmac,llc,sndcp,gmm,sm},
@@ -259,8 +259,9 @@ target_link_libraries(osmo_gprs_rlcmac PUBLIC osmo_gprs_csn1 osmo_gsm)
 #   rlcmac-dl-ass-no-copy.patch       no unread 123,700-byte message copy in every RLC/MAC entity
 #   rlcmac-gprs-sns.patch             RLC block store and windows sized for GPRS (14 KB, not 115 KB)
 #   rlcmac-dl-ass-aborts-access.patch a downlink TBF assigned during the packet access aborts it
-#   rlcmac-packet-access.patch       fill the serving band capability for two-phase access
+#   rlcmac-match-before-pdch.patch   establish the PDCH only for an assignment that is ours
 #   rlcmac-packet-page.patch         pass decoded circuit pages to the mobile RR adapter
+#   rlcmac-packet-access.patch       fill the serving band capability for two-phase access
 #   rlcmac-alloc-fail.patch          no memory for a control block or a TBF drops it, not the stack
 #   llc-alloc-fail.patch             no memory for a primitive or a frame drops the frame
 #   sndcp-alloc-fail.patch           no memory for an N-PDU's copy refuses it

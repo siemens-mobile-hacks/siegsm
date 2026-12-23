@@ -309,7 +309,7 @@ int l1hw_dsp_irq_reply(enum l1hw_dsp_pipe pipe);
 /* Keeps the DSP powered while layer 1 runs: 0, or -ENODEV before l1hw_dsp_init(). Thread. */
 int l1hw_dsp_power_hold(void);
 void l1hw_dsp_power_release(void);
-/* The XRAM a traffic channel borrows from the host's other DSP users. Thread. */
+/* The XRAM a traffic channel borrows from the host's other DSP users. Thread and interrupt. */
 void l1hw_dsp_xram_claim(void);
 void l1hw_dsp_xram_release(void);
 /* The staging words the packet channel writes: claimed while layer 1 owns them; busy while a
@@ -336,12 +336,12 @@ int l1hw_cal_eelite(uint32_t id, struct l1hw_cal_block *block);
  * -EINVAL. Thread. */
 int l1hw_cal_eefull(uint32_t id, uint8_t *buf, uint32_t max, uint32_t *len, uint8_t *version);
 /*
- * Writes len bytes at offset of EEFULL block id's data (after its version byte) the stock's way:
- * a new copy of the whole block, the old one marked obsolete, read back and checked. Layer 1
- * writes only the Bright 6PLA's sub-range, block 5436 at 0x12, 2 bytes (the owner's exception to
- * "EEFULL is never written"). 0, or a negative errno (-ENOENT no such block, -ENOSPC no room
- * without the stock's clean-up, -EINVAL a layout the port doesn't know, -EIO the flash). Thread,
- * never from an interrupt; may take milliseconds.
+ * Writes len bytes at offset of EEFULL block id's data (after its version byte) the stock's way: a
+ * new copy of the whole block, the old one marked obsolete, read back and checked. Layer 1 writes
+ * only two fields: the Bright 6PLA's sub-range, block 5436 at 0x12, 2 bytes, and the AFC learning's
+ * sums, block 5439 at 0x34, 16 bytes. EEFULL is otherwise never written. 0, or a negative errno
+ * (-ENOENT no such block, -ENOSPC no room without the stock's clean-up, -EINVAL a layout the port
+ * doesn't know, -EIO the flash). Thread, never from an interrupt; may take milliseconds.
  */
 int l1hw_cal_eefull_write(uint32_t id, uint32_t offset, const uint8_t *data, uint32_t len);
 

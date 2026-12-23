@@ -3,14 +3,12 @@
 """Two FW89 phones register on an A5/1 network: authentication and ciphering.
 
 The network is started with --a5 1: the MSC requires authentication (the virtual SIM's XOR test
-algorithm) and sends a Ciphering Mode Command on the SDCCH of the location update; from then on
-that channel is ciphered. Each phone must authenticate, get its location update accepted on the
-ciphered channel and be registered with a TMSI. The serial log must show the three things on
-each phone (AUTHENTICATION RESPONSE, LOCATION UPDATING ACCEPT and the TMSI), and the L1 bridge's
-request counters must show that layer 1 was given a key: the request was misread until 2026-12-15
-(the algorithm was taken from the header, the key was empty) and no FW89 phone could register on
-a network that ciphers. --packet also checks PDP activation and --calls exercises both call
-directions. The current mobile classmark advertises only A5/1.
+algorithm) and sends a Ciphering Mode Command on the SDCCH of the location update; from then on that
+channel is ciphered. Each phone must authenticate, get its location update accepted on the ciphered
+channel and be registered with a TMSI. The serial log must show the three things on each phone
+(AUTHENTICATION RESPONSE, LOCATION UPDATING ACCEPT and the TMSI), and the L1 bridge's request
+counters must show that layer 1 was given a key. --packet also checks PDP activation and --calls
+exercises both call directions. The current mobile classmark advertises only A5/1.
 
   third_party/siegsm/test/emu/gsmnet_cipher.py --no-build
 """

@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * The traffic channel: a full- or half-rate channel on one timeslot of the serving cell (doc/hw/gsm-l1.md
- * fact 23, gsm-l1-dsp.md facts 34-37). As the stock runs it, the DSP carries the channel from one
- * TCH_26 command and the TPU frame is moved onto the timeslot (the frame that starts the channel
- * is made longer by it), so that the windows keep the positions they have on timeslot 0: the
- * receive and transmit on scheduled bursts, with one monitor per frame. Layer 1 moves the blocks
- * of the fast and slow associated control channels between the upper layers and the DSP's
- * buffers. The speech frames are the DSP's own: no audio path is on them yet.
+ * The traffic channel: a full- or half-rate channel on one timeslot of the serving cell
+ * (doc/hw/gsm-l1.md fact 23, gsm-l1-dsp.md facts 34-37). As the stock runs it, the DSP carries the
+ * channel from one TCH_26 command and the TPU frame is moved onto the timeslot (the frame that
+ * starts the channel is made longer by it), so that the windows keep the positions they have on
+ * timeslot 0: the receive and transmit on scheduled bursts, with one monitor per frame. Layer 1
+ * moves the blocks of the fast and slow associated control channels between the upper layers and
+ * the DSP's buffers. The speech frames are the DSP's own: the host opens their audio path.
  */
 #include <string.h>
 

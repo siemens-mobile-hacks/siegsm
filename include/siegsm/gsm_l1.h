@@ -385,11 +385,11 @@ int gsm_l1_start(gsm_l1_indication_t cb, void *ctx);
 void gsm_l1_stop(void);
 
 /*
- * Receive only (RAM-boot images, doc/ramboot.md "SIM and radio"): by default nothing is
- * transmitted: RACH_REQ, DM_EST_REQ, DATA_REQ, PDCH_REQ and PDCH_UL_REQ are refused with -EPERM and
- * the scheduler programs no transmit window. The SIM is read-only there whatever is allowed
- * (gsm_l1_sim()). Flash images transmit by default. When transmitting, each burst's power is the
- * stock's from the phone's own calibration (doc/hw/gsm-l1-calibration.md facts 27-38).
+ * With transmitting off, RACH_REQ, DM_EST_REQ, DATA_REQ, PDCH_REQ and PDCH_UL_REQ are refused with
+ * -EPERM and the scheduler programs no transmit window. It is on by default, but in a
+ * SIEGSM_RECEIVE_ONLY build, whose SIM is read-only too (gsm_l1_sim()). When transmitting, each
+ * burst's power is the stock's from the phone's own calibration (doc/hw/gsm-l1-calibration.md facts
+ * 27-38).
  *
  * gsm_l1_set_transmit() changes that at run time (the owner's setting, services/telephony,
  * decisions D38): on only when gsm_l1_transmit_check() passes, the phone's transmit calibration
@@ -399,8 +399,8 @@ void gsm_l1_stop(void);
 int gsm_l1_transmit_check(unsigned int *block_id);
 int gsm_l1_set_transmit(bool on);
 bool gsm_l1_transmit_on(void);
-/* A build that may never transmit, whatever the setting: opt in with SIEGSM_RECEIVE_ONLY. FW89
- * sets it in no image since 2026-12-18 (its D38, amended: transmit on by default). */
+/* A build that may never transmit, whatever the setting: opt in with SIEGSM_RECEIVE_ONLY. No FW89
+ * image sets it. */
 #ifdef SIEGSM_RECEIVE_ONLY
 #define GSM_L1_RECEIVE_ONLY 1
 #else

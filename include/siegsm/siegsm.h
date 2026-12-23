@@ -51,8 +51,8 @@ enum siegsm_pin_result {
 };
 
 /*
- * The application's events. Each may be NULL. They run on the layer 1 worker and must not block
- * (forward them to the application's own queue or bus).
+ * The application's events. Each may be NULL. radio runs on the layer 1 worker, pin_result on the
+ * layer23 thread; they must not block (forward them to the application's own queue or bus).
  */
 struct siegsm_config {
 	uint32_t api_version; /* SIEGSM_API_VERSION as the caller was built */

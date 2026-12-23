@@ -26,12 +26,11 @@
 extern struct gprs_sm_ctx *g_sm_ctx __attribute__((weak));
 extern struct gprs_sndcp_ctx *g_sndcp_ctx __attribute__((weak));
 
-/* The emulator's built-in cell reassembles uplink LLC frames of at most 251 bytes (the L3
- * length its messages are sized for) and drops longer ones without a word, so a TLS ClientHello
- * never arrived. N201-U (TS 24.008 6.6.1: the longest information field of a UI frame) at 240
- * makes the SNDCP split longer packets (the 3GPP default is 500 for the user SAPIs, and live
- * networks' values are at least 270, so the cap costs only segmentation there). The LLC's own
- * N201-U stays: it bounds what is received, and networks send segments up to the default. */
+/* N201-U (TS 24.008 6.6.1: the longest information field of a UI frame) at 240 makes the SNDCP
+ * split longer packets, for a cell that drops LLC frames over 251 bytes (the 3GPP default is 500
+ * for the user SAPIs, and live networks' values are at least 270, so the cap costs only
+ * segmentation there). The LLC's own N201-U stays: it bounds what is received, and networks send
+ * segments up to the default. */
 #define SIEGSM_N201_U 240u
 
 static void add_nameserver(const uint8_t *addr) {
