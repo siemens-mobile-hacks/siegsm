@@ -1620,6 +1620,7 @@ static int request(const uint8_t *msg, size_t len) {
 /* ---- the worker ---- */
 
 static volatile bool stopping; /* l1_stop() seen by the worker */
+static bool worker_runs;       /* from l1_start() to the worker's end (lock) */
 
 #define DETACH_MS 3000u
 
@@ -1684,6 +1685,31 @@ static void radio_on(void) {
 	fflush(stdout);
 }
 
+/* What a session leaves behind, for the next l1_start(). */
+static void session_forget(void) {
+	pthread_mutex_lock(&radio_lock);
+	radio_up = false;
+	cbch_active = false;
+	cbch_reset();
+	pm_waiting = false;
+	pm_parts = 0;
+	reset_held = false;
+	held_resets = 0;
+	pdch_tn = GSM_L1_PDCH_NONE;
+	ul_slotmask = dl_slotmask = 0;
+	dm_chan_nr = 0;
+	pthread_mutex_unlock(&radio_lock);
+	si_forget();
+}
+
+static void worker_end(void) {
+	session_forget();
+	pthread_mutex_lock(&lock);
+	worker_runs = false;
+	pthread_cond_broadcast(&ready);
+	pthread_mutex_unlock(&lock);
+}
+
 static void *worker(void *arg) {
 	/* GSM off (the user's setting): the layer is not started until it is turned on. */
 	int ret = radio_wanted ? gsm_l1_start(on_ind, NULL) : 0;
@@ -1698,8 +1724,10 @@ static void *worker(void *arg) {
 	if (ret == 0 && radio_up)
 		print_subrange("start");
 	fflush(stdout);
-	if (ret != 0)
+	if (ret != 0) {
+		worker_end();
 		return NULL;
+	}
 	while (!stopping) {
 		if (radio_wanted != radio_up) {
 			bool was_up = radio_up;
@@ -1718,10 +1746,14 @@ static void *worker(void *arg) {
 			usleep(WORK_MS * 1000);
 		}
 	}
+	pthread_mutex_lock(&radio_lock);
 	if (radio_up)
 		gsm_l1_stop();
+	radio_up = false;
+	pthread_mutex_unlock(&radio_lock);
 	printf("telephony: l1 stop\n");
 	fflush(stdout);
+	worker_end();
 	return NULL;
 }
 
@@ -1766,6 +1798,17 @@ int l1_start(void) {
 	struct sched_param sp = {.sched_priority = L1_PRIORITY};
 	int ret;
 
+	pthread_mutex_lock(&lock);
+	if (worker_runs && !stopping && started >= 0) {
+		pthread_mutex_unlock(&lock);
+		return -EBUSY;
+	}
+	while (worker_runs)
+		pthread_cond_wait(&ready, &lock);
+	worker_runs = true;
+	started = 0;
+	stopping = false;
+	pthread_mutex_unlock(&lock);
 	osmo_l1ctl_inproc_set_bands(gsm_l1_band_mask());
 	osmo_l1ctl_inproc_set_sink(from_l23, NULL);
 	osmo_l1ctl_inproc_set_probe_sink(probe_from_l23);
@@ -1782,8 +1825,14 @@ int l1_start(void) {
 		ret = -pthread_create(&tid, &attr, worker, NULL);
 	}
 	pthread_attr_destroy(&attr);
-	if (ret != 0)
+	if (ret != 0) {
+		pthread_mutex_lock(&lock);
+		started = ret;
+		worker_runs = false;
+		pthread_cond_broadcast(&ready);
+		pthread_mutex_unlock(&lock);
 		return ret;
+	}
 	pthread_detach(tid);
 	pthread_mutex_lock(&lock);
 	while (started == 0)

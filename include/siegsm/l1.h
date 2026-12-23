@@ -6,7 +6,8 @@
 #include <stdint.h>
 
 /* Starts layer 1 and its worker thread, and waits for the layer's answer: 0, or -errno when
- * it refused. */
+ * it refused; -EBUSY while it runs. After l1_stop() or a failed start it can be called again: it
+ * waits for the old worker to end and starts from a clean state. Not from an event callback. */
 int l1_start(void);
 /* The layer back to idle: the worker stops at its next turn, and no transmitter stays on. */
 void l1_stop(void);

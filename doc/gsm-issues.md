@@ -27,25 +27,19 @@ trials](stock-gsm.md#band-checks-and-at-forms) and [TS 24.008][24.008].
 Resource Request have the serving cell's band and power class in the first full entry and the
 effective bands in the additional ones. The GPRS class stays 1 until the scheduler runs more slots.
 
-## Radio lifecycle leaves host resources or status behind
+## Radio lifecycle: what is not verified
 
-**Clock selection, reproduced with port fakes.** `gsm_l1_start()` selects the mixed-signal PLL
-before the DSP setup. A failed DSP setup, a failed scheduler start and a normal `gsm_l1_stop()` all
-leave the PLL selected; the stop turns off TPU and RF and releases the DSP. The power cost is not
-measured. Audio can share the clock, so giving it back needs an ownership rule at the host boundary.
-See [gsm_l1.c](../platform/gsm-l1/gsm_l1.c) and `l1hw_clock_ms_pll()` in
-[l1hw.h](../include/siegsm/port/l1hw.h).
+`gsm_l1_stop()` and every failed start give the mixed-signal clock back to the oscillator, and
+`l1_start()` works again after `l1_stop()` or a failed start: it waits for the old worker and starts
+from a clean state (`test/host/osmocom/test_l1_restart.c`). Open:
 
-**Worker restart, by code inspection.** `l1_stop()` sets `stopping`, and `l1_start()` waits only
-while `started` is zero; nothing resets either. So a start after a failed one can return the old
-errno, and a start after a stop can report the earlier success while the new worker sees `stopping`
-and exits. `l1_stop()` also gives no sign of completion, which a host about to reboot the DSP would
-need. `l1_radio()` uses the running worker and is not affected. See [l1.c](../src/l1.c) and
-[Q7 of the API](api.md#10-open-questions).
+- Audio can share the clock. It plays with either source, but switching the radio off or on while
+  it plays has not been tried on a phone.
+- `l1_stop()` returns before the worker has ended, and only the next `l1_start()` waits for it. A
+  host about to reboot the DSP has no call for that ([Q7 of the API](api.md#10-open-questions)).
 
-**Done when:** failures before and after the clock selection leave it balanced, and one process can
-start, stop to completion, start again, and retry after a failed first start, with another user of
-the DSP or the clock alive.
+**Done when:** a phone plays through a radio switch without a fault, and a host can wait for the
+stop.
 
 ## SNDCP segments are capped at 240 bytes
 

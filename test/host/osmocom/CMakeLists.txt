@@ -65,6 +65,13 @@ if(TARGET l23_common)
 	target_link_options(test_l1_bridge PRIVATE -Wl,--gc-sections)
 	target_link_libraries(test_l1_bridge PRIVATE osmo_flags osmo_gsm pthread)
 	add_test(NAME osmocom.l1_bridge COMMAND test_l1_bridge)
+	add_executable(test_l1_restart test_l1_restart.c)
+	target_include_directories(test_l1_restart PRIVATE "${siegsm_inc}" ../../../include
+		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include" "${FW89_OSMOCOM_SRC}/osmocom-bb/include")
+	target_compile_options(test_l1_restart PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
+	target_link_options(test_l1_restart PRIVATE -Wl,--gc-sections)
+	target_link_libraries(test_l1_restart PRIVATE osmo_flags osmo_gsm pthread)
+	add_test(NAME osmocom.l1_restart COMMAND test_l1_restart)
 	# Allocation failures (patches/rlcmac-alloc-fail.patch, llc-alloc-fail.patch): RLC/MAC's
 	# patched headers first, as osmo_gprs_rlcmac sees them.
 	get_target_property(rlcmac_inc osmo_gprs_rlcmac INCLUDE_DIRECTORIES)

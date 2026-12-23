@@ -68,6 +68,7 @@ int gsm_l1_start(gsm_l1_indication_t cb, void *ctx) {
 fail_dsp:
 	l1_dsp_release();
 fail:
+	l1hw_clock_ms_pll(false);
 	siegsm_sem_destroy(&api.wake);
 	l1.wake = NULL;
 	return ret;
@@ -82,6 +83,7 @@ void gsm_l1_stop(void) {
 	l1_pdch_staging_release();
 	l1_dsp_sleep();
 	l1_dsp_release();
+	l1hw_clock_ms_pll(false);
 	siegsm_sem_destroy(&api.wake);
 	memset(&l1, 0, sizeof(l1));
 }

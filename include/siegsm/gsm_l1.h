@@ -380,8 +380,8 @@ typedef void (*gsm_l1_indication_t)(void *ctx, const struct gsm_l1_msg *ind);
  * negative errno; -EBUSY when a session is already up.
  */
 int gsm_l1_start(gsm_l1_indication_t cb, void *ctx);
-/* Ends the session: the scheduler stops, the receiver and the DSP go off. Requests queued are
- * dropped. */
+/* Ends the session: the scheduler stops, the receiver and the DSP go off, the mixed-signal domain
+ * leaves the PLL. Requests queued are dropped. */
 void gsm_l1_stop(void);
 
 /*
