@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * Stand-ins for the parts of libosmocore that the in-process build leaves out (OSMO_PORT=inproc;
- * FW89's doc/spikes/S8.3-osmocom.md, "Linux dependencies", lists why):
+ * Stand-ins for the parts of libosmocore that the in-process build leaves out
+ * (OSMO_PORT=inproc):
  *
  *   socket.c            osmo_sock_*: fail with -ENOTSUP (the address helpers the modem uses
  *                       are kept). The users are optional: GSMTAP, the MNCC and TCH data

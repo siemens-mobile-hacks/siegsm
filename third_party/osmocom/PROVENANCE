@@ -1,8 +1,8 @@
-Osmocom upper stack (S8.3 spike, D30): libosmocore, libosmo-gprs, OsmocomBB layer23, talloc
+Osmocom upper stack: libosmocore, libosmo-gprs, OsmocomBB layer23, talloc
 
-Nothing from upstream is committed here yet. tools/telephony/fetch_osmocom.py fetches the trees
-into build/osmocom-src/ at these pins; the build uses only FW89's CMakeLists.txt in this
-directory, never upstream's autotools or Makefiles.
+No upstream source is committed here. tools/telephony/fetch_osmocom.py fetches the trees into
+build/osmocom-src/ at these pins; the build uses only the CMakeLists.txt in this directory, never
+upstream's autotools or Makefiles.
 
 Upstream:
   libosmocore   https://gitea.osmocom.org/osmocom/libosmocore
@@ -17,95 +17,122 @@ Upstream:
                 sha256 912afa237510ae542a7733998eb18a12bcda35ab6729c8e2ddb43e8d0ebab007
                 used: talloc.c, talloc.h (LGPL-3.0-or-later)
 
-Licences (from the file headers; full inventory in doc/spikes/S8.3-osmocom.md):
+Licences (from the file headers; the full inventory is in FW89's doc/gsm.md, "Sources and
+licences"):
   libosmocore   GPL-2.0-or-later; a few AGPL-3.0-or-later files; milenage/ and kdf/ are
                 GPL-2.0 or BSD (BSD taken). GPL-2.0-only crc16.c and isdnhdlc.c are not built.
   libosmo-gprs  AGPL-3.0-or-later; csn1/ and parts of rlcmac/ GPL-2.0-or-later (from
                 Wireshark); sndcp/v42bis.c LGPL-2.1-only (SpanDSP); sndcp/slhc.c BSD-like
   layer23       GPL-2.0-or-later; modem/ and a few common/ files AGPL-3.0-or-later
   talloc        LGPL-3.0-or-later
-A firmware built with telephony is AGPL-3.0 as a whole (D30).
+A firmware linked with either app of the stack is AGPL-3.0 as a whole.
 
-Local changes: none to the fetched tree. The "both" build patches its copies of osmocom-bb
-(patches/modem-gprs-in-mobile.patch and patches/modem-packet-attach.patch), as the host build
-does with patches/virtphy-ul-block-cnf.patch:
-  modem/app_modem.c  suppress automatic packet attach when transmit or location updating is off
-  modem/grr.c    the packet access keeps its own request reference and state (it used the
-                 circuit-switched RR's ms->rrlayer, which the mobile app owns); SI13 goes to
-                 RLC/MAC (the RR decoded it into the shared sel_si first, so it never did)
-  modem/vty.c    modem_vty_apn_init(): the APN commands and their node on their own
-  modem/vty.h    its declaration; MODEM_APN_NODE gives the node its number when the mobile app's
-                 five nodes start where the modem app's APN node does
-  modem/sndcp.c  (patches/modem-tun-alloc.patch) a packet for the TUN without a msgb is dropped
-and seven, in this order, to its copies of libosmo-gprs's src/rlcmac/tbf_ul.c,
-tbf_ul_ass_fsm.c, tbf_dl_ass_fsm.c, include/osmocom/gprs/rlcmac/rlc.h, tbf_dl_ass_fsm.h and
-src/gmm/gmm_pdu.c:
+Local changes: none to the fetched trees. The build applies patches/*.patch to its own copies of the
+files. Patches to one file apply in the order listed.
+
+libosmocore, every build:
+  plmn-unset.patch                 the all-FF PLMN of an unused SIM location record stays unset
+                                   (gsm/gsm23003.c)
+  rai-plmn.patch                   the same PLMN encoding for routing areas (gsm/gsm48.c)
+  lapd-suspend-acked.patch         a suspension keeps only messages that are not yet acknowledged, a
+                                   new link drops a partly received one (isdn/lapd_core.c)
+
+libosmo-gprs, every build (src/rlcmac, src/gmm, src/llc, src/sndcp and rlcmac's headers):
   rlcmac-n3104-freed-tbf.patch     no T3180 on a TBF that N3104_MAX freed
-  rlcmac-t3168-single-block.patch  Retry after a missed single block or T3168 expiry
-  rlcmac-assigned-usf.patch        Distinguish an unassigned slot from USF zero
-  rlcmac-starting-time.patch       Expand a future start across the reduced frame period
-                                   (it waited for a block that had passed, for ever)
+  rlcmac-t3168-single-block.patch  retry after a missed single block or T3168 expiry
+  rlcmac-starting-time.patch       a future starting time is expanded across the reduced frame
+                                   period; one that has passed starts at once
+  rlcmac-assigned-usf.patch        an unassigned slot is distinguished from USF zero
   rlcmac-final-ack-no-poll.patch   a final PACKET UPLINK ACK/NACK without a valid RRBP ends the
-                                   TBF (it waited for T3180)
-  gmm-ms-capabilities.patch        the MS network and radio access capability of what FW89 does
-                                   (GPRS class 1, A5/1, GEA/0; the test vector claimed EGPRS,
-                                   DTM, HSCSD, UMTS); test/host/osmocom decodes them
+                                   TBF
+  gmm-ms-capabilities.patch        the MS network and radio access capabilities of what SieGSM does
+                                   (GPRS class 1, A5/1, GEA/0) instead of a test vector;
+                                   test/host/osmocom decodes them
   rlcmac-dl-ass-no-copy.patch      no unread copy of the assignment message (a 123,700-byte
                                    RlcMacDownlink_t) in every RLC/MAC entity
   rlcmac-gprs-sns.patch            the RLC block store and window arrays sized for GPRS's
-                                   sequence space (a 14 KB block store per TBF, not 115 KB);
-                                   GPRS only: EDGE needs it sized per TBF instead (D77 note)
-  rlcmac-match-before-pdch.patch   stay on CCCH for other mobiles’ assignments
+                                   sequence space (a 14 KB block store per TBF, not 115 KB).
+                                   GPRS only: EDGE needs the size per TBF instead
   rlcmac-dl-ass-aborts-access.patch  a downlink TBF assigned during the packet access aborts the
-                                   access (TS 44.018 3.5.2.1.2; the UL TBF waited for its CCCH
-                                   assignment for ever, the MS on the PDCH with nothing to send)
-  (port/rlcmac_size.c fails the build if the entity or the block store grows back)
-then three for memory running out (doc/gsm.md, "When memory runs out"), to those copies and to
-copies of tbf_dl.c, llc_queue.c, src/llc/{llc,llc_prim,llc_grr,llc_ll,llc_llgmm,llc_bssgp}.c and
-src/sndcp/sndcp.c; test/host/osmocom/test_gprs_alloc_fail.c runs them without memory:
+                                   access (TS 44.018 3.5.2.1.2)
+  rlcmac-match-before-pdch.patch   stay on the CCCH for other mobiles' assignments
+  rlcmac-packet-page.patch         circuit paging on the PACCH goes to the mobile app's RR
+  rlcmac-packet-access.patch       the serving band's capability in two-phase access
   rlcmac-alloc-fail.patch          a TBF, a decoded control block (the 123,700-byte
                                    RlcMacDownlink_t) or a queued LLC frame without memory is
-                                   refused or dropped (it asserted or used NULL)
+                                   refused or dropped
   llc-alloc-fail.patch             the LLC primitive and frame allocators return NULL, a frame
-                                   without memory is dropped (the GPRS attach's data abort in
-                                   gprs_llc_prim_alloc()); the LLME made on the fly is checked
+                                   without memory is dropped; the LLME made on the fly is checked
   sndcp-alloc-fail.patch           an N-PDU without a frame is dropped
-and one to its copy of osmocom-bb's src/host/layer23/src/common/support.c:
-  mobile-no-a5-2.patch             no A5/2, railway bands or half-rate speech in mobile support
-                                   (3GPP TS 43.020); test/emu/telephony.py --both decodes the
-                                   classmarks on the air
-and one to its NuttX copy of src/host/layer23/src/common/sim.c:
-  sim-sms-count.patch             report EF-SMS geometry and gate updates on the active request
-and one to its copy of osmocom-bb's src/host/layer23/src/common/l1ctl.c:
+port/rlcmac_size.c fails the build if the RLC/MAC entity or the block store grows back. The three
+alloc-fail patches are for memory running out (FW89's doc/gsm.md, "When memory runs out");
+test/host/osmocom/test_gprs_alloc_fail.c runs them without memory.
+
+osmocom-bb src/host/layer23, every build:
+  mobile-plmn-records.patch        the SIM's network lists are decoded and the forbidden list kept
+                                   in order of recency (common/subscriber.c, common/networks.c)
+  mobile-sim-ecc.patch             the optional EF-ECC is read, and forgotten on detach
+                                   (common/subscriber.c)
+  mobile-no-a5-2.patch             no A5/2 (3GPP TS 43.020) and no railway bands in the support
+                                   defaults; half rate stays, without AMR. test/emu/telephony.py
+                                   --both decodes the classmarks on the air (common/support.c)
   l1ctl-fbsb-fail-info.patch       a cell search that finds nothing is logged at info, not as an
-                                   error (most channels of a sweep end so)
-and one to its copy of osmocom-bb's src/host/layer23/src/mobile/gsm48_mm.c:
-  mobile-mm-no-cell-quiet.patch    Disabled location updating stops in limited service without
-                                  adding a forbidden PLMN or recursively retrying.
-                                  MM's "no cell found" while idle is logged at debug (two lines
-                                   per power scan while no network is in reach)
-and one to its copy of osmocom-bb's src/host/layer23/src/mobile/gsm322.c:
-  mobile-plmn-sim-insert.patch     a SIM inserted again after it was removed (or not read at
-                                   start) starts the PLMN selection (the search's end was
-                                   dropped in state A6, and the phone never registered)
-and one to its copy of osmocom-bb's src/host/layer23/src/mobile/main.c (the phone's build):
-  mobile-no-banner.patch           no copyright banner on the debug console at every start (the
-                                   licences stay in Settings > About and THIRD_PARTY.md)
-and one to its copy of osmocom-bb src/host/layer23/src/mobile/gsm411_sms.c (phone only):
-  mobile-sms.patch                forward a received TPDU to storage before RP-ACK and report
-                                  the result of outgoing submissions to the service
-Everything a firmware needs is here, MIT, but its Osmocom port directory (SIEGSM_OSMO_PORT_DIR,
-doc/api.md: config.h, prefix.h, header shims, its TUN; FW89's is its os/nuttx/siegsm/):
+                                   error: most channels of a sweep end so (common/l1ctl.c)
+  mobile-mm-no-cell-quiet.patch    disabled location updating stops in limited service without
+                                   adding a forbidden PLMN or retrying recursively; MM's "no cell
+                                   found" while idle is logged at debug (mobile/gsm48_mm.c)
+  mobile-plmn-sim-insert.patch     a SIM inserted again after it was removed, or not read at the
+                                   start, starts the PLMN selection (mobile/gsm322.c, as the next
+                                   three)
+  mobile-leave-idle-neighbour.patch  leaving idle while a neighbour cell is being synced returns to
+                                   the serving cell
+  mobile-reselection.patch         only fresh neighbour wins count, only the monitored set ages
+  mobile-idle-probe.patch          the serving cell's RR and paging stay active while layer 1 checks
+                                   a neighbour carrier
+
+osmocom-bb src/host/layer23, the in-process build (OSMO_PORT=inproc) only:
+  sim-sms-count.patch              reports EF-SMS's geometry and gates updates on the active request
+                                   (common/sim.c)
+  mobile-dtmf.patch                keypad tones are queued and recover after a rejection
+                                   (mobile/mnccms.c)
+  mobile-rxqual.patch              L1CTL's error counts in the serving cell's report
+                                   (mobile/gsm48_rr.c, as the next four)
+  mobile-packet-page.patch         takes the circuit paging of the PACCH
+  mobile-initial-report.patch      the first measurement report is queued on the new channel
+  mobile-tch-period.patch          measurements are refreshed at the TCH reporting boundary
+  mobile-idle-meas.patch           the idle measurement is evaluated with the blocks received, not
+                                   on a timer that wakes the phone between paging blocks
+  mobile-sms.patch                 a received TPDU goes to storage before the RP-ACK, and the result
+                                   of a submission is reported (mobile/gsm411_sms.c)
+  mobile-ussd.patch                phone USSD sessions are bound to their own SS transaction and get
+                                   the raw DCS (mobile/gsm480_ss.c)
+  mobile-no-banner.patch           no copyright banner on the debug console at every start; the
+                                   firmware shows the licences (mobile/main.c)
+  modem-gprs-in-mobile.patch       the modem app's GPRS inside the mobile app:
+    modem/grr.c    the packet access keeps its own request reference and state, because the mobile
+                   app owns ms->rrlayer; SI13 goes to RLC/MAC
+    modem/vty.c    modem_vty_apn_init(): the APN commands and their node on their own
+    modem/vty.h    its declaration; MODEM_APN_NODE gives the node its number, because the mobile
+                   app's five nodes start where the modem app's APN node does
+  modem-packet-attach.patch        no automatic packet attach while transmit or location updating is
+                                   off (modem/app_modem.c)
+  modem-tun-alloc.patch            a packet for the TUN without a msgb is dropped (modem/sndcp.c)
+
+osmocom-bb src/host/virt_phy, the host build only:
+  virtphy-ul-block-cnf.patch       uplink GPRS blocks are confirmed, as trxcon does, so a finished
+                                   uplink TBF is released at once (virt_prim_pdch.c)
+
+What is SieGSM's here, MIT. A firmware adds only its Osmocom port directory
+(SIEGSM_OSMO_PORT_DIR, doc/api.md 4.1; FW89's is its os/nuttx/siegsm/):
   CMakeLists.txt        the build, with the source lists and per-file compile options
   port/linux/config.h   config.h for the host build
-  port/inproc/          the in-process build (OSMO_PORT=inproc): osmo_stubs.c (stubs and
-                        replacements, the exit hook), l1ctl_inproc.c (in-process L1CTL), the
-                        l23_*.c service glue behind include/siegsm/l23/
+  port/inproc/          the in-process build: osmo_stubs.c (stubs and replacements, the exit hook),
+                        l1ctl_inproc.c (in-process L1CTL), l23_gprs.c (the modem app's GPRS stack
+                        inside the mobile app), l23_pdp.c (the PDP context's DNS servers and the
+                        SNDCP cap) and the other l23_*.c service glue behind include/siegsm/l23/
+  port/siegsm_plmn.h    the PLMN comparison that the patched network selection uses
   port/talloc/replace.h the minimal libreplace talloc.c needs; talloc's malloc, realloc and
                         free are osmo_mem's
   port/osmo_mem.c       the stack's memory: the heap, then a reserve for small requests while
                         the heap is short (siegsm/l23/osmo_mem.h; test/host/osmocom/test_osmo_mem.c)
   port/rlcmac_size.c    build-time limits on the RLC/MAC entity and block store (both ports)
-In port/inproc/ for the both build: l23_gprs.c (the modem app's GPRS stack inside the mobile
-app, FW89 doc/decisions.md D64), siegsm/l23/osmo_l23_pdp.h, l23_pdp.c (the PDP context's PCO
-and the SNDCP cap). The firmware with either app is AGPL-3.0 as a whole.

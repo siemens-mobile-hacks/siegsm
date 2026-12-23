@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Fetches the Osmocom upper stack at the commits S8.3 pinned (doc/spikes/S8.3-osmocom.md).
+"""Fetches the Osmocom upper stack at its pinned commits (third_party/osmocom/PROVENANCE).
 
   fetch_osmocom.py [--dest build/osmocom-src]
 

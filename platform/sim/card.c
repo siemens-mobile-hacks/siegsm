@@ -68,7 +68,7 @@ static void lock_take(void) {
 	siegsm_mutex_lock(&lock);
 }
 
-/* An exchange with the card runs at 104 MHz or more, whatever the cap (D70, "The cap"). */
+/* An exchange with the card runs at 104 MHz or more, whatever the cap (FW89's D70). */
 static void exchange(bool on) {
 	l1hw_cpu_request(L1HW_CPU_SIM, on ? L1HW_CPU_104M : L1HW_CPU_LOW);
 }

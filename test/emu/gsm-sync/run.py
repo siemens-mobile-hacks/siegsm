@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""S8.2 GSM sync test: FW89's own layer-1 code scans the bands, finds the FCCH and decodes the SCH
+"""GSM sync test: FW89's own layer-1 code scans the bands, finds the FCCH and decodes the SCH
 of the emulator's built-in cell, on each board whose fullflash is named.
 
   test/emu/gsm-sync/run.py [--board el71|s75 ...] [--name PREFIX] [--timeout S] [--no-build]

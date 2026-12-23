@@ -1,15 +1,15 @@
 # Stock GSM on SGOLD and SGOLD2
 
-Stock GSM reference for a SieGSM port. The survey covers one local image for each of 31
-Siemens/BenQ SGOLD-family models or distinct variants. It identifies the radio and subscriber
-interfaces, records the GSM command entry points, and compares what stock firmware advertises on
-a virtual network. The address index identifies the exact builds. Addresses are hexadecimal ARM
-virtual addresses with the Thumb bit cleared, except where a pointer value is explicitly given.
+How the stock firmware of SGOLD-family phones does GSM, as a reference for a SieGSM port. It covers
+one image for each of 31 Siemens/BenQ models or variants: the radio and subscriber interfaces, the
+GSM command entry points, and what the stock advertises on a virtual network. The address index
+identifies the exact builds. Addresses are hexadecimal ARM virtual addresses with the Thumb bit
+cleared, except where a pointer value is explicitly given.
 
-**E71 v45 advertises GPRS class 10 and EGPRS class 10. S68 v52 advertises GPRS class 10 and
-omits EGPRS.** Both register and activate an IP context on the same DCS1800 virtual cell. Both
-have `+CGEQREQ` and `+CGEQMIN` callbacks. The radio capability must follow the board, usable RF
-and DSP modes, and the implemented scheduler. See [packet capability captures](#packet-capability-captures).
+**E71 v45 advertises GPRS class 10 and EGPRS class 10. S68 v52 advertises GPRS class 10 and omits
+EGPRS.** Both register and activate an IP context on the same DCS1800 virtual cell. Both have
+`+CGEQREQ` and `+CGEQMIN` callbacks. The radio capability must follow the board, usable RF and DSP
+modes, and the implemented scheduler. See [packet capability captures](#packet-capability-captures).
 
 An AT entry establishes a command interface. A capability IE establishes a statement sent to
 the network. A successful test covers the mode and conditions it exercised. DSP mask, calibration
@@ -29,22 +29,22 @@ for uplink speech and recording.
 | Real-time scheduling | Use the TPU frame and mid-frame interrupt, 10,000 TPU ticks per TDMA frame on the documented SGOLD2 setup, and schedule-buffer handoff. Schedule RF and DSP gates against the same frame/slot reference. Update frame counters across hyperframe wrap. Keep the DSP's production and consumption frames distinct. EL71 `tpu_initialize` `A07FE55C`, `tpu_frame_hisr` `A0984F92`, `tpu_publish_event_window` `A0A72520`. See [TPU sequence][l1] and [DSP command transport and result windows][dsp]. |
 | Acquisition and idle | Scan allowed bands with calibrated gain, acquire FCCH and SCH, correct time and frequency, read BCCH and its system information, and schedule PCH/AGCH using the serving cell's CCCH layout. Idle needs neighbour power, BSIC and C1/C2 with age and penalty time. EL71 `l1_sync_start` `A0A6C070`, `l1_start_idle_paging` `A0B1F288`, `rr_cell_calculate_c1` `A0DAC56A`, `rr_cell_calculate_c2` `A0DAC5F0`. Preserve the paging schedule during neighbour measurements and CBCH. See [idle measurements and broadcast timing][l1]. |
 | Access and dedicated channels | Apply the RACH opportunity and retry rules for combined or non-combined CCCH. Match Immediate Assignment to the request reference and use its start time, timing advance, timeslot, TSC and fixed/hopping channel definition. Establish LAPDm on SDCCH or FACCH, service SACCH power and timing orders, and release back to the serving cell's idle schedule. EL71 `dsp_start_cch_rx` `A0A74EAC`, `dsp_start_cch_tx` `A0A74F04`, `dsp_start_tch26` `A0A74FDC`. Check frame/slot transitions for assignment, handover and RF shutdown. See [air timing][l1], [RF power and AFC][rf] and [GSM implementation results][fw89gsm]. |
-| Speech | Schedule TCH/F or TCH/H and the associated FACCH and SACCH. Choose the DSP mode after bearer and channel-mode negotiation. Route the microphone and earpiece through the DSP/PMIC with correct gains and release audio on call teardown. Existing stock EL71/S75 bearer captures offer AMR, EFR, HR and FR. FR and EFR calls completed on the paired emulator. AMR and physical audio have separate verification limits. See [speech capability and captures][caps], [traffic commands][dsp] and [audio routes][audio]. |
+| Speech | Schedule TCH/F or TCH/H and the associated FACCH and SACCH. Choose the DSP mode after bearer and channel-mode negotiation. Route the microphone and earpiece through the DSP/PMIC with correct gains and release audio on call teardown. Stock EL71/S75 bearer captures offer AMR, EFR, HR and FR. FR and EFR calls completed on the paired emulator. AMR and physical audio have separate verification limits. See [speech capability and captures][caps], [traffic commands][dsp] and [audio routes][audio]. |
 | Packet radio | Read SI13 and support one- and two-phase access, Packet Uplink/Downlink Assignment, USF-based dynamic allocation, polling and block ownership, ACK/NACK, retries and TBF release. Keep the timeslot map, DSP slot records, encoding scheme and per-slot TX windows in agreement. EL71 `l1_install_pdch_slot_schedule` `A0A6D4CE`, `dsp_start_pdch` `A0B1FDEA`, `gprs_rlc_process_control_block` `A0E1C4D0`. A circuit page during a TBF may require draining packet responses before changing channel. See [DSP PDCH records][dsp], [packet starting times][l1] and [circuit paging during packet transfer][packet-page]. |
 | SIM and boot policy | Power/reset the card and handle ATR, optional PPS and T=0 with correct convention, timeouts and status words. Complete CHV/PIN/PUK state changes, file access and the subscriber authentication exchange through the card. Track removal, refresh, failed start, shutdown and emergency service separately. EL71 `sim_enter_card_state` `A0CC9F00`, `sim_init_card_state` `A0CCB0C6`, `SIMDD_PowerOffCar` `A05797FC`. See [SIM hardware and restart][sim] and [emergency without registration][call]. |
 
 The host implements [`port/l1hw.h`](../include/siegsm/port/l1hw.h) and
-[`port/simhw.h`](../include/siegsm/port/simhw.h). The TDMA jobs, DSP request lifecycle,
-AFC/AGC and L1CTL transport live in `platform/gsm-l1/` and `src/l1.c`. Use the circuit and
-packet procedures in [3GPP TS 44.006][44.006], [44.018][44.018], [44.060][44.060],
-[45.002][45.002], [45.003][45.003], [45.005][45.005] and [45.008][45.008], and the SIM interface in [TS 51.011][51.011].
+[`port/simhw.h`](../include/siegsm/port/simhw.h). The TDMA jobs, DSP request lifecycle, AFC/AGC and
+L1CTL transport live in `platform/gsm-l1/` and `src/l1.c`. Use the circuit and packet procedures in
+[3GPP TS 44.006][44.006], [44.018][44.018], [44.060][44.060], [45.002][45.002], [45.003][45.003],
+[45.005][45.005] and [45.008][45.008], and the SIM interface in [TS 51.011][51.011].
 
 ## Services and implementation boundaries
 
 The AT entries below are entry points for analyzing stock behavior or building a conformance
 fixture. A SieGSM application can use its [`l23/` APIs](api.md#5-public-api) directly.
 `at_<command>_test`, `at_<command>_set`, `at_<command>_get` and `at_<command>_execute` identify
-`=?`, `=`, `?` and bare command forms respectively. The existing `at_cops_query` name is the
+`=?`, `=`, `?` and bare command forms respectively. `at_cops_query` is the
 `=?` scan. `at_cops_get` is the current network query. The data source for each named entry is
 the [Ghidra registry](#ghidra-reference-index).
 
@@ -53,7 +53,7 @@ the [Ghidra registry](#ghidra-reference-index).
 | Radio state and registration | `+COPS`, `+CREG`, `+CSQ`, `+CPAS`, `+CIND` and `+CEER`. On EL71 `at_cops_set` `A090DB50` calls `AT_SetGsmNetworkMode` `A09C3F46`. Store the numeric display format separately from the network selection mode. `at_creg_get` `A090DE50` reports the notification setting and mobility state, with location details in mode 2 for home or roaming registration. Keep camp, limited service, location update, TMSI, periodic update, loss of registration and detach distinct. Build operator display from PLMN, SIM and network information. Persist SIM preferred and forbidden networks. EL71 `sim_cache_write_fplmn` is at `A0CE960E`. See [SIM network lists][sim-plmn] and [MM and CC in TS 24.008][24.008]. |
 | Identity, PIN and phonebook | `+CPIN`, `+CPUC`, `+CXXPIN`, `+CLCK`, `+CPWD`, `+CRSM`, `+CPBS`, `+CPBR`, `+CPBW`, `+CNUM`, `+CIMI` and `+CGSN`. EL71 `at_cpin_get` `A0910830`, `at_crsm_set` `A0913110`, `at_cpbs_set` `A090E9C8`. Separate blocked card, PIN-required, usable subscriber and FDN policy. Handle per-file SIM status words and choose phone or SIM storage explicitly. Proactive SIM and Toolkit require their own terminal profile, FETCH, terminal response and envelope handling. SieGSM's `stk.h` exposes the menu interface. The stock Toolkit command set per build is unmeasured. See [SIM behavior][sim] and [TS 51.014][51.014]. |
 | Authentication and mode transitions | Route authentication via the SIM interface and pass mode changes through RR at the negotiated channel boundary. Keep a mode active for the correct dedicated channel and clear state on release. Stock circuit modes use the DSP interface. Packet protection is a separate LLC operation. Advertise only the modes available across the radio and subscriber stack. See [DSP interface and status][dsp], [SIM][sim] and [TS 43.020][43.020]. |
-| Calls | Dial, answer, alert, release, report progress and cause, and handle MT paging. The main `+C…` registry contains `+CHUP`, `+CLCC`, `+CHLD`, `+CRC`, `+CLIP`, `+CLIR` and `+COLP`. `ATD`, `ATA` and `ATH` are basic AT forms. EL71 `at_chup_execute` `A0904050`, `at_clcc_execute` `A0905350`, `at_chld_set` `A0904B3E`. Preserve call identity, pending operations, confirmations and network release. Existing stock paired tests show dial, ring, answer, active call and release. See [stock call tests][emu-paired] and [dedicated signalling][call]. |
+| Calls | Dial, answer, alert, release, report progress and cause, and handle MT paging. The main `+C…` registry contains `+CHUP`, `+CLCC`, `+CHLD`, `+CRC`, `+CLIP`, `+CLIR` and `+COLP`. `ATD`, `ATA` and `ATH` are basic AT forms. EL71 `at_chup_execute` `A0904050`, `at_clcc_execute` `A0905350`, `at_chld_set` `A0904B3E`. Preserve call identity, pending operations, confirmations and network release. Stock paired tests show dial, ring, answer, active call and release. See [stock call tests][emu-paired] and [dedicated signalling][call]. |
 | Emergency | Use the emergency setup procedure with the emergency category where applicable. Handle limited service and absent, unready or ready SIM with distinct policy. On EL71 the general classification is `ccala_classify_emergency_setup` `A09C1E8A`, matching via `ccala_match_emergency_number` `A09C19E2` and using card EF-ECC and stock fallback/calibration as documented. Use network acceptance or rejection to complete emergency setup. See [emergency number recognition][emergency] and [stock limited-service observations][call]. |
 | Supplementary services and time | `+CCFC`, `+CCWA`, `+CLCK`, `+CLIR`, `+CLIP`, `+COLP`, `+CSSN`, `+CAOC`, `+CAMM`, `+CACM`, `+CTZU` and `+CTZR`. EL71 `at_ccfc_set` `A0916832`, `at_ccwa_set` `A0916976`, `at_cssn_set` `A0904D14`. Forwarding, barring, notification, advice of charge, hold, waiting and multiparty need asynchronous transaction results and service class handling. Track network time and timezone separately from call state. See [TS 24.080][24.080] and [conference lifecycle][conference]. |
 | USSD | EL71 `at_cusd_set` `A0917412` and `SendAutoUSSDack` `A0937016`. `+CUSD` is in the surveyed late SGOLD2 `+C…` table. Earlier tables and X75 leave the UI/MMI route as the next place to check USSD. Preserve session identity through originate, prompt/reply, network release and local cancel. Decode DCS and text length at the API before rendering. The stock built-in cell intentionally rejects the CS service request. See [TS 24.090][24.090] and [stock emulator service limits][emu]. |
@@ -64,29 +64,29 @@ the [Ghidra registry](#ghidra-reference-index).
 
 ## Packet capability captures
 
-On 2026-12-19, emulator `902ba35e62`, default DCS1800 ARFCN 512, virtual SIM and the built-in cell.
-Ghidra and emulator runs used the same indexed images for C65, E71, ME75, S66, S68 and
-S75. The EL71 emulator run used the v45 donor `467c166b2984`. The static index identifies
-the separate `es89/EL71` program. This exercise tested registration, GPRS attach and activation
-of an IPv4 PDP context. Physical RF power, throughput and the 8PSK data path remain open.
+Conditions: emulator `902ba35e62`, default DCS1800 ARFCN 512, virtual SIM and the built-in cell. The
+C65, E71, ME75, S66, S68 and S75 runs used the images of the index below. The EL71 run used the v45
+donor `467c166b2984`, not the index's `es89/EL71` program. Tested were registration, GPRS attach and
+activation of an IPv4 PDP context. Physical RF power, throughput and the 8PSK data path are open.
 
 | Stock build | `+CREG` home | `+CGATT` / `+CGREG` | PDP address | MS Radio Access Capability on DCS1800 |
 |---|---|---|---|---|
-| EL71 v45 | `0,1` | `1` / `0,1` | `10.0.2.15` | Earlier v45 capture, GPRS 10 / EGPRS 10 with 8PSK E2. |
-| E71 v45 | `0,1` | `1` / `0,1` | `10.0.2.15` | New capture, GPRS 10 / EGPRS 10 with 8PSK E2. |
-| S75 v47 | `0,1` | `1` / `0,1` | `10.0.2.15` | New capture, GPRS 10 / EGPRS 10 with 8PSK E2, matching the earlier v40 capture. |
+| EL71 v45 | `0,1` | `1` / `0,1` | `10.0.2.15` | GPRS 10 / EGPRS 10 with 8PSK E2 (from a separate v45 capture). |
+| E71 v45 | `0,1` | `1` / `0,1` | `10.0.2.15` | GPRS 10 / EGPRS 10 with 8PSK E2. |
+| S75 v47 | `0,1` | `1` / `0,1` | `10.0.2.15` | GPRS 10 / EGPRS 10 with 8PSK E2, as in a v40 capture. |
 | S68 v52 | `0,1` | `1` / `0,1` | `10.0.2.15` | New capture, GPRS 10 with EGPRS class and 8PSK power fields absent. |
 | C65 v56 | `0,1` | `1` / `0,1` | `10.0.2.15` | New capture, GPRS 10 with EGPRS class and 8PSK power fields absent. |
 | ME75 | `0,1` | `1` / `0,1` | `10.0.2.15` | New capture, GPRS 10 with EGPRS class and 8PSK power fields absent. |
-| S66 control | No AT response | — | — | Boot stopped at the known data abort `A08255B4`. Static registry only. |
+| S66 control | No AT response | — | — | Boot stops at the known data abort `A08255B4`. Static registry only. |
 
-E71, S68 and S75 v47 list GSM E and DCS1800 with GMSK power class 4 and 1 respectively.
-All three advertise GERAN feature package 1, DARP and SMS over dedicated and packet channels.
-Their attaches omit DTM, extended dynamic allocation, multiple TBF, HSCSD, ECSD and UMTS access technology. For GPRS class 10 the limits are 4 RX slots, 2 TX slots and
-5 total in a frame. E71 advertises A5/1. S68 and S75 v47 advertise A5/1 and A5/2. All three advertise GEA/1,
-GEA/2 and GEA/3. C65 and ME75 advertise GSM E and DCS1800 with the same GMSK classes, A5/1 and
-A5/2, and GEA/1 and GEA/2. See [earlier radio capability captures][caps],
-[S66 boot limitation][s66abort] and [TS 24.008 §10.5.5.12 and §10.5.5.12a][24.008].
+E71, S68 and S75 v47 list GSM E and DCS1800 with GMSK power class 4 and 1 respectively. All three
+advertise GERAN feature package 1, DARP and SMS over dedicated and packet channels. Their attaches
+omit DTM, extended dynamic allocation, multiple TBF, HSCSD, ECSD and UMTS access technology. For
+GPRS class 10 the limits are 4 RX slots, 2 TX slots and 5 total in a frame. E71 advertises A5/1. S68
+and S75 v47 advertise A5/1 and A5/2. All three advertise GEA/1, GEA/2 and GEA/3. C65 and ME75
+advertise GSM E and DCS1800 with the same GMSK classes, A5/1 and A5/2, and GEA/1 and GEA/2. See
+[radio capability captures][caps], [S66 boot limitation][s66abort] and [TS 24.008 §10.5.5.12 and
+§10.5.5.12a][24.008].
 
 Run from the FW89 checkout. Use the file named in the index and the appropriate emulator board.
 The capture includes test subscriber identity and stays local.
@@ -100,7 +100,7 @@ python3 tools/emu/emu.py capture stock-e71-gsm --device siemens-e71 --flash "$E7
 kill "$capture_pid"
 ```
 
-`tools/gsmnet/gsmtap.py` reassembles the uplink LLC UI frames from CS-1 PDTCH blocks.
+`tools/gsmnet/gsmtap.py` reassembles the uplink LLC UI frames from PDTCH blocks (CS-1 to CS-4).
 Decode the SAPI 1 UI payload with GMM PD `0x8`, message type `0x01`, using the GMM Attach
 Request decoder. The LLC UI header and FCS are each three bytes in these frames. The E71 and
 S75 LLC frames were 45 bytes with a 15-octet MS Radio Access Capability IE value. The S68 frame was
@@ -110,11 +110,11 @@ Decoding used `GMMAttachRequest` from pycrate 0.8.1. Use the
 
 ### Band checks and AT forms
 
-With the same E71 and S68 images, the built-in cell gave the following `+CREG?` results.
-For this PCS cell, pass both `--gsm-arfcn 600` and `--gsm-pcs1900`. EL71 and S75 had previously
-registered on these first three bands and stayed searching on the GSM850 cell. The S66
-product filing identifies an 850/1800/1900 variant, so its band plan needs separate evidence.
-See [earlier band trials][emu-bands] and [S66 equipment authorization][s66fcc].
+With the same E71 and S68 images, the built-in cell gave the following `+CREG?` results. For this
+PCS cell, pass both `--gsm-arfcn 600` and `--gsm-pcs1900`. EL71 and S75 register on the first three
+bands and keep searching on the GSM850 cell. The S66 product filing identifies an 850/1800/1900
+variant, so its band plan needs separate evidence. See [EL71 and S75 band trials][emu-bands] and
+[S66 equipment authorization][s66fcc].
 
 | Virtual cell | E71 v45 | S68 v52 |
 |---|---|---|
@@ -141,8 +141,8 @@ with `--serial`, then `serial NAME --send 'AT+CMGF=?\r' --expect 'OK'` and equiv
 
 ## Ghidra reference index
 
-Projects are under `/workspace/ghidra-projects/`. Images were selected from the local clean and
-untracked fullflash collections. AX75 and other E-GOLD models are outside this SGOLD survey.
+The Ghidra projects and images are local and not published; the SHA-256 prefix identifies the image.
+AX75 and other E-GOLD models are outside this SGOLD survey.
 S85 is the local C1F0 image's bootcore tag. M72, C68, C81F, E71A and X75 identify the distinct
 build or prototype represented in the available project. Board evidence is required to identify
 production hardware for these prototypes. [Full program names and image identifiers][irda-index].
@@ -156,16 +156,15 @@ its vector at `A0C390C0` points to `at_cops_query`, `at_cops_set` and `at_cops_g
 record fields and flag bits were outside this check. The registry includes generic service
 callbacks, including shared success handlers. Shared handlers retain their original names.
 
-Ghidra verified each named entry against the command suffix, flags, callback slot and executable
-address in the imported program, then saved the project. Across 31 programs, 5,202 callback names
-were added and 39 existing names were retained. Search by `at_` plus the command/form name. The
-RF column identifies a linked driver from the AFC output installer table where available,
-using `tools/re/stock_rf.py`. Rows marked `service` use board documentation. `Unknown` means
-the older stock has no recognized installer table and the RF part remains unconfirmed. S68 is
-the HD155165BP variant of the output-1 path. The HD155155 Bright VE in the service documents
-is a different part from the Bright 6PLA. See [RF selection evidence][bright], [S68 schematic][s68rf],
-[C65/CX65/CX70/M65 service documentation][c65rf], [S65/SP65 service documentation][sp65rf],
-[CX75 schematic][cx75rf] and [M75 service documentation][m75rf].
+Each named entry was checked against the command suffix, flags, callback slot and executable address
+in the program. Search by `at_` plus the command/form name. The RF column identifies a linked driver
+from the AFC output installer table where available, using `tools/re/stock_rf.py`. Rows marked
+`service` use board documentation. `Unknown` means the older stock has no recognized installer table
+and the RF part remains unconfirmed. S68 is the HD155165BP variant of the output-1 path. The
+HD155155 Bright VE in the service documents is a different part from the Bright 6PLA. See [RF
+selection evidence][bright], [S68 schematic][s68rf], [C65/CX65/CX70/M65 service
+documentation][c65rf], [S65/SP65 service documentation][sp65rf], [CX75 schematic][cx75rf] and [M75
+service documentation][m75rf].
 
 | Build | Ghidra project folder | Image SHA-256 prefix | COPS record | `at_creg_get` | `l1_start_idle_paging` | Stock RF driver |
 |---|---|---|---|---|---|---|
@@ -203,7 +202,7 @@ is a different part from the Bright 6PLA. See [RF selection evidence][bright], [
 
 SGOLD/SGOLDlite rows are C65, C6V, C72, C75, CF75, CX65, CX70, CX75, M65, M75,
 ME75, S65, S66, SK65, SL65 and SP65. The other rows are SGOLD2. The paging column
-uses the existing verified EL71 symbol correspondence where available. Use each build's
+uses the verified correspondence with EL71's symbols where there is one. Use each build's
 registry and DSP mask to resolve deeper functions when no match is available.
 
 The main registry had 86 recognized `+C…` records on each SGOLD build, 92 on the late
@@ -214,8 +213,8 @@ cannot settle USSD availability through the handset UI of an older build.
 
 ### Additional cross-build landmarks
 
-These entries are existing Ghidra labels correlated from EL71. The S66 entries below use
-the same control image as the main index.
+These entries are Ghidra labels correlated from EL71. The S66 entries below are for the index's
+image.
 
 | Ghidra function | EL71 | E71 v45 | S75 v47 | S68 v52 |
 |---|---|---|---|---|
@@ -237,7 +236,7 @@ its own DSP. See [S66 DSP reference][s66dsp].
 | Speech and circuit services | Verify speech in both directions for each advertised codec and channel mode. Compare a network-confirmed hold, wait, multiparty, forwarding/barring and supplementary-service release, as well as loss of service mid-transaction. Circuit data, fax and HSCSD need a suitable network and bearer measurements. |
 | Subscriber and messages | Test SIM absence, PIN state, removal, refresh, network selection and reject recovery. Compare emergency classification to the stock fallback and EF-ECC on a lab cell. For SMS, exercise both transports, modem PDU flow if exposed, phone/SIM storage, per-segment acknowledgement, retry, status report and multipart CBCH alongside paging. For USSD, test both directions, DCS, reply and cancel against a service that accepts USSD. |
 | Packet data | Distinguish attach and address allocation from sustained bidirectional data. Exercise PDP release/reconnect, DNS, long packets, retransmissions, paging during packet transfer and every announced coding scheme. Validate multiple concurrent slots, power ramps and 8PSK before exposing stock class 10 or EGPRS in SieGSM. A single-slot GPRS port should announce just that mode. |
-| SGOLD portability | Stock C65 and ME75 registered and activated packet service in the virtual radio. Match DSP mask, command acceptance and per-frame result layout for the port on each mask. S65 and S66 boot aborts block equivalent tests with the selected images. See [S65/S66 emulator gap][s66abort] and [existing GSM gaps][gaps]. |
+| SGOLD portability | Stock C65 and ME75 registered and activated packet service in the virtual radio. Match DSP mask, command acceptance and per-frame result layout for the port on each mask. S65 and S66 boot aborts block equivalent tests with the selected images. See [S65/S66 emulator gap][s66abort] and [FW89's open GSM points][gaps]. |
 
 [rf]: https://github.com/siemens-mobile-hacks/FW89/blob/main/doc/hw/gsm-l1-rf.md
 [rf-off]: https://github.com/siemens-mobile-hacks/FW89/blob/main/doc/hw/gsm-l1-rf.md#rf-shutdown-on-el71
@@ -259,10 +258,10 @@ its own DSP. See [S66 DSP reference][s66dsp].
 [emergency]: https://github.com/siemens-mobile-hacks/FW89/blob/main/doc/hw/gsm-call.md#emergency-number-recognition
 [conference]: https://github.com/siemens-mobile-hacks/FW89/blob/main/doc/hw/gsm-call.md#conference-request-lifecycle
 [cbch]: https://github.com/siemens-mobile-hacks/FW89/blob/main/doc/hw/gsm-l1.md#cell-broadcast-on-el71
-[emu]: https://github.com/siemens-mobile-hacks/FW89/blob/main/doc/research/emulator-gsm.md#24-calls-sms-ussd
-[emu-pdp]: https://github.com/siemens-mobile-hacks/FW89/blob/main/doc/research/emulator-gsm.md#22-gprs-attach-and-pdp-context
-[emu-paired]: https://github.com/siemens-mobile-hacks/FW89/blob/main/doc/research/emulator-gsm.md#3-stock-phones-on-the-osmocom-network
-[gaps]: https://github.com/siemens-mobile-hacks/FW89/blob/main/doc/research/gsm-gap-list.md
+[emu]: https://github.com/siemens-mobile-hacks/FW89/blob/main/doc/gsm-test-network.md#stock-calls-sms-and-ussd
+[emu-pdp]: https://github.com/siemens-mobile-hacks/FW89/blob/main/doc/gsm-test-network.md#stock-gprs-attach-and-pdp-context
+[emu-paired]: https://github.com/siemens-mobile-hacks/FW89/blob/main/doc/gsm-test-network.md#the-stock-phones-as-reference
+[gaps]: https://github.com/siemens-mobile-hacks/FW89/blob/main/doc/gsm.md#open
 [irda-index]: https://github.com/siemens-mobile-hacks/FW89/blob/main/doc/hw/irda.md#ghidra-reference-index
 [s65manual]: https://firmware.center/firmware/Siemens/S65%20%28Penelope%29/Service%20Docs/S65%20-%20SRD%20L2.5e.pdf#page=19
 [23.040]: https://www.3gpp.org/DynaReport/23040.htm
@@ -282,7 +281,7 @@ its own DSP. See [S66 DSP reference][s66dsp].
 [45.008]: https://www.3gpp.org/DynaReport/45008.htm
 [51.011]: https://www.3gpp.org/DynaReport/51011.htm
 [51.014]: https://www.3gpp.org/DynaReport/51014.htm
-[emu-bands]: https://github.com/siemens-mobile-hacks/FW89/blob/main/doc/research/emulator-gsm.md#21-registration-operator-signal
+[emu-bands]: https://github.com/siemens-mobile-hacks/FW89/blob/main/doc/gsm-test-network.md#stock-registration-operator-and-bands
 [s68rf]: https://github.com/siemens-mobile-hacks/FW89/blob/main/doc/hw/board-s68.md
 [s66fcc]: https://fccid.io/PWX-S66
 [s65rf]: https://firmware.center/firmware/Siemens/S65%20%28Penelope%29/Service%20Docs/S65%20-%20SRD%20L2.5e.pdf#page=5

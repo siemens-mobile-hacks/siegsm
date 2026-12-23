@@ -34,7 +34,7 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
   AFC start value after `l1hw_rf_board_init()`, inside `l1_sched_start()`. New lines
   `telephony: l1 subrange …` and, in debug builds, `telephony: dm est|rel …`.
 - A sub-range move is saved into EEFULL 5436 +0x12 as the stock saves it: added
-  `l1hw_cal_eefull_write()` (called from `gsm_l1_work()`, a thread, only for that field),
+  `l1hw_cal_eefull_write()` (called from `gsm_l1_work()`, a thread),
   `gsm_l1_subrange_step()` (a move for tests), and `saved`, `saves`, `save_err` in
   `struct gsm_l1_subrange_info`. New lines `telephony: l1 subrange saved …` and `… save of …
   failed`; the subrange line ends with `saved=<n>`.
@@ -43,7 +43,7 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
 - Added the POSIX reference port `port/host` (`os.h`, `log.h`, `net.h`). Tests: layer 1's unit
   tests and the hopping test run in the standalone build;
   `tools/check_independent.sh` checks the independence.
-- Idle-mode DRX for the firmware's deep sleep (FW89 D86): `gsm_l1_sleep_frames()` (the frames
+- Idle-mode DRX for the firmware's deep sleep : `gsm_l1_sleep_frames()` (the frames
   until layer 1's next event: the own paging block, its extended one in extended paging, the
   BCCH when due), `gsm_l1_slept()` (the frame number moved on by the frames slept) and
   `gsm_l1_sleep_info()`; `l1hw_sleep_client()` registers them with the port at the radio's
@@ -62,4 +62,6 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
   `l1_pin_tries()` and `SIEGSM_PIN_ERROR`; `pin_result` gives 0 tries when they are unknown.
 - SIM Toolkit menus read all three UCS-2 label codings of TS 11.11 annex B, and one unreadable
   label no longer costs the menu.
+- The AFC tracks the network's frequency as the stock does, and its learning is saved into EEFULL
+  5439 +0x34 through `l1hw_cal_eefull_write()`.
 - PCS 1900 transmits through the high bands' window group, as the stock does.

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Two phones using the local Osmocom network, each calling and answering from the keypad.
 
-Run alone with the tools/gsmnet prerequisites of doc/research/emulator-gsm.md. Pass two
+Run alone with the tools/gsmnet prerequisites of FW89's doc/gsm-test-network.md. Pass two
 debug fullflashes, or use --no-build to create them from existing debug builds.
 emu.py copies both. The test uses the default virtual SIMs, captures
 both displays, checks alerting and connection, sees SACCH progress in guest frames on
@@ -379,7 +379,7 @@ def run_pair(parser, args, scenario, *, trace_audio=False, microphones=False, pe
 	          Phone(args.name, "s75", "1001", args.s75.resolve()))
 	started = []
 	# With --a5 1 or 3 the MSC requires authentication, so the subscribers get their Ki
-	# from the loop below, before any phone starts (doc/research/emulator-gsm.md §1.2).
+	# from the loop below, before any phone starts (FW89's doc/gsm-test-network.md).
 	codecs = getattr(args, "codecs", "fr")
 	subslot = getattr(args, "hr_subslot", None)
 	if subslot is not None and codecs != "hr":

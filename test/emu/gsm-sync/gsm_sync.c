@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * S8.2 GSM sync test (doc/hw/gsm-l1.md, doc/spikes/S8.2-gsm-l1.md). FW89's own layer-1 code
+ * GSM sync test (doc/hw/gsm-l1.md). FW89's own layer-1 code
  * written from the facts in doc/hw/gsm-l1*.md, through the HAL drivers hal/tpu, hal/rf and
  * hal/afc: it boots the DSP with the stock stream the image carries (fw89_dsp_stream.h, FW89's
  * D124), programs the TPU and the transceiver (the HD155153NP, or the Bright 6PLA where the
- * phone's calibration says so: platform/gsm/rf_detect.c, D128), scans all four bands with the
+ * phone's calibration says so: platform/gsm/rf_detect.c), scans all four bands with the
  * DSP's power monitor, searches the FCCH on the strongest channel, aligns the TPU frame to it
  * and decodes the SCH. Prints the BSIC and the frame number. Runs on os/bare as a HAL-test
  * suite, on both phones (test/emu/gsm-sync/run.py).
@@ -580,7 +580,7 @@ static const struct fw89_board_region *region(const char *name) {
 }
 
 static bool rf_board_init(void) {
-	/* The transceiver from the calibration (D128), RF pins and rails (hal/rf), the AFC at its
+	/* The transceiver from the calibration, RF pins and rails (hal/rf), the AFC at its
 	 * start-up value with the output on, then the TPU (gsm-l1.md facts 1-3, 9) with the power-up
 	 * window published and the frame interrupt at the stock's priority 8 (fact 19). */
 	const struct fw89_board_region *lite = region("EELITE"), *full = region("EEFULL");

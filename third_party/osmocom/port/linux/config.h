@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* What Osmocom's configure scripts would find on a glibc Linux host (S8.3 host build). */
+/* What Osmocom's configure scripts would find on a glibc Linux host. */
 #pragma once
 
 #define PACKAGE_VERSION "fw89-s8.3"

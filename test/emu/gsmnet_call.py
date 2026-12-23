@@ -176,7 +176,7 @@ def main():
 		print("skipped (no Osmocom sources: run tools/telephony/fetch_osmocom.py first)")
 		return SKIP
 	if not shutil.which("osmo-bsc") or not shutil.which("osmo-bts-trx"):
-		print("skipped (no Osmocom network programs: doc/research/emulator-gsm.md)")
+		print("skipped (no Osmocom network programs: doc/gsm-test-network.md)")
 		return SKIP
 	ran, ok = 0, True
 	for board in args.board or ["el71"]:

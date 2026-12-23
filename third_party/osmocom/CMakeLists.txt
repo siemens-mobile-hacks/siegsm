@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 #
-# The Osmocom upper stack (S8.3, D30): libosmocore, libosmo-gprs, OsmocomBB's layer23 (mobile,
+# The Osmocom upper stack (PROVENANCE): libosmocore, libosmo-gprs, OsmocomBB's layer23 (mobile,
 # modem) and talloc, built from the sources tools/telephony/fetch_osmocom.py fetches. FW89's own
 # build file: Osmocom's autotools scripts are never run.
 #
@@ -16,7 +16,7 @@
 # Targets (static libraries): osmo_talloc, osmo_core, osmo_gsm (with osmo_gsm_algos linked
 # whole), osmo_vty, osmo_codec, osmo_isdn, osmo_gprs_{common,csn1,rlcmac,llc,sndcp,gmm,sm},
 # l23_common, l23_mobile; with inproc l23_gprs (the modem app's GPRS stack inside the mobile app,
-# the firmware's one app, D64, D66) and l23_both_main (its main() renamed); on Linux l23_modem
+# the firmware's one app) and l23_both_main (its main() renamed); on Linux l23_modem
 # and the programs osmo_mobile, osmo_modem and osmo_virtphy.
 #
 # Left out on purpose:

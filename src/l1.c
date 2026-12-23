@@ -9,8 +9,8 @@
  * Only what the layer runs is translated: the circuit-switched signalling of the mobile app
  * (reset, power measurement, cell search, CCCH mode, RACH, dedicated channels with their blocks
  * and ciphering, the traffic channel's FACCH and SACCH, neighbour measurements, the SIM).
- * Frequency hopping, the speech frames of a traffic channel (TRAFFIC_REQ) and the burst
- * indications are logged and dropped.
+ * Dedicated channels may hop. The speech frames of a traffic channel (TRAFFIC_REQ) are refused
+ * with -ENOTSUP: the DSP carries speech itself.
  *
  * A scheduler reset (L1CTL_RES_T_SCHED, sent before every dedicated channel is established)
  * keeps the cell's sync and is only confirmed; a full reset goes to the layer.

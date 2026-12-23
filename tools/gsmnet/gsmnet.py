@@ -14,7 +14,7 @@ Phones join with `emu.py start ... --gsm trxmux --sim-imsi IMSI`; each phone get
 The configuration templates and trxmux.py are read from the emulator's bts project
 ($PMB887X_BTS, default /workspace/pmb887x-emu/bts) at run time and are not copied into FW89: that
 project has no licence. Rendered configs, databases and logs go to build/gsmnet/. The options
-change the rendered copies only. See doc/research/emulator-gsm.md.
+change the rendered copies only. See FW89's doc/gsm-test-network.md.
 """
 import argparse
 import errno
@@ -404,7 +404,7 @@ def start(opts):
     missing = [p for p in ('osmo-bsc', 'osmo-bts-trx', 'osmo-msc', 'osmo-hlr', 'osmo-sgsn',
                            'osmo-pcu', 'osmo-mgw', 'osmo-stp') if not shutil.which(p)]
     if missing:
-        raise NetError(f'not installed: {" ".join(missing)} (see doc/research/emulator-gsm.md)')
+        raise NetError(f'not installed: {" ".join(missing)} (see doc/gsm-test-network.md)')
     if not (BTS / 'config' / 'osmo-bsc.cfg').exists():
         raise NetError(f'no bts project at {BTS}; set PMB887X_BTS')
     if not 1 <= opts['cells'] <= MAX_CELLS:

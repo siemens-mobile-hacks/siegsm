@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * L1CTL between layer23 and layer 1 in one address space (S8.3). It replaces layer23's
+ * L1CTL between layer23 and layer 1 in one address space. It replaces layer23's
  * src/common/l1l2_interface.c (a Unix socket to the layer-1 process) with the same three
  * functions: layer2_open(), layer2_close(), osmo_send_l1().
  *

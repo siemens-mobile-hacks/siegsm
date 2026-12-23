@@ -450,7 +450,7 @@ def both_pass(board, name, args):
 	if "Requesting channel failed" in log:
 		failures.append("the RR gave up on a RACH (Requesting channel failed)")
 	# Before the call: no TBF may have timed out. During one the dedicated channel takes the
-	# receiver, and a transfer then running ends by its timers (doc/development.md, the both app).
+	# receiver, and a transfer then running ends by its timers (FW89's doc/gsm.md, "Open").
 	if re.search(r"Timeout of T31(68|80|82|90)|T3168 timeout", log.split("telephony: call outgoing dialing")[0]):
 		failures.append("a TBF timeout before the call (an establishment or a final acknowledgement "
 		                "that never came)")

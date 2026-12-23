@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""An Osmocom GSM/GPRS network on the host, for FW89's telephony upper stack (S8.3).
+"""An Osmocom GSM/GPRS network on the host, for FW89's telephony upper stack.
 
   hostnet.py build                 build the host programs (osmo_mobile, osmo_modem, osmo_virtphy)
   hostnet.py start [--dev IF]      start the network and add the test subscribers
