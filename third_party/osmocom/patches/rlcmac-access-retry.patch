@@ -25,6 +25,10 @@ A PACKET UPLINK ACK/NACK with another TLLI during the contention
 resolution is a failed one (7.1.2.3): two mobiles that had sent the same
 CHANNEL REQUEST both went on.
 
+A channel request in a PACKET DOWNLINK ACK/NACK that has no answer when the
+downlink TBF ends goes to the CCCH at once (8.1.2.5); it waited out T3168
+on a channel where nobody answered.
+
 The packet channel's release, 28 ms after the last TBF, is left out when
 another TBF has taken a channel by then.
 
@@ -197,6 +201,23 @@ Applies after rlcmac-power-control.patch. Against libosmo-gprs 47b03fe.
  	gprs_rlcmac_submit_l1ctl_pdch_rel_req();
  	/* Wait for L1CTL-CCCH_READY.ind before attempting new pkt-access-procedure if needed. */
  }
+@@ -117,6 +124,16 @@
+ 
+ 	gre->dl_tbf = NULL;
+ 
++	/* TS 44.060 8.1.2.5: the channel request in a PACKET DOWNLINK ACK/NACK got no answer while the
++	 * downlink TBF lasted. T3168 stops, and the access goes to the CCCH. A new downlink TBF that is
++	 * assigned already keeps the PACCH, and the request. */
++	if (gre->ul_tbf && gre->ul_tbf->ul_ass_fsm.dl_tbf &&
++	    gprs_rlcmac_tbf_ul_ass_state(gre->ul_tbf) == GPRS_RLCMAC_TBF_UL_ASS_ST_WAIT_PKT_UL_ASS &&
++	    !gprs_rlcmac_tbf_start_pending(&gre->dl_tbf_dl_ass_fsm)) {
++		gprs_rlcmac_ul_tbf_free(gre->ul_tbf);
++		return;
++	}
++
+ 	/* Nothing to do, we are still in packet-transfer-mode using UL TBF. */
+ 	if (gre->ul_tbf)
+ 		return;
 --- a/src/rlcmac/rlcmac.c
 +++ b/src/rlcmac/rlcmac.c
 @@ -882,6 +882,17 @@

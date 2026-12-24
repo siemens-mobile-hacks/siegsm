@@ -336,6 +336,42 @@ static void both_directions(void) {
 	assert(!gre()->dl_tbf && gre()->ul_tbf && releases == 1 && requests == 2);
 }
 
+/* The last block of a downlink TBF, polled. Its answer asks for an uplink TBF when data waits. */
+static void downlink_final(uint32_t fn) {
+	uint8_t d[23];
+
+	memset(d, 0x2b, sizeof(d));
+	d[0] = 0x0f; /* S/P, RRBP 0: 13 frames on */
+	d[1] = DL_TFI << 1 | 1;
+	d[2] = 0;
+	d[3] = 5 << 2 | 1;
+	osmo_gprs_rlcmac_prim_lower_up(osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_data_ind(TS, fn, 0, 0, 0, d, sizeof(d)));
+	assert(rts(fn + 13, 7) == 23 && gre()->dl_tbf);
+}
+
+/* TS 44.060 8.1.2.5: the request in a PACKET DOWNLINK ACK/NACK got no answer and the downlink TBF is
+ * over (T3192, 0 here): the access goes to the CCCH, not only after T3168 (5 s). */
+static void downlink_gone(void) {
+	assign_downlink();
+	send(0x11);
+	downlink_final(DATA);
+	assert(gre()->ul_tbf && !requests);
+	run(0.8);
+	assert(!gre()->dl_tbf && releases == 1 && requests == 1 && grr == ACCESS);
+	assign_uplink();
+	assert(data_sent(DATA + 520) && memchr(block, 0x11, block_len));
+}
+
+/* It was answered in time: the assigned uplink TBF stays when the downlink TBF goes. */
+static void downlink_answered(void) {
+	assign_downlink();
+	send(0x11);
+	downlink_final(DATA);
+	assign_slot(true);
+	run(1);
+	assert(!gre()->dl_tbf && gre()->ul_tbf && !releases && !requests);
+}
+
 /* The blocks go on, without an acknowledgement, until T3166 (5 s); T3180 doesn't expire. */
 static void unacknowledged(uint32_t fn) {
 	for (unsigned i = 1; i <= 5; i++) {
@@ -547,7 +583,7 @@ int main(int argc, char **argv) {
 		void (*run)(void);
 	} tests[] = {
 #define T(name) {#name, name}
-		T(unanswered), T(window), T(reassigned), T(tbf_est), T(t3164), T(both_directions), T(t3166), T(n3104), T(four_times),
+		T(unanswered), T(window), T(reassigned), T(tbf_est), T(t3164), T(both_directions), T(downlink_gone), T(downlink_answered), T(t3166), T(n3104), T(four_times),
 		T(other_tlli), T(no_slot), T(early_ack), T(endless), T(other_tfi), T(codel), T(countdown_queue), T(order),
 	};
 
