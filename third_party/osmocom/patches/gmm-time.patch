@@ -1,0 +1,29 @@
+gmm: GMM INFORMATION's time elements go to SieGSM's l23_time.c
+
+gprs_gmm_att_tlvdef has none of the message's elements, so the hook gets the
+undecoded message, before the parser that may refuse it.
+
+Against libosmo-gprs 0.2.1.
+
+--- a/src/gmm/gmm.c
++++ b/src/gmm/gmm.c
+@@ -1425,6 +1425,9 @@
+ 	return 0;
+ }
+ 
++#ifdef SIEGSM_INPROC
++#include <siegsm/l23/osmo_l23_time.h>
++#endif
+ /* Rx GMM Information, 9.4.19 */
+ static int gprs_gmm_rx_information(struct gprs_gmm_entity *gmme, struct gsm48_hdr *gh, unsigned int len)
+ {
+@@ -1433,6 +1436,9 @@
+ 
+ 	if (len <= sizeof(struct gsm48_hdr)) /* no Optional IEs, empty msg */
+ 		return 0;
++#ifdef SIEGSM_INPROC
++	osmo_l23_time_rx(gh->data, len - sizeof(*gh));
++#endif
+ 
+ 	rc = gprs_gmm_tlv_parse(&tp, &gh->data[0],
+ 				len - sizeof(*gh));

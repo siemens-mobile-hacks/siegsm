@@ -27,4 +27,5 @@ siegsm_l1_test(test_l1_tch "${l1}/l1_tch.c" "${l1}/l1_sched.c" "${l1}/l1_txpower
 siegsm_l1_test(test_sim_pps "${siegsm_root}/platform/sim/pps.c")
 siegsm_l1_test(test_sim_recovery "${siegsm_root}/platform/sim/card.c"
 	"${siegsm_root}/platform/sim/pps.c")
+siegsm_l1_test(test_sim_chv)
 siegsm_l1_test(test_stk "${siegsm_root}/src/stk.c" "${siegsm_root}/src/sms.c")

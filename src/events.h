@@ -9,3 +9,5 @@
 
 void siegsm_event_radio(bool on);
 void siegsm_event_pin_result(enum siegsm_pin_result result, uint8_t tries);
+void siegsm_event_puk_result(enum siegsm_pin_result result, uint8_t tries);
+void siegsm_event_network_time(const struct siegsm_network_time *t);

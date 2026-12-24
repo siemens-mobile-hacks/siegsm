@@ -1,0 +1,26 @@
+mobile: MM INFORMATION's time elements go to SieGSM's l23_time.c
+
+Against osmocom-bb 168b8c5 after mobile-mm-no-cell-quiet.patch.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
+@@ -2256,6 +2256,9 @@
+ 	return 0;
+ }
+ 
++#ifdef SIEGSM_INPROC
++#include <siegsm/l23/osmo_l23_time.h>
++#endif
+ /* 4.3.6.2 MM INFORMATION is received */
+ static int gsm48_mm_rx_info(struct osmocom_ms *ms, struct msgb *msg)
+ {
+@@ -2268,6 +2271,9 @@
+ 		LOGP(DMM, LOGL_ERROR, "Short read of MM INFORMATION message\n");
+ 		return -EINVAL;
+ 	}
++#ifdef SIEGSM_INPROC
++	osmo_l23_time_rx(gh->data, payload_len);
++#endif
+ 	if (tlv_parse(&tp, &gsm48_mm_att_tlvdef, gh->data, payload_len, 0, 0) < 0) {
+ 		LOGP(DMM, LOGL_ERROR, "%s(): tlv_parse() failed\n", __func__);
+ 		return -EINVAL;

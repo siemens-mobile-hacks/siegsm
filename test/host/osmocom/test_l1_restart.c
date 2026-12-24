@@ -150,6 +150,11 @@ void siegsm_event_pin_result(enum siegsm_pin_result result, uint8_t tries) {
 	(void)tries;
 }
 
+void siegsm_event_puk_result(enum siegsm_pin_result result, uint8_t tries) {
+	(void)result;
+	(void)tries;
+}
+
 int main(void) {
 	l1_radio_initial(true);
 	refusal = -EIO;

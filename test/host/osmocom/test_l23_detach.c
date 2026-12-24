@@ -41,9 +41,15 @@ int gsm_subscr_insert(struct osmocom_ms *ms) {
 	return 0;
 }
 
+static char given[2][9];
+static int given_mode, pins;
 int gsm_subscr_sim_pin(struct osmocom_ms *ms, const char *pin, const char *pin2, int8_t mode) {
-	assert(0);
-	return -1;
+	assert(ms == &phone);
+	strcpy(given[0], pin);
+	strcpy(given[1], pin2);
+	given_mode = mode;
+	pins++;
+	return 0;
 }
 
 static void dispatch(void) {
@@ -103,6 +109,27 @@ void sim_job(struct osmocom_ms *ms, struct msgb *msg) {
 
 void msgb_free(struct msgb *msg) {
 	assert(msg == &request);
+}
+
+static void pin_and_puk(void) {
+	assert(osmo_l23_sim_unblock("1234567", "1234") == -EINVAL);
+	assert(osmo_l23_sim_unblock("123456789", "1234") == -EINVAL);
+	assert(osmo_l23_sim_unblock("1234567a", "1234") == -EINVAL);
+	assert(osmo_l23_sim_unblock("12345678", "123") == -EINVAL);
+	assert(osmo_l23_sim_unblock("12345678", "123456789") == -EINVAL);
+	assert(osmo_l23_sim_unblock(NULL, "1234") == -EINVAL);
+	assert(!osmo_l23_sim_unblock("12345678", "4321"));
+	assert(osmo_l23_sim_unblock("12345678", "4321") == -EBUSY && osmo_l23_sim_pin("1234") == -EBUSY);
+	dispatch();
+	assert(pins == 1 && given_mode == 99);
+	assert(!strcmp(given[0], "12345678") && !strcmp(given[1], "4321"));
+	/* Once only: a later wake or PIN does not send the PUK again. */
+	assert(!osmo_l23_sim_insert());
+	dispatch();
+	assert(pins == 1);
+	assert(!osmo_l23_sim_pin("1234"));
+	dispatch();
+	assert(pins == 2 && !given_mode && !strcmp(given[0], "1234") && !given[1][0]);
 }
 
 static void sim_sms(void) {
@@ -294,5 +321,6 @@ int main(void) {
 	osmo_l23_sim_detached();
 	dispatch();
 	assert(inserts == 2);
+	pin_and_puk();
 	return 0;
 }

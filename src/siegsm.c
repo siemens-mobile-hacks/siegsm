@@ -28,3 +28,13 @@ void siegsm_event_pin_result(enum siegsm_pin_result result, uint8_t tries) {
 	if (config.pin_result)
 		config.pin_result(config.ctx, result, tries);
 }
+
+void siegsm_event_puk_result(enum siegsm_pin_result result, uint8_t tries) {
+	if (config.puk_result)
+		config.puk_result(config.ctx, result, tries);
+}
+
+void siegsm_event_network_time(const struct siegsm_network_time *t) {
+	if (config.network_time)
+		config.network_time(config.ctx, t);
+}

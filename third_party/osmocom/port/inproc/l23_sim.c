@@ -24,11 +24,13 @@
 #include <siegsm/l23/osmo_l23_sim.h>
 
 #define PIN_MAX 8
+#define PUK_LEN 8
 
 static int wake_fd = -1;
 static struct osmo_fd wake_oftd;
 static pthread_mutex_t pin_mutex = PTHREAD_MUTEX_INITIALIZER;
 static char pin_pending[PIN_MAX + 1];
+static char puk_pending[PUK_LEN + 1]; /* with it pin_pending is the new PIN */
 static bool insert_pending;
 static bool suspended, detaching;
 static bool removed; /* layer23 thread only */
@@ -309,7 +311,7 @@ void osmo_l23_sim_resume(void) {
 
 static int wake_read(struct osmo_fd *ofd, unsigned int what) {
 	eventfd_t count;
-	char pin[sizeof(pin_pending)];
+	char pin[sizeof(pin_pending)], puk[sizeof(puk_pending)];
 	struct osmocom_ms *ms;
 
 	(void)what;
@@ -319,7 +321,9 @@ static int wake_read(struct osmo_fd *ofd, unsigned int what) {
 		return 0;
 	pthread_mutex_lock(&pin_mutex);
 	memcpy(pin, pin_pending, sizeof(pin));
-	pin_pending[0] = '\0';
+	memcpy(puk, puk_pending, sizeof(puk));
+	memset(pin_pending, 0, sizeof(pin_pending));
+	memset(puk_pending, 0, sizeof(puk_pending));
 	bool off = suspended;
 	insert = insert_pending;
 	insert_pending = false;
@@ -347,7 +351,9 @@ static int wake_read(struct osmo_fd *ofd, unsigned int what) {
 	/* What the mobile app's VTY command "sim reader" does on a running phone. */
 	if (insert && !ms->subscr.sim_valid && ms->started)
 		gsm_subscr_insert(ms);
-	if (pin[0])
+	if (puk[0])
+		gsm_subscr_sim_pin(ms, puk, pin, 99); /* 99: unblock */
+	else if (pin[0])
 		gsm_subscr_sim_pin(ms, pin, "", 0);
 	return 0;
 }
@@ -369,25 +375,40 @@ void osmo_l23_sim_init(void) {
 	wake_fd = fd;
 }
 
-int osmo_l23_sim_pin(const char *pin) {
-	size_t n = strlen(pin);
+static bool digits(const char *s, size_t min, size_t max) {
+	size_t n = strlen(s);
+
+	return n >= min && n <= max && strspn(s, "0123456789") == n;
+}
+
+static int pin_queue(const char *puk, const char *pin) {
 	int ret = 0;
 
 	if (wake_fd < 0)
 		return -ENOTCONN;
-	if (n < 4 || n > PIN_MAX || strspn(pin, "0123456789") != n)
+	if (!digits(pin, 4, PIN_MAX) || (puk && !digits(puk, PUK_LEN, PUK_LEN)))
 		return -EINVAL;
 	pthread_mutex_lock(&pin_mutex);
 	if (pin_pending[0]) {
 		ret = -EBUSY;
 	} else {
-		memcpy(pin_pending, pin, n + 1);
+		strcpy(pin_pending, pin);
+		if (puk)
+			strcpy(puk_pending, puk);
 		ret = eventfd_write(wake_fd, 1) == 0 ? 0 : -EIO;
 		if (ret != 0)
-			pin_pending[0] = '\0';
+			pin_pending[0] = puk_pending[0] = '\0';
 	}
 	pthread_mutex_unlock(&pin_mutex);
 	return ret;
+}
+
+int osmo_l23_sim_pin(const char *pin) {
+	return pin_queue(NULL, pin);
+}
+
+int osmo_l23_sim_unblock(const char *puk, const char *new_pin) {
+	return puk ? pin_queue(puk, new_pin) : -EINVAL;
 }
 
 int osmo_l23_sim_insert(void) {
