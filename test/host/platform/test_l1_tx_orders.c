@@ -522,8 +522,19 @@ static void check_classes(void) {
 	}
 }
 
+/* A monitor published now runs in the next frame, and its level is read at the start of the one after. */
+static struct {
+	struct gsm_l1_channel c;
+	uint16_t gain;
+} ran[4];
+
+static void monitor_published(void) {
+	ran[(l1.frames + 2u) & 3u].c = monitored;
+	ran[(l1.frames + 2u) & 3u].gain = monitor_gain;
+}
+
 /* A call: the serving and assigned carriers' levels with their windows' gains, a neighbour's with its
- * own (EL71 A0BEC336, A0BB4D66). Each of the two is received at a known power whatever the gain, so
+ * own (EL71 A0BEC336, A0BB4CD8). Each of the two is received at a known power whatever the gain, so
  * a level read with another's gain or without one shows in the RXLEV. */
 static void check_call_levels(uint8_t nr, uint8_t mode, uint16_t arfcn) {
 	enum { SERVING_X8 = 480, NEIGHBOUR_X8 = 640 };
@@ -546,9 +557,11 @@ static void check_call_levels(uint8_t nr, uint8_t mode, uint16_t arfcn) {
 	monitor_gain = 0;
 	receive_gain = 0;
 	for (unsigned i = 0; i < 416; i++, l1.fn++, l1.frames++) {
-		if (l1.monitor[l1.frames & 3u].valid && l1.monitor[l1.frames & 3u].due == l1.frames) {
-			assert(monitored.arfcn == 60);
-			monitor_level = fake_level(NEIGHBOUR_X8, l1.monitor[l1.frames & 3u].gain);
+		const struct l1_due_monitor *due = &l1.monitor[l1.frames & 3u];
+		if (due->valid && due->due == l1.frames) {
+			struct gsm_l1_channel c = ran[l1.frames & 3u].c;
+			assert(c.arfcn == (due->slot == L1_NB_SERVING ? 30 : 60));
+			monitor_level = fake_level(c.arfcn == 30 ? SERVING_X8 : NEIGHBOUR_X8, ran[l1.frames & 3u].gain);
 		}
 		unsigned before = l1.nb[0].count, was = l1.nb[0].sum;
 		l1_collect_monitor();
@@ -565,12 +578,97 @@ static void check_call_levels(uint8_t nr, uint8_t mode, uint16_t arfcn) {
 			(void)l1_tch_frame_step(0);
 		else
 			l1_sched_camp_frame(0);
+		monitor_published();
 	}
 	block_there = false;
 	assert(count > 10 && sum / count == l1_agc_rxlev(NEIGHBOUR_X8));
 	assert(l1.rxlev == l1_agc_rxlev(SERVING_X8));
 	if (traffic)
 		assert(gsm_l1_tch_rxlev() == (50 | 50 << 8));
+	struct gsm_l1_msg end = {.type = GSM_L1_DM_REL_REQ};
+	l1_sched_apply(&end);
+}
+
+/* The serving carrier's monitors count in its gain with the bursts, and only a burst moves it (EL71
+ * A0B1D476, A0BB4CD8, A0BEC37C). Its bursts read 30 above its monitors here, as the DSP's do. */
+static void check_serving_monitors(uint8_t nr, uint8_t mode, uint8_t neighbours, uint16_t first) {
+	enum { MONITOR_X8 = 340, ABOVE = 30, START = 20 }; /* at START the monitors are at the reference */
+	struct gsm_l1_msg est = {.type = GSM_L1_DM_EST_REQ,
+	                         .dm_est = {.chan_nr = nr, .tsc = 3, .tch_mode = mode,
+	                                    .assignment = {.fixed = true,
+	                                                   .carrier = {GSM_L1_BAND_GSM900, 30}}}};
+	struct gsm_l1_msg nb = {.type = GSM_L1_NEIGH_PM_REQ, .neigh_pm_req = {.n = neighbours}};
+	unsigned int monitors[2] = {0}, bursts = 0, moves = 0;
+	int32_t sum = 0, n = 0;
+
+	camp(GSM_L1_BAND_GSM900, 30);
+	fake_gain[30] = START;
+	for (unsigned i = 0; i < neighbours; i++) {
+		nb.neigh_pm_req.slots[i] = (uint16_t)(first + i);
+		if (first + i != 30)
+			fake_gain[first + i] = START;
+	}
+	l1.dsp_ready = true;
+	l1.fn = 1040;
+	l1_sched_apply(&est);
+	l1_sched_apply(&nb);
+	receive_gain = 0;
+	for (unsigned i = 0; i < 416; i++, l1.fn++, l1.frames++) {
+		const struct l1_due_monitor *due = &l1.monitor[l1.frames & 3u];
+		uint16_t gain = fake_gain[30];
+
+		if (due->valid && due->due == l1.frames) {
+			bool cell = ran[l1.frames & 3u].c.arfcn == 30;
+			assert(ran[l1.frames & 3u].gain == due->gain);
+			monitor_level = fake_level(MONITOR_X8, due->gain);
+			monitors[cell]++;
+			if (cell && due->gain == gain) {
+				sum += monitor_level;
+				n++;
+			}
+		}
+		l1_collect_monitor();
+		assert(fake_gain[30] == gain);
+		monitor_level = L1_LEVEL_NONE;
+		l1_select_dedicated(&l1, l1.fn + 1);
+		l1_tch_frame_start();
+		unsigned int measured = fake_measured.n;
+		uint16_t used = receive_gain;
+		uint16_t burst = (uint16_t)(fake_level(MONITOR_X8, used) + ABOVE);
+		level_word = (uint16_t)(burst * 4);
+		block_there = l1.rx_bursts && l1.fn >= l1.rx_fn + 3;
+		if (gsm_l1_traffic(nr))
+			(void)l1_tch_frame_step(0);
+		else
+			l1_sched_camp_frame(0);
+		monitor_published();
+		if (level_word == burst * 4) { /* not a burst's frame: not taken */
+			assert(fake_gain[30] == gain);
+			continue;
+		}
+		if (used == gain) {
+			sum += burst;
+			n++;
+		}
+		bursts++;
+		if (fake_measured.n == measured) {
+			assert(bursts < 14);
+			continue;
+		}
+		/* A traffic channel's first frame counts without a level. */
+		assert(bursts == 14 || (!moves && bursts == 13));
+		assert(fake_measured.c.arfcn == 30 && fake_measured.used == gain && fake_measured.level == sum / n);
+		sum = n = 0;
+		bursts = 0;
+		moves++;
+	}
+	block_there = false;
+	assert(moves >= 2 && monitors[1]);
+	if (!neighbours)
+		assert(!monitors[0] && fake_gain[30] < START + ABOVE / 4);
+	else if (first != 30)
+		assert(monitors[0] >= monitors[1] * neighbours - neighbours &&
+		       monitors[0] <= monitors[1] * neighbours + neighbours);
 	struct gsm_l1_msg end = {.type = GSM_L1_DM_REL_REQ};
 	l1_sched_apply(&end);
 }
@@ -617,6 +715,11 @@ int main(void) {
 	check_call_levels(GSM_L1_CHAN_TCHF | 2, 1, 30);
 	check_call_levels(GSM_L1_CHAN_TCHF | 3, 1, 62);
 	check_call_levels(GSM_L1_CHAN_TCHH(1) | 4, 1, 62);
+	check_serving_monitors(GSM_L1_CHAN_SDCCH4(0), 0, 0, 0);
+	check_serving_monitors(GSM_L1_CHAN_SDCCH8(3) | 1, 0, 0, 0);
+	check_serving_monitors(GSM_L1_CHAN_SDCCH4(0), 0, 4, 60);
+	check_serving_monitors(GSM_L1_CHAN_SDCCH4(0), 0, 3, 30);
+	check_serving_monitors(GSM_L1_CHAN_TCHF | 2, 1, 0, 0);
 	check_cbch_correction();
 	return 0;
 }
