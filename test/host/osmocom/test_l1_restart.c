@@ -40,6 +40,8 @@ int osmo_l1ctl_inproc_rx(const uint8_t *msg, size_t len) {
 void cbch_resync(void) {}
 void cbch_reset(void) {}
 void osmo_l23_sim_resume(void) {}
+void osmo_l23_sim_pin_lost(void) {}
+bool sim_take_pin_lost(void) { return false; }
 void osmo_l23_sim_suspend(void) {}
 
 void cbch_si3(const uint8_t block[23]) {

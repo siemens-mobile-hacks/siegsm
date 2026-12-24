@@ -213,7 +213,11 @@ card's answer is `pin_result` or `puk_result`, with the tries left as the card's
 (TS 11.11 9.2.1). `l1_pin_tries()` and `l1_puk_tries()` give the last counts, also for a card that
 was blocked before the start. `puk_result` with `SIEGSM_PIN_BLOCKED` means that no PUK try is left:
 the SIM is unusable for good. SieGSM never sends a PUK a second time, neither after a failed
-exchange nor after a card reset, and logs no PIN and no PUK.
+exchange nor after a card reset, and logs no PIN and no PUK. An entry the card did not answer, or
+answered without a verdict, is `SIEGSM_PIN_ERROR` (or `SIEGSM_PIN_BLOCKED` when no try is left): the
+card may have counted it, so its tries are read again and it is not repeated. A PIN the card
+accepted is sent once more after a reset of the same card, only with all three tries left; otherwise
+the SIM asks for its PIN again, also while registered.
 
 **Network time.** `network_time` reports the time and zone of MM INFORMATION and GMM INFORMATION.
 Most networks send them after a location update, many never do. The time is UTC and the zone

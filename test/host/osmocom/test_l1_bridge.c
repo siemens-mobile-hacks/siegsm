@@ -27,6 +27,8 @@ int osmo_l1ctl_inproc_rx(const uint8_t *msg, size_t len) {
 	if (msg[0] == L1CTL_RESET_CONF || msg[0] == L1CTL_FBSB_CONF)
 		return 0;
 	assert(msg[0] == L1CTL_CCCH_MODE_CONF || msg[0] == L1CTL_SIM_CONF);
+	if (msg[0] == L1CTL_SIM_CONF)
+		assert(len >= sizeof(struct l1ctl_hdr) + 2); /* layer23 waits for ever without a status */
 	confirmations++;
 	return 0;
 }
@@ -57,6 +59,15 @@ int gsm_l1_sim(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max) {
 	resp[22] = 0x90;
 	return 24;
 }
+
+static bool pin_lost;
+static unsigned pin_lost_told;
+bool sim_take_pin_lost(void) {
+	bool lost = pin_lost;
+	pin_lost = false;
+	return lost;
+}
+void osmo_l23_sim_pin_lost(void) { pin_lost_told++; }
 
 void siegsm_event_pin_result(enum siegsm_pin_result result, uint8_t tries) {
 	told = result;
@@ -115,11 +126,31 @@ static void pin_counter(void) {
 	card_tries = 3;
 	verify(0x90, 0, SIEGSM_PIN_OK, 0);
 	assert(l1_pin_tries() == 3);
-	/* The card did not judge the PIN: nothing is counted. */
-	verify(0x6f, 0, SIEGSM_PIN_ERROR, 0);
+	/* No verdict: the card may have counted the PIN all the same, so its tries are read again. */
+	unsigned reads = status_reads;
+	verify(0x6f, 0, SIEGSM_PIN_ERROR, 3);
+	assert(status_reads == reads + 1 && l1_pin_tries() == 3);
 	verify_len = -EIO;
+	card_tries = 2;
+	verify(0x6f, 0, SIEGSM_PIN_ERROR, 2);
+	assert(status_reads == reads + 2 && l1_pin_tries() == 2);
+	card_tries = 0;
+	verify(0x6f, 0, SIEGSM_PIN_BLOCKED, 0);
+	card_tries = -1; /* a silent card */
 	verify(0x6f, 0, SIEGSM_PIN_ERROR, 0);
-	assert(l1_pin_tries() == 3);
+	assert(l1_pin_tries() == -1);
+}
+
+/* A card that lost its PIN in a reset: told once, not before a response is fetched. */
+static void pin_gone(void) {
+	card_tries = 2;
+	pin_lost = true;
+	assert(!submit(L1CTL_SIM_REQ, (uint8_t[]){0xa0, 0xa4, 0, 0, 2, 0x3f, 0}, 7));
+	assert(!pin_lost_told);
+	assert(!submit(L1CTL_SIM_REQ, (uint8_t[]){0xa0, 0xc0, 0, 0, 22}, 5));
+	assert(pin_lost_told == 1 && l1_pin_tries() == 2);
+	assert(!submit(L1CTL_SIM_REQ, (uint8_t[]){0xa0, 0xf2, 0, 0, 22}, 5));
+	assert(pin_lost_told == 1);
 }
 
 static void unblock(uint8_t sw1, uint8_t sw2, enum siegsm_pin_result want, uint8_t tries) {
@@ -142,8 +173,13 @@ static void puk_counter(void) {
 	card_puk_tries = 6;
 	unblock(0x98, 4, SIEGSM_PIN_WRONG, 6);
 	assert(!l1_pin_tries() && l1_puk_tries() == 6);
-	unblock(0x6f, 0, SIEGSM_PIN_ERROR, 0);
+	unblock(0x6f, 0, SIEGSM_PIN_ERROR, 6);
 	assert(l1_puk_tries() == 6);
+	card_puk_tries = 5;
+	verify_len = -EIO;
+	unblock(0x6f, 0, SIEGSM_PIN_ERROR, 5);
+	verify_len = 2;
+	assert(l1_puk_tries() == 5);
 	card_tries = -1; /* no STATUS */
 	unblock(0x98, 4, SIEGSM_PIN_WRONG, 0);
 	assert(l1_puk_tries() == -1);
@@ -299,6 +335,7 @@ int main(void) {
 	power_parameters();
 	pin_counter();
 	puk_counter();
+	pin_gone();
 	system_information();
 	return 0;
 }

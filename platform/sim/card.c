@@ -12,6 +12,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 #include <siegsm/port/l1hw.h>
 #include <siegsm/port/log.h>
@@ -358,6 +359,7 @@ static int power_up(struct sim_atr *atr) {
 }
 
 static int restore(const uint8_t *apdu);
+static void chv1_forget(void);
 
 int sim_start(struct sim_atr *atr) {
 	int ret;
@@ -378,6 +380,8 @@ int sim_start(struct sim_atr *atr) {
 	pps_tries = 0;
 	exchange(true);
 	ret = power_up(atr);
+	if (ret != 0)
+		chv1_forget();
 	/* A card started again after a failure: where layer23 left it (sim_apdu's recovery). */
 	if (ret == 0 && !resetting && restore(NULL) != 0)
 		siegsm_log(SIEGSM_LOG_WARN, "sim: the selection before the stop not restored");
@@ -585,15 +589,25 @@ out:
  * an EF), CHV1 verified again with the PIN that last passed or that an UNBLOCK set, and for a GET RESPONSE the command
  * whose response it fetches. The command is then sent again. Commands whose repetition could
  * cost a PIN try or count twice (VERIFY, CHANGE, DISABLE, ENABLE, UNBLOCK CHV; INCREASE) are
- * not repeated. */
+ * not repeated.
+ *
+ * The PIN is verified again only on the card that accepted it (its ICCID) and with all three
+ * tries left. It is forgotten when the card was gone, and at the first PIN command that was
+ * refused or not answered, this one included: then the user is asked (sim_take_pin_lost()). */
 
 #define RECOVER_TRIES 2u
 #define CHV_LEN       8u
+#define CHV_TRIES     3u
+#define EF_ICCID      0x2FE2u
+#define ICCID_LEN     10u
 
 static uint16_t sel_df[3] = {0x3F00u}; /* MF, DF, DF below it; 0 where unset */
 static uint16_t sel_ef;
 static uint8_t chv1[CHV_LEN];
 static bool chv1_known;
+static bool chv1_lost; /* until sim_take_pin_lost() */
+static uint8_t iccid[ICCID_LEN];
+static bool iccid_known;
 static uint8_t prev[SIM_APDU_MAX]; /* the last successful command, for a GET RESPONSE */
 static size_t prev_len;
 
@@ -604,6 +618,30 @@ static bool repeatable(uint8_t ins) {
 
 static bool status_ok(uint8_t sw1) {
 	return sw1 == 0x90 || sw1 == 0x91 || sw1 == 0x9E || sw1 == 0x9F;
+}
+
+static void chv1_forget(void) {
+	if (chv1_known)
+		chv1_lost = true;
+	chv1_known = false;
+	memset(chv1, 0, sizeof(chv1));
+}
+
+bool sim_take_pin_lost(void) {
+	siegsm_irqstate_t state = siegsm_irq_save();
+	bool lost = chv1_lost;
+
+	chv1_lost = false;
+	siegsm_irq_restore(state);
+	return lost;
+}
+
+/* VERIFY, CHANGE, DISABLE, ENABLE or UNBLOCK of CHV1, which UNBLOCK names 0. */
+static bool chv1_command(const uint8_t *apdu) {
+	uint8_t ins = apdu[1];
+
+	return ins == 0x2C ? apdu[3] == 0 :
+	       (ins == 0x20 || ins == 0x24 || ins == 0x26 || ins == 0x28) && apdu[3] == 1;
 }
 
 /* What a successful exchange changed in the card's state. */
@@ -639,6 +677,12 @@ static void note(const uint8_t *apdu, size_t len, const uint8_t *resp, int n) {
 		chv1_known = true;
 	} else if (ins == 0x24 || ins == 0x26 || ins == 0x28 || ins == 0x2C) {
 		chv1_known = false;
+	} else if (ins == 0xB0 && sel_ef == EF_ICCID && apdu[2] == 0 && apdu[3] == 0 &&
+	           n == (int)ICCID_LEN + 2) {
+		if (iccid_known && memcmp(iccid, resp, ICCID_LEN) != 0)
+			chv1_known = false;
+		memcpy(iccid, resp, ICCID_LEN);
+		iccid_known = true;
 	}
 	if (ins != 0xC0 && repeatable(ins)) {
 		for (size_t i = 0; i < len; i++)
@@ -657,25 +701,66 @@ static int replay(const uint8_t *apdu, size_t len) {
 	return n < 0 ? n : n >= 2 && status_ok(resp[n - 2]) ? 0 : -EPROTO;
 }
 
+/* At the MF after a reset: 1 when this is the card that accepted the PIN and all its tries are left,
+ * 0 when not, or a negative errno. It ends at the MF again. */
+static int chv1_allowed(void) {
+	static const uint8_t select_iccid[] = {0xA0, 0xA4, 0, 0, 2, EF_ICCID >> 8, EF_ICCID & 0xFF};
+	static const uint8_t read[] = {0xA0, 0xB0, 0, 0, ICCID_LEN};
+	static const uint8_t select_mf[] = {0xA0, 0xA4, 0, 0, 2, 0x3F, 0x00};
+	static const uint8_t response[] = {0xA0, 0xC0, 0, 0, 22};
+	uint8_t resp[SIM_APDU_MAX + 2];
+	int ret;
+
+	if (!iccid_known)
+		return 0;
+	ret = replay(select_iccid, sizeof(select_iccid));
+	if (ret == 0) {
+		ret = transfer(read, sizeof(read), resp, sizeof(resp));
+		if (ret >= 0)
+			ret = ret == (int)ICCID_LEN + 2 && status_ok(resp[ret - 2]) &&
+			      memcmp(resp, iccid, ICCID_LEN) == 0 ? 0 : -EPROTO;
+	}
+	if (ret == 0)
+		ret = replay(select_mf, sizeof(select_mf));
+	if (ret == 0)
+		ret = transfer(response, sizeof(response), resp, sizeof(resp));
+	if (ret < 0)
+		return ret == -EPROTO ? 0 : ret;
+	return ret == 22 + 2 && status_ok(resp[22]) && (resp[18] & 0x0F) == CHV_TRIES;
+}
+
+/* The accepted PIN once more. The stock has no such replay: it asks the user after every start of
+ * the card (doc/hw/sim.md, step 8). 0 as well when the card goes on without it. */
+static int chv1_again(void) {
+	uint8_t verify[5 + CHV_LEN] = {0xA0, 0x20, 0x00, 0x01, CHV_LEN};
+	int ret = chv1_allowed();
+
+	if (ret < 0)
+		return ret;
+	if (ret > 0) {
+		memcpy(verify + 5, chv1, CHV_LEN);
+		ret = replay(verify, sizeof(verify));
+		memset(verify, 0, sizeof(verify));
+		if (ret == 0)
+			return 0;
+	}
+	chv1_forget();
+	siegsm_log(SIEGSM_LOG_WARN, "sim: reset, the PIN is needed again (%d)", ret);
+	return ret == -EPROTO ? 0 : ret;
+}
+
 static int restore(const uint8_t *apdu) {
 	uint8_t select[7] = {0xA0, 0xA4, 0x00, 0x00, 0x02, 0, 0};
 	uint16_t path[] = {sel_df[1], sel_df[2], sel_ef};
-	int ret = 0;
-
 	/* After the reset the card is at the MF. */
+	int ret = chv1_known ? chv1_again() : 0;
+
 	for (unsigned int i = 0; i < 3 && ret == 0; i++) {
 		if (path[i] == 0)
 			continue;
 		select[5] = (uint8_t)(path[i] >> 8);
 		select[6] = (uint8_t)path[i];
 		ret = replay(select, sizeof(select));
-	}
-	if (ret == 0 && chv1_known) {
-		uint8_t verify[5 + CHV_LEN] = {0xA0, 0x20, 0x00, 0x01, CHV_LEN};
-
-		for (unsigned int i = 0; i < CHV_LEN; i++)
-			verify[5 + i] = chv1[i];
-		ret = replay(verify, sizeof(verify));
 	}
 	if (ret == 0 && apdu != NULL && apdu[1] == 0xC0)
 		ret = prev_len > 0 ? replay(prev, prev_len) : -ENOENT;
@@ -692,6 +777,7 @@ static int recover(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max, i
 		siegsm_msleep(RETRY_MS);
 		r = power_up(&atr);
 		if (r != 0) {
+			chv1_forget();
 			siegsm_log(SIEGSM_LOG_WARN, "sim: reset after %d: no card (%d)", ret, r);
 			return ret;
 		}
@@ -756,6 +842,8 @@ int sim_apdu(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max) {
 	ret = transfer(apdu, len, resp, max);
 	if (!resetting && (ret == -ETIMEDOUT || ret == -EIO))
 		ret = recover(apdu, len, resp, max, ret);
+	if (chv1_command(apdu) && (ret < 2 || !status_ok(resp[ret - 2])))
+		chv1_forget();
 	if (ret >= 2)
 		note(apdu, len, resp, ret);
 	if (!toolkit(apdu[1])) {

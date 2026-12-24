@@ -26,6 +26,12 @@ int osmo_l23_sim_unblock(const char *puk, const char *new_pin);
  * "sim reader" would, unless it already has one. 0: queued; -ENOTCONN: no app running. */
 int osmo_l23_sim_insert(void);
 
+/* The card was reset and has no accepted PIN any more (sim_take_pin_lost()): a card that was read
+ * asks for its PIN again. Any thread. */
+void osmo_l23_sim_pin_lost(void);
+struct osmocom_ms;
+void osmo_l23_subscr_pin_lost(struct osmocom_ms *ms); /* layer23's thread, common/subscriber.c */
+
 /* Ask the mobile and packet stacks to detach on their own thread.
  * The L1 worker continues serving the link until completion or its deadline. */
 void osmo_l23_sim_suspend(void);

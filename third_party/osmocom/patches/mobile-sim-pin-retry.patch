@@ -1,0 +1,52 @@
+layer23: a PIN or PUK without a verdict keeps the SIM
+
+A card that did not answer VERIFY or UNBLOCK CHV, or answered with another status word, was
+detached as failed while the PIN stayed required, so that no later entry reached it. It now
+waits for the next entry. osmo_l23_subscr_pin_lost() asks for the PIN of a card that was read
+already and lost it in a reset; the PIN then ends that without reading the card again.
+
+Against osmocom-bb 168b8c5 after mobile-pin-log.patch. It is separate from
+mobile-locigprs.patch, whose hunks lie elsewhere in the file.
+
+--- a/osmocom-bb/src/host/layer23/src/common/subscriber.c
++++ b/osmocom-bb/src/host/layer23/src/common/subscriber.c
+@@ -1165,6 +1165,15 @@
+ 	return 0;
+ }
+ 
++/* the card was reset and wants its PIN; while files are read, their answer tells */
++void osmo_l23_subscr_pin_lost(struct osmocom_ms *ms)
++{
++	struct gsm_subscriber *subscr = &ms->subscr;
++
++	if (subscr->sim_valid && !subscr_sim_files[subscr->sim_file_index].func)
++		subscr->sim_pin_required = true;
++}
++
+ static void subscr_sim_query_cb(struct osmocom_ms *ms, struct msgb *msg)
+ {
+ 	struct gsm_subscriber *subscr = &ms->subscr;
+@@ -1209,6 +1218,11 @@
+ 			subscr->sim_pin_required = true;
+ 			break;
+ 		default:
++			/* the PIN or PUK got no verdict: wait for the next entry */
++			if (subscr->sim_pin_required) {
++				LOGP(DMM, LOGL_NOTICE, "PIN not judged\n");
++				break;
++			}
+ 			if (sf->func && !sf->mandatory) {
+ 				LOGP(DMM, LOGL_NOTICE, "SIM reading failed, "
+ 					"ignoring!\n");
+@@ -1234,7 +1248,10 @@
+ 	/* if pin was successfully unlocked, then resend request */
+ 	if (subscr->sim_pin_required) {
+ 		subscr->sim_pin_required = false;
+-		subscr_sim_request(ms);
++		msgb_free(msg);
++		/* asked again after a card reset: all is read already */
++		if (sf->func)
++			subscr_sim_request(ms);
+ 		return;
+ 	}
+ 

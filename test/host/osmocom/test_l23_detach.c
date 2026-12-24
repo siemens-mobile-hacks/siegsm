@@ -41,6 +41,12 @@ int gsm_subscr_insert(struct osmocom_ms *ms) {
 	return 0;
 }
 
+static int lost;
+void osmo_l23_subscr_pin_lost(struct osmocom_ms *ms) {
+	assert(ms == &phone);
+	lost++;
+}
+
 static char given[2][9];
 static int given_mode, pins;
 int gsm_subscr_sim_pin(struct osmocom_ms *ms, const char *pin, const char *pin2, int8_t mode) {
@@ -130,6 +136,9 @@ static void pin_and_puk(void) {
 	assert(!osmo_l23_sim_pin("1234"));
 	dispatch();
 	assert(pins == 2 && !given_mode && !strcmp(given[0], "1234") && !given[1][0]);
+	osmo_l23_sim_pin_lost();
+	dispatch();
+	assert(lost == 1 && pins == 2);
 }
 
 static void sim_sms(void) {
