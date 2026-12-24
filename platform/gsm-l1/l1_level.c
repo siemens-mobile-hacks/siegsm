@@ -103,14 +103,15 @@ void l1_call_gain_move(void) {
 	}
 }
 
-bool l1_call_burst(struct l1_burst *b) {
-	bool valid = l1_level_take(b);
+/* EL71 A0BEC37C. */
+bool l1_call_burst(struct l1_burst *b, bool sent) {
+	bool valid = l1_level_take(b) && sent;
 
+	if (valid)
+		l1_call_gain_add(b);
 	if (++bursts > MOVE_BURSTS) {
 		bursts = 0;
 		l1_call_gain_move();
 	}
-	if (valid)
-		l1_call_gain_add(b);
 	return valid;
 }

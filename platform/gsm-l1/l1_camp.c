@@ -338,7 +338,7 @@ static void dedicated_level(void) {
 		return;
 	if (l1.fn == l1.rx_fn)
 		memset(&block_level, 0, sizeof(block_level));
-	if (!l1_call_burst(&b))
+	if (!l1_call_burst(&b, true))
 		return;
 	block_level.sum += b.power;
 	block_level.n++;
@@ -720,7 +720,10 @@ void l1_camp_frame_tx(void) {
 		return;
 	if (!slot->written)
 		write_control_block(slot);
-	(void)l1_dsp_cch_tx(l1.dm_tsc, l1.fn + 1u);
+	slot->written = false;
+	/* Refused right behind DM_EST's BB_OFF: the mid-frame step of this frame tries again. */
+	if (l1_dsp_cch_tx(l1.dm_tsc, l1.fn + 1u) != 0)
+		return;
 	l1_block_started(slot, l1.fn + 1u + BLOCK);
 }
 
@@ -784,7 +787,8 @@ void l1_camp_frame_start(void) {
 	} else if (slot->pending && (t3 == ul || c102 == sacch)) {
 		/* Only at a block's first frame: the DSP sends four bursts from here on. */
 		write_control_block(slot);
-		(void)l1_dsp_cch_tx(l1.dm_tsc, next);
+		if (l1_dsp_cch_tx(l1.dm_tsc, next) != 0)
+			return; /* it waits for the channel's next block */
 		l1_block_started(slot, next + BLOCK);
 		l1.tx_kind = L1_TX_BLOCK;
 	}

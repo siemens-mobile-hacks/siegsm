@@ -519,7 +519,13 @@ void l1_sched_frame(void) {
 	 * for thirty frames the channel ends anyway. The confirmation follows the BB_OFF. */
 	if (l1.reset_wait == 1u && l1.mode != L1_MODE_OFF) {
 		if (l1.block_read || ++l1.reset_frames >= 30u) {
+			bool mid = l1.mode == L1_MODE_CAMP && l1.probe.phase <= PROBE_QUEUED;
+
 			to_idle();
+			/* This frame's mid-frame step publishes nothing any more, and the TPU would run the
+			 * last window, perhaps a transmit one, once more (EL71 A0BAF178, A0A6FC6A). */
+			if (mid)
+				l1_publish_idle(l1.bank ^= 1u);
 			(void)l1_dsp_send(L1_CMD_BB_OFF, NULL, 0);
 			l1.reset_wait = l1_dsp_pending() ? 2u : 0u;
 		}

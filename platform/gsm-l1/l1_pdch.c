@@ -282,10 +282,9 @@ static void downlink(void) {
 }
 
 /*
- * The block for the uplink record of the block at u: a control block first (one asked for at
- * u, or one late for its own), then the oldest data block of u or before. Data blocks asked for
- * later stay; those not taken by their block go at a later one (the network takes a data block in
- * any block it grants).
+ * The block for the uplink record of the block at u: the control block asked for at u first, then
+ * the oldest data block of u or before. Data blocks asked for later stay; those not taken by their
+ * block go at a later one (the network takes a data block in any block it grants).
  */
 static int pick(uint32_t u) {
 	int best = -1;
@@ -308,23 +307,36 @@ static int pick(uint32_t u) {
 	return best;
 }
 
-static void confirm(void) {
-	for (unsigned int i = 0; i < TX_SLOTS; i++) {
-		struct l1_pdch_slot *slot = &l1.pdch_tx[i].slot;
-		struct gsm_l1_msg conf;
+static void finish(unsigned int i) {
+	struct l1_pdch_slot *slot = &l1.pdch_tx[i].slot;
+	struct gsm_l1_msg conf;
 
-		if (!slot->active || l1.fn <= l1.pdch_tx[i].fn + BLOCK)
-			continue;
-		memset(&conf, 0, sizeof(conf));
-		conf.type = GSM_L1_PDCH_UL_CONF;
-		conf.pdch_conf.tn = l1.pdch_tn;
-		/* The frame the upper layers named, not the one sent at: they match a control
-		 * block's confirmation against it (libosmo-gprs frees the TBF on it). */
-		conf.pdch_conf.fn = l1.pdch_tx[i].req_fn;
-		conf.pdch_conf.len = slot->len;
-		memcpy(conf.pdch_conf.block, slot->block, slot->len);
-		slot->active = false;
-		(void)l1_ring_put(&l1.ind, &conf);
+	memset(&conf, 0, sizeof(conf));
+	conf.type = GSM_L1_PDCH_UL_CONF;
+	conf.pdch_conf.tn = l1.pdch_tn;
+	/* The frame the upper layers named, not the one sent at: they match a control
+	 * block's confirmation against it (libosmo-gprs frees the TBF on it). */
+	conf.pdch_conf.fn = l1.pdch_tx[i].req_fn;
+	conf.pdch_conf.len = slot->len;
+	memcpy(conf.pdch_conf.block, slot->block, slot->len);
+	slot->pending = slot->active = false;
+	(void)l1_ring_put(&l1.ind, &conf);
+}
+
+static void confirm(void) {
+	for (unsigned int i = 0; i < TX_SLOTS; i++)
+		if (l1.pdch_tx[i].slot.active && l1.fn > l1.pdch_tx[i].fn + BLOCK)
+			finish(i);
+}
+
+/* A poll reserves its own block only (TS 44.060): an answer that missed the record of its block is
+ * dropped, as the stock does (EL71 A0A6D508). */
+static void drop_late_control(uint32_t u) {
+	for (unsigned int i = 0; i < TX_SLOTS; i++) {
+		const struct l1_pdch_slot *slot = &l1.pdch_tx[i].slot;
+
+		if (slot->pending && is_control(slot) && (int32_t)(l1.pdch_tx[i].fn - u) < 0)
+			finish(i);
 	}
 }
 
@@ -353,6 +365,7 @@ static void uplink(bool release) {
 
 	if (!l1_pdch_block_start(u) || u < l1.pdch_on_fn)
 		return;
+	drop_late_control(u);
 	i = pick(u);
 	if (i >= 0 && (release || l1.pdch_dsp_usf == L1_PDCH_NO_USF) && !is_control(&l1.pdch_tx[i].slot))
 		i = -1;
@@ -423,17 +436,23 @@ void l1_pdch_frame_start(void) {
 		downlink();
 		confirm();
 		if (l1.pdch_new_usf != l1.pdch_dsp_usf && l1_pdch_block_start(l1.fn + 1u)) {
-			/* Restart between blocks. Preserve a polled control response,
-			 * but never retry data from the superseded allocation. */
+			/* Restart between blocks. The record of a polled control block stays and goes
+			 * out in its block (EL71 A0A6DC50, A0BAF468); data from the superseded
+			 * allocation is never retried. */
+			bool control = false;
+
 			for (unsigned int i = 0; i < TX_SLOTS; i++) {
 				struct l1_pdch_slot *slot = &l1.pdch_tx[i].slot;
 
-				if (slot->active && l1.pdch_tx[i].fn == l1.fn + 1u) {
+				if (!slot->active || l1.pdch_tx[i].fn != l1.fn + 1u)
+					continue;
+				if (is_control(slot))
+					control = true;
+				else
 					slot->active = false;
-					slot->pending = is_control(slot);
-				}
 			}
-			l1_dsp_pdch_ul(NULL, 0, false);
+			if (!control)
+				l1_dsp_pdch_ul(NULL, 0, false);
 			start();
 			break;
 		}
@@ -673,7 +692,7 @@ void l1_pdch_apply(const struct gsm_l1_msg *m) {
 			break;
 		}
 		if ((int32_t)(local_fn - (l1.fn + UL_LEAD)) <= 0)
-			l1.pdch_stat.tx_late++; /* past its block's record: it goes at the next block */
+			l1.pdch_stat.tx_late++; /* past its block's record: data goes at a later block, control not at all */
 		l1.pdch_tx[idx].slot.len = m->pdch_ul.len;
 		memcpy(l1.pdch_tx[idx].slot.block, m->pdch_ul.block, m->pdch_ul.len);
 		l1.pdch_tx[idx].fn = local_fn;

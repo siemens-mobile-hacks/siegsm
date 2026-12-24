@@ -192,7 +192,7 @@ static bool subset_burst(uint32_t fn) {
 }
 
 /* EL71 A0BAE12E: with DTX a burst off the BCCH carrier may not have been sent, so that one of the
- * full set counts only when it was received well (0x17C). */
+ * full set counts, for the level and the gain, only when it was received well (0x17C). */
 #define SENT_QUALITY 0x17Cu
 
 static void measure_level(uint32_t fn) {
@@ -210,12 +210,13 @@ static void measure_level(uint32_t fn) {
 		}
 		memset(&levels, 0, sizeof(levels));
 	}
-	if (idle || !l1_tch_burst(fn, l1.dm_chan_nr) || !l1_call_burst(&b))
+	if (idle || !l1_tch_burst(fn, l1.dm_chan_nr))
 		return;
 	bool sub = subset_burst(fn);
+	bool sent = sub || (l1.tch_rx.arfcn == l1.cell.arfcn && l1.tch_rx.band == l1.cell.band) ||
+	            l1_timing_quality(l1hw_dsp_shared_get(0x8Fu)) >= SENT_QUALITY;
 
-	if (!sub && (b.c.arfcn != l1.cell.arfcn || b.c.band != l1.cell.band) &&
-	    l1_timing_quality(l1hw_dsp_shared_get(0x8Fu)) < SENT_QUALITY)
+	if (!l1_call_burst(&b, sent))
 		return;
 	l1.rxlev = l1_agc_rxlev(b.power);
 	levels.full += b.power;

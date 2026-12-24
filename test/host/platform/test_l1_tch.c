@@ -184,6 +184,14 @@ static void check_half(void) {
 	l1.dm_chan_nr = 0;
 }
 
+/* TS 45.008 8.3: the bursts always sent, of the SACCH and the SID frame. */
+static bool subset(uint32_t fn, bool half, unsigned int phase) {
+	unsigned int f = fn % 104;
+
+	return l1_sacch_age(fn, phase) % 26 == 0 ||
+	       (half ? (phase & 1u ? f % 52 >= 14 && f % 52 <= 20 : f % 52 <= 6) : f >= 52 && f <= 59);
+}
+
 /* A call with DTX: the bursts of the subset (TS 45.008 8.3) at -60 dBm, the others that were sent at
  * -80 and those that weren't at -100 with no quality. */
 static void check_levels(uint8_t nr, uint16_t arfcn, int want) {
@@ -198,8 +206,7 @@ static void check_levels(uint8_t nr, uint16_t arfcn, int want) {
 	receive_gain = l1_call_gain(l1.dm_carrier);
 	for (l1.fn = 2080 + 13 * phase; l1.fn <= 2080 + 13 * phase + 208; l1.fn++, l1.frames++) {
 		unsigned int f = l1.fn % 104, age = l1_sacch_age(l1.fn, phase) % 26;
-		bool sid = half ? (phase & 1u ? f % 52 >= 14 && f % 52 <= 20 : f % 52 <= 6) : f >= 52 && f <= 59;
-		bool sub = age == 0 || sid, sent = f % 3 == 0;
+		bool sub = subset(l1.fn, half, phase), sent = f % 3 == 0;
 
 		/* The idle frame and the other subchannel's hold no burst of ours. */
 		if ((!half && age == 13) || !l1_tch_burst(l1.fn, nr))
@@ -218,6 +225,25 @@ static void check_levels(uint8_t nr, uint16_t arfcn, int want) {
 		fprintf(stderr, "nr %#x arfcn %u: %#x\n", nr, arfcn, gsm_l1_tch_rxlev());
 	assert((gsm_l1_tch_rxlev() >> 8) == 50);
 	assert((gsm_l1_tch_rxlev() & 63) >= (want & 63) && (gsm_l1_tch_rxlev() & 63) <= want >> 8);
+
+	/* Speech at -80 dBm, a pause in which only the subset is sent, speech again. Off the BCCH carrier
+	 * the noise of the pause (-110 dBm) leaves the gain alone (EL71 A0BAE12E); on it every burst is
+	 * sent, so a weak one counts whatever its quality. */
+	enum { PAUSE = 208, SPEECH = 520, END = 728 };
+	uint16_t settled = 0;
+	bool moved = false;
+	for (unsigned int k = 0; k < END; k++, l1.fn++, l1.frames++) {
+		bool own = l1_tch_burst(l1.fn, nr) && (half || l1_sacch_age(l1.fn, phase) % 26 != 13);
+		bool sent = own && (k < PAUSE || k >= SPEECH || subset(l1.fn, half, phase));
+
+		burst_quality = sent ? 30000 : 100;
+		level_word = (uint16_t)(fake_level(sent ? 640 : 880, receive_gain) * 4);
+		if (k == PAUSE)
+			settled = l1_call_gain(l1.dm_carrier);
+		(void)l1_tch_frame_step(0);
+		moved |= k >= PAUSE && l1_call_gain(l1.dm_carrier) != settled;
+	}
+	assert(moved == (arfcn == 30));
 	fake_agc_on = false;
 }
 

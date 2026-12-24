@@ -23,7 +23,7 @@ static bool burst(struct gsm_l1_channel c, unsigned power_x8, struct l1_burst *b
 	l1_level_window(c, gain);
 	l1.frames++;
 	word = (uint16_t)(fake_level(power_x8, gain) * 4);
-	return l1_call_burst(b);
+	return l1_call_burst(b, true);
 }
 
 static void check_word(void) {
@@ -96,9 +96,21 @@ static void check_gains(void) {
 		l1_level_window(other, l1_call_gain(other));
 		l1.frames++;
 		word = 0xFFD5;
-		assert(!l1_call_burst(&b));
+		assert(!l1_call_burst(&b, true));
 	}
 	assert(l1_call_gain(other) == 30);
+
+	/* A burst that wasn't sent stays out of the mean and counts to the fourteen; the fourteenth
+	 * is in the mean (EL71 A0BEC37C). */
+	l1_call_gain_start(other);
+	for (unsigned i = 1; i <= 13; i++) {
+		l1_level_window(other, 30);
+		l1.frames++;
+		word = (uint16_t)(fake_level(880, 30) * 4);
+		assert(!l1_call_burst(&b, false) && l1_call_gain(other) == 30);
+	}
+	assert(burst(other, 900 - 8 * 30 - 2 * 240, &b) && l1_call_gain(other) == 40);
+	l1_call_gain_start(other);
 
 	/* A burst received before a move says nothing about the new state. */
 	b = (struct l1_burst){.c = other, .gain = 29, .level = 400};
