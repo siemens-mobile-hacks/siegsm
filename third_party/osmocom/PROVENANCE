@@ -117,6 +117,8 @@ osmocom-bb src/host/layer23, the in-process build (OSMO_PORT=inproc) only:
   modem-packet-attach.patch        no automatic packet attach while transmit or location updating is
                                    off (modem/app_modem.c)
   modem-tun-alloc.patch            a packet for the TUN without a msgb is dropped (modem/sndcp.c)
+  modem-pdch-msgb-free.patch       the packet channel's messages from layer 1 are freed
+                                   (modem/rlcmac.c)
 
 osmocom-bb src/host/virt_phy, the host build only:
   virtphy-ul-block-cnf.patch       uplink GPRS blocks are confirmed, as trxcon does, so a finished

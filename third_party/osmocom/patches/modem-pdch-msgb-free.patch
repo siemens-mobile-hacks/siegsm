@@ -1,0 +1,41 @@
+modem: free the PDCH messages of layer 1
+
+l1ctl_recv() leaves L1CTL_GPRS_DL_BLOCK_IND, _GPRS_RTS_IND and _GPRS_UL_BLOCK_CNF to these
+callbacks, and nobody freed them: neither the packet FSM's handlers, which pass the contents on to
+the RLC/MAC in the same call, nor osmo_fsm_inst_dispatch() when the state doesn't take the event.
+Each cost 408 bytes of heap, about 40 a second on a packet channel: a phone's 15 MB were gone after
+a quarter of an hour of traffic.
+
+--- a/osmocom-bb/src/host/layer23/src/modem/rlcmac.c
++++ b/osmocom-bb/src/host/layer23/src/modem/rlcmac.c
+@@ -162,19 +162,27 @@
+ 	}
+ }
+ 
++/* The FSM is done with the message when it returns, also when its state refused it. */
++static int dispatch_l1ctl(struct osmocom_ms *ms, uint32_t event, struct msgb *msg)
++{
++	int rc = osmo_fsm_inst_dispatch(ms->grr_fi, event, msg);
++	msgb_free(msg);
++	return rc;
++}
++
+ static int l1ctl_ul_block_cnf_cb(struct osmocom_ms *ms, struct msgb *msg)
+ {
+-	return osmo_fsm_inst_dispatch(ms->grr_fi, GRR_EV_PDCH_BLOCK_CNF, msg);
++	return dispatch_l1ctl(ms, GRR_EV_PDCH_BLOCK_CNF, msg);
+ }
+ 
+ static int l1ctl_dl_block_ind_cb(struct osmocom_ms *ms, struct msgb *msg)
+ {
+-	return osmo_fsm_inst_dispatch(ms->grr_fi, GRR_EV_PDCH_BLOCK_IND, msg);
++	return dispatch_l1ctl(ms, GRR_EV_PDCH_BLOCK_IND, msg);
+ }
+ 
+ static int l1ctl_rts_ind_cb(struct osmocom_ms *ms, struct msgb *msg)
+ {
+-	return osmo_fsm_inst_dispatch(ms->grr_fi, GRR_EV_PDCH_RTS_IND, msg);
++	return dispatch_l1ctl(ms, GRR_EV_PDCH_RTS_IND, msg);
+ }
+ 
+ int modem_rlcmac_init(struct osmocom_ms *ms)
