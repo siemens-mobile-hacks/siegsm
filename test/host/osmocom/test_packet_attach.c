@@ -9,12 +9,16 @@
 #include <osmocom/bb/modem/modem.h>
 #include <siegsm/gsm_l1.h>
 
+#include "l23_gprs_retry.h"
+
 static struct osmocom_ms phone;
 static unsigned requests;
-static bool allowed;
+static bool allowed, due = true;
 static int result;
 
 bool gsm_l1_transmit_on(void) { return allowed; }
+
+bool osmo_l23_gprs_attach_due(struct osmocom_ms *ms) { return due; }
 
 int modem_gmm_gmmreg_attach_req(const struct osmocom_ms *ms) {
 	assert(ms == &phone && app_data.modem_state == MODEM_ST_ATTACHING);
@@ -37,6 +41,10 @@ int main(void) {
 	}
 
 	phone.settings.no_lupd = false;
+	due = false;
+	assert(modem_gprs_attach_if_needed(&phone) == 0);
+	assert(!requests && app_data.modem_state == MODEM_ST_IDLE);
+	due = true;
 	result = -EIO;
 	assert(modem_gprs_attach_if_needed(&phone) == -EIO);
 	assert(requests == 1 && app_data.modem_state == MODEM_ST_IDLE);

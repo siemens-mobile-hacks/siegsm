@@ -1,0 +1,24 @@
+modem: refuse unexpected LLC primitives, do not assert
+
+--- a/osmocom-bb/src/host/layer23/src/modem/llc.c
++++ b/osmocom-bb/src/host/layer23/src/modem/llc.c
+@@ -127,7 +127,8 @@ int modem_llc_prim_up_cb(struct osmo_gprs_llc_prim *llc_prim, void *user_data)
+ 		break;
+ 	default:
+ 		LOGP(DLLC, LOGL_NOTICE, "%s(): Unexpected Rx %s\n", __func__, pdu_name);
+-		OSMO_ASSERT(0);
++		rc = -EINVAL;
++		break;
+ 	}
+ 	return rc;
+ }
+@@ -161,7 +162,8 @@ int modem_llc_prim_down_cb(struct osmo_gprs_llc_prim *llc_prim, void *user_data)
+ 		break;
+ 	default:
+ 		LOGP(DLLC, LOGL_DEBUG, "%s(): Unexpected Rx %s\n", __func__, pdu_name);
+-		OSMO_ASSERT(0);
++		rc = -EINVAL;
++		break;
+ 	}
+ 	return rc;
+ }

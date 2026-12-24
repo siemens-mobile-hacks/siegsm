@@ -1,0 +1,529 @@
+sm: activation, deactivation and refusals as TS 24.008 has them
+
+- The transaction identifier flag is 0 in what the MS sends for a
+  transaction it began (TS 24.007 11.2.3.1.3). It was 1, for which a
+  network may ignore the request (TS 24.008 8.3.2).
+- ACTIVATE PDP CONTEXT REQUEST is sent five times, 30 s apart (6.1.3.1.5),
+  then the activation has failed. Every failure reaches the upper layers,
+  with a cause, and the entity can be used again.
+- The LLC SAPI of the accept is checked (10.5.6.9) and passed on; an accept
+  that makes no sense, that SNDCP refuses or that the upper layers cannot
+  use is answered with DEACTIVATE PDP CONTEXT REQUEST.
+- DEACTIVATE PDP CONTEXT REQUEST of the network is answered and ends the
+  context (6.1.3.4.2), in SNDCP and above. So do a detach and a PDP context
+  status without it.
+- A REQUEST PDP CONTEXT ACTIVATION is rejected, an unknown message answered
+  with SM STATUS, and an SM STATUS with cause 81 ends the context (6.1.3.6).
+- No assertion depends on a message or a primitive from outside.
+
+--- a/include/osmocom/gprs/sm/sm_prim.h
++++ b/include/osmocom/gprs/sm/sm_prim.h
+@@ -94,6 +94,7 @@ struct osmo_gprs_sm_smreg_prim {
+ 						uint32_t allocated_tlli;
+ 						struct gprs_ra_id rai;
+ 					} gmm;
++					enum osmo_gprs_sm_llc_sapi llc_sapi; /* the network's choice */
+ 				} acc;
+ 				struct {
+ 					uint8_t cause;
+--- a/include/osmocom/gprs/sm/sm_private.h
++++ b/include/osmocom/gprs/sm/sm_private.h
+@@ -112,7 +112,7 @@ struct gprs_sm_entity {
+ 	uint8_t pco[OSMO_GPRS_SM_MBIFORM_MAXLEN];
+ 	uint8_t pco_len;
+ 
+-	uint8_t ti; /* transaction identifier */
++	uint8_t ti; /* transaction identifier, 0..6. The MS starts it, so that its messages have the TI flag 0 */
+ 
+ 	struct gprs_sm_ms_fsm_ctx ms_fsm;
+ };
+@@ -176,6 +176,7 @@ int gprs_sm_submit_smreg_pdp_deact_ind(const struct gprs_sm_entity *sme, enum gs
+ int gprs_sm_submit_snsm_act_ind(const struct gprs_sm_entity *sme);
+ int gprs_sm_submit_snsm_deact_ind(const struct gprs_sm_entity *sme);
+ int gprs_sm_tx_act_pdp_ctx_req(struct gprs_sm_entity *sme);
++int gprs_sm_tx_msg(struct gprs_sm_entity *sme, uint8_t transaction_id, uint8_t msg_type, uint8_t cause);
+ int gprs_sm_rx(struct gprs_sm_entity *sme, struct gsm48_hdr *gh, unsigned int len);
+ 
+ 
+--- a/src/sm/sm.c
++++ b/src/sm/sm.c
+@@ -228,6 +228,7 @@ int gprs_sm_submit_smreg_pdp_act_cnf(const struct gprs_sm_entity *sme, enum gsm4
+ 		sm_prim_tx->smreg.pdp_act_cnf.acc.gmm.allocated_ptmsi_sig = sme->ms->gmm.ptmsi_sig;
+ 		sm_prim_tx->smreg.pdp_act_cnf.acc.gmm.allocated_tlli = sme->ms->gmm.tlli;
+ 		memcpy(&sm_prim_tx->smreg.pdp_act_cnf.acc.gmm.rai, &sme->ms->gmm.ra, sizeof(sme->ms->gmm.ra));
++		sm_prim_tx->smreg.pdp_act_cnf.acc.llc_sapi = sme->llc_sapi;
+ 	} else {
+ 		sm_prim_tx->smreg.pdp_act_cnf.rej.cause = cause;
+ 	}
+@@ -249,7 +250,7 @@ int gprs_sm_submit_smreg_pdp_deact_ind(const struct gprs_sm_entity *sme, enum gs
+ 	sm_prim_tx->smreg.pdp_deact_ind.cause = cause;
+ 	sm_prim_tx->smreg.pdp_deact_ind.pco_len = sme->pco_len;
+ 	if (sme->pco_len)
+-		memcpy(sm_prim_tx->smreg.pdp_deact_cnf.pco, &sme->pco, sme->pco_len);
++		memcpy(sm_prim_tx->smreg.pdp_deact_ind.pco, &sme->pco, sme->pco_len);
+ 
+ 	rc = gprs_sm_prim_call_up_cb(sm_prim_tx);
+ 	return rc;
+@@ -294,7 +295,7 @@ int gprs_sm_tx_act_pdp_ctx_req(struct gprs_sm_entity *sme)
+ 
+ 	LOGSME(sme, LOGL_INFO, "Tx SM Activate PDP Context Request\n");
+ 	gmm_prim = osmo_gprs_gmm_prim_alloc_gmmsm_unitdata_req(
+-			sme->ms->ms_id, NULL, GPRS_SM_ALLOC_SIZE);
++			sme->sess_id, NULL, GPRS_SM_ALLOC_SIZE);
+ 	msg = gmm_prim->oph.msg;
+ 	msg->l3h = msg->tail;
+ 	rc = gprs_sm_build_act_pdp_ctx_req(sme, msg);
+@@ -310,6 +311,27 @@ int gprs_sm_tx_act_pdp_ctx_req(struct gprs_sm_entity *sme)
+ 	return rc;
+ }
+ 
++/* Tx an SM message that has a cause at most: Deactivate PDP context request (9.5.8) or accept
++ * (9.5.9), Request PDP context activation reject (9.5.5), SM Status (9.5.21). cause 0: none */
++int gprs_sm_tx_msg(struct gprs_sm_entity *sme, uint8_t transaction_id, uint8_t msg_type, uint8_t cause)
++{
++	uint8_t smpdu[] = { GSM48_PDISC_SM_GPRS | (transaction_id << 4), msg_type, cause };
++	struct osmo_gprs_gmm_prim *gmm_prim;
++
++	LOGSME(sme, LOGL_INFO, "Tx SM message type=0x%02x cause='%s' (%u)\n", msg_type,
++	       get_value_string(gsm48_gsm_cause_names, cause), cause);
++	gmm_prim = osmo_gprs_gmm_prim_alloc_gmmsm_unitdata_req(
++			sme->sess_id, smpdu, cause ? sizeof(smpdu) : sizeof(smpdu) - 1);
++	return gprs_sm_prim_call_gmm_down_cb(gmm_prim);
++}
++
++/* The network made a PDP context that the MS cannot use: end it on both sides. */
++static int gprs_sm_act_failed(struct gprs_sm_entity *sme, enum gsm48_gsm_cause cause)
++{
++	gprs_sm_tx_msg(sme, sme->ti, GSM48_MT_GSM_DEACT_PDP_REQ, cause);
++	return osmo_fsm_inst_dispatch(sme->ms_fsm.fi, GPRS_SM_MS_EV_RX_ACT_PDP_CTX_REJ, &cause);
++}
++
+ /* 3GPP TS 24.008 § 9.5.2: Activate PDP Context Accept */
+ static int gprs_sm_rx_act_pdp_ack(struct gprs_sm_entity *sme,
+ 				    struct gsm48_hdr *gh,
+@@ -325,9 +347,25 @@ static int gprs_sm_rx_act_pdp_ack(struct gprs_sm_entity *sme,
+ 
+ 	LOGSME(sme, LOGL_INFO, "Rx SM Activate PDP Context Accept\n");
+ 
++	/* The network repeats it for a repeated request */
++	if (sme->ms_fsm.fi->state != GPRS_SM_MS_ST_PDP_ACTIVE_PENDING)
++		return 0;
++
+ 	if (len < (ofs + 2) - (uint8_t *)gh)
+ 		goto tooshort;
+-	sme->llc_sapi = *ofs++;
++	/* 10.5.6.9 LLC service access point identifier */
++	switch (*ofs & 0x0f) {
++	case OSMO_GPRS_SM_LLC_SAPI_SAPI3:
++	case OSMO_GPRS_SM_LLC_SAPI_SAPI5:
++	case OSMO_GPRS_SM_LLC_SAPI_SAPI9:
++	case OSMO_GPRS_SM_LLC_SAPI_SAPI11:
++		sme->llc_sapi = *ofs & 0x0f;
++		break;
++	default:
++		LOGSME(sme, LOGL_ERROR, "Rx SM Activate PDP Context Accept: wrong LLC SAPI %u\n", *ofs & 0x0f);
++		goto rejected;
++	}
++	ofs++;
+ 	qos_len = *ofs++;
+ 
+ 	if (qos_len > ARRAY_SIZE(sme->qos)) {
+@@ -339,6 +377,7 @@ static int gprs_sm_rx_act_pdp_ack(struct gprs_sm_entity *sme,
+ 	if (len < (ofs + qos_len) - (uint8_t *)gh)
+ 		goto tooshort;
+ 	memcpy(sme->qos, ofs, qos_len);
++	sme->qos_len = qos_len;
+ 
+ 	ofs += qos_len;
+ 
+@@ -377,15 +416,13 @@ static int gprs_sm_rx_act_pdp_ack(struct gprs_sm_entity *sme,
+ 		}
+ 	}
+ 
+-	rc = osmo_fsm_inst_dispatch(sme->ms_fsm.fi, GPRS_SM_MS_EV_RX_ACT_PDP_CTX_ACC, NULL);
+-	if (rc < 0)
+-		goto rejected;
+-	return rc;
++	return osmo_fsm_inst_dispatch(sme->ms_fsm.fi, GPRS_SM_MS_EV_RX_ACT_PDP_CTX_ACC, NULL);
+ 
+ tooshort:
+ 	LOGSME(sme, LOGL_ERROR, "Rx GMM message too short! len=%u\n", len);
+ rejected:
+-	return -EINVAL; /* TODO: what to do on error? */
++	gprs_sm_act_failed(sme, GSM_CAUSE_INV_MAND_INFO);
++	return -EINVAL;
+ }
+ 
+ /* 3GPP TS 24.008 § 9.5.3: Activate PDP Context rej */
+@@ -405,7 +442,8 @@ static int gprs_sm_rx_act_pdp_rej(struct gprs_sm_entity *sme,
+ 
+ 	if (len < (ofs + 1) - (uint8_t *)gh)
+ 		goto tooshort;
+-	cause = *ofs++;
++	/* 0 is no cause, and an accept for gprs_sm_submit_smreg_pdp_act_cnf() */
++	cause = *ofs++ ? : GSM_CAUSE_PROTO_ERR_UNSPEC;
+ 
+ 	if (len > ofs - (uint8_t *)gh) {
+ 		rc = gprs_sm_tlv_parse(&tp, ofs, len - (ofs - (uint8_t *)gh));
+@@ -438,14 +476,55 @@ rejected:
+ 	return -EINVAL; /* TODO: what to do on error? */
+ }
+ 
++/* 3GPP TS 24.008 § 9.5.8: Deactivate PDP Context Request (network originated) */
++static int gprs_sm_rx_deact_pdp_req(struct gprs_sm_entity *sme, struct gsm48_hdr *gh, unsigned int len)
++{
++	enum gsm48_gsm_cause cause = GSM_CAUSE_PROTO_ERR_UNSPEC;
++
++	if (len > sizeof(*gh) && gh->data[0])
++		cause = gh->data[0];
++	LOGSME(sme, LOGL_NOTICE, "Rx SM Deactivate PDP Context Request cause='%s' (%u)\n",
++	       get_value_string(gsm48_gsm_cause_names, cause), cause);
++
++	gprs_sm_tx_msg(sme, sme->ti, GSM48_MT_GSM_DEACT_PDP_ACK, 0);
++	return osmo_fsm_inst_dispatch(sme->ms_fsm.fi, GPRS_SM_MS_EV_RX_DEACT_PDP_CTX_REQ, &cause);
++}
++
++/* 3GPP TS 24.008 § 9.5.21: SM Status */
++static int gprs_sm_rx_status(struct gprs_sm_entity *sme, struct gsm48_hdr *gh, unsigned int len)
++{
++	enum gsm48_gsm_cause cause = len > sizeof(*gh) ? gh->data[0] : 0;
++
++	LOGSME(sme, LOGL_NOTICE, "Rx SM Status cause='%s' (%u)\n",
++	       get_value_string(gsm48_gsm_cause_names, cause), cause);
++
++	/* 6.1.3.7: the network does not know the PDP context */
++	if (cause == GSM_CAUSE_INVALID_TRANS_ID)
++		return osmo_fsm_inst_dispatch(sme->ms_fsm.fi, GPRS_SM_MS_EV_RX_DEACT_PDP_CTX_REQ, &cause);
++	return 0;
++}
++
+ /* Rx Session Management PDU */
+ int gprs_sm_rx(struct gprs_sm_entity *sme, struct gsm48_hdr *gh, unsigned int len)
+ {
+ 	int rc = 0;
++	uint8_t transaction_id;
++
+ 	if (len < sizeof(struct gsm48_hdr)) {
+ 		LOGSME(sme, LOGL_ERROR, "Rx GMM message too short! len=%u\n", len);
+ 		return -EINVAL;
+ 	}
++	transaction_id = gsm48_hdr_trans_id(gh);
++
++	if (gh->msg_type == GSM48_MT_GSM_REQ_PDP_ACT)
++		return gprs_sm_tx_msg(sme, transaction_id ^ 0x8, GSM48_MT_GSM_REQ_PDP_ACT_REJ,
++				      GSM_CAUSE_FEATURE_NOTSUPP);
++
++	if ((transaction_id & 0x7) != sme->ti) {
++		LOGSME(sme, LOGL_NOTICE, "Rx SM message type=%u for unknown TI %u\n",
++		       gh->msg_type, transaction_id);
++		return -EINVAL;
++	}
+ 
+ 	switch (gh->msg_type) {
+ 	case GSM48_MT_GSM_ACT_PDP_ACK:
+@@ -454,10 +533,21 @@ int gprs_sm_rx(struct gprs_sm_entity *sme, struct gsm48_hdr *gh, unsigned int le
+ 	case GSM48_MT_GSM_ACT_PDP_REJ:
+ 		rc = gprs_sm_rx_act_pdp_rej(sme, gh, len);
+ 		break;
++	case GSM48_MT_GSM_DEACT_PDP_REQ:
++		rc = gprs_sm_rx_deact_pdp_req(sme, gh, len);
++		break;
++	case GSM48_MT_GSM_DEACT_PDP_ACK:
++		/* To gprs_sm_act_failed(), which does not wait for it */
++		break;
++	case GSM48_MT_GSM_STATUS:
++		rc = gprs_sm_rx_status(sme, gh, len);
++		break;
+ 	default:
+ 		LOGSME(sme, LOGL_ERROR,
+ 			"Rx SM message not implemented! type=%u len=%u\n",
+ 			gh->msg_type, len);
++		/* 8.4 */
++		gprs_sm_tx_msg(sme, transaction_id ^ 0x8, GSM48_MT_GSM_STATUS, GSM_CAUSE_MSGT_NOTEXIST_NOTIMPL);
+ 		rc = -EINVAL;
+ 	}
+ 
+@@ -466,6 +556,7 @@ int gprs_sm_rx(struct gprs_sm_entity *sme, struct gsm48_hdr *gh, unsigned int le
+ 
+ void gprs_sm_handle_ie_pdp_ctx_status(struct gprs_sm_ms *ms, const uint8_t *pdp_status)
+ {
++	enum gsm48_gsm_cause cause = GSM_CAUSE_REACT_RQD;
+ 	unsigned int i;
+ 	/* 24.008 4.7.5.1.3: If the PDP context status information element is
+ 	 * included in ROUTING AREA UPDATE REQUEST message, then the network
+@@ -477,7 +568,8 @@ void gprs_sm_handle_ie_pdp_ctx_status(struct gprs_sm_ms *ms, const uint8_t *pdp_
+ 	for (i = 0; i < ARRAY_SIZE(ms->pdp); i++) {
+ 		struct gprs_sm_entity *sme = ms->pdp[i];
+ 		bool inactive;
+-		if (!sme)
++		/* The network has nothing yet of a context that is still being activated */
++		if (!sme || sme->ms_fsm.fi->state != GPRS_SM_MS_ST_PDP_ACTIVE)
+ 			continue;
+ 
+ 		inactive = (sme->nsapi < 8) ?
+@@ -487,8 +579,6 @@ void gprs_sm_handle_ie_pdp_ctx_status(struct gprs_sm_ms *ms, const uint8_t *pdp_
+ 			continue;
+ 		LOGSME(sme, LOGL_NOTICE,
+ 		       "PDP context status informs PDP context is PDP-INACTIVE, deleting\n");
+-		gprs_sm_submit_snsm_deact_ind(sme);
+-		/* See TS 24.007 Appendix C.10: Wait for SNSM-DEACTIVATE.rsp,
+-		 * then submit SMREG-DEACTIVATE.ind and free the object */
++		osmo_fsm_inst_dispatch(sme->ms_fsm.fi, GPRS_SM_MS_EV_RX_DEACT_PDP_CTX_REQ, &cause);
+ 	}
+ }
+--- a/src/sm/sm_ms_fsm.c
++++ b/src/sm/sm_ms_fsm.c
+@@ -43,6 +43,25 @@ static const struct osmo_tdef_state_timeout sm_ms_fsm_timeouts[32] = {
+ #define sm_ms_fsm_state_chg(fi, NEXT_STATE) \
+ 	osmo_tdef_fsm_inst_state_chg(fi, NEXT_STATE, sm_ms_fsm_timeouts, g_sm_ctx->T_defs, -1)
+ 
++/* The activation ended without a PDP context. */
++static void pdp_act_failed(struct osmo_fsm_inst *fi, enum gsm48_gsm_cause cause)
++{
++	struct gprs_sm_ms_fsm_ctx *ctx = (struct gprs_sm_ms_fsm_ctx *)fi->priv;
++
++	sm_ms_fsm_state_chg(fi, GPRS_SM_MS_ST_PDP_INACTIVE);
++	gprs_sm_submit_smreg_pdp_act_cnf(ctx->sme, cause);
++}
++
++/* The PDP context is gone: tell SNDCP and the upper layers. */
++static void pdp_deactivated(struct osmo_fsm_inst *fi, enum gsm48_gsm_cause cause)
++{
++	struct gprs_sm_ms_fsm_ctx *ctx = (struct gprs_sm_ms_fsm_ctx *)fi->priv;
++
++	sm_ms_fsm_state_chg(fi, GPRS_SM_MS_ST_PDP_INACTIVE);
++	gprs_sm_submit_snsm_deact_ind(ctx->sme);
++	gprs_sm_submit_smreg_pdp_deact_ind(ctx->sme, cause);
++}
++
+ static void st_sm_ms_pdp_inactive_on_enter(struct osmo_fsm_inst *fi, uint32_t prev_state)
+ {
+ 	/* PDP became inactive, there's no use in keeping it.
+@@ -75,31 +94,39 @@ static void st_sm_ms_pdp_active_pending_on_enter(struct osmo_fsm_inst *fi, uint3
+ static void st_sm_ms_pdp_active_pending(struct osmo_fsm_inst *fi, uint32_t event, void *data)
+ {
+ 	struct gprs_sm_ms_fsm_ctx *ctx = (struct gprs_sm_ms_fsm_ctx *)fi->priv;
++	int rc;
+ 
+ 	switch (event) {
+ 	case GPRS_SM_MS_EV_RX_GMM_ESTABLISH_CNF:
+ 		gprs_sm_tx_act_pdp_ctx_req(ctx->sme);
+ 		break;
+ 	case GPRS_SM_MS_EV_RX_GMM_ESTABLISH_REJ:
+-		sm_ms_fsm_state_chg(fi, GPRS_SM_MS_ST_PDP_INACTIVE);
++	case GPRS_SM_MS_EV_GMM_RELEASE_IND:
++		pdp_act_failed(fi, GSM_CAUSE_NET_FAIL);
+ 		break;
+ 	case GPRS_SM_MS_EV_RX_ACT_PDP_CTX_REJ:
+-		sm_ms_fsm_state_chg(fi, GPRS_SM_MS_ST_PDP_INACTIVE);
+-		gprs_sm_submit_smreg_pdp_act_cnf(ctx->sme, *((enum gsm48_gsm_cause *)data));
++	case GPRS_SM_MS_EV_RX_DEACT_PDP_CTX_REQ:
++		pdp_act_failed(fi, *((enum gsm48_gsm_cause *)data));
+ 		break;
+ 	case GPRS_SM_MS_EV_RX_ACT_PDP_CTX_ACC:
++		/* SNDCP answers with SNSM-ACTIVATE-RSP (GPRS_SM_MS_EV_NSAPI_ACTIVATED)
++		 * before this returns, see TS 24.007 C.6. */
+ 		gprs_sm_submit_snsm_act_ind(ctx->sme);
+-		/* Submitting SMREG-PDP-ACT-CNF is delayed until ,
+-		 * SNSM-ACTIVATE-RSP (GPRS_SM_MS_EV_NSAPI_ACTIVATED) is received
+-		 * from SNDCP, see TS 24.007 C.6 */
++		if (fi->state != GPRS_SM_MS_ST_PDP_ACTIVE) {
++			gprs_sm_tx_msg(ctx->sme, ctx->sme->ti, GSM48_MT_GSM_DEACT_PDP_REQ, GSM_CAUSE_LLC_SNDCP_FAIL);
++			pdp_act_failed(fi, GSM_CAUSE_LLC_SNDCP_FAIL);
++			break;
++		}
++		rc = gprs_sm_submit_smreg_pdp_act_cnf(ctx->sme, (enum gsm48_gsm_cause)0);
++		if (rc < 0 && fi->state == GPRS_SM_MS_ST_PDP_ACTIVE) {
++			/* The upper layers can't use it, e.g. for its type of address */
++			gprs_sm_tx_msg(ctx->sme, ctx->sme->ti, GSM48_MT_GSM_DEACT_PDP_REQ, GSM_CAUSE_DEACT_REGULAR);
++			sm_ms_fsm_state_chg(fi, GPRS_SM_MS_ST_PDP_INACTIVE);
++			gprs_sm_submit_snsm_deact_ind(ctx->sme);
++		}
+ 		break;
+ 	case GPRS_SM_MS_EV_NSAPI_ACTIVATED:
+-		/* see TS 24.007 C.6 */
+ 		sm_ms_fsm_state_chg(fi, GPRS_SM_MS_ST_PDP_ACTIVE);
+-		gprs_sm_submit_smreg_pdp_act_cnf(ctx->sme, (enum gsm48_gsm_cause)0);
+-		break;
+-	case GPRS_SM_MS_EV_GMM_RELEASE_IND:
+-		sm_ms_fsm_state_chg(fi, GPRS_SM_MS_ST_PDP_INACTIVE);
+ 		break;
+ 	default:
+ 		OSMO_ASSERT(0);
+@@ -110,8 +137,7 @@ static void st_sm_ms_pdp_active(struct osmo_fsm_inst *fi, uint32_t event, void *
+ {
+ 	switch (event) {
+ 	case GPRS_SM_MS_EV_RX_DEACT_PDP_CTX_REQ:
+-		/* TODO: Tx PDP DEACT ACC */
+-		sm_ms_fsm_state_chg(fi, GPRS_SM_MS_ST_PDP_INACTIVE);
++		pdp_deactivated(fi, *((enum gsm48_gsm_cause *)data));
+ 		break;
+ 	case GPRS_SM_MS_EV_TX_DEACT_PDP_CTX_REQ:
+ 		sm_ms_fsm_state_chg(fi, GPRS_SM_MS_ST_PDP_INACTIVE_PENDING);
+@@ -120,7 +146,7 @@ static void st_sm_ms_pdp_active(struct osmo_fsm_inst *fi, uint32_t event, void *
+ 		sm_ms_fsm_state_chg(fi, GPRS_SM_MS_ST_PDP_MODIFY_PENDING);
+ 		break;
+ 	case GPRS_SM_MS_EV_GMM_RELEASE_IND:
+-		sm_ms_fsm_state_chg(fi, GPRS_SM_MS_ST_PDP_INACTIVE);
++		pdp_deactivated(fi, GSM_CAUSE_NET_FAIL);
+ 		break;
+ 	default:
+ 		OSMO_ASSERT(0);
+@@ -131,8 +157,7 @@ static void st_sm_ms_pdp_modify_pending(struct osmo_fsm_inst *fi, uint32_t event
+ {
+ 	switch (event) {
+ 	case GPRS_SM_MS_EV_RX_DEACT_PDP_CTX_REQ:
+-		/* TODO: Tx PDP DEACT ACC */
+-		sm_ms_fsm_state_chg(fi, GPRS_SM_MS_ST_PDP_INACTIVE);
++		pdp_deactivated(fi, *((enum gsm48_gsm_cause *)data));
+ 		break;
+ 	case GPRS_SM_MS_EV_RX_MOD_PDP_CTX_REJ:
+ 		sm_ms_fsm_state_chg(fi, GPRS_SM_MS_ST_PDP_INACTIVE_PENDING);
+@@ -141,7 +166,7 @@ static void st_sm_ms_pdp_modify_pending(struct osmo_fsm_inst *fi, uint32_t event
+ 		sm_ms_fsm_state_chg(fi, GPRS_SM_MS_ST_PDP_ACTIVE);
+ 		break;
+ 	case GPRS_SM_MS_EV_GMM_RELEASE_IND:
+-		sm_ms_fsm_state_chg(fi, GPRS_SM_MS_ST_PDP_INACTIVE);
++		pdp_deactivated(fi, GSM_CAUSE_NET_FAIL);
+ 		break;
+ 	default:
+ 		OSMO_ASSERT(0);
+@@ -155,7 +180,7 @@ static void st_sm_ms_pdp_inactive_pending(struct osmo_fsm_inst *fi, uint32_t eve
+ 		sm_ms_fsm_state_chg(fi, GPRS_SM_MS_ST_PDP_INACTIVE);
+ 		break;
+ 	case GPRS_SM_MS_EV_GMM_RELEASE_IND:
+-		sm_ms_fsm_state_chg(fi, GPRS_SM_MS_ST_PDP_INACTIVE);
++		pdp_deactivated(fi, GSM_CAUSE_NET_FAIL);
+ 		break;
+ 	default:
+ 		OSMO_ASSERT(0);
+@@ -174,7 +199,7 @@ static int sm_ms_fsm_timer_cb(struct osmo_fsm_inst *fi)
+ 		ctx->act_pdp_ctx_attempts++;
+ 		LOGPFSML(ctx->fi, LOGL_INFO, "T3380 timeout attempts=%u\n", ctx->act_pdp_ctx_attempts);
+ 		OSMO_ASSERT(fi->state == GPRS_SM_MS_ST_PDP_ACTIVE_PENDING);
+-		if (ctx->act_pdp_ctx_attempts == 4) {
++		if (ctx->act_pdp_ctx_attempts == 5) {
+ 			enum gsm48_gsm_cause cause = GSM_CAUSE_SERV_OPT_TEMP_OOO;
+ 			/* TS 24.008 6.1.3.1.5:
+ 			 * "On the first expiry of the timer T3380, the MS shall resend the ACTIVATE PDP
+@@ -214,6 +239,7 @@ static struct osmo_fsm_state sm_ms_fsm_states[] = {
+ 			X(GPRS_SM_MS_EV_RX_ACT_PDP_CTX_REJ) |
+ 			X(GPRS_SM_MS_EV_RX_ACT_PDP_CTX_ACC) |
+ 			X(GPRS_SM_MS_EV_NSAPI_ACTIVATED) |
++			X(GPRS_SM_MS_EV_RX_DEACT_PDP_CTX_REQ) |
+ 			X(GPRS_SM_MS_EV_GMM_RELEASE_IND),
+ 		.out_state_mask =
+ 			X(GPRS_SM_MS_ST_PDP_INACTIVE) |
+--- a/src/sm/sm_pdu.c
++++ b/src/sm/sm_pdu.c
+@@ -115,6 +115,11 @@ int gprs_sm_pdp_addr_dec(const struct gprs_sm_pdp_addr *pdp_addr,
+ 	osa4->u.sa.sa_family = AF_UNSPEC;
+ 	osa6->u.sa.sa_family = AF_UNSPEC;
+ 
++	if (pdp_addr_len < 2) {
++		LOGSM(LOGL_INFO, "Wrong PDP address length %u\n", pdp_addr_len);
++		return -EINVAL;
++	}
++
+ 	switch (pdp_addr->organization) {
+ 	case GPRS_SM_PDP_ADDR_ORG_IETF:
+ 		break;
+@@ -178,10 +183,9 @@ int gprs_sm_build_act_pdp_ctx_req(struct gprs_sm_entity *sme,
+ 	struct gsm48_hdr *gh;
+ 	uint8_t *l;
+ 	int rc;
+-	uint8_t transaction_id = sme->ti ^ 0x8; /* flip */
+ 
+ 	gh = (struct gsm48_hdr *) msgb_put(msg, sizeof(*gh));
+-	gh->proto_discr = GSM48_PDISC_SM_GPRS | (transaction_id << 4);
++	gh->proto_discr = GSM48_PDISC_SM_GPRS | (sme->ti << 4);
+ 	gh->msg_type = GSM48_MT_GSM_ACT_PDP_REQ;
+ 
+ 	/* 10.5.6.2 Requested NSAPI */
+--- a/src/sm/sm_prim.c
++++ b/src/sm/sm_prim.c
+@@ -248,14 +248,17 @@ static int gprs_sm_prim_handle_smreg_pdp_act_req(struct osmo_gprs_sm_prim *sm_pr
+ 		OSMO_ASSERT(ms);
+ 	} else {
+ 		sme = gprs_sm_ms_get_pdp_ctx(ms, smreg->pdp_act_req.nsapi);
+-		if (sme) {
++		if (sme && sme->ms_fsm.fi->state != GPRS_SM_MS_ST_PDP_INACTIVE) {
+ 			LOGSME(sme, LOGL_ERROR, "Rx SMREG-PDP-ACT.req for already existing PDP context\n");
+ 			return -EINVAL;
+ 		}
+ 	}
+ 
+-	sme = gprs_sm_entity_alloc(ms, smreg->pdp_act_req.nsapi);
+-	OSMO_ASSERT(sme);
++	if (!sme) {
++		sme = gprs_sm_entity_alloc(ms, smreg->pdp_act_req.nsapi);
++		OSMO_ASSERT(sme);
++	}
++	sme->ms_fsm.act_pdp_ctx_attempts = 0;
+ 
+ 	if (smreg->pdp_act_req.llc_sapi != OSMO_GPRS_SM_LLC_SAPI_UNASSIGNED)
+ 		sme->llc_sapi = smreg->pdp_act_req.llc_sapi;
+@@ -302,6 +305,7 @@ static int gprs_sm_prim_handle_smreg(struct osmo_gprs_sm_prim *sm_prim)
+ 		break;
+ 	default:
+ 		rc = gprs_sm_prim_handle_unsupported(sm_prim);
++		rc = 1;
+ 	}
+ 	return rc;
+ }
+@@ -373,37 +377,6 @@ static int gprs_sm_prim_handle_snsm_act_resp(struct osmo_gprs_sndcp_prim *sndcp_
+ 	return rc;
+ }
+ 
+-/* TS 24.007 5.1.2.22 SNSM-DEACTIVATE.response: */
+-static int gprs_sm_prim_handle_snsm_deact_resp(struct osmo_gprs_sndcp_prim *sndcp_prim)
+-{
+-	int rc;
+-	struct gprs_sm_ms *ms;
+-	struct gprs_sm_entity *sme;
+-
+-	ms = gprs_sm_find_ms_by_tlli(sndcp_prim->snsm.tlli);
+-	if (!ms) {
+-		LOGSM(LOGL_ERROR, "Rx %s: Unable to find MS with TLLI=0x%08x\n",
+-		      osmo_gprs_sndcp_prim_name(sndcp_prim), sndcp_prim->snsm.tlli);
+-		return -ENOENT;
+-	}
+-
+-	sme = gprs_sm_ms_get_pdp_ctx(ms, sndcp_prim->snsm.activate_rsp.nsapi);
+-	if (!sme) {
+-		LOGMS(ms, LOGL_ERROR, "Rx %s: Unable to find NSAPI=%u\n",
+-		      osmo_gprs_sndcp_prim_name(sndcp_prim),
+-		      sndcp_prim->snsm.activate_rsp.nsapi);
+-		return -ENOENT;
+-	}
+-
+-	rc = gprs_sm_submit_smreg_pdp_deact_ind(sme, GSM_CAUSE_REACT_RQD);
+-
+-	/* Submitting GMM_RELEASE.ind received the GMM release was delayed until
+-	 * getting SNSM-DEACT.ind->rsp pingpong, since it would free the sme. Do it now:
+-	*/
+-	rc = osmo_fsm_inst_dispatch(sme->ms_fsm.fi, GPRS_SM_MS_EV_GMM_RELEASE_IND, NULL);
+-	return rc;
+-}
+-
+ /* SNDCP higher layers push SNDCP primitive (SNSM) down to SM layer: */
+ static int gprs_sm_prim_handle_sndcp_snsm(struct osmo_gprs_sndcp_prim *sndcp_prim)
+ {
+@@ -414,7 +387,8 @@ static int gprs_sm_prim_handle_sndcp_snsm(struct osmo_gprs_sndcp_prim *sndcp_pri
+ 		rc = gprs_sm_prim_handle_snsm_act_resp(sndcp_prim);
+ 		break;
+ 	case OSMO_PRIM(OSMO_GPRS_SNDCP_SNSM_DEACTIVATE, PRIM_OP_RESPONSE):
+-		rc = gprs_sm_prim_handle_snsm_deact_resp(sndcp_prim);
++		/* The PDP context is already inactive, and its user told */
++		rc = 0;
+ 		break;
+ 	case OSMO_PRIM(OSMO_GPRS_SNDCP_SNSM_MODIFY, PRIM_OP_RESPONSE):
+ 	case OSMO_PRIM(OSMO_GPRS_SNDCP_SNSM_STATUS, PRIM_OP_REQUEST):
+@@ -422,6 +396,7 @@ static int gprs_sm_prim_handle_sndcp_snsm(struct osmo_gprs_sndcp_prim *sndcp_pri
+ 	case OSMO_PRIM(OSMO_GPRS_SNDCP_SNSM_STOP_ASSIGN, PRIM_OP_RESPONSE):
+ 	default:
+ 		rc = gprs_sm_prim_handle_sndcp_unsupported(sndcp_prim);
++		rc = 1;
+ 	}
+ 	return rc;
+ }

@@ -1,57 +1,74 @@
-modem: keep automatic packet attachment idle on a receive-only phone
+modem: attach when the port says so, and stay idle on a receive-only phone
 
 The integrated mobile app can have an APN even when calibration
 or the user setting prohibits transmit. Check both the session's
 radio gate and its mobile configuration before requesting attach.
 
+After a refusal the next attach is due when the port's policy
+(port/inproc/l23_gprs_retry.c) says so, and starts from its timer.
+
+An IP packet too short for its header is dropped and freed.
+
 Against osmocom-bb 168b8c5.
 
 --- a/osmocom-bb/src/host/layer23/src/modem/app_modem.c
 +++ b/osmocom-bb/src/host/layer23/src/modem/app_modem.c
-@@ -58,4 +58,5 @@
-
+@@ -57,6 +57,8 @@
+ #include <osmocom/bb/modem/modem.h>
+ 
  #include <l1ctl_proto.h>
 +#include <siegsm/gsm_l1.h>
-
++#include "l23_gprs_retry.h"
+ 
  #include "config.h"
-@@ -65,19 +66,24 @@
- int modem_gprs_attach_if_needed(struct osmocom_ms *ms)
+ 
+@@ -66,6 +68,11 @@
  {
--	int rc;
--
--	if (app_data.modem_state != MODEM_ST_IDLE)
--		return 0;
--
--	if (ms->grr_fi->state == GRR_ST_PACKET_NOT_READY)
--		return 0;
--
--	if (!ms->subscr.sim_valid)
--		return 0;
--
--	app_data.modem_state = MODEM_ST_ATTACHING;
--	rc = modem_gmm_gmmreg_attach_req(ms);
--	if (rc < 0)
--		app_data.modem_state = MODEM_ST_IDLE;
--	return rc;
-+	int rc;
-+
+ 	int rc;
+ 
 +	/* The SIM and GRR can both request attachment while camping
 +	 * receive-only. Leave GMM idle and avoid issuing a packet RACH. */
 +	if (ms->settings.no_lupd || !gsm_l1_transmit_on())
 +		return 0;
 +
-+	if (app_data.modem_state != MODEM_ST_IDLE)
+ 	if (app_data.modem_state != MODEM_ST_IDLE)
+ 		return 0;
+ 
+@@ -75,6 +82,9 @@
+ 	if (!ms->subscr.sim_valid)
+ 		return 0;
+ 
++	if (!osmo_l23_gprs_attach_due(ms))
 +		return 0;
 +
-+	if (ms->grr_fi->state == GRR_ST_PACKET_NOT_READY)
-+		return 0;
+ 	app_data.modem_state = MODEM_ST_ATTACHING;
+ 	rc = modem_gmm_gmmreg_attach_req(ms);
+ 	if (rc < 0)
+@@ -94,14 +104,25 @@
+ 	char addrstr[INET6_ADDRSTRLEN];
+ 	int rc = 0;
+ 
++	if (!pkt_len) {
++		rc = -1;
++		goto free_ret;
++	}
 +
-+	if (!ms->subscr.sim_valid)
-+		return 0;
-+
-+	app_data.modem_state = MODEM_ST_ATTACHING;
-+	rc = modem_gmm_gmmreg_attach_req(ms);
-+	if (rc < 0)
-+		app_data.modem_state = MODEM_ST_IDLE;
-+	return rc;
- }
+ 	switch (iph->version) {
+ 	case 4:
+-		if (pkt_len < sizeof(*iph) || pkt_len < 4*iph->ihl)
+-			return -1;
++		if (pkt_len < sizeof(*iph) || pkt_len < 4*iph->ihl) {
++			rc = -1;
++			goto free_ret;
++		}
+ 		dst.u.sin.sin_family = AF_INET;
+ 		dst.u.sin.sin_addr.s_addr = iph->daddr;
+ 		break;
+ 	case 6:
++		if (pkt_len < sizeof(*ip6h)) {
++			rc = -1;
++			goto free_ret;
++		}
+ 		/* Due to the fact that 3GPP requires an allocation of a
+ 		 * /64 prefix to each MS, we must instruct
+ 		 * ippool_getip() below to match only the leading /64

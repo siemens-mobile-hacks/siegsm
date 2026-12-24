@@ -1,0 +1,251 @@
+llc: frames and XID blocks that made no sense no longer end the stack
+
+- An I or S frame's SACK bitmap was copied without its length: an I frame
+  read K + 1 octets past the check, and an S frame could overrun the PDU's
+  bitmap (TS 44.064 6.4.1.1 has 32 octets at most).
+- A command for a SAPI without an entity is answered with DM; the answer
+  went to the BSSGP in the MS too, which has none, and hit an assertion.
+  It is a GRR-UNITDATA request in the MS now, and marked a response.
+- An XID command that came before the last one was answered hit an assertion
+  on the stored one. It replaces it.
+- gprs_llc_encode_is_cmd_as_cr() ignored is_cmd: XID responses were sent as
+  commands (TS 44.064 6.2.2, table 1), which the peer takes for a new
+  negotiation.
+- A UI frame was compared with the dummy one past its end; a frame longer
+  than the cipher buffer is refused.
+- No memory for a primitive, a frame or an XID copy drops it.
+
+--- a/include/osmocom/gprs/llc/llc_private.h
++++ b/include/osmocom/gprs/llc/llc_private.h
+@@ -387,11 +387,11 @@ static inline bool gprs_llc_received_cr_is_cmd(uint8_t cr)
+ 
+ static inline void gprs_llc_encode_is_cmd_as_cr(bool is_cmd, uint32_t *flags)
+ {
+-	if (g_llc_ctx->location == OSMO_GPRS_LLC_LOCATION_SGSN)
+-		*flags |= OSMO_GPRS_LLC_PDU_F_CMD_RSP; /*Transmit to MS */
++	/* Table 1: the SGSN's commands and the MS's responses have it set */
++	if ((g_llc_ctx->location == OSMO_GPRS_LLC_LOCATION_SGSN) == is_cmd)
++		*flags |= OSMO_GPRS_LLC_PDU_F_CMD_RSP;
+ 	else
+-		*flags &= ~OSMO_GPRS_LLC_PDU_F_CMD_RSP; /* Transmit to SGSN */
+-
++		*flags &= ~OSMO_GPRS_LLC_PDU_F_CMD_RSP;
+ }
+ 
+ #define LOGLLME(llme, level, fmt, args...) \
+--- a/src/llc/llc.c
++++ b/src/llc/llc.c
+@@ -235,9 +235,14 @@ static int gprs_llc_lle_tx_dm(const struct gprs_llc_lle *lle)
+ 		.flags = OSMO_GPRS_LLC_PDU_F_FOLL_FIN,
+ 	};
+ 	struct osmo_gprs_llc_prim *llc_prim;
++	const uint8_t radio_prio = 1; /* same as the XID response */
++	gprs_llc_encode_is_cmd_as_cr(false, &pdu_dec.flags);
+ 
+ 	/* LLC payload is put directly below: */
+-	llc_prim = gprs_llc_prim_alloc_bssgp_dl_unitdata_req(lle->llme->tlli, NULL, 4096 - sizeof(llc_prim));
++	if (g_llc_ctx->location == OSMO_GPRS_LLC_LOCATION_SGSN)
++		llc_prim = gprs_llc_prim_alloc_bssgp_dl_unitdata_req(lle->llme->tlli, NULL, 4096 - sizeof(llc_prim));
++	else
++		llc_prim = gprs_llc_prim_alloc_grr_unitdata_req(lle->llme->tlli, NULL, 4096 - sizeof(llc_prim));
+ 	if (!llc_prim)
+ 		return -ENOMEM;
+ 	msg = llc_prim->oph.msg;
+@@ -249,10 +254,18 @@ static int gprs_llc_lle_tx_dm(const struct gprs_llc_lle *lle)
+ 		msgb_free(msg);
+ 		return rc;
+ 	}
+-	llc_prim->bssgp.ll_pdu = msgb_l3(msg);
+-	llc_prim->bssgp.ll_pdu_len = msgb_l3len(msg);
++	if (g_llc_ctx->location == OSMO_GPRS_LLC_LOCATION_SGSN) {
++		llc_prim->bssgp.ll_pdu = msgb_l3(msg);
++		llc_prim->bssgp.ll_pdu_len = msgb_l3len(msg);
++		llc_prim->bssgp.dl_unitdata_req.sapi = lle->sapi;
++	} else {
++		llc_prim->grr.ll_pdu = msgb_l3(msg);
++		llc_prim->grr.ll_pdu_len = msgb_l3len(msg);
++		llc_prim->grr.unitdata_req.sapi = lle->sapi;
++		llc_prim->grr.unitdata_req.radio_prio = radio_prio;
++	}
+ 
+-	/* Send BSSGP-DL-UNITDATA.req */
++	/* Send BSSGP-DL-UNITDATA.req (SGSN) / GRR-UNITDATA.req (MS) */
+ 	gprs_llc_prim_call_down_cb(llc_prim);
+ 	return 0;
+ }
+@@ -370,7 +383,7 @@ int gprs_llc_lle_tx_ui(struct gprs_llc_lle *lle, uint8_t *l3_pdu, size_t l3_pdu_
+ 		.data_len = l3_pdu_len,
+ 		.data = l3_pdu,
+ 	};
+-	gprs_llc_encode_is_cmd_as_cr(false, &pdu_dec.flags);
++	gprs_llc_encode_is_cmd_as_cr(true, &pdu_dec.flags);
+ 	//TODO: what to do with:
+ 	// oc = lle->oc_ui_send;
+ 
+@@ -474,7 +487,8 @@ static int gprs_llc_lle_generate_xid(struct gprs_llc_lle *lle, uint8_t *bytes, i
+ 		(struct gprs_llc_xid_field *)talloc_zero_size(lle->llme, sizeof(*xid_fields) * xid_fields_len);
+ 	int rc;
+ 
+-	OSMO_ASSERT(xid_fields);
++	if (!xid_fields)
++		return -ENOMEM;
+ 
+ 	xid_fields[0].type = OSMO_GPRS_LLC_XID_T_VERSION;
+ 	xid_fields[0].val = 0;
+@@ -490,6 +504,10 @@ static int gprs_llc_lle_generate_xid(struct gprs_llc_lle *lle, uint8_t *bytes, i
+ 		xid_fields[3].var.val_len = l3par_len;
+ 		if (l3par_len > 0) {
+ 			xid_fields[3].var.val = talloc_size(xid_fields, l3par_len);
++			if (!xid_fields[3].var.val) {
++				talloc_free(xid_fields);
++				return -ENOMEM;
++			}
+ 			memcpy(xid_fields[3].var.val, l3par, l3par_len);
+ 		}
+ 	} else {
+@@ -624,9 +642,12 @@ static int gprs_llc_lle_process_xid_ind(struct gprs_llc_lle *lle,
+ 		}
+ 	}
+ 
+-	/* Store last received XID-Ind from peer: */
++	/* Store last received XID-Ind from peer. SNDCP may have left the one before unanswered: */
++	talloc_free(lle->rx_xid);
++	lle->rx_xid_len = 0;
+ 	lle->rx_xid = gprs_llc_xid_deepcopy(lle->llme, xid_fields, xid_fields_len);
+-	OSMO_ASSERT(lle->rx_xid);
++	if (!lle->rx_xid)
++		return -ENOMEM;
+ 	lle->rx_xid_len = xid_fields_len;
+ 
+ 	if (n201_changed || xid_field_request_l3) {
+@@ -788,7 +809,7 @@ static int apply_gea(const struct gprs_llc_lle *lle, uint16_t crypt_len, uint16_
+ {
+ 	uint8_t cipher_out[GSM0464_CIPH_MAX_BLOCK];
+ 
+-	if (lle->llme->algo == GPRS_ALGO_GEA0)
++	if (lle->llme->algo == GPRS_ALGO_GEA0 || crypt_len > sizeof(cipher_out))
+ 		return -EINVAL;
+ 
+ 	/* Compute the 'Input' Paraemeter */
+@@ -859,7 +880,7 @@ int gprs_llc_lle_rx_unitdata_ind(struct gprs_llc_lle *lle, uint8_t *ll_pdu, size
+ 	if (~pdu_dec->flags & OSMO_GPRS_LLC_PDU_F_PROT_MODE)
+ 		crc_length = OSMO_MIN(crc_length, UI_HDR_LEN + N202);
+ 	if (pdu_dec->fcs != gprs_llc_fcs(ll_pdu, crc_length)) {
+-		if (ll_pdu_len >= sizeof(gprs_llc_ui_dummy_command) ||
++		if (ll_pdu_len >= sizeof(gprs_llc_ui_dummy_command) &&
+ 		    memcmp(ll_pdu, gprs_llc_ui_dummy_command, sizeof(gprs_llc_ui_dummy_command)) == 0) {
+ 			/* 6.4.2.2: "If the LLC entity at the MS receives a UI Dummy command, it shall discard
+ 			 * it without any further actions" [...]
+--- a/src/llc/llc_grr.c
++++ b/src/llc/llc_grr.c
+@@ -80,8 +80,8 @@ struct osmo_gprs_llc_prim *gprs_llc_prim_alloc_grr_unitdata_req(
+ 
+ static int llc_prim_handle_grr_data_ind(struct osmo_gprs_llc_prim *llc_prim)
+ {
+-	int rc = gprs_llc_prim_handle_unsupported(llc_prim);
+-	return rc;
++	gprs_llc_prim_handle_unsupported(llc_prim);
++	return 1; /* freed there */
+ }
+ 
+ static int llc_prim_handle_grr_unitdata_ind(struct osmo_gprs_llc_prim *llc_prim)
+--- a/src/llc/llc_ll.c
++++ b/src/llc/llc_ll.c
+@@ -193,7 +193,8 @@ int gprs_llc_lle_submit_prim_ll_xid_ind(struct gprs_llc_lle *lle,
+ 
+ 	if (xid_field_request_l3) {
+ 		llc_prim_tx = gprs_llc_prim_alloc_ll_xid_ind(lle->llme->tlli, lle->sapi, NULL, xid_field_request_l3->var.val_len);
+-		OSMO_ASSERT(llc_prim_tx);
++		if (!llc_prim_tx)
++			return -ENOMEM;
+ 		llc_prim_tx->ll.l3_pdu_len = xid_field_request_l3->var.val_len;
+ 		llc_prim_tx->ll.l3_pdu = msgb_put(llc_prim_tx->oph.msg, llc_prim_tx->ll.l3_pdu_len);
+ 		if (llc_prim_tx->ll.l3_pdu_len > 0)
+@@ -201,7 +202,8 @@ int gprs_llc_lle_submit_prim_ll_xid_ind(struct gprs_llc_lle *lle,
+ 			       llc_prim_tx->ll.l3_pdu_len);
+ 	} else {
+ 		llc_prim_tx = gprs_llc_prim_alloc_ll_xid_ind(lle->llme->tlli, lle->sapi, NULL, 0);
+-		OSMO_ASSERT(llc_prim_tx);
++		if (!llc_prim_tx)
++			return -ENOMEM;
+ 	}
+ 	llc_prim_tx->ll.xid.n201_i = lle->params.n201_i;
+ 	llc_prim_tx->ll.xid.n201_u = lle->params.n201_u;
+@@ -217,7 +219,8 @@ int gprs_llc_lle_submit_prim_ll_xid_cnf(struct gprs_llc_lle *lle,
+ 	struct osmo_gprs_llc_prim *llc_prim_tx;
+ 	OSMO_ASSERT(xid_field_response_l3);
+ 	llc_prim_tx = gprs_llc_prim_alloc_ll_xid_cnf(lle->llme->tlli, lle->sapi, NULL, xid_field_response_l3->var.val_len);
+-	OSMO_ASSERT(llc_prim_tx);
++	if (!llc_prim_tx)
++		return -ENOMEM;
+ 	llc_prim_tx->ll.l3_pdu_len = xid_field_response_l3->var.val_len;
+ 	llc_prim_tx->ll.l3_pdu = msgb_put(llc_prim_tx->oph.msg, llc_prim_tx->ll.l3_pdu_len);
+ 	if (llc_prim_tx->ll.l3_pdu_len > 0)
+@@ -236,7 +239,8 @@ int gprs_llc_llme_submit_prim_ll_assign_ind(uint32_t old_tlli, uint32_t new_tlli
+ {
+ 	struct osmo_gprs_llc_prim *llc_prim_tx;
+ 	llc_prim_tx = gprs_llc_prim_alloc_ll_assign_ind(old_tlli, new_tlli);
+-	OSMO_ASSERT(llc_prim_tx);
++	if (!llc_prim_tx)
++		return -ENOMEM;
+ 
+ 	return gprs_llc_prim_call_up_cb(llc_prim_tx);
+ }
+--- a/src/llc/llc_llgmm.c
++++ b/src/llc/llc_llgmm.c
+@@ -56,7 +56,8 @@ static int gprs_llc_lle_generate_xid_for_gmm_reset(struct gprs_llc_lle *lle,
+ 	const unsigned int fields_len = 2;
+ 
+ 	fields = (struct gprs_llc_xid_field *)talloc_zero_size(lle->llme, sizeof(*fields) * fields_len);
+-	OSMO_ASSERT(fields);
++	if (!fields)
++		return -ENOMEM;
+ 
+ 	/* First XID component must be RESET */
+ 	fields[0].type = OSMO_GPRS_LLC_XID_T_RESET;
+--- a/src/llc/llc_pdu.c
++++ b/src/llc/llc_pdu.c
+@@ -370,8 +370,8 @@ int gprs_llc_pdu_decode(struct gprs_llc_pdu_decoded *pdu,
+ 			pdu->func = OSMO_GPRS_LLC_FUNC_SACK;
+ 			check_len(1, "I func=SACK is too short");
+ 			pdu->sack.len = (ctrl[3] & 0x1f) + 1; /* 1 .. 32 */
+-			/* The R(n) bitmask takes len=(K + 1) octets */
+-			check_len(pdu->sack.len, "I func=SACK is too short");
++			/* The K octet, then the R(n) bitmask of len=(K + 1) octets */
++			check_len(1 + pdu->sack.len, "I func=SACK is too short");
+ 			memcpy(&pdu->sack.r[0], ctrl + 4, pdu->sack.len);
+ 			pdu->data += 1 + pdu->sack.len;
+ 			data_len -= 1 + pdu->sack.len;
+@@ -408,6 +408,10 @@ int gprs_llc_pdu_decode(struct gprs_llc_pdu_decoded *pdu,
+ 			pdu->func = OSMO_GPRS_LLC_FUNC_SACK;
+ 			/* The R(n) bitmask takes all remaining octets */
+ 			check_len(1, "S func=SACK is too short");
++			if (data_len > sizeof(pdu->sack.r)) {
++				LOGLLC(LOGL_ERROR, "Failed to parse LLC PDU: S func=SACK is too long\n");
++				return -EINVAL;
++			}
+ 			pdu->sack.len = data_len; /* 1 .. 32 */
+ 			memcpy(&pdu->sack.r[0], ctrl + 2, pdu->sack.len);
+ 			break;
+--- a/src/llc/llc_xid.c
++++ b/src/llc/llc_xid.c
+@@ -308,6 +308,8 @@ struct gprs_llc_xid_field *gprs_llc_xid_deepcopy(void *ctx,
+ 	unsigned int i;
+ 
+ 	dst_xid = (struct gprs_llc_xid_field *) talloc_size(ctx, bytes_len);
++	if (!dst_xid)
++		return NULL;
+ 	memcpy(dst_xid, src_xid, bytes_len);
+ 
+ 	for (i = 0; i < src_xid_len; i++) {
+@@ -315,6 +317,10 @@ struct gprs_llc_xid_field *gprs_llc_xid_deepcopy(void *ctx,
+ 		if (dst_xid[i].var.val_len == 0 || dst_xid[i].var.val == NULL)
+ 			continue;
+ 		val = talloc_size(dst_xid, dst_xid[i].var.val_len);
++		if (!val) {
++			talloc_free(dst_xid);
++			return NULL;
++		}
+ 		memcpy(val, dst_xid[i].var.val, dst_xid[i].var.val_len);
+ 		dst_xid[i].var.val = val;
+ 	}

@@ -79,6 +79,14 @@ libosmo-gprs, every build (src/rlcmac, src/gmm, src/llc, src/sndcp and rlcmac's 
                                    dropped
   rlcmac-llc-queue.patch           a frame CoDel dropped is not sent, the limit stays after the first
                                    TBF, and a countdown's frames keep their order
+  llc-peer-frames.patch            SACK bitmaps within their frame, DM and repeated XID in the MS
+                                   without an assertion, XID responses marked as such
+  sndcp-peer-frames.patch          bounds of segments and XID blocks, only SNDCP's SAPIs, no panics
+  gmm-procedures.patch             T3310, T3321 and T3330 five times, T3311, the reject causes, the
+                                   network's detach, the detach request's octets, the P-TMSI
+                                   signature, the foreign TLLI of an attach
+  sm-procedures.patch              the transaction identifier flag, T3380 five times, every failure
+                                   and deactivation told, the network's requests answered
 port/rlcmac_size.c fails the build if the RLC/MAC entity or the block store grows back. The three
 alloc-fail patches are for memory running out (FW89's doc/gsm.md, "When memory runs out");
 test/host/osmocom/test_gprs_alloc_fail.c runs them without memory.
@@ -89,6 +97,9 @@ osmocom-bb src/host/layer23, every build:
                                    (common/subscriber.c, common/networks.c)
   mobile-sim-ecc.patch             the optional EF-ECC is read, and forgotten on detach
                                    (common/subscriber.c)
+  mobile-locigprs.patch            the P-TMSI signature of EF-LOCIGPRS (common/subscriber.c)
+  common-apn-fsm.patch             the interface goes down when its APN is no longer active
+                                   (common/apn_fsm.c)
   mobile-no-a5-2.patch             no A5/2 (3GPP TS 43.020) and no railway bands in the support
                                    defaults; half rate stays, without AMR. test/emu/telephony.py
                                    --both decodes the classmarks on the air (common/support.c)
@@ -134,8 +145,14 @@ osmocom-bb src/host/layer23, the in-process build (OSMO_PORT=inproc) only:
     modem/vty.h    its declaration; MODEM_APN_NODE gives the node its number, because the mobile
                    app's five nodes start where the modem app's APN node does
   modem-packet-attach.patch        no automatic packet attach while transmit or location updating is
-                                   off (modem/app_modem.c)
+                                   off or port/inproc/l23_gprs_retry.c says no; IP packets too
+                                   short for their header are dropped (modem/app_modem.c)
+  modem-gmm-results.patch          GMM's results go to l23_gprs_retry.c (modem/gmm.c)
+  modem-pdp-results.patch          SM's results go there, a PDP context's end is handled
+                                   (modem/sm.c)
+  modem-llc-unexpected.patch       no assertion on an unexpected primitive (modem/llc.c)
   modem-tun-alloc.patch            a packet for the TUN without a msgb is dropped (modem/sndcp.c)
+  modem-xid-answer.patch           the network's SNDCP XID is answered (modem/sndcp.c)
 
 osmocom-bb src/host/virt_phy, the host build only:
   virtphy-ul-block-cnf.patch       uplink GPRS blocks are confirmed, as trxcon does, so a finished
@@ -147,7 +164,8 @@ What is SieGSM's here, MIT. A firmware adds only its Osmocom port directory
   port/linux/config.h   config.h for the host build
   port/inproc/          the in-process build: osmo_stubs.c (stubs and replacements, the exit hook),
                         l1ctl_inproc.c (in-process L1CTL), l23_gprs.c (the modem app's GPRS stack
-                        inside the mobile app), l23_pdp.c (the PDP context's DNS servers and the
+                        inside the mobile app), l23_gprs_retry.c (when it attaches and activates
+                        PDP contexts), l23_pdp.c (the PDP context's DNS servers and the
                         SNDCP cap) and the other l23_*.c service glue behind include/siegsm/l23/
   port/siegsm_plmn.h    the PLMN comparison that the patched network selection uses
   port/talloc/replace.h the minimal libreplace talloc.c needs; talloc's malloc, realloc and

@@ -1,0 +1,100 @@
+common: an APN that is no longer active takes its interface down
+
+Only the way up set the interface, so data looked on after a detach. A
+GMM detach is accepted in every state, an APN whose TUN does not open can
+be disabled, and "GPRS allowed" no longer disables a running one. The
+activating timeout is longer than SM's own retries (150 s), which end
+with an answer.
+
+--- a/osmocom-bb/src/host/layer23/src/common/apn_fsm.c
++++ b/osmocom-bb/src/host/layer23/src/common/apn_fsm.c
+@@ -30,7 +30,8 @@
+ #define X(s) (1 << (s))
+ 
+ static struct osmo_tdef T_defs_apn[] = {
+-	{ .T=1, .default_val=65, .desc = "Activating timeout (s)" },
++	/* Longer than SM's own five times T3380 (30 s), which end with an answer */
++	{ .T=1, .default_val=180, .desc = "Activating timeout (s)" },
+ 	{ 0 } /* empty item at the end */
+ };
+ 
+@@ -58,6 +59,8 @@ static void st_apn_disabled(struct osmo_fsm_inst *fi, uint32_t event, void *data
+ 		if (*((bool *)data) == true)
+ 			apn_fsm_state_chg(fi, APN_ST_INACTIVE);
+ 		break;
++	case APN_EV_GMM_DETACHED:
++		break;
+ 	default:
+ 		OSMO_ASSERT(0);
+ 	}
+@@ -85,6 +88,8 @@ static void st_apn_inactive(struct osmo_fsm_inst *fi, uint32_t event, void *data
+ 	case APN_EV_GMM_ATTACHED:
+ 		apn_fsm_state_chg(fi, APN_ST_ACTIVATING);
+ 		break;
++	case APN_EV_GMM_DETACHED:
++		break;
+ 	default:
+ 		OSMO_ASSERT(0);
+ 	}
+@@ -100,7 +105,8 @@ static void st_apn_activating(struct osmo_fsm_inst *fi, uint32_t event, void *da
+ 	switch (event) {
+ 	case APN_EV_GPRS_ALLOWED:
+ 		/* TODO: Tx PDP DEACT ACC */
+-		apn_fsm_state_chg(fi, APN_ST_DISABLED);
++		if (*((bool *)data) == false)
++			apn_fsm_state_chg(fi, APN_ST_DISABLED);
+ 		break;
+ 	case APN_EV_GMM_DETACHED:
+ 		apn_fsm_state_chg(fi, APN_ST_INACTIVE);
+@@ -125,12 +131,20 @@ static void st_apn_active_on_enter(struct osmo_fsm_inst *fi, uint32_t prev_state
+ 	osmo_netdev_ifupdown(netdev, true);
+ }
+ 
++static void st_apn_active_on_leave(struct osmo_fsm_inst *fi, uint32_t next_state)
++{
++	struct apn_fsm_ctx *ctx = (struct apn_fsm_ctx *)fi->priv;
++
++	osmo_netdev_ifupdown(osmo_tundev_get_netdev(ctx->apn->tun), false);
++}
++
+ static void st_apn_active(struct osmo_fsm_inst *fi, uint32_t event, void *data)
+ {
+ 	switch (event) {
+ 	case APN_EV_GPRS_ALLOWED:
+ 		/* TODO: Tx PDP DEACT ACC */
+-		apn_fsm_state_chg(fi, APN_ST_DISABLED);
++		if (*((bool *)data) == false)
++			apn_fsm_state_chg(fi, APN_ST_DISABLED);
+ 		break;
+ 	case APN_EV_GMM_DETACHED:
+ 		apn_fsm_state_chg(fi, APN_ST_INACTIVE);
+@@ -158,7 +172,8 @@ static int apn_fsm_timer_cb(struct osmo_fsm_inst *fi)
+ static struct osmo_fsm_state apn_fsm_states[] = {
+ 	[APN_ST_DISABLED] = {
+ 		.in_event_mask =
+-			X(APN_EV_GPRS_ALLOWED),
++			X(APN_EV_GPRS_ALLOWED) |
++			X(APN_EV_GMM_DETACHED),
+ 		.out_state_mask =
+ 			X(APN_ST_INACTIVE),
+ 		.name = "DISABLED",
+@@ -168,8 +183,10 @@ static struct osmo_fsm_state apn_fsm_states[] = {
+ 	[APN_ST_INACTIVE] = {
+ 		.in_event_mask =
+ 			X(APN_EV_GPRS_ALLOWED) |
+-			X(APN_EV_GMM_ATTACHED),
++			X(APN_EV_GMM_ATTACHED) |
++			X(APN_EV_GMM_DETACHED),
+ 		.out_state_mask =
++			X(APN_ST_DISABLED) |
+ 			X(APN_ST_ACTIVATING),
+ 		.name = "INACTIVE",
+ 		.onenter = st_apn_inactive_on_enter,
+@@ -199,6 +216,7 @@ static struct osmo_fsm_state apn_fsm_states[] = {
+ 			X(APN_ST_INACTIVE),
+ 		.name = "ACTIVE",
+ 		.onenter = st_apn_active_on_enter,
++		.onleave = st_apn_active_on_leave,
+ 		.action = st_apn_active,
+ 	},
+ };

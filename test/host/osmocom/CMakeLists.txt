@@ -279,11 +279,40 @@ endif()
 if(TARGET l23_mobile)
 	add_executable(test_packet_attach test_packet_attach.c)
 	osmo_l23_patch(test_packet_attach modem packet-attach app_modem.c)
-	target_include_directories(test_packet_attach PRIVATE "${l23}/include" "${siegsm_inc}")
+	target_include_directories(test_packet_attach PRIVATE "${l23}/include" "${siegsm_inc}" "${inproc}")
 	target_compile_options(test_packet_attach PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
 	target_link_options(test_packet_attach PRIVATE -Wl,--gc-sections)
 	target_link_libraries(test_packet_attach PRIVATE osmo_flags)
 	add_test(NAME osmocom.packet_attach COMMAND test_packet_attach)
+
+	# LLC to SM, the modem app's glue as the phone's build patches it, and the port's retry policy.
+	get_target_property(gprs_inc osmo_gprs_gmm INCLUDE_DIRECTORIES)
+	set(patches "${sms_root}/third_party/osmocom/patches")
+	add_executable(test_packet_data test_packet_data.c "${inproc}/l23_gprs_retry.c")
+	osmo_l23_patch(test_packet_data modem packet-attach app_modem.c)
+	osmo_l23_patch(test_packet_data modem gmm-results gmm.c)
+	osmo_l23_patch(test_packet_data modem pdp-results sm.c)
+	osmo_l23_patch(test_packet_data modem llc-unexpected llc.c)
+	osmo_l23_patch(test_packet_data modem tun-alloc sndcp.c "${patches}/modem-xid-answer.patch")
+	set_source_files_properties(
+		"${CMAKE_CURRENT_BINARY_DIR}/gen/patched-packet-attach/src/host/layer23/src/modem/app_modem.c"
+		PROPERTIES COMPILE_DEFINITIONS "l23_app_init=modem_app_init")
+	target_include_directories(test_packet_data BEFORE PRIVATE ${gprs_inc})
+	target_include_directories(test_packet_data PRIVATE "${l23}/include" "${siegsm_inc}" "${inproc}"
+		"${FW89_OSMOCOM_SRC}/osmocom-bb/include")
+	target_compile_options(test_packet_data PRIVATE -UNDEBUG)
+	target_link_options(test_packet_data PRIVATE
+		-Wl,--wrap=osmo_gprs_rlcmac_prim_upper_down,--wrap=osmo_netdev_add_addr,--wrap=osmo_netdev_ifupdown
+		-Wl,--wrap=osmo_tundev_open,--wrap=osmo_tundev_send
+		-Wl,--wrap=osmo_clock_gettime,--wrap=osmo_gettimeofday)
+	target_link_libraries(test_packet_data PRIVATE l23_common osmo_gprs_gmm osmo_gprs_sm osmo_flags pthread m)
+	add_dependencies(test_packet_data test_packet_attach)
+	foreach(mode sack unknown_sapi xid segments messages unanswered new_area refused_sim refused_plmn
+			refused_area congestion identity accept_repeated detach_reattach detach_loop detach_network radio_off
+			rau_unanswered rau_refused auth_reject pdp_request pdp_unanswered pdp_refused
+			pdp_deactivated pdp_sapi pdp_address sm_messages)
+		add_test(NAME osmocom.packet_data_${mode} COMMAND test_packet_data ${mode})
+	endforeach()
 
 	add_executable(test_mm_disabled test_mm_disabled.c)
 	osmo_mobile_patch(test_mm_disabled mm-no-cell-quiet gsm48_mm.c)

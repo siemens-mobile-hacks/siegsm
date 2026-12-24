@@ -1,0 +1,55 @@
+common: the P-TMSI signature of EF-LOCIGPRS
+
+It was read in the host's byte order, and the P-TMSI was written in its
+place (TS 51.011 10.3.42). FFFFFF is none.
+
+--- a/osmocom-bb/src/host/layer23/src/common/subscriber.c
++++ b/osmocom-bb/src/host/layer23/src/common/subscriber.c
+@@ -117,6 +117,7 @@ int gsm_subscr_init(struct osmocom_ms *ms)
+ 	/* set TMSI / LAC invalid */
+ 	subscr->tmsi = GSM_RESERVED_TMSI;
+ 	subscr->gprs.ptmsi = GSM_RESERVED_TMSI;
++	subscr->gprs.ptmsi_sig = GSM_RESERVED_TMSI;
+ 	subscr->lai.lac = 0x0000;
+ 
+ 	/* set key invalid */
+@@ -690,8 +691,8 @@ int gsm_subscr_write_locigprs_testcard(struct osmocom_ms *ms)
+ 
+ 	/* P-TMSI, P-TMSI signature */
+ 	locigprs->ptmsi = htonl(subscr->gprs.ptmsi);
+-	locigprs->ptmsi_sig_hi = htonl(subscr->gprs.ptmsi) >> 8;
+-	locigprs->ptmsi_sig_lo = htonl(subscr->gprs.ptmsi) & 0xff;
++	locigprs->ptmsi_sig_hi = htons(subscr->gprs.ptmsi_sig >> 8);
++	locigprs->ptmsi_sig_lo = subscr->gprs.ptmsi_sig & 0xff;
+ 
+ 	/* RAI */
+ 	gsm48_encode_ra(&locigprs->rai, &subscr->gprs.rai);
+@@ -800,13 +801,15 @@ static int subscr_sim_locigprs(struct osmocom_ms *ms, uint8_t *data,
+ 	struct gsm_subscriber *subscr = &ms->subscr;
+ 	struct gsm1111_ef_locigprs *locigprs;
+ 
+-	if (length < 11)
++	if (length < sizeof(*locigprs))
+ 		return -EINVAL;
+ 	locigprs = (struct gsm1111_ef_locigprs *) data;
+ 
+ 	/* P-TMSI, P-TMSI signature */
+ 	subscr->gprs.ptmsi = ntohl(locigprs->ptmsi);
+-	subscr->gprs.ptmsi_sig = (((uint32_t)locigprs->ptmsi_sig_hi) << 8) | locigprs->ptmsi_sig_lo;
++	subscr->gprs.ptmsi_sig = (((uint32_t)ntohs(locigprs->ptmsi_sig_hi)) << 8) | locigprs->ptmsi_sig_lo;
++	if (subscr->gprs.ptmsi_sig == 0xffffff) /* none */
++		subscr->gprs.ptmsi_sig = GSM_RESERVED_TMSI;
+ 
+ 	/* RAI */
+ 	subscr->gprs.rai_valid = true;
+@@ -1389,8 +1392,8 @@ int gsm_subscr_write_locigprs_simcard(struct osmocom_ms *ms)
+ 
+ 	/* P-TMSI, P-TMSI signature */
+ 	locigprs->ptmsi = htonl(subscr->gprs.ptmsi);
+-	locigprs->ptmsi_sig_hi = htonl(subscr->gprs.ptmsi) >> 8;
+-	locigprs->ptmsi_sig_lo = htonl(subscr->gprs.ptmsi) & 0xff;
++	locigprs->ptmsi_sig_hi = htons(subscr->gprs.ptmsi_sig >> 8);
++	locigprs->ptmsi_sig_lo = subscr->gprs.ptmsi_sig & 0xff;
+ 
+ 	/* RAI */
+ 	gsm48_encode_ra(&locigprs->rai, &subscr->gprs.rai);
