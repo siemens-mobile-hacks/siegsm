@@ -134,6 +134,13 @@ static bool busy(void) {
 	return current.state != L23_CALL_NONE && current.state != L23_CALL_ENDED;
 }
 static bool rejecting; /* we released an incoming call: its REL_CNF is not an ended call */
+static bool hung_up;   /* we sent DISCONNECT for the current call */
+
+/* The network has disconnected the call and plays its announcement (progress indicator 8): the
+ * call stays ACTIVE, for its audio, with the DISCONNECT's cause. */
+static bool announcing(void) {
+	return current.state == L23_CALL_ACTIVE && current.cause != 0;
+}
 
 static struct osmocom_ms *first_ms(void) {
 	if (!ms_list.next || llist_empty(&ms_list))
@@ -244,18 +251,37 @@ static void switch_party(void) {
 	callref = other_ref;
 	other = old;
 	other_ref = ref;
-	answer_after_hold = swap_after_hold = false;
+	answer_after_hold = swap_after_hold = hung_up = false;
 	generation++;
 }
 
+static bool speech_channel(const struct osmocom_ms *ms) {
+	uint8_t mode = ms->rrlayer.cd_now.mode;
+
+	return mode == GSM48_CMODE_SPEECH_V1 || mode == GSM48_CMODE_SPEECH_EFR ||
+	       mode == GSM48_CMODE_SPEECH_AMR;
+}
+
+/* EL71 A0F0033A and A0D9DE98: the announcement is heard until the user or the network releases
+ * the call, without a limit of the phone's own. A call without a speech channel, on hold or in
+ * a conference is released at once. So is one with a second caller waiting, who then rings. */
+static bool announcement(const struct osmocom_ms *ms, const struct gsm_mncc *data) {
+	return (data->fields & MNCC_F_PROGRESS) && data->progress.descr == 8 && !hung_up &&
+	       data->callref == callref && other.state == L23_CALL_NONE &&
+	       current.state != L23_CALL_HELD && busy() && speech_channel(ms);
+}
+
 static int call_recv(struct osmocom_ms *ms, int msg_type, void *arg) {
-	const struct gsm_mncc *data = arg;
+	struct gsm_mncc *data = arg;
 	uint8_t cause = data->cause.value;
 
 	bool answer = false, retrieve = false;
 	struct gsm_mncc req = {0};
 
 	pthread_mutex_lock(&mutex);
+	/* The app releases a disconnected call by itself unless it sees the progress indicator. */
+	if (msg_type == MNCC_DISC_IND && !announcement(ms, data))
+		data->fields &= ~MNCC_F_PROGRESS;
 	if (msg_type == MNCC_SETUP_IND && busy()) {
 		/* The internal MNCC handler sends USER BUSY when cw is clear. */
 		ms->settings.cw = have_ref && data->callref != callref &&
@@ -290,6 +316,9 @@ static int call_recv(struct osmocom_ms *ms, int msg_type, void *arg) {
 	}
 	if (have_ref && data->callref != callref && msg_type != MNCC_SETUP_IND)
 		goto forward;
+	/* The last of the call before: the app lists the dialled call and has dropped that one. */
+	if (!have_ref && current.state == L23_CALL_DIALING && !get_call_ref(data->callref))
+		goto forward;
 	if (other.state && (msg_type == MNCC_DISC_IND || msg_type == MNCC_REL_IND ||
 	    msg_type == MNCC_REL_CNF || msg_type == MNCC_REJ_IND)) {
 		switch_party();
@@ -299,7 +328,7 @@ static int call_recv(struct osmocom_ms *ms, int msg_type, void *arg) {
 	switch (msg_type) {
 	case MNCC_SETUP_IND:
 		generation++;
-		rejecting = false;
+		rejecting = hung_up = false;
 		have_ref = true;
 		callref = data->callref;
 		current.state = L23_CALL_INCOMING;
@@ -362,9 +391,10 @@ static int call_recv(struct osmocom_ms *ms, int msg_type, void *arg) {
 			current.state = L23_CALL_ACTIVE;
 		break;
 	case MNCC_DISC_IND:
-		if (current.state != L23_CALL_NONE && current.state != L23_CALL_ENDED) {
-			current.state = L23_CALL_ENDED;
-			current.cause = cause;
+		if (busy()) {
+			bool heard = data->fields & MNCC_F_PROGRESS;
+			current.state = heard ? L23_CALL_ACTIVE : L23_CALL_ENDED;
+			current.cause = heard && !cause ? GSM48_CC_CAUSE_NORM_CALL_CLEAR : cause;
 		}
 		break;
 	case MNCC_REL_IND:
@@ -374,9 +404,10 @@ static int call_recv(struct osmocom_ms *ms, int msg_type, void *arg) {
 			rejecting = false;
 			current.state = L23_CALL_NONE;
 			current.cause = 0;
-		} else if (current.state != L23_CALL_NONE && current.state != L23_CALL_ENDED) {
+		} else if (busy()) {
+			if (!announcing())
+				current.cause = cause;
 			current.state = L23_CALL_ENDED;
-			current.cause = cause;
 		} else if (current.state == L23_CALL_ENDED && current.cause == 0) {
 			current.cause = cause;
 		}
@@ -393,6 +424,25 @@ forward:
 	else if (retrieve)
 		mncc_tx_to_cc(ms, MNCC_RETRIEVE_REQ, &req);
 	return result;
+}
+
+/* End during the announcement. CC takes only RELEASE after the network's DISCONNECT. The app
+ * would list the call until RELEASE COMPLETE and refuse another one: it is told at once. */
+static void release_announcing(struct osmocom_ms *ms) {
+	struct gsm_mncc rel = {.callref = callref};
+
+	mncc_set_cause(&rel, GSM48_CAUSE_LOC_USER, GSM48_CC_CAUSE_NORM_CALL_CLEAR);
+	mncc_tx_to_cc(ms, MNCC_REL_REQ, &rel);
+	pthread_mutex_lock(&mutex);
+	if (other.state) {
+		switch_party();
+		clear_other();
+	} else {
+		current.state = L23_CALL_ENDED;
+	}
+	pthread_mutex_unlock(&mutex);
+	if (app_recv)
+		app_recv(ms, MNCC_REL_IND, &rel);
 }
 
 static void run_request(const struct req *r) {
@@ -419,7 +469,7 @@ static void run_request(const struct req *r) {
 		if (mncc_call(ms, r->emergency ? "emerg" : r->text, GSM_CALL_T_VOICE) == 0) {
 			pthread_mutex_lock(&mutex);
 			generation++;
-			have_ref = rejecting = false;
+			have_ref = rejecting = hung_up = false;
 			current.state = L23_CALL_DIALING;
 			current.dir = 0;
 			current.cause = 0;
@@ -428,6 +478,8 @@ static void run_request(const struct req *r) {
 		}
 		break;
 	case REQ_ANSWER:
+		if (announcing())
+			release_announcing(ms);
 		if (other.state == L23_CALL_INCOMING && current.state == L23_CALL_ACTIVE) {
 			if (answer_after_hold)
 				break;
@@ -490,6 +542,11 @@ static void run_request(const struct req *r) {
 		break;
 	}
 	case REQ_HANGUP:
+		if (announcing()) {
+			release_announcing(ms);
+			break;
+		}
+		hung_up = true;
 		if (other.state == L23_CALL_ACTIVE) {
 			uint32_t refs[] = {callref, other_ref};
 			for (unsigned i = 0; i < 2; i++) {
@@ -512,7 +569,7 @@ static void run_request(const struct req *r) {
 		break;
 	case REQ_HOLD:
 	case REQ_RETRIEVE:
-		if (joining || other.state == L23_CALL_ACTIVE)
+		if (joining || other.state == L23_CALL_ACTIVE || announcing())
 			break;
 		if (current.state != (r->op == REQ_HOLD ? L23_CALL_ACTIVE : L23_CALL_HELD))
 			break;
@@ -534,7 +591,7 @@ static void run_request(const struct req *r) {
 		char digits[sizeof(r->text)];
 
 		memcpy(digits, r->text, sizeof(digits));
-		if (current.state == L23_CALL_ACTIVE)
+		if (current.state == L23_CALL_ACTIVE && !announcing())
 			mncc_dtmf(ms, digits);
 		break;
 	}
@@ -635,7 +692,7 @@ static int submit(uint8_t op, const char *text) {
 	} else if ((op == REQ_JOIN && (current.state != L23_CALL_ACTIVE || other.state != L23_CALL_HELD)) ||
 	    (op == REQ_HOLD && other.state == L23_CALL_ACTIVE) ||
 	    ((op == REQ_HOLD || op == REQ_DTMF) &&
-	     (current.state != L23_CALL_ACTIVE || other.state == L23_CALL_INCOMING)) ||
+	     (current.state != L23_CALL_ACTIVE || other.state == L23_CALL_INCOMING || announcing())) ||
 	    (op == REQ_RETRIEVE && current.state != L23_CALL_HELD)) {
 		ret = -EINVAL;
 	} else if ((joining && (op == REQ_JOIN || op == REQ_HOLD)) || queue_n >= QUEUE_LEN ||

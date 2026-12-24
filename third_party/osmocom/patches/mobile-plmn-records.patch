@@ -4,6 +4,8 @@ The readers encoded zero-initialized entries into the incoming EF rather
 than decoding the records. Empty slots can precede real entries. Keep
 twelve entries, place the latest four at the end of EF-FPLMN and exclude
 the home network. Compare MCC as a decimal number and IMSI digits as text.
+Only EF-IMSI is mandatory: a card without EF-LOCIGPRS, or whose EF-ICCID or
+EF-LOCI cannot be read, still registers.
 
 Against osmocom-bb 168b8c5.
 --- a/osmocom-bb/src/host/layer23/src/common/networks.c
@@ -208,8 +210,16 @@ Against osmocom-bb 168b8c5.
 +	return removed_home ? subscr_write_plmn_na(ms) : 0;
  }
  
-@@ -1053,4 +1082,6 @@
- 	{ 1, { 0x7f20, 0 }, 0x6f53, SIM_JOB_READ_BINARY, subscr_sim_locigprs },
+@@ -1048,9 +1077,11 @@
+ 				uint8_t length);
+ } subscr_sim_files[] = {
+-	{ 1, { 0 },         0x2fe2, SIM_JOB_READ_BINARY, subscr_sim_iccid },
++	{ 0, { 0 },         0x2fe2, SIM_JOB_READ_BINARY, subscr_sim_iccid },
+ 	{ 1, { 0x7f20, 0 }, 0x6f07, SIM_JOB_READ_BINARY, subscr_sim_imsi },
+-	{ 1, { 0x7f20, 0 }, 0x6f7e, SIM_JOB_READ_BINARY, subscr_sim_loci },
+-	{ 1, { 0x7f20, 0 }, 0x6f53, SIM_JOB_READ_BINARY, subscr_sim_locigprs },
++	{ 0, { 0x7f20, 0 }, 0x6f7e, SIM_JOB_READ_BINARY, subscr_sim_loci },
++	{ 0, { 0x7f20, 0 }, 0x6f53, SIM_JOB_READ_BINARY, subscr_sim_locigprs },
  	{ 0, { 0x7f20, 0 }, 0x6f20, SIM_JOB_READ_BINARY, subscr_sim_kc },
 +	{ 0, { 0x7f20, 0 }, 0x6f60, SIM_JOB_READ_BINARY, subscr_sim_plmn_act },
 +	{ 0, { 0x7f20, 0 }, 0x6f61, SIM_JOB_READ_BINARY, subscr_sim_plmn_act },

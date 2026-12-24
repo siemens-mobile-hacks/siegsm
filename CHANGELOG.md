@@ -85,3 +85,12 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
   (`osmo_l23_cell_update()`) and may be called from any thread.
 - DNS servers are read from an IPCP Configure-Ack or -Nak whatever its identifier.
 - An uplink block queued after its first frame waits for the channel's next block.
+- A DISCONNECT with progress indicator 8 keeps the call `L23_CALL_ACTIVE` with its cause while the
+  network plays its announcement; `osmo_l23_call_hangup()` sends the RELEASE. The late RELEASE
+  COMPLETE of an ended call no longer ends a call dialled after it.
+- Only a card without a readable IMSI is refused; EF-ICCID, EF-LOCI and EF-LOCIGPRS may be missing.
+- `siegsm_ussd_decode()` reads every GSM and UCS-2 coding of TS 23.038 section 5: added
+  `siegsm_cbs_coding()`.
+- SIM Toolkit: commands that come before the menu or the text asked for are refused one by one, up to
+  8, instead of ending the request. The menu's commands no longer cut in between a 9F xx and layer23's
+  GET RESPONSE (`sim_apdu()` may return -EBUSY for them).

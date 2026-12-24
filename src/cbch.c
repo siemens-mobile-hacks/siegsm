@@ -164,16 +164,6 @@ static bool accepts_page(const uint8_t *h) {
 	return accepts(id, h[4]); /* only wildcard subscriptions */
 }
 
-static int alphabet(uint8_t dcs) {
-	if (dcs == 0x10 || dcs == 0x11)
-		return dcs == 0x10 ? 0 : 8;
-	if (dcs < 16 || (dcs >> 4) == 2 || (dcs & 0xfc) == 0xf0 || (dcs & 0xec) == 0x40)
-		return 0;
-	if ((dcs & 0xec) == 0x48)
-		return 8;
-	return -ENOTSUP;
-}
-
 static bool matches(const struct bulletin *m, const uint8_t *h) {
 	return m->total == (h[5] & 15) && m->serial == (h[0] << 8 | h[1]) &&
 	        m->id == (h[2] << 8 | h[3]) && m->dcs == h[4];
@@ -219,7 +209,7 @@ static int receive(uint32_t fn, bool good, const uint8_t *b) {
 				return pages - page;
 		if (!accepts_page(h))
 			return pages - page;
-		if (alphabet(h[4]) < 0)
+		if (siegsm_cbs_coding(h[4]) < 0)
 			return 0;
 		memcpy(partial.header, h, 6);
 		partial.index = page - 1;
@@ -263,7 +253,7 @@ int siegsm_cbch_read(unsigned page, struct siegsm_cbch_page *out) {
 	out->pages = latest.total;
 	struct page p = latest.page[page - 1];
 	pthread_mutex_unlock(&lock);
-	int coding = alphabet(out->dcs);
+	int coding = siegsm_cbs_coding(out->dcs);
 	unsigned skip = out->dcs == 0x11 ? 2 : 0;
 	int rc = siegsm_sms_decode(coding, coding ? p.len - skip : p.len * 8 / 7,
 	        p.data + skip, p.len - skip, out->text);

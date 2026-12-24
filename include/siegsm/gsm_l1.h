@@ -663,8 +663,9 @@ struct gsm_l1_pdch_trace {
 	uint32_t arm_busy, arm_setup, arm_refused, rejected; /* arm_busy: unused; a command waiting
 	                                                     * for the pipe, refused by it; rejected
 	                                                     * by the DSP */
-	uint32_t tx_late, tx_full;  /* a PDCH_UL_REQ past its block's record (it goes at a later
-	                            * block) or with the channel off, or with no free slot: dropped */
+	uint32_t tx_late, tx_full;  /* a PDCH_UL_REQ past its block's record (data goes at a later
+	                            * block, a control block is dropped), or dropped with the channel
+	                            * off or no free slot */
 	uint32_t tx_preempted;     /* data blocks put back for a control block (repeated on the nack) */
 	uint32_t tx_control;       /* control blocks sent */
 	uint32_t tx_staged;        /* data records submitted for DSP selection, retries included */

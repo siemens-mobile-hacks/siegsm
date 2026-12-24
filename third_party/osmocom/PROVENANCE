@@ -75,7 +75,8 @@ test/host/osmocom/test_gprs_alloc_fail.c runs them without memory.
 
 osmocom-bb src/host/layer23, every build:
   mobile-plmn-records.patch        the SIM's network lists are decoded and the forbidden list kept
-                                   in order of recency (common/subscriber.c, common/networks.c)
+                                   in order of recency; only the IMSI is mandatory
+                                   (common/subscriber.c, common/networks.c)
   mobile-sim-ecc.patch             the optional EF-ECC is read, and forgotten on detach
                                    (common/subscriber.c)
   mobile-no-a5-2.patch             no A5/2 (3GPP TS 43.020) and no railway bands in the support

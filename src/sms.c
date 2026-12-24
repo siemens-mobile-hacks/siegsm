@@ -260,22 +260,38 @@ int siegsm_sms_decode(uint8_t dcs, unsigned udl, const uint8_t *data, size_t byt
 	return 0;
 }
 
+/* TS 23.038 section 5. 16 and 17 put a language before the text. */
+int siegsm_cbs_coding(uint8_t dcs) {
+	if (dcs == 0x11 || (dcs & 0xec) == 0x48)
+		return 8;
+	if (dcs <= 0x10 || (dcs >> 4) == 2 || (dcs & 0xfc) == 0xf0 || (dcs & 0xec) == 0x40)
+		return 0;
+	return -ENOTSUP;
+}
+
 int siegsm_ussd_decode(uint8_t dcs, const uint8_t *data, size_t bytes,
         char text[SIEGSM_USSD_TEXT]) {
 	if (!text || !data || !bytes || bytes > 160)
 		return -EINVAL;
-	bool ucs = dcs == 0x48 || (dcs & 0xfc) == 0x58;
-	if (!ucs && dcs > 0x0f && dcs != 0x40 && (dcs & 0xfc) != 0x50)
-		return -ENOTSUP;
+	int coding = siegsm_cbs_coding(dcs);
+	if (coding < 0)
+		return coding;
+	bool ucs = coding == 8;
 	if (ucs && bytes % 2)
 		return -EINVAL;
-	decode(ucs, ucs ? bytes : bytes * 8 / 7, data, text);
+	unsigned skip = dcs == 0x11 ? 2 : 0;
+	decode(ucs, ucs ? bytes - skip : bytes * 8 / 7, data + skip, text);
 
 	/* TS 23.038 section 6.1.2.3.1. Strip the CR used as padding. */
 	size_t len = strlen(text);
 	if (!ucs && len && text[len - 1] == '\r' &&
 	        (bytes % 7 == 0 || (len > 1 && text[len - 2] == '\r')))
 		text[--len] = 0;
+	/* Two letters of the language and CR. */
+	if (dcs == 0x10 && len >= 3 && text[2] == '\r') {
+		len -= 3;
+		memmove(text, text + 3, len + 1);
+	}
 	for (size_t i = 0; i < len; i++)
 		if (text[i] == '\r')
 			text[i] = '\n';

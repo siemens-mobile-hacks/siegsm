@@ -37,6 +37,11 @@
  * the data. A card may repeat its procedure byte once there is nothing left to transfer. */
 #define EXCHANGE_MAX_US 30000000u
 #define IDLE_ACKS_MAX   4u
+/* How long a response the stack has yet to fetch keeps the SIM menu's commands back, and the
+ * longest one of them waits. */
+#define RESPONSE_MAX_MS 500u
+#define MENU_WAIT_MS    2000u
+#define MENU_POLL_MS    5u
 /* doc/hw/sim.md fact 9: 20 ticks of 4.615 ms between attempts. */
 #define RETRY_MS      92u
 
@@ -704,6 +709,30 @@ static int recover(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max, i
 	return ret;
 }
 
+static bool response_due;
+static uint64_t response_us;
+
+/* TERMINAL PROFILE, FETCH, TERMINAL RESPONSE and ENVELOPE: only the SIM menu sends them. */
+static bool toolkit(uint8_t ins) {
+	return ins == 0x10 || ins == 0x12 || ins == 0x14 || ins == 0xC2;
+}
+
+/* The lock. The card drops a response (9F xx) at any command but GET RESPONSE, so a command of
+ * the SIM menu, from its own thread, lets the stack fetch it first: without the lock, so that
+ * the stack never waits for the menu. */
+static int lock_for(uint8_t ins) {
+	for (unsigned int waited = 0;; waited += MENU_POLL_MS) {
+		lock_take();
+		if (!toolkit(ins) || !response_due ||
+		    siegsm_time_us() - response_us >= RESPONSE_MAX_MS * 1000u)
+			return 0;
+		siegsm_mutex_unlock(&lock);
+		if (waited >= MENU_WAIT_MS)
+			return -EBUSY;
+		siegsm_msleep(MENU_POLL_MS);
+	}
+}
+
 int sim_apdu(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max) {
 	int ret;
 
@@ -711,7 +740,9 @@ int sim_apdu(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max) {
 	if (len < 5 || len > SIM_APDU_MAX || (len != 5u && len != 5u + apdu[4] &&
 	    len != 5u + apdu[4] + 1u) || (len != 5u && apdu[4] == 0))
 		return -EINVAL;
-	lock_take();
+	ret = lock_for(apdu[1]);
+	if (ret != 0)
+		return ret;
 	if (!up || resetting) {
 		siegsm_mutex_unlock(&lock);
 		return -ENOTCONN;
@@ -722,6 +753,10 @@ int sim_apdu(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max) {
 		ret = recover(apdu, len, resp, max, ret);
 	if (ret >= 2)
 		note(apdu, len, resp, ret);
+	if (!toolkit(apdu[1])) {
+		response_due = ret == 2 && resp[0] == 0x9F;
+		response_us = siegsm_time_us();
+	}
 	exchange(false);
 	siegsm_mutex_unlock(&lock);
 	return ret;

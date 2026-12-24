@@ -18,8 +18,10 @@ static unsigned int sent, received, starts;
 static enum simhw_rate rate;
 /* A card that never gets past its procedure byte: that byte, or a script with a time a byte. */
 static uint8_t stuck;
+static bool locked;
 static uint64_t now, byte_time;
 static const uint8_t *script;
+static void (*on_sleep)(void);
 
 int simhw_activate(void) {
 	starts++;
@@ -35,7 +37,7 @@ int simhw_send(uint8_t byte, uint32_t timeout_us, bool answered) {
 	tx[sent++] = byte;
 	if (answered) {
 		received = 0;
-		if (tx[0] != 0xff)
+		if (tx[0] != 0xff && !on_sleep)
 			assert(sent == sizeof(read_cmd) && !memcmp(tx, read_cmd, sent));
 	}
 	return 0;
@@ -86,14 +88,64 @@ void simhw_off(void) {}
 void simhw_inverse(bool inverse) { assert(!inverse); }
 void simhw_error_signal(bool on) { (void)on; }
 void siegsm_mutex_init(siegsm_mutex_t *m) { (void)m; }
-void siegsm_mutex_lock(siegsm_mutex_t *m) { (void)m; }
-void siegsm_mutex_unlock(siegsm_mutex_t *m) { (void)m; }
+void siegsm_mutex_lock(siegsm_mutex_t *m) { (void)m; assert(!locked); locked = true; }
+void siegsm_mutex_unlock(siegsm_mutex_t *m) { (void)m; assert(locked); locked = false; }
 siegsm_irqstate_t siegsm_irq_save(void) { return 0; }
 void siegsm_irq_restore(siegsm_irqstate_t s) { (void)s; }
 uint64_t siegsm_time_us(void) { return now; }
-void siegsm_msleep(uint32_t ms) { (void)ms; }
+void siegsm_msleep(uint32_t ms) {
+	now += ms * 1000u;
+	if (on_sleep)
+		on_sleep();
+}
 void siegsm_log(enum siegsm_log_level l, const char *fmt, ...) { (void)l; (void)fmt; }
 void l1hw_cpu_request(enum l1hw_cpu_client c, enum l1hw_cpu_level l) { (void)c; (void)l; }
+
+static unsigned sleeps, stack_step;
+
+/* A command with one byte of data, or none; returns SW1. */
+static int command(uint8_t ins, const uint8_t *answer) {
+	uint8_t cmd[] = {0xa0, ins, 0, 0, 0}, out[4];
+	script = answer;
+	int n = sim_apdu(cmd, sizeof(cmd), out, sizeof(out));
+	return n < 0 ? n : out[0];
+}
+
+static const uint8_t ok[] = {0x90, 0}, response[] = {0x9f, 0x16};
+
+/* The stack's thread, while the menu's sleeps. */
+static void stack(void) {
+	assert(!locked);
+	sleeps++;
+	const uint8_t *menu_answer = script;
+	if (stack_step == 1 && sleeps == 3)
+		assert(command(0xc0, ok) == 0x90);
+	else if (stack_step == 2)
+		assert(command(0xa4, response) == 0x9f);
+	script = menu_answer;
+}
+
+/* The SIM menu's commands do not come between a 9F xx and its GET RESPONSE. */
+static void response_kept(void) {
+	on_sleep = stack;
+	byte_time = 0;
+	assert(command(0xa4, response) == 0x9f);
+	stack_step = 1;
+	assert(command(0x12, ok) == 0x90 && sleeps == 3);
+	assert(command(0x14, ok) == 0x90 && sleeps == 3);
+	/* The stack never waits. */
+	assert(command(0xa4, response) == 0x9f && command(0xa4, response) == 0x9f && sleeps == 3);
+	/* A response nobody fetches holds the menu for half a second, a busy stack for two. */
+	stack_step = 0;
+	uint64_t from = now;
+	assert(command(0xc2, ok) == 0x90 && now - from >= 495000 && now - from <= 505000);
+	stack_step = 2;
+	from = now;
+	assert(command(0xa4, response) == 0x9f && command(0x10, ok) == -EBUSY);
+	assert(now - from >= 1990000 && now - from <= 2010000);
+	on_sleep = NULL;
+	script = NULL;
+}
 
 int main(void) {
 	struct sim_atr card;
@@ -127,5 +179,6 @@ int main(void) {
 		sim_stop();
 		assert(sim_start(&card) == 0);
 	}
+	response_kept();
 	return 0;
 }

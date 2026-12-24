@@ -24,7 +24,8 @@ enum l23_call_state {
 	L23_CALL_DIALING,    /* outgoing: the number is being called (SETUP sent, CALL PROCEEDING) */
 	L23_CALL_ALERTING,   /* outgoing: the other phone rings (ALERTING) */
 	L23_CALL_INCOMING,   /* incoming: the network offers a call */
-	L23_CALL_ACTIVE,     /* connected */
+	L23_CALL_ACTIVE,     /* connected; with a cause: the network ended the call and plays its
+	                      * announcement until osmo_l23_call_hangup() or its RELEASE */
 	L23_CALL_HELD,       /* connected, on hold */
 	L23_CALL_ENDED,      /* the call is over; cause says why (0: it ended normally) */
 	L23_CALL_WAITING,      /* a second caller while the first call is active */
@@ -37,8 +38,8 @@ enum l23_call_state {
 struct l23_call {
 	uint8_t state;   /* enum l23_call_state */
 	uint8_t dir;     /* 0: outgoing, 1: incoming */
-	uint8_t cause;   /* of an ended call: the GSM 04.08 cause value the network or the stack gave,
-	                  * 0 when none */
+	uint8_t cause;   /* of an ended or ending call: the GSM 04.08 cause value the network or the
+	                  * stack gave, 0 when none */
 	char number[L23_NUMBER_MAX + 1]; /* the other party: "+" or "0-" and the digits; "" when
 	                                  * anonymous or none */
 };

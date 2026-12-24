@@ -83,6 +83,10 @@ static int parse(struct cursor raw, struct siegsm_menu *menu, char *text, uint8_
 	return (menu ? menu->count != 0 : displayed) ? 0 : -EPROTO;
 }
 
+/* The commands fetched for one request: a card may send others, which are refused, first. */
+#define FETCHES 8
+
+/* 0, or the length of the card's next command. */
 static int respond(siegsm_apdu_fn send, const uint8_t *d, uint8_t result) {
 	uint8_t cmd[] = {0xa0, 0x14, 0, 0, 12, 0x81, 3, d[0], d[1], d[2],
 	                 0x82, 2, 0x82, 0x81, 0x83, 1, result};
@@ -90,7 +94,9 @@ static int respond(siegsm_apdu_fn send, const uint8_t *d, uint8_t result) {
 	int n = send(cmd, sizeof(cmd), rx, sizeof(rx));
 	if (n < 0)
 		return n;
-	return n == 2 && (rx[0] == 0x90 || rx[0] == 0x91) ? 0 : -EIO;
+	if (n != 2 || (rx[0] != 0x90 && rx[0] != 0x91))
+		return -EIO;
+	return rx[0] == 0x91 ? rx[1] : 0;
 }
 
 static int request(siegsm_apdu_fn send, const uint8_t *cmd, size_t size,
@@ -101,21 +107,29 @@ static int request(siegsm_apdu_fn send, const uint8_t *cmd, size_t size,
 		return n;
 	if (n != 2 || rx[0] != 0x91 || !rx[1])
 		return -ENOENT;
-	uint8_t fetch[] = {0xa0, 0x12, 0, 0, rx[1]};
-	n = send(fetch, sizeof(fetch), rx, sizeof(rx));
-	if (n < 0)
-		return n;
-	if (n != fetch[4] + 2 || rx[n - 2] != 0x90 || rx[n - 1])
-		return -EPROTO;
-	int rc = parse((struct cursor){rx, n - 2u}, menu, text, details);
-	if (rc || menu || !(details[2] & 0x80)) {
+	uint8_t next = rx[1];
+	for (unsigned i = 0;; i++) {
+		uint8_t fetch[] = {0xa0, 0x12, 0, 0, next};
+		n = send(fetch, sizeof(fetch), rx, sizeof(rx));
+		if (n < 0)
+			return n;
+		if (n != fetch[4] + 2 || rx[n - 2] != 0x90 || rx[n - 1])
+			return -EPROTO;
+		if (menu)
+			memset(menu, 0, sizeof(*menu));
+		int rc = parse((struct cursor){rx, n - 2u}, menu, text, details);
+		if (!rc && !menu && (details[2] & 0x80))
+			return 0;
 		if (!details[1])
 			return -EPROTO;
 		int ack = respond(send, details, rc == -ENOTSUP ? 0x30 : rc && rc != -ENOENT ? 0x32 : 0);
 		details[1] = 0;
-		return rc ? rc : ack;
+		if (!rc)
+			return ack < 0 ? ack : 0;
+		if (ack <= 0 || i + 1 == FETCHES)
+			return rc;
+		next = (uint8_t)ack;
 	}
-	return 0;
 }
 
 int siegsm_menu_load(siegsm_apdu_fn send, struct siegsm_menu *menu) {
@@ -136,5 +150,6 @@ int siegsm_menu_select(siegsm_apdu_fn send, uint8_t item, char text[STK_TEXT], u
 }
 
 int siegsm_menu_done(siegsm_apdu_fn send, const uint8_t details[3]) {
-	return details[1] == 0x21 ? respond(send, details, 0) : 0;
+	int ack = details[1] == 0x21 ? respond(send, details, 0) : 0;
+	return ack < 0 ? ack : 0;
 }

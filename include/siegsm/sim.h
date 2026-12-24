@@ -77,7 +77,8 @@ int sim_start(struct sim_atr *atr);
  * status; case 3 (data, no Le) sends the data and gets the status; case 2 (P3 is Le, no data)
  * gets Le bytes and the status; case 4 (data then Le) sends the data and gets the status, 61 xx
  * for the caller's GET RESPONSE, as with OsmocomBB's firmware. The answer (data, SW1, SW2) goes
- * to resp: its length, or a negative errno. */
+ * to resp: its length, or a negative errno. A SIM Toolkit command (10, 12, 14, C2) first waits, up
+ * to 0.5 s, for the GET RESPONSE after a 9F xx to another command; -EBUSY after 2 s of such waits. */
 int sim_apdu(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max);
 /* An exchange that fails on the line (-ETIMEDOUT, -EIO) leaves the card out of step: sim_apdu()
  * resets it, selects again the DF path and EF the successful SELECTs left, verifies CHV1 again

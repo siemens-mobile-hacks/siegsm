@@ -78,8 +78,61 @@ static void labels(void) {
 		assert(m.ids[i] == i + 1 && !strcmp(m.strings + m.labels[i], want[i]));
 }
 
+/* A card that sends other commands before the one asked for: each is refused, and its next one
+ * fetched. */
+static const uint8_t events[] = {0xd0, 12, 0x81,3,4,0x05,0, 0x82,2,0x81,0x82, 0x99,1,4};
+static const uint8_t tone[] = {0xd0, 9, 0x81,3,5,0x20,0, 0x82,2,0x81,3};
+static const uint8_t *queued[8];
+static size_t queued_len[8];
+static unsigned at, refused;
+static bool endless;
+
+static int busy_card(const uint8_t *cmd, size_t len, uint8_t *out, size_t cap) {
+	size_t n = 0;
+	(void)len;
+	if (cmd[1] == 0x12) {
+		n = queued_len[at];
+		assert(cmd[4] == n && cap >= n + 2);
+		memcpy(out, queued[at], n);
+	} else if (cmd[1] == 0x14) {
+		refused += cmd[16] == 0x30;
+		if (!endless)
+			at++;
+	}
+	bool more = cmd[1] != 0x12 && queued_len[at];
+	out[n] = more ? 0x91 : 0x90;
+	out[n + 1] = more ? queued_len[at] : 0;
+	return n + 2;
+}
+
+static void other_commands(void) {
+	struct siegsm_menu m;
+	char text[STK_TEXT];
+	uint8_t details[3];
+#define QUEUE(i, c) (queued[i] = (c), queued_len[i] = sizeof(c))
+	QUEUE(0, events);
+	QUEUE(1, tone);
+	QUEUE(2, menu);
+	assert(!siegsm_menu_load(busy_card, &m) && at == 3 && refused == 2);
+	assert(m.count == 1 && m.ids[0] == 9 && !strcmp(m.strings, "SIM"));
+	at = 0;
+	QUEUE(0, tone);
+	QUEUE(1, display);
+	queued_len[2] = 0;
+	assert(!siegsm_menu_select(busy_card, 9, text, details) && !strcmp(text, "Да"));
+	assert(!siegsm_menu_done(busy_card, details) && at == 2 && refused == 3);
+	/* Nothing usable, or no end to it. */
+	at = 0;
+	queued_len[1] = 0;
+	assert(siegsm_menu_load(busy_card, &m) == -ENOTSUP && !m.count && refused == 4);
+	at = refused = 0;
+	endless = true;
+	assert(siegsm_menu_load(busy_card, &m) == -ENOTSUP && refused == 8);
+}
+
 int main(void) {
 	labels();
+	other_commands();
 	struct siegsm_menu m;
 	char text[STK_TEXT];
 	uint8_t details[3];

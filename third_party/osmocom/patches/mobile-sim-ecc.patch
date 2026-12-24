@@ -36,8 +36,8 @@ Against osmocom-bb 168b8c5 after mobile-plmn-records.patch.
  	osmo_signal_dispatch(SS_L23_SUBSCR, S_L23_SUBSCR_SIM_DETACHED, ms);
  
 @@ -1081,4 +1098,7 @@
- 	{ 1, { 0x7f20, 0 }, 0x6f7e, SIM_JOB_READ_BINARY, subscr_sim_loci },
- 	{ 1, { 0x7f20, 0 }, 0x6f53, SIM_JOB_READ_BINARY, subscr_sim_locigprs },
+ 	{ 0, { 0x7f20, 0 }, 0x6f7e, SIM_JOB_READ_BINARY, subscr_sim_loci },
+ 	{ 0, { 0x7f20, 0 }, 0x6f53, SIM_JOB_READ_BINARY, subscr_sim_locigprs },
 +#ifdef SIEGSM_SIM_ECC
 +	{ 0, { 0x7f20, 0 }, 0x6fb7, SIM_JOB_READ_BINARY, subscr_sim_ecc },
 +#endif

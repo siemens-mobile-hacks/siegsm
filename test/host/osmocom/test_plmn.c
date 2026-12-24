@@ -16,12 +16,25 @@ void sim_close(struct osmocom_ms *ms, uint32_t handle) {
 	assert(0);
 }
 
+void l23_vty_ms_notify(struct osmocom_ms *ms, const char *fmt, ...) {
+}
+
+/* A card read from the start: the file asked for last, and what became of the card. */
+static bool reading;
+static uint16_t asked;
+static int attached;
+
+static int card_signal(unsigned int subsys, unsigned int signal, void *handler_data, void *signal_data) {
+	attached = signal == S_L23_SUBSCR_SIM_ATTACHED ? 1 : -1;
+	return 0;
+}
+
 /* Capture the actual SIM update queued by the subscriber. */
 static uint8_t written[12];
 static unsigned writes;
 
 struct msgb *gsm_sim_msgb_alloc(uint32_t handle, uint8_t job_type) {
-	assert(job_type == SIM_JOB_UPDATE_BINARY);
+	assert(reading || job_type == SIM_JOB_UPDATE_BINARY);
 	struct msgb *msg = msgb_alloc(sizeof(struct sim_hdr) + sizeof(written), "test-sim");
 	assert(msg);
 	memset(msgb_put(msg, sizeof(struct sim_hdr)), 0, sizeof(struct sim_hdr));
@@ -30,6 +43,11 @@ struct msgb *gsm_sim_msgb_alloc(uint32_t handle, uint8_t job_type) {
 
 void sim_job(struct osmocom_ms *ms, struct msgb *msg) {
 	const struct sim_hdr *h = (const void *)msg->data;
+	if (reading) {
+		asked = h->file;
+		msgb_free(msg);
+		return;
+	}
 	assert(h->path[0] == 0x7f20 && h->file == 0x6f7b);
 	assert(msgb_length(msg) == sizeof(*h) + sizeof(written));
 	memcpy(written, msg->data + sizeof(*h), sizeof(written));
@@ -41,6 +59,51 @@ static void check_record(unsigned index, unsigned mcc, unsigned mnc, bool three)
 	struct osmo_plmn_id decoded;
 	osmo_plmn_from_bcd(written + index * 3, &decoded);
 	assert(decoded.mcc == mcc && decoded.mnc == mnc && decoded.mnc_3_digits == three);
+}
+
+static void insert(struct osmocom_ms *ms, uint16_t missing) {
+	static const uint8_t imsi[] = {8, 0x09, 0x10, 0x10, 0, 0, 0, 0, 0},
+	        loci[] = {1, 2, 3, 4, 0x00, 0xf1, 0x10, 0, 7, 0xff, 0};
+	struct gsm_subscriber *sub = &ms->subscr;
+	memset(sub, 0, sizeof(*sub));
+	sub->ms = ms;
+	sub->sim_valid = true;
+	sub->gprs.ptmsi = GSM_RESERVED_TMSI;
+	INIT_LLIST_HEAD(&sub->plmn_na);
+	INIT_LLIST_HEAD(&sub->plmn_list);
+	attached = 0;
+	assert(!gsm_subscr_insert_simcard(ms));
+	for (unsigned i = 0; !attached && i < 32; i++) {
+		struct msgb *msg = msgb_alloc(128, "test-sim");
+		struct sim_hdr *h = (void *)msgb_put(msg, sizeof(*h));
+		memset(h, 0, sizeof(*h));
+		const uint8_t *data = asked == 0x6f07 ? imsi : loci;
+		size_t len = asked == 0x6f07 ? sizeof(imsi) : asked == 0x6f7e ? sizeof(loci) : 0;
+		if (asked == missing || !len) {
+			h->job_type = SIM_JOB_ERROR;
+			*msgb_put(msg, 1) = SIM_CAUSE_REQUEST_ERROR;
+		} else {
+			memcpy(msgb_put(msg, len), data, len);
+		}
+		subscr_sim_query_cb(ms, msg);
+	}
+}
+
+/* As the stock, only a card without its IMSI is refused. No optional file is there either, so
+ * EF-LOCIGPRS is missing each time. */
+static void missing_files(struct osmocom_ms *ms) {
+	static const uint16_t files[] = {0x6f53, 0x2fe2, 0x6f7e};
+	struct gsm_subscriber *sub = &ms->subscr;
+	osmo_signal_register_handler(SS_L23_SUBSCR, card_signal, NULL);
+	reading = true;
+	for (unsigned i = 0; i < 3; i++) {
+		insert(ms, files[i]);
+		assert(attached == 1 && sub->sim_valid && !strcmp(sub->imsi, "001010000000000"));
+		assert(sub->plmn_valid == (files[i] != 0x6f7e));
+		assert(!sub->gprs.rai_valid && sub->gprs.ptmsi == GSM_RESERVED_TMSI && !sub->gprs.rai.lac);
+	}
+	insert(ms, 0x6f07);
+	assert(attached == -1 && !sub->sim_valid && asked == 0x6f07);
 }
 
 int main(void) {
@@ -125,6 +188,7 @@ int main(void) {
 	sub->sim_valid = false;
 	assert(!subscr_sim_ecc(ms, data, sizeof(data)));
 	assert(!ecc_bytes);
+	missing_files(ms);
 	talloc_free(ms);
 	return 0;
 }

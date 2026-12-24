@@ -171,5 +171,16 @@ int main(void) {
 	const uint8_t padded[] = {0x31,0xd9,0x8c,0x56,0xb3,0xdd,0x1a};
 	assert(!siegsm_ussd_decode(15, padded, sizeof(padded), text));
 	assert(!strcmp(text, "1234567"));
+	/* The other codings of TS 23.038 section 5, two of them with a language before the text. */
+	const uint8_t gsm7[] = {0x20, 0x21, 0x2f, 0x41, 0x50, 0xf0, 0xf3};
+	for (unsigned i = 0; i < sizeof(gsm7); i++)
+		assert(!siegsm_ussd_decode(gsm7[i], padded, sizeof(padded), text) && !strcmp(text, "1234567"));
+	assert(!siegsm_ussd_decode(0x10, (uint8_t[]){0x65,0x77,0x23,0x06,0x03}, 5, text) && !strcmp(text, "10"));
+	assert(!siegsm_ussd_decode(0x10, padded, sizeof(padded), text) && !strcmp(text, "1234567"));
+	assert(!siegsm_ussd_decode(0x11, (uint8_t[]){0x65,0x37,4,0x14,4,0x30}, 6, text) && !strcmp(text, "Да"));
+	assert(siegsm_ussd_decode(0x11, (uint8_t[]){0x65,0x37}, 2, text) == -EINVAL);
+	assert(!siegsm_ussd_decode(0x49, (uint8_t[]){4,0x14}, 2, text) && !strcmp(text, "Д"));
+	assert(siegsm_ussd_decode(0xf4, answer, 2, text) == -ENOTSUP);
+	assert(siegsm_ussd_decode(0x60, answer, 2, text) == -ENOTSUP);
 	return 0;
 }
