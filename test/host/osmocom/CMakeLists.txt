@@ -135,6 +135,22 @@ if(TARGET l23_common)
 		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include")
 	target_link_libraries(test_l23_detach PRIVATE osmo_flags pthread)
 	add_test(NAME osmocom.detach COMMAND test_l23_detach)
+	# The PIN's whole way down to the card's line; sim.c as fetched, the phone's patch is about SMS.
+	set(sim_platform "${CMAKE_CURRENT_LIST_DIR}/../../../platform")
+	get_target_property(plmn_src l23_common PLMN_SRC)
+	add_executable(test_sim_pin test_sim_pin.c test_sim_pin_l1.c "${inproc}/l23_sim.c"
+		"${plmn_src}/networks.c" "${sim_platform}/gsm-l1/gsm_l1.c" "${sim_platform}/sim/card.c"
+		"${sim_platform}/sim/pps.c")
+	add_dependencies(test_sim_pin l23_common)
+	set_source_files_properties("${plmn_src}/networks.c" PROPERTIES GENERATED TRUE)
+	target_include_directories(test_sim_pin PRIVATE "${siegsm_inc}" "${sim_platform}/gsm-l1"
+		"${sim_platform}/sim" "${plmn_src}" "${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/src/common"
+		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include" "${FW89_OSMOCOM_SRC}/osmocom-bb/include")
+	target_compile_options(test_sim_pin PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
+	# Layer 1's radio is not there: only its SIM requests are made.
+	target_link_options(test_sim_pin PRIVATE -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all)
+	target_link_libraries(test_sim_pin PRIVATE osmo_gsm osmo_flags pthread m)
+	add_test(NAME osmocom.sim_pin COMMAND test_sim_pin)
 	add_executable(test_l23_time test_l23_time.c "${inproc}/l23_time.c")
 	target_include_directories(test_l23_time PRIVATE "${siegsm_inc}"
 		"${CMAKE_CURRENT_LIST_DIR}/../../../src")

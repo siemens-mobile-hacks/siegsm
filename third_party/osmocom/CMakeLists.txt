@@ -394,6 +394,11 @@ add_custom_command(OUTPUT "${plmn_src}/subscriber.c" "${plmn_src}/networks.c"
 		git -C "${plmn_root}" apply -p2 "${plmn_patch}" "${ecc_patch}" "${pin_log_patch}"
 	DEPENDS "${l23}/src/common/subscriber.c" "${l23}/src/common/networks.c" "${plmn_patch}" "${ecc_patch}"
 		"${pin_log_patch}" VERBATIM)
+set(pin_retry_patch "${CMAKE_CURRENT_LIST_DIR}/patches/mobile-sim-pin-retry.patch")
+add_custom_command(OUTPUT "${plmn_src}/subscriber.c" APPEND
+	COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${gen}"
+		git -C "${plmn_root}" apply -p2 "${pin_retry_patch}"
+	DEPENDS "${pin_retry_patch}")
 target_sources(l23_common PRIVATE "${plmn_src}/subscriber.c" "${plmn_src}/networks.c")
 set_property(TARGET l23_common PROPERTY PLMN_SRC "${plmn_src}")
 

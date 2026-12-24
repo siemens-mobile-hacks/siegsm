@@ -32,4 +32,6 @@ siegsm_l1_test(test_sim_pps "${siegsm_root}/platform/sim/pps.c")
 siegsm_l1_test(test_sim_recovery "${siegsm_root}/platform/sim/card.c"
 	"${siegsm_root}/platform/sim/pps.c")
 siegsm_l1_test(test_sim_chv)
+siegsm_l1_test(test_sim_pin_replay "${siegsm_root}/platform/sim/card.c"
+	"${siegsm_root}/platform/sim/pps.c")
 siegsm_l1_test(test_stk "${siegsm_root}/src/stk.c" "${siegsm_root}/src/sms.c")

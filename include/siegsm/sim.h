@@ -81,10 +81,14 @@ int sim_start(struct sim_atr *atr);
  * to 0.5 s, for the GET RESPONSE after a 9F xx to another command; -EBUSY after 2 s of such waits. */
 int sim_apdu(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max);
 /* An exchange that fails on the line (-ETIMEDOUT, -EIO) leaves the card out of step: sim_apdu()
- * resets it, selects again the DF path and EF the successful SELECTs left, verifies CHV1 again
- * with the PIN that last passed, repeats the command before a GET RESPONSE, and sends the command
+ * resets it, verifies CHV1 again with the PIN this card last accepted, selects again the DF path
+ * and EF the successful SELECTs left, repeats the command before a GET RESPONSE, and sends the command
  * again, up to twice, with a "sim: reset after" line each time. PIN commands and INCREASE are not
- * repeated. Only when that fails too does the error reach the caller. */
+ * repeated. Only when that fails too does the error reach the caller.
+ * The PIN goes to the card again only with all three tries left, and is forgotten when the card was
+ * gone and at the first PIN command that was refused or not answered. */
+/* True once after a reset that left the card without an accepted PIN: the user has to type it. */
+bool sim_take_pin_lost(void);
 /* Tests: the card's first answer byte after each of the next n commands' last
  * byte is lost on the line (simhw_lose_answers()). */
 void sim_test_lose_answers(unsigned int n);

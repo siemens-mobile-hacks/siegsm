@@ -108,3 +108,8 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
   are no longer logged.
 - Added `siegsm/l23/osmo_l23_time.h` and the config's `network_time` callback: the time, zone and
   daylight saving of MM INFORMATION and GMM INFORMATION.
+- A PIN or PUK the card did not answer, or answered without a verdict, no longer blocks every later
+  entry: `pin_result` and `puk_result` report `SIEGSM_PIN_ERROR` with the tries read again, or
+  `SIEGSM_PIN_BLOCKED`. The replay of an accepted PIN after a card reset needs the same EF-ICCID and
+  all three tries, and ends with the first PIN command that is refused or not answered; added
+  `sim_take_pin_lost()` and `osmo_l23_sim_pin_lost()`.

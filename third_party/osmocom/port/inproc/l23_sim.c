@@ -32,6 +32,7 @@ static pthread_mutex_t pin_mutex = PTHREAD_MUTEX_INITIALIZER;
 static char pin_pending[PIN_MAX + 1];
 static char puk_pending[PUK_LEN + 1]; /* with it pin_pending is the new PIN */
 static bool insert_pending;
+static bool pin_lost;
 static bool suspended, detaching;
 static bool removed; /* layer23 thread only */
 
@@ -324,7 +325,8 @@ static int wake_read(struct osmo_fd *ofd, unsigned int what) {
 	memcpy(puk, puk_pending, sizeof(puk));
 	memset(pin_pending, 0, sizeof(pin_pending));
 	memset(puk_pending, 0, sizeof(puk_pending));
-	bool off = suspended;
+	bool off = suspended, lost = pin_lost;
+	pin_lost = false;
 	insert = insert_pending;
 	insert_pending = false;
 	sms_dispatch(llist_empty(&ms_list) ? NULL :
@@ -351,6 +353,8 @@ static int wake_read(struct osmo_fd *ofd, unsigned int what) {
 	/* What the mobile app's VTY command "sim reader" does on a running phone. */
 	if (insert && !ms->subscr.sim_valid && ms->started)
 		gsm_subscr_insert(ms);
+	if (lost)
+		osmo_l23_subscr_pin_lost(ms);
 	if (puk[0])
 		gsm_subscr_sim_pin(ms, puk, pin, 99); /* 99: unblock */
 	else if (pin[0])
@@ -409,6 +413,15 @@ int osmo_l23_sim_pin(const char *pin) {
 
 int osmo_l23_sim_unblock(const char *puk, const char *new_pin) {
 	return puk ? pin_queue(puk, new_pin) : -EINVAL;
+}
+
+void osmo_l23_sim_pin_lost(void) {
+	pthread_mutex_lock(&pin_mutex);
+	if (wake_fd >= 0) {
+		pin_lost = true;
+		(void)eventfd_write(wake_fd, 1);
+	}
+	pthread_mutex_unlock(&pin_mutex);
 }
 
 int osmo_l23_sim_insert(void) {

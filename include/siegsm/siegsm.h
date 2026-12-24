@@ -48,7 +48,8 @@ enum siegsm_pin_result {
 	SIEGSM_PIN_OK,
 	SIEGSM_PIN_WRONG,
 	SIEGSM_PIN_BLOCKED,
-	SIEGSM_PIN_ERROR, /* no verdict: the card did not answer or refused the command */
+	SIEGSM_PIN_ERROR, /* no verdict: the card did not answer or refused the command; it may have
+	                   * counted a try all the same */
 };
 
 /*
@@ -60,10 +61,11 @@ struct siegsm_config {
 	void *ctx;            /* passed to every callback */
 	/* Layer 1 was switched on (registration starts again) or off (no service). */
 	void (*radio)(void *ctx, bool on);
-	/* The SIM answered a PIN verification; tries left after a wrong one, 0 unknown. */
+	/* The SIM answered a PIN verification; tries left after a wrong one or
+	 * an error, 0 unknown. */
 	void (*pin_result)(void *ctx, enum siegsm_pin_result result, uint8_t tries);
 	/* The SIM answered osmo_l23_sim_unblock(): OK, the PIN is the new one; WRONG, the PUK was,
-	 * tries left (0 unknown); BLOCKED, no PUK try is left and the SIM is unusable for good. */
+	 * tries left (0 unknown), as for ERROR; BLOCKED, no PUK try is left and the SIM is unusable for good. */
 	void (*puk_result)(void *ctx, enum siegsm_pin_result result, uint8_t tries);
 	/* The network told its time, its zone or both; t is valid during the call. */
 	void (*network_time)(void *ctx, const struct siegsm_network_time *t);
