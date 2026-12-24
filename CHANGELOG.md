@@ -81,6 +81,15 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
 - With the gain calibration a call's RXLEV comes from its received bursts, full and subset apart
   (`gsm_l1_tch_rxlev()`), and its neighbours are measured at their own gain.
 - An IMMEDIATE ASSIGNMENT for packet service whose mobile allocation names no channel is ignored.
+- A packet access without an answer is tried again after 13 s, one that is rejected after the wait
+  indication; queued uplink data waited for a downlink assignment before. An access is Max retrans +
+  1 requests spaced by the cell's Tx-integer. A lost answer to a new TBF asked for in the final
+  acknowledgement no longer keeps the phone on the packet channel, and the retry after T3164, T3166
+  or N3104_MAX sends its blocks again (`rlcmac-access-retry.patch`).
+- Malformed or untimely PACKET UPLINK ASSIGNMENT and ACK/NACK messages and an endless downlink LLC
+  frame no longer stop the program; another mobile's timing advance and power are not taken
+  (`rlcmac-invalid-messages.patch`).
+- The uplink LLC queue keeps its delay limit and its order after a TBF (`rlcmac-llc-queue.patch`).
 - `osmo_l23_cell()` returns the copy layer23's thread made after its last turn
   (`osmo_l23_cell_update()`) and may be called from any thread.
 - DNS servers are read from an IPCP Configure-Ack or -Nak whatever its identifier.

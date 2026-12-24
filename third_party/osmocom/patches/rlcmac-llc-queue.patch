@@ -1,0 +1,69 @@
+rlcmac: the uplink LLC queue keeps its limit and its order
+
+A frame that CoDel dropped was freed and then returned to be sent. The next
+one is taken instead.
+
+The countdown procedure takes the entity's queue and leaves a new one,
+which had no CoDel parameters: after the first TBF nothing limited the
+queue's delay. Without memory for the new queue the countdown is put off.
+
+The frames left in the countdown's queue went back in reverse order.
+
+Applies after rlcmac-invalid-messages.patch. Against libosmo-gprs 47b03fe.
+
+--- a/src/rlcmac/tbf_ul.c
++++ b/src/rlcmac/tbf_ul.c
+@@ -644,10 +644,17 @@
+ 	return x <= st.bs_cv_max ? (uint8_t)x : 15;
+ }
+ 
+-static void gprs_rlcmac_ul_tbf_steal_llc_queue_from_gre(struct gprs_rlcmac_ul_tbf *ul_tbf)
++static bool gprs_rlcmac_ul_tbf_steal_llc_queue_from_gre(struct gprs_rlcmac_ul_tbf *ul_tbf)
+ {
++	struct gprs_rlcmac_llc_queue *new_queue = gprs_rlcmac_llc_queue_alloc(ul_tbf->tbf.gre);
++
++	if (!new_queue)
++		return false;
++	gprs_rlcmac_llc_queue_set_codel_params(new_queue, g_rlcmac_ctx->cfg.codel.use,
++					       g_rlcmac_ctx->cfg.codel.interval_msec);
+ 	ul_tbf->countdown_proc.llc_queue = ul_tbf->tbf.gre->llc_queue;
+-	ul_tbf->tbf.gre->llc_queue = gprs_rlcmac_llc_queue_alloc(ul_tbf->tbf.gre);
++	ul_tbf->tbf.gre->llc_queue = new_queue;
++	return true;
+ }
+ 
+ /* Check if UL TBF needs to enter Countdown Procedure everytime a new RLC/MAC block is to be transmitted */
+@@ -673,9 +680,13 @@
+ 			ul_tbf->countdown_proc.cv = 15;
+ 			return;
+ 		}
++		if (!gprs_rlcmac_ul_tbf_steal_llc_queue_from_gre(ul_tbf)) {
++			LOGPTBFUL(ul_tbf, LOGL_NOTICE, "No memory for a queue: Countdown procedure put off\n");
++			ul_tbf->countdown_proc.cv = 15;
++			return;
++		}
+ 		LOGPTBFUL(ul_tbf, LOGL_DEBUG, "Entering Countdown procedure CV=%u\n", ul_tbf->countdown_proc.cv);
+ 		ul_tbf->countdown_proc.active = true;
+-		gprs_rlcmac_ul_tbf_steal_llc_queue_from_gre(ul_tbf);
+ 	}
+ }
+ 
+--- a/src/rlcmac/llc_queue.c
++++ b/src/rlcmac/llc_queue.c
+@@ -200,6 +200,7 @@
+ 				octets += msg->len;
+ 				msgb_free(msg);
+ 				/* rate_ctr_inc(CTR_LLC_FRAME_DROPPED); */
++				continue;
+ 			}
+ 		}
+ 
+@@ -250,7 +251,7 @@
+ 			struct llist_head *it;
+ 
+ 			/* Remove from old_pq and prepend to pq: */
+-			while ((it = old_pq->next) != old_pq)
++			while ((it = old_pq->prev) != old_pq)
+ 				llist_move(it, pq);
+ 		}
+ 	}

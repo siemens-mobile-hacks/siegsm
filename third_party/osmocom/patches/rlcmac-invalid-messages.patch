@@ -1,0 +1,115 @@
+rlcmac: messages that made no sense ended the stack
+
+A PACKET UPLINK ASSIGNMENT that names no timeslot, or an allocation that
+is not supported, was acted on with an empty allocation and ended in an
+assertion at its starting time. The TBF is released.
+
+A PACKET UPLINK ACK/NACK before the first data block ended in an assertion
+on T3166. It acknowledges nothing of ours and is ignored.
+
+A downlink LLC frame that never ends was put together past its buffer. One
+longer than GPRS_RLCMAC_LLC_PDU_MAX_LEN is dropped at its end.
+
+A TBF that is still being assigned has no TFI. Its zero matched another
+mobile's TFI 0, whose timing advance and power were then taken.
+
+Applies after rlcmac-access-retry.patch. Against libosmo-gprs 47b03fe.
+
+--- a/src/rlcmac/tbf_ul_ass_fsm.c
++++ b/src/rlcmac/tbf_ul_ass_fsm.c
+@@ -409,8 +409,11 @@
+ 	case GPRS_RLCMAC_TBF_UL_ASS_EV_RX_PKT_UL_ASS:
+ 		d = data;
+ 		rc = handle_pkt_ul_ass(ctx, d);
+-		if (rc < 0)
+-			LOGPFSML(fi, LOGL_ERROR, "Rx Pkt Ul Ass: failed to parse!\n");
++		if (rc < 0 || ctx->phase2_alloc.num_ts == 0) {
++			LOGPFSML(fi, LOGL_ERROR, "Rx Pkt Ul Ass without a usable allocation: TBF released\n");
++			gprs_rlcmac_ul_tbf_free(ctx->ul_tbf);
++			return;
++		}
+ 		// TODO: what to do if Pkt_ul_ass is "reject"? need to check spec, depending on cause.
+ 		/* If RRBP contains valid data, schedule a response (PKT CONTROL ACK or PKT RESOURCE REQ). */
+ 		if (d->dl_block->SP) {
+@@ -461,8 +464,11 @@
+ 	case GPRS_RLCMAC_TBF_UL_ASS_EV_RX_PKT_UL_ASS:
+ 		d = data;
+ 		rc = handle_pkt_ul_ass(ctx, d);
+-		if (rc < 0)
+-			LOGPFSML(fi, LOGL_ERROR, "Rx Pkt Ul Ass: failed to parse!\n");
++		if (rc < 0 || ctx->phase2_alloc.num_ts == 0) {
++			LOGPFSML(fi, LOGL_ERROR, "Rx Pkt Ul Ass without a usable allocation: TBF released\n");
++			gprs_rlcmac_ul_tbf_free(ctx->ul_tbf);
++			return;
++		}
+ 		// TODO: what to do if Pkt_ul_ass is "reject"? need to check spec, depending on cause.
+ 		/* If RRBP contains valid data, schedule a response (PKT CONTROL ACK or PKT RESOURCE REQ). */
+ 		if (d->dl_block->SP) {
+--- a/src/rlcmac/tbf_dl.c
++++ b/src/rlcmac/tbf_dl.c
+@@ -252,9 +252,10 @@
+ 		struct osmo_gprs_rlcmac_prim *rlcmac_prim;
+ 
+ 		if (!dl_tbf->llc_rx_msg) {
++			/* The octet more tells a frame that is too long from the longest one. */
+ 			rlcmac_prim = gprs_rlcmac_prim_alloc_grr_unitdata_ind(dl_tbf->tbf.gre->tlli,
+ 									      NULL,
+-									      GPRS_RLCMAC_LLC_PDU_MAX_LEN);
++									      GPRS_RLCMAC_LLC_PDU_MAX_LEN + 1);
+ 			dl_tbf->llc_rx_msg = rlcmac_prim->oph.msg;
+ 			dl_tbf->llc_rx_msg->l3h = dl_tbf->llc_rx_msg->tail;
+ 		} else {
+@@ -268,11 +269,17 @@
+ 				i + 1, frame->offset, frame->length,
+ 				frame->is_complete);
+ 
+-			memcpy(msgb_put(dl_tbf->llc_rx_msg, frame->length),
+-			       data + frame->offset, frame->length);
++			unsigned int put_len = OSMO_MIN(frame->length, msgb_tailroom(dl_tbf->llc_rx_msg));
++
++			memcpy(msgb_put(dl_tbf->llc_rx_msg, put_len), data + frame->offset, put_len);
+ 		}
+ 
+-		if (frame->is_complete) {
++		if (frame->is_complete && msgb_l3len(dl_tbf->llc_rx_msg) > GPRS_RLCMAC_LLC_PDU_MAX_LEN) {
++			LOGPTBFDL(dl_tbf, LOGL_NOTICE, "LLC frame over %u octets dropped\n",
++				  GPRS_RLCMAC_LLC_PDU_MAX_LEN);
++			msgb_free(dl_tbf->llc_rx_msg);
++			dl_tbf->llc_rx_msg = NULL;
++		} else if (frame->is_complete) {
+ 			/* send frame to upper layers: */
+ 			LOGPTBFDL(dl_tbf, LOGL_DEBUG, "complete UL frame len=%d\n", msgb_l3len(dl_tbf->llc_rx_msg));
+ 			rlcmac_prim->grr.ll_pdu = msgb_l3(dl_tbf->llc_rx_msg);
+--- a/src/rlcmac/rlcmac.c
++++ b/src/rlcmac/rlcmac.c
+@@ -201,7 +201,8 @@
+ 	struct gprs_rlcmac_entity *gre;
+ 
+ 	llist_for_each_entry(gre, &g_rlcmac_ctx->gre_list, entry) {
+-		if (!gre->dl_tbf)
++		/* Not assigned yet: it has no TFI, and its zero is another MS's. */
++		if (!gre->dl_tbf || gre->dl_tbf->cur_alloc.num_ts == 0)
+ 			continue;
+ 		if (gre->dl_tbf->cur_alloc.dl_tfi != dl_tfi)
+ 			continue;
+@@ -215,7 +216,7 @@
+ 	struct gprs_rlcmac_entity *gre;
+ 
+ 	llist_for_each_entry(gre, &g_rlcmac_ctx->gre_list, entry) {
+-		if (!gre->ul_tbf)
++		if (!gre->ul_tbf || gre->ul_tbf->cur_alloc.num_ts == 0)
+ 			continue;
+ 		if (gre->ul_tbf->cur_alloc.ul_tfi != ul_tfi)
+ 			continue;
+@@ -899,6 +900,11 @@
+ 		if (common->Exist_Power_Control_Parameters)
+ 			update_power_slots(&common->Power_Control_Parameters);
+ 	}
++	if (ul_tbf->n3104 == 0) {
++		LOGRLCMAC(LOGL_NOTICE, "TS=%u FN=%u Rx Pkt UL ACK/NACK: nothing sent on TFI=%u yet\n",
++			  dlbi->ts_nr, dlbi->fn, pkt_ul_ack->UPLINK_TFI);
++		return -ENOENT;
++	}
+ 	rc = gprs_rlcmac_ul_tbf_handle_pkt_ul_ack_nack(ul_tbf, dlbi);
+ 	return rc;
+ }

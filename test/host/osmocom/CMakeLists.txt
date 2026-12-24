@@ -53,6 +53,16 @@ if(TARGET osmo_gprs_rlcmac)
 			endforeach()
 		endforeach()
 	endforeach()
+	# It reads RLC/MAC's structures: the patched headers first, as osmo_gprs_rlcmac sees them.
+	get_target_property(rlcmac_inc osmo_gprs_rlcmac INCLUDE_DIRECTORIES)
+	add_executable(test_packet_retry test_packet_retry.c)
+	target_include_directories(test_packet_retry BEFORE PRIVATE ${rlcmac_inc})
+	target_link_libraries(test_packet_retry PRIVATE osmo_gprs_rlcmac osmo_flags)
+	target_compile_options(test_packet_retry PRIVATE -UNDEBUG)
+	foreach(mode unanswered window reassigned tbf_est t3164 both_directions t3166 n3104 four_times
+			other_tlli no_slot early_ack endless other_tfi codel countdown_queue order)
+		add_test(NAME osmocom.packet_retry_${mode} COMMAND test_packet_retry ${mode})
+	endforeach()
 endif()
 
 if(TARGET l23_common)

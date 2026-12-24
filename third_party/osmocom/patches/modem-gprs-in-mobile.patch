@@ -17,8 +17,16 @@ grr.c   The GPRS radio resource FSM kept the state of its random access in
         SYSTEM INFORMATION 13 was forwarded to RLC/MAC only when it
         differed from the selected cell's copy, which the circuit-switched
         RR decodes into first: RLC/MAC never got it and ran on its defaults
-        (T3168 5 s, T3192 0 ms where the cell said 2 s and 1.5 s). The
-        packet FSM keeps the SI13 it forwarded apart.
+        (T3168 5 s, T3192 0 ms where the cell said 2 s and 1.5 s). Every
+        SI13 is forwarded now: layer 1 needs the power parameters again
+        after it was loaded anew, whatever the content.
+        An access is the cell's Max retrans + 1 requests, spaced by its
+        Tx-integer (TS 44.018 3.5.2.1.2), not three in 0.9 s. RLC/MAC asks
+        again when one fails (rlcmac-access-retry.patch), so a pause
+        follows it: 13 s without an answer, as the EL71's stock firmware, or
+        an IMMEDIATE ASSIGNMENT REJECT's wait indication (T3142). The CCCH
+        is read during the pause, and another cell ends it. No request goes
+        out in a circuit connection.
         The packet channel got the timing advance and the power left from the
         last call: its access bursts now go out at the cell's
         MS_TXPWR_MAX_CCH and the channel starts with the assignment's timing
@@ -37,7 +45,7 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
 
 --- a/osmocom-bb/src/host/layer23/src/modem/grr.c
 +++ b/osmocom-bb/src/host/layer23/src/modem/grr.c
-@@ -51,6 +51,18 @@
+@@ -51,6 +51,22 @@
  #include <osmocom/bb/mobile/gsm48_rr.h>
  
  #include <l1ctl_proto.h>
@@ -52,49 +60,57 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
 +	uint8_t n_chan_req;
 +	uint8_t cr_ra;
 +	struct gsm48_cr_hist hist[3];
++	/* No access in this cell while the timer runs; a request made meanwhile waits for it. */
++	struct osmo_timer_list pause;
++	uint16_t pause_arfcn;
++	bool waiting;
 +} grr_ra;
  
  static uint32_t _gsm48_req_ref2fn(const struct gsm48_req_ref *ref)
  {
-@@ -76,13 +88,10 @@
+@@ -76,13 +92,23 @@
  	return 0x78 | (rnd & 0x07);
  }
  
 -static bool grr_match_req_ref(struct osmocom_ms *ms,
 -			      const struct gsm48_req_ref *ref)
-+static bool grr_match_req_ref(const struct gsm48_req_ref *ref)
++static void grr_pause_cb(void *data);
++
++/* The access is over without a channel. No other one starts in this cell for the pause; the CCCH is
++ * read all the while, for pages and downlink assignments. */
++static void grr_access_ended(struct osmocom_ms *ms, unsigned int pause_s)
  {
 -	struct gsm48_rrlayer *rr = &ms->rrlayer;
--
++	grr_ra.conn_pend = false;
++	grr_ra.pause_arfcn = ms->cellsel.sel_arfcn;
++	osmo_timer_setup(&grr_ra.pause, grr_pause_cb, ms->grr_fi);
++	osmo_timer_schedule(&grr_ra.pause, pause_s, 0);
++	osmo_fsm_inst_state_chg(ms->grr_fi, GRR_ST_PACKET_NOT_READY, 0, 0);
++}
+ 
 -	for (unsigned int i = 0; i < ARRAY_SIZE(rr->cr_hist); i++) {
 -		const struct gsm48_cr_hist *hist = &rr->cr_hist[i];
++static bool grr_match_req_ref(const struct gsm48_req_ref *ref)
++{
 +	for (unsigned int i = 0; i < ARRAY_SIZE(grr_ra.hist); i++) {
 +		const struct gsm48_cr_hist *hist = &grr_ra.hist[i];
  		if (!hist->valid)
  			continue;
  		if (memcmp(&hist->ref, ref, sizeof(*ref)) == 0)
-@@ -188,14 +197,19 @@
- 	struct gsm322_cellsel *cs = &ms->cellsel;
- 	int rc;
+@@ -190,9 +216,10 @@
  
-+	static uint8_t forwarded[GSM_MACBLOCK_LEN];
-+
  	if (msgb_l3len(msg) != GSM_MACBLOCK_LEN)
  		return -EINVAL;
 -	if (!memcmp(&cs->sel_si.si13_msg[0], msgb_l3(msg), msgb_l3len(msg)))
-+	/* The circuit-switched RR decodes SI13 into the same sel_si, often first: what RLC/MAC
-+	 * has been given is kept apart, or it never gets SI13 (T3168, T3192, BS_CV_MAX). */
-+	if (!memcmp(forwarded, msgb_l3(msg), msgb_l3len(msg)))
- 		return 0; /* this message is already handled */
+-		return 0; /* this message is already handled */
  
++	/* Every one goes on, also when sel_si has it already: the circuit-switched RR decodes into
++	 * the same sel_si, often first, and layer 1 forgets the cell's power parameters when it is
++	 * loaded anew. */
  	rc = gsm48_decode_sysinfo13(&cs->sel_si, msgb_l3(msg), msgb_l3len(msg));
  	if (rc != 0)
  		return rc;
-+	memcpy(forwarded, msgb_l3(msg), sizeof(forwarded));
- 
- 	/* Forward SI13 to RLC/MAC layer */
- 	return forward_to_rlcmac(ms, msg);
-@@ -224,10 +238,29 @@
+@@ -224,10 +251,29 @@
  	};
  }
  
@@ -125,7 +141,7 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
  
  	/* 3GPP TS 44.018, section 10.5.2.25b "Dedicated mode or TBF".
  	 * As per table 9.1.18.1, only the value part (4 bits) is present in the
-@@ -250,16 +283,25 @@
+@@ -250,16 +296,25 @@
  		return 0;
  	}
  
@@ -154,7 +170,117 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
  			LOGP(DRR, LOGL_INFO,
  			     "%s(): req_ref mismatch (RA=0x%02x, T1=%u, T3=%u, T2=%u, FN=%u)\n",
  			     __func__, ia->req_ref.ra, ia->req_ref.t1,
-@@ -458,17 +500,15 @@
+@@ -272,6 +327,27 @@
+ 	return forward_to_rlcmac(ms, msg);
+ }
+ 
++/* TS 44.018 3.5.2.1.3.3: a reject of our request starts T3142 with its wait indication. */
++static int grr_rx_imm_ass_rej(struct osmocom_ms *ms, struct msgb *msg)
++{
++	const struct gsm48_imm_ass_rej *rej = msgb_l3(msg);
++	const struct {
++		struct gsm48_req_ref ref;
++		uint8_t wait_ind;
++	} __attribute__((packed)) *entry = (const void *)&rej->req_ref1;
++
++	if (ms->grr_fi->state != GRR_ST_PACKET_ACCESS)
++		return 0;
++	for (unsigned int i = 0; i < 4; i++) {
++		if (!grr_match_req_ref(&entry[i].ref))
++			continue;
++		LOGP(DRR, LOGL_NOTICE, "Packet access rejected, wait %u s\n", entry[i].wait_ind);
++		grr_access_ended(ms, entry[i].wait_ind);
++		break;
++	}
++	return 0;
++}
++
+ /* TS 44.018 9.1.22 "Paging request type 1" */
+ static int grr_rx_pag_req_1(struct osmocom_ms *ms, struct msgb *msg)
+ {
+@@ -347,6 +423,8 @@
+ 	switch (sih->system_information) {
+ 	case GSM48_MT_RR_IMM_ASS:
+ 		return grr_rx_imm_ass(ms, msg);
++	case GSM48_MT_RR_IMM_ASS_REJ:
++		return grr_rx_imm_ass_rej(ms, msg);
+ 	case GSM48_MT_RR_PAG_REQ_1:
+ 		return grr_rx_pag_req_1(ms, msg);
+ 	case GSM48_MT_RR_PAG_REQ_2:
+@@ -449,29 +527,87 @@
+ 
+ #include <osmocom/gsm/gsm0502.h> // XXX
+ 
+-/* RACH re-transmission delay value (in ms) */
+-#define GRR_PACKET_ACCESS_DELAY_MS		300
+-/* RACH max number of transmissions */
+-#define GRR_PACKET_ACCESS_MAX_CHAN_REQ		3
++/* The pause after an access without an answer, in seconds. TS 44.018 leaves it open: the EL71 stock
++ * firmware's value (EL71v45, A0E0FFC6). */
++#define GRR_PACKET_ACCESS_PAUSE			13
++
++/* TS 44.018 3.5.2.1.2: how long to wait after a CHANNEL REQUEST, for the next one (S slots and up to
++ * T more) or after the last one (T3146: T + 2S slots), S by table 3.1.1.2.1. */
++static unsigned long grr_access_wait_ms(const struct osmocom_ms *ms, bool last)
++{
++	static const struct {
++		uint8_t s, s_combined;
++	} slots[] = { {55, 41}, {76, 52}, {109, 58}, {163, 86}, {217, 115} };
++	const struct gsm48_sysinfo *si = &ms->cellsel.sel_si;
++	const bool combined = si->ccch_conf == RSL_BCCH_CCCH_CONF_1_C;
++	const unsigned int t = OSMO_MAX(si->tx_integer, 3);
++	unsigned int s, n;
++
++	/* The rows: 3, 8, 14, 50; 4, 9, 16; 5, 10, 20; 6, 11, 25; 7, 12, 32. */
++	if (t <= 12)
++		n = (t - 3) % 5;
++	else
++		n = t == 16 ? 1 : t == 20 ? 2 : t == 25 ? 3 : t == 32 ? 4 : 0;
++	s = combined ? slots[n].s_combined : slots[n].s;
++	n = last ? t + 2 * s : s + rand() % t;
++	/* A RACH slot in every frame, or in 27 of 51 with a combined CCCH. */
++	return combined ? n * 51 * 120 / (26 * 27) : n * 120 / 26;
++}
++
++/* In a circuit connection the CCCH is not read and no access burst goes out. */
++static bool grr_circuit_connection(const struct osmocom_ms *ms)
++{
++	return ms->rrlayer.state == GSM48_RR_ST_DEDICATED || ms->rrlayer.state == GSM48_RR_ST_REL_PEND;
++}
++
++/* The next request or the end of the access follows by the FSM's timer. */
++static void grr_send_chan_req(struct osmo_fsm_inst *fi)
++{
++	osmo_fsm_inst_state_chg_ms(fi, GRR_ST_PACKET_ACCESS,
++				   grr_access_wait_ms(fi->priv, grr_ra.n_chan_req <= 1), 0);
++}
++
++static void grr_start_access(struct osmo_fsm_inst *fi)
++{
++	struct osmocom_ms *ms = fi->priv;
++
++	/* The first system information after the connection starts the access again. */
++	if (grr_circuit_connection(ms)) {
++		osmo_fsm_inst_state_chg(fi, GRR_ST_PACKET_NOT_READY, 0, 0);
++		return;
++	}
++	memset(&grr_ra.hist[0], 0x00, sizeof(grr_ra.hist));
++	grr_ra.n_chan_req = ms->cellsel.sel_si.max_retrans + 1;
++	grr_ra.conn_pend = true;
++	grr_send_chan_req(fi);
++}
++
++static void grr_pause_cb(void *data)
++{
++	struct osmo_fsm_inst *fi = data;
++
++	if (fi->state == GRR_ST_PACKET_IDLE && grr_ra.waiting) {
++		grr_ra.waiting = false;
++		grr_start_access(fi);
++	}
++}
+ 
+ static void handle_chan_access_req(struct osmo_fsm_inst *fi,
  				   const struct osmo_gprs_rlcmac_l1ctl_prim *lp)
  {
  	struct osmocom_ms *ms = fi->priv;
@@ -169,14 +295,20 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
 -	rr->chan_req_val = lp->rach_req.ra & ~0x07;
 -	rr->n_chan_req = GRR_PACKET_ACCESS_MAX_CHAN_REQ;
 -	rr->state = GSM48_RR_ST_CONN_PEND;
-+	memset(&grr_ra.hist[0], 0x00, sizeof(grr_ra.hist));
+-
+-	osmo_fsm_inst_state_chg_ms(fi, GRR_ST_PACKET_ACCESS,
+-				   GRR_PACKET_ACCESS_DELAY_MS, 0);
 +	grr_ra.chan_req_val = lp->rach_req.ra & ~0x07;
-+	grr_ra.n_chan_req = GRR_PACKET_ACCESS_MAX_CHAN_REQ;
-+	grr_ra.conn_pend = true;
++	if (osmo_timer_pending(&grr_ra.pause) && grr_ra.pause_arfcn == ms->cellsel.sel_arfcn) {
++		LOGPFSML(fi, LOGL_INFO, "Packet access waits for the pause after the last one\n");
++		grr_ra.waiting = true;
++		return;
++	}
++	grr_start_access(fi);
+ }
  
- 	osmo_fsm_inst_state_chg_ms(fi, GRR_ST_PACKET_ACCESS,
- 				   GRR_PACKET_ACCESS_DELAY_MS, 0);
-@@ -479,6 +519,10 @@
+ static void handle_pdch_establish_req(struct osmo_fsm_inst *fi,
+@@ -479,6 +615,10 @@
  {
  	struct osmocom_ms *ms = fi->priv;
  
@@ -187,7 +319,7 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
  	if (!lp->pdch_est_req.fh) {
  		LOGPFSML(fi, LOGL_INFO,
  			 "PDCH Establish.Req: TSC=%u, H0, ARFCN=%u\n",
-@@ -488,7 +532,7 @@
+@@ -488,7 +628,7 @@
  				       lp->pdch_est_req.tsc, GSM48_CMODE_SIGN, 0, 0);
  	} else {
  		/* Hopping */
@@ -196,7 +328,7 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
  		uint16_t ma[64];
  
  		LOGPFSML(fi, LOGL_INFO,
-@@ -497,18 +541,8 @@
+@@ -497,18 +637,8 @@
  			 lp->pdch_est_req.fhp.hsn,
  			 lp->pdch_est_req.fhp.maio);
  
@@ -217,7 +349,16 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
  
  		l1ctl_tx_dm_est_req_h1(ms,
  				       lp->pdch_est_req.fhp.maio,
-@@ -645,26 +679,27 @@
+@@ -609,6 +739,8 @@
+ 	struct osmocom_ms *ms = fi->priv;
+ 	struct osmo_gprs_rlcmac_prim *prim;
+ 
++	/* RLC/MAC asks again if it still needs the access. */
++	grr_ra.waiting = false;
+ 	prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_ccch_ready_ind();
+ 	osmo_gprs_rlcmac_prim_lower_up(prim);
+ 
+@@ -645,26 +777,27 @@
  static void grr_st_packet_access_onenter(struct osmo_fsm_inst *fi, uint32_t prev_state)
  {
  	struct osmocom_ms *ms = fi->priv;
@@ -226,7 +367,8 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
 -	if (rr->n_chan_req == 0) {
 +	if (grr_ra.n_chan_req == 0) {
  		LOGPFSML(fi, LOGL_ERROR, "Packet access failed (no more attempts left)\n");
- 		osmo_fsm_inst_state_chg(fi, GRR_ST_PACKET_NOT_READY, 0, 0);
+-		osmo_fsm_inst_state_chg(fi, GRR_ST_PACKET_NOT_READY, 0, 0);
++		grr_access_ended(ms, GRR_PACKET_ACCESS_PAUSE);
  		return;
  	}
  
@@ -254,7 +396,7 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
  			  ms->cellsel.ccch_mode == CCCH_MODE_COMBINED, 0xff);
  }
  
-@@ -686,26 +721,25 @@
+@@ -686,26 +819,25 @@
  		break;
  	case GRR_EV_CHAN_ACCESS_CNF:
  	{
@@ -288,7 +430,7 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
  		break;
  	}
  	case GRR_EV_PDCH_ESTABLISH_REQ:
-@@ -716,20 +750,6 @@
+@@ -716,20 +848,6 @@
  	}
  }
  
@@ -309,7 +451,7 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
  static void grr_st_packet_transfer_action(struct osmo_fsm_inst *fi,
  					  uint32_t event, void *data)
  {
-@@ -739,10 +759,9 @@
+@@ -739,10 +857,9 @@
  	case GRR_EV_PDCH_UL_TBF_CFG_REQ:
  	{
  		const struct osmo_gprs_rlcmac_l1ctl_prim *lp = data;
@@ -323,7 +465,21 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
  		break;
  	}
  	case GRR_EV_PDCH_DL_TBF_CFG_REQ:
-@@ -839,8 +858,6 @@
+@@ -787,9 +904,10 @@
+ {
+ 	switch (fi->state) {
+ 	case GRR_ST_PACKET_ACCESS:
+-		/* perform a loop transaction, restarting the timer */
+-		osmo_fsm_inst_state_chg_ms(fi, GRR_ST_PACKET_ACCESS,
+-					   GRR_PACKET_ACCESS_DELAY_MS, 0);
++		if (grr_circuit_connection(fi->priv))
++			osmo_fsm_inst_state_chg(fi, GRR_ST_PACKET_NOT_READY, 0, 0);
++		else /* perform a loop transaction, restarting the timer */
++			grr_send_chan_req(fi);
+ 		return 0;
+ 	default:
+ 		OSMO_ASSERT(0);
+@@ -839,8 +957,6 @@
  				| S(GRR_EV_PDCH_RTS_IND)
  				| S(GRR_EV_PDCH_RELEASE_REQ),
  		.action = &grr_st_packet_transfer_action,

@@ -1,18 +1,21 @@
 /* SPDX-License-Identifier: MIT */
 /* The packet access's radio resource (patches/modem-gprs-in-mobile.patch): the orders the packet
- * channel gets before it transmits, and the channels of a mobile allocation. */
+ * channel gets before it transmits, the channels of a mobile allocation, and the channel requests:
+ * how many, how far apart and how long after an access that failed. */
 #include <assert.h>
 #include <string.h>
 
 #include <osmocom/core/application.h>
+#include <osmocom/core/timer.h>
 
 #include "grr.c"
 
-static char order[8]; /* what layer 1 was asked for, in order */
+static char order[64]; /* what layer 1 was asked for, in order */
 static uint8_t ta, power;
 static uint16_t hop[64];
 static uint8_t hops;
-static unsigned forwarded;
+static unsigned forwarded, ready, requests;
+static double now, requested; /* the time, and the last channel request's */
 
 static void note(char c) {
 	size_t n = strlen(order);
@@ -31,6 +34,8 @@ int osmo_l1ctl_inproc_pdch_param(struct osmocom_ms *ms, uint8_t new_ta, uint8_t 
 int l1ctl_tx_rach_req(struct osmocom_ms *ms, uint8_t chan_nr, uint8_t link_id, uint8_t ra,
                       uint16_t offset, uint8_t combined, uint8_t uic) {
 	note('r');
+	requests++;
+	requested = now;
 	return 0;
 }
 
@@ -56,7 +61,7 @@ int osmo_gprs_rlcmac_prim_lower_up(struct osmo_gprs_rlcmac_prim *prim) {
 
 static struct osmo_gprs_rlcmac_prim any;
 struct osmo_gprs_rlcmac_prim *osmo_gprs_rlcmac_prim_alloc_l1ctl_ccch_data_ind(uint32_t fn, uint8_t *mac) { return &any; }
-struct osmo_gprs_rlcmac_prim *osmo_gprs_rlcmac_prim_alloc_l1ctl_ccch_ready_ind(void) { return &any; }
+struct osmo_gprs_rlcmac_prim *osmo_gprs_rlcmac_prim_alloc_l1ctl_ccch_ready_ind(void) { ready++; return &any; }
 struct osmo_gprs_rlcmac_prim *osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_data_cnf(uint8_t ts, uint32_t fn, uint8_t *data, uint8_t len) { return &any; }
 struct osmo_gprs_rlcmac_prim *osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_data_ind(uint8_t ts, uint32_t fn, uint8_t lev, uint16_t ber, int16_t ci, uint8_t *data, uint8_t len) { return &any; }
 struct osmo_gprs_rlcmac_prim *osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_rts_ind(uint8_t ts, uint32_t fn, uint8_t usf) { return &any; }
@@ -152,6 +157,153 @@ static void check_assignments(void) {
 	assert(assignment(true, 2, 0xff) == 0);
 }
 
+static void pass(double seconds) {
+	const double end = now + seconds;
+
+	while (now < end) {
+		now += 0.001;
+		osmo_gettimeofday_override_time = (struct timeval){1000 + (long)now, (long)((now - (long)now) * 1e6)};
+		osmo_timers_prepare();
+		osmo_timers_update();
+	}
+}
+
+static unsigned block(uint32_t event, const uint8_t *l3, size_t len) {
+	struct msgb *msg = msgb_alloc(64, "block");
+	unsigned before = forwarded;
+
+	msg->l3h = msgb_put(msg, 23);
+	memset(msg->l3h, 0x2b, 23);
+	memcpy(msg->l3h, l3, len);
+	assert(!osmo_fsm_inst_dispatch(ms.grr_fi, event, msg));
+	msgb_free(msg);
+	return forwarded - before;
+}
+
+/* A system information 13 on the BCCH: RLC/MAC gets each one, and the cell is usable. */
+static void bcch(void) {
+	static const uint8_t si13[] = {0x01, 0x06, 0x00};
+	unsigned before = ready;
+	bool was_ready = ms.grr_fi->state != GRR_ST_PACKET_NOT_READY;
+
+	assert(block(GRR_EV_BCCH_BLOCK_IND, si13, sizeof(si13)) == (was_ready ? 1 : 2));
+	assert(ready - before == !was_ready && ms.grr_fi->state != GRR_ST_PACKET_NOT_READY);
+}
+
+static void request(void) {
+	struct osmo_gprs_rlcmac_l1ctl_prim lp = {.rach_req.ra = 0x78};
+
+	memset(order, 0, sizeof(order));
+	requests = 0;
+	assert(!osmo_fsm_inst_dispatch(ms.grr_fi, GRR_EV_CHAN_ACCESS_REQ, &lp));
+}
+
+/* TS 44.018 3.5.2.1.2: Max retrans + 1 requests, S to S + T - 1 slots apart, and T + 2S to the end. */
+static void check_requests(uint8_t retrans, uint8_t t, bool combined, unsigned s) {
+	const double slot = combined ? 51 * 0.12 / 26 / 27 : 0.12 / 26;
+	double last;
+
+	ms.cellsel.sel_si.max_retrans = retrans;
+	ms.cellsel.sel_si.tx_integer = t;
+	ms.cellsel.sel_si.ccch_conf = combined;
+	request();
+	for (unsigned i = 1; i <= retrans; i++) {
+		assert(requests == i);
+		last = requested;
+		while (requests == i && ms.grr_fi->state == GRR_ST_PACKET_ACCESS)
+			pass(0.001);
+		assert(requested - last > s * slot - 0.004 && requested - last < (s + t - 1) * slot + 0.004);
+	}
+	last = now;
+	while (ms.grr_fi->state == GRR_ST_PACKET_ACCESS)
+		pass(0.001);
+	assert(requests == retrans + 1u && ms.grr_fi->state == GRR_ST_PACKET_NOT_READY);
+	assert(now - last > (t + 2 * s) * slot - 0.004 && now - last < (t + 2 * s) * slot + 0.004);
+}
+
+static void check_access(void) {
+	static const uint8_t page[] = {0x15, 0x06, 0x21, 0x00, 0x05, 0xf4, 1, 2, 3, 4};
+	struct osmo_gprs_rlcmac_l1ctl_prim lp = {.pdch_est_req = {.ts_nr = 7, .arfcn = 30}};
+	struct gsm48_req_ref ref = {.t1 = 3, .t2 = 4};
+	struct gsm48_sysinfo *si = &ms.cellsel.sel_si;
+
+	osmo_gettimeofday_override = true;
+	osmo_gettimeofday_override_time = (struct timeval){.tv_sec = 1000};
+	ms.grr_fi = osmo_fsm_inst_alloc(&grr_fsm_def, NULL, &ms, LOGL_DEBUG, NULL);
+	assert(ms.grr_fi);
+	si->si1 = si->si3 = si->si4 = si->si13 = si->gprs.supported = 1;
+	ms.cellsel.sel_arfcn = 30;
+	bcch();
+	bcch();
+	check_requests(4, 9, false, 76);
+
+	/* No answer: 13 s without a request, in which a page and an assignment are heard. */
+	bcch();
+	request();
+	pass(12.5);
+	assert(!requests && ms.grr_fi->state == GRR_ST_PACKET_IDLE);
+	assert(block(GRR_EV_PCH_AGCH_BLOCK_IND, page, sizeof(page)) == 1);
+	pass(0.6);
+	assert(requests == 1 && ms.grr_fi->state == GRR_ST_PACKET_ACCESS);
+	assert(block(GRR_EV_PCH_AGCH_BLOCK_IND, page, sizeof(page)) == 1);
+
+	/* Rejected: only our request's entry counts, and its wait indication is the pause. */
+	uint8_t rej[19] = {0x4d, 0x06, 0x3a, 0x00};
+	memset(rej + 3, 0xff, sizeof(rej) - 3);
+	assert(!osmo_fsm_inst_dispatch(ms.grr_fi, GRR_EV_CHAN_ACCESS_CNF, &ref));
+	block(GRR_EV_PCH_AGCH_BLOCK_IND, rej, sizeof(rej));
+	assert(ms.grr_fi->state == GRR_ST_PACKET_ACCESS);
+	ref.ra = grr_ra.cr_ra;
+	memcpy(rej + 12, &ref, 3);
+	rej[15] = 60;
+	block(GRR_EV_PCH_AGCH_BLOCK_IND, rej, sizeof(rej));
+	assert(ms.grr_fi->state == GRR_ST_PACKET_NOT_READY);
+	bcch();
+	request();
+	pass(59.5);
+	assert(!requests);
+	pass(0.6);
+	assert(requests == 1);
+
+	/* Another cell has no pause. */
+	while (ms.grr_fi->state == GRR_ST_PACKET_ACCESS)
+		pass(0.001);
+	bcch();
+	ms.cellsel.sel_arfcn = 31;
+	request();
+	assert(requests == 1);
+	while (ms.grr_fi->state == GRR_ST_PACKET_ACCESS)
+		pass(0.001);
+
+	/* A downlink assignment in the pause takes the request's place. */
+	bcch();
+	request();
+	assert(!osmo_fsm_inst_dispatch(ms.grr_fi, GRR_EV_PDCH_ESTABLISH_REQ, &lp));
+	assert(ms.grr_fi->state == GRR_ST_PACKET_TRANSFER);
+	assert(!osmo_fsm_inst_dispatch(ms.grr_fi, GRR_EV_PDCH_RELEASE_REQ, NULL));
+	bcch();
+	pass(14);
+	assert(!requests && ms.grr_fi->state == GRR_ST_PACKET_IDLE);
+
+	/* A circuit connection: an access under way ends, none starts, and no pause follows. */
+	request();
+	assert(requests == 1);
+	ms.rrlayer.state = GSM48_RR_ST_DEDICATED;
+	pass(10);
+	assert(requests == 1 && ms.grr_fi->state == GRR_ST_PACKET_NOT_READY);
+	bcch();
+	request();
+	assert(!requests && ms.grr_fi->state == GRR_ST_PACKET_NOT_READY);
+	ms.rrlayer.state = GSM48_RR_ST_IDLE;
+	bcch();
+	check_requests(1, 50, false, 55);
+	ms.cellsel.sel_arfcn = 32;
+	bcch();
+	check_requests(7, 32, true, 115);
+	osmo_timer_del(&grr_ra.pause);
+	osmo_fsm_inst_free(ms.grr_fi);
+}
+
 int main(void) {
 	static const struct log_info_cat cats[64] = {[DRR] = {.name = "DRR", .loglevel = LOGL_FATAL}};
 	static const struct log_info logs = {.cat = cats, .num_cat = 64};
@@ -160,5 +312,6 @@ int main(void) {
 	check_orders();
 	check_allocations();
 	check_assignments();
+	check_access();
 	return 0;
 }

@@ -241,12 +241,12 @@ osmo_lib(osmo_gprs_csn1 "${gprs}/src/csn1" csn1.c csn1_dec.c csn1_enc.c)
 target_link_libraries(osmo_gprs_csn1 PUBLIC osmo_core)
 osmo_lib(osmo_gprs_rlcmac "${gprs}/src/rlcmac" codel.c coding_scheme.c csn1_ts_24_008.c
 	csn1_ts_44_018.c csn1_ts_44_060.c pdch_ul_controller.c rlc_window.c
-	rlc_window_dl.c rlc_window_ul.c rlc.c rlcmac_prim.c
-	tbf.c tbf_dl_fsm.c tbf_ul_fsm.c
+	rlc_window_dl.c rlc_window_ul.c rlc.c
+	tbf.c tbf_dl_fsm.c
 	ts_44_060.c ts_44_064.c misc.c)
 target_link_libraries(osmo_gprs_rlcmac PUBLIC osmo_gprs_csn1 osmo_gsm)
 # rlcmac's rlcmac.c, rlcmac_dec.c, rlcmac_enc.c, tbf_ul.c, tbf_dl.c, llc_queue.c, tbf_ul_ass_fsm.c,
-# tbf_dl_ass_fsm.c, sched.c, gre.c, rlc.h, tbf_dl_ass_fsm.h, gre.h and pdch_ul_controller.h, gmm's gmm_pdu.c, llc's llc.c and primitive
+# tbf_dl_ass_fsm.c, tbf_ul_fsm.c, rlcmac_prim.c, sched.c, gre.c, rlc.h, tbf_dl_ass_fsm.h, gre.h and pdch_ul_controller.h, gmm's gmm_pdu.c, llc's llc.c and primitive
 # allocators and sndcp's sndcp.c are built from patched copies, the patches applied in this
 # order; the fetched tree is kept. The four headers are rlcmac's own (nothing outside src/rlcmac includes them), so only
 # osmo_gprs_rlcmac sees the patched copies, ahead of the fetched ones:
@@ -268,6 +268,9 @@ target_link_libraries(osmo_gprs_rlcmac PUBLIC osmo_gprs_csn1 osmo_gsm)
 #   rlcmac-packet-timing.patch       the timing advance of the PACCH messages reaches layer 1
 #   rlcmac-control-ack.patch         the control acknowledgement as access bursts, the POLLING bit
 #   rlcmac-power-control.patch       alpha, gamma and the cell's power parameters reach layer 1
+#   rlcmac-access-retry.patch        a packet access that fails is tried again
+#   rlcmac-invalid-messages.patch    messages that made no sense no longer end the stack
+#   rlcmac-llc-queue.patch           the uplink LLC queue keeps its limit and its order
 set(rlcmac_patched "${gen}/patched-gprs")
 set(rlcmac_patched_inc "${rlcmac_patched}/include/osmocom/gprs/rlcmac")
 set(rlcmac_patched_files "${rlcmac_patched}/src/rlcmac/gre.c"
@@ -278,6 +281,7 @@ set(rlcmac_patched_files "${rlcmac_patched}/src/rlcmac/gre.c"
 	"${rlcmac_patched}/src/rlcmac/tbf_ul.c" "${rlcmac_patched}/src/rlcmac/tbf_dl.c"
 	"${rlcmac_patched}/src/rlcmac/llc_queue.c"
 	"${rlcmac_patched}/src/rlcmac/tbf_ul_ass_fsm.c" "${rlcmac_patched}/src/rlcmac/tbf_dl_ass_fsm.c"
+	"${rlcmac_patched}/src/rlcmac/tbf_ul_fsm.c" "${rlcmac_patched}/src/rlcmac/rlcmac_prim.c"
 	"${rlcmac_patched_inc}/rlc.h" "${rlcmac_patched_inc}/tbf_dl_ass_fsm.h"
 	"${rlcmac_patched_inc}/gre.h" "${rlcmac_patched_inc}/pdch_ul_controller.h")
 set(gmm_patched_files "${rlcmac_patched}/src/gmm/gmm_pdu.c")
@@ -290,7 +294,8 @@ set(rlcmac_patches)
 foreach(p rlcmac-n3104-freed-tbf rlcmac-t3168-single-block rlcmac-starting-time rlcmac-assigned-usf rlcmac-final-ack-no-poll gmm-ms-capabilities
 		rlcmac-dl-ass-no-copy rlcmac-gprs-sns rlcmac-dl-ass-aborts-access rlcmac-match-before-pdch rlcmac-packet-page
 		rlcmac-packet-access rlcmac-alloc-fail llc-alloc-fail sndcp-alloc-fail rlcmac-packet-timing
-		rlcmac-control-ack rlcmac-power-control)
+		rlcmac-control-ack rlcmac-power-control rlcmac-access-retry rlcmac-invalid-messages
+		rlcmac-llc-queue)
 	set(patch "${CMAKE_CURRENT_LIST_DIR}/patches/${p}.patch")
 	list(APPEND rlcmac_patches "${patch}")
 	list(APPEND rlcmac_patch_cmds
@@ -307,7 +312,8 @@ add_custom_command(OUTPUT ${rlcmac_patched_files} ${gmm_patched_files} ${llc_pat
 	COMMAND ${CMAKE_COMMAND} -E copy "${gprs}/src/rlcmac/gre.c" "${gprs}/src/rlcmac/rlcmac_dec.c" "${gprs}/src/rlcmac/rlcmac_enc.c" "${gprs}/src/rlcmac/sched.c"
 		"${gprs}/src/rlcmac/rlcmac.c" "${gprs}/src/rlcmac/tbf_ul.c" "${gprs}/src/rlcmac/tbf_ul_ass_fsm.c"
 		"${gprs}/src/rlcmac/tbf_dl.c" "${gprs}/src/rlcmac/llc_queue.c"
-		"${gprs}/src/rlcmac/tbf_dl_ass_fsm.c" "${rlcmac_patched}/src/rlcmac"
+		"${gprs}/src/rlcmac/tbf_dl_ass_fsm.c" "${gprs}/src/rlcmac/tbf_ul_fsm.c"
+		"${gprs}/src/rlcmac/rlcmac_prim.c" "${rlcmac_patched}/src/rlcmac"
 	COMMAND ${CMAKE_COMMAND} -E copy "${gprs}/include/osmocom/gprs/rlcmac/rlc.h"
 		"${gprs}/include/osmocom/gprs/rlcmac/tbf_dl_ass_fsm.h"
 		"${gprs}/include/osmocom/gprs/rlcmac/gre.h"
@@ -319,7 +325,8 @@ add_custom_command(OUTPUT ${rlcmac_patched_files} ${gmm_patched_files} ${llc_pat
 	DEPENDS "${gprs}/src/rlcmac/rlcmac_dec.c" "${gprs}/src/rlcmac/rlcmac_enc.c"
 		"${gprs}/src/rlcmac/rlcmac.c" "${gprs}/src/rlcmac/tbf_ul.c" "${gprs}/src/rlcmac/tbf_ul_ass_fsm.c"
 		"${gprs}/src/rlcmac/tbf_dl.c" "${gprs}/src/rlcmac/llc_queue.c"
-		"${gprs}/src/rlcmac/tbf_dl_ass_fsm.c" "${gprs}/include/osmocom/gprs/rlcmac/rlc.h"
+		"${gprs}/src/rlcmac/tbf_dl_ass_fsm.c" "${gprs}/src/rlcmac/tbf_ul_fsm.c"
+		"${gprs}/src/rlcmac/rlcmac_prim.c" "${gprs}/include/osmocom/gprs/rlcmac/rlc.h"
 		"${gprs}/include/osmocom/gprs/rlcmac/tbf_dl_ass_fsm.h" "${gprs}/src/gmm/gmm_pdu.c"
 		"${gprs}/include/osmocom/gprs/rlcmac/gre.h"
 		"${gprs}/include/osmocom/gprs/rlcmac/pdch_ul_controller.h"
