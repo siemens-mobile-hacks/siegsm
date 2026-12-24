@@ -72,7 +72,8 @@ libosmo-gprs, every build (src/rlcmac, src/gmm, src/llc, src/sndcp and rlcmac's 
   rlcmac-access-retry.patch        an access without an answer, or refused while the packet channel is
                                    left, is asked for again on the next L1CTL-CCCH_READY.ind; so the
                                    retry after T3164, T3166 and N3104_MAX works and T3168 after
-                                   TBF_EST ends the TBF. Contention resolution compares the TLLI
+                                   TBF_EST ends the TBF. Contention resolution compares the TLLI.
+                                   A request in a PACKET DOWNLINK ACK/NACK ends with the downlink TBF
   rlcmac-invalid-messages.patch    a PACKET UPLINK ASSIGNMENT without a timeslot releases the TBF, a
                                    PACKET UPLINK ACK/NACK before the first block and one for another
                                    mobile's TFI 0 are ignored, an LLC frame that is too long is
