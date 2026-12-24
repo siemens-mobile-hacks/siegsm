@@ -460,9 +460,14 @@ void l1_set_neighbours(const struct gsm_l1_msg *m) {
 }
 
 /* EL71 A0BADC94 and A0B1DDD4. The monitor window being prepared runs
- * next frame. Its result is consumed at the following frame start. */
+ * next frame. Its result is consumed at the following frame start.
+ * Each round takes the serving cell, then every neighbour (EL71 A0B1D476). Without the AGC there is
+ * no gain for the serving cell's level to move. */
 struct gsm_l1_channel l1_dedicated_monitor(bool transmitting) {
-	if (!l1.dm || !l1.nb_n || transmitting)
+	unsigned int serving = l1_agc_on() ? 1u : 0u;
+	unsigned int round = l1.nb_n + serving;
+
+	if (!l1.dm || !round || transmitting)
 		return l1.dm_carrier;
 	if (l1.dm_tch) {
 		/* A0C80832 skips 11 and 12 on HR1. Its monitor phase differs
@@ -481,21 +486,24 @@ struct gsm_l1_channel l1_dedicated_monitor(bool transmitting) {
 			return l1.dm_carrier;
 	}
 	uint32_t due = l1.frames + 2u;
-	unsigned int i = l1.nb_at;
-	l1.nb_at = (i + 1u) % l1.nb_n;
+	unsigned int at = l1.nb_at % round;
+	l1.nb_at = (at + 1u) % round;
+	uint8_t slot = at < serving ? L1_NB_SERVING : (uint8_t)(at - serving);
+	struct gsm_l1_channel c = slot == L1_NB_SERVING ? l1.cell : l1.nb[slot].c;
 	l1.monitor[due & 3u] = (struct l1_due_monitor){
-	        .due = due, .gain = l1_agc_gain(l1.nb[i].c), .slot = i, .valid = true};
-	return l1.nb[i].c;
+	        .due = due, .gain = l1_agc_gain(c), .slot = slot, .valid = true};
+	return c;
 }
 
-/* With the AGC a neighbour is measured at its own gain (EL71 A0BB4D66). The serving carrier's
- * monitor is not read in a call. */
+/* With the AGC every carrier is measured at its own gain (EL71 A0BB4C9C). */
 void l1_dedicated_slots(unsigned int bank, bool transmitting) {
 	struct gsm_l1_channel c = l1_dedicated_monitor(transmitting);
 	const struct l1_due_monitor *m = &l1.monitor[(l1.frames + 2u) & 3u];
 
 	if (l1_agc_on() && m->valid && m->due == l1.frames + 2u)
 		l1_slots_monitor_at(bank, c, m->gain);
+	else if (l1_agc_on())
+		l1_slots_monitor_at(bank, c, l1_call_gain(c));
 	else
 		l1_slots_monitor(bank, c);
 }
@@ -520,15 +528,30 @@ static void report_neighbours(void) {
 		(void)l1_ring_put(&l1.ind, &ind);
 }
 
+/* A monitor of a dedicated channel at its carrier's gain, as its RXLEV. A neighbour's moves that
+ * gain; the serving carrier's is only counted, also as a neighbour, and the bursts move the gain
+ * (EL71 A0BB4CD8). */
+static uint8_t calibrated_monitor(struct gsm_l1_channel c, uint16_t gain, int16_t level) {
+	if (c.band != l1.cell.band || c.arfcn != l1.cell.arfcn)
+		return l1_agc_measured(c, gain, level);
+	struct l1_burst b = {.c = c, .gain = gain, .level = level};
+
+	l1_call_gain_add(&b);
+	return l1_agc_rxlev(l1_agc_power(c, gain, level));
+}
+
 void l1_collect_monitor(void) {
 	struct l1_due_monitor *h = &l1.monitor[l1.frames & 3u];
 
-	if (!l1.dm || !l1.nb_n)
+	if (!l1.dm)
 		return;
-	if (h->valid && h->due == l1.frames && h->slot < l1.nb_n) {
+	if (h->valid && h->due == l1.frames && (h->slot < l1.nb_n || h->slot == L1_NB_SERVING)) {
 		int16_t level = l1_dsp_camp_level(0);
-		if (l1_agc_on() ? level != L1_LEVEL_NONE : level > 0) {
-			l1.nb[h->slot].sum += l1_agc_on() ? l1_agc_measured(l1.nb[h->slot].c, h->gain, level) :
+		if (h->slot == L1_NB_SERVING) {
+			if (level != L1_LEVEL_NONE)
+				(void)calibrated_monitor(l1.cell, h->gain, level);
+		} else if (l1_agc_on() ? level != L1_LEVEL_NONE : level > 0) {
+			l1.nb[h->slot].sum += l1_agc_on() ? calibrated_monitor(l1.nb[h->slot].c, h->gain, level) :
 			                                    l1_rxlev_of(level);
 			l1.nb[h->slot].count++;
 		}
@@ -986,9 +1009,9 @@ void l1_sched_camp_frame(unsigned int bank) {
 	/* The DSP works the monitor results over at its frame interrupt, and with a transmit block
 	 * coming that work costs the frame its burst preparation (traced on the packet channel: the
 	 * fourth burst of the block went out empty). The stock leaves the index at 0xffff once it
-	 * holds a dedicated channel (T-EL71-IDLE: word 0xBF is 0xffff through its SDCCH), so the
-	 * serving cell's level is not read from the monitor words there; the packet channel does the
-	 * same (l1_pdch_window(): its level is read from its blocks). */
+	 * holds a dedicated channel (T-EL71-IDLE: word 0xBF is 0xffff through its SDCCH): the
+	 * monitor's result comes in the first slot then. The packet channel does the same
+	 * (l1_pdch_window(): its level is read from its blocks). */
 	if (l1.dm || hist->serving || hist->neighbours)
 		l1_dsp_mon_index((l1.dm || pdch) ? UINT16_MAX : L1_MON_REGION);
 

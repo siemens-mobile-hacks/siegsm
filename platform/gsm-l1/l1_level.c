@@ -24,7 +24,7 @@ static struct {
 	uint16_t gain; /* OTHER's */
 	struct gsm_l1_channel c;
 	int32_t sum;
-	uint8_t n;
+	uint16_t n;
 } record[RECORDS];
 static uint8_t bursts;
 

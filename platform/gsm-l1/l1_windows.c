@@ -346,7 +346,7 @@ static void slot_end(unsigned int bank) {
  * 0x1A-0x1F and 0x2D on empty channels, 0x15 for the search). Camped, the receive window keeps the
  * state the search found; the camp's monitors stay at R2 0x2D, read as before the AGC: their
  * levels didn't follow the gain in the emulator, and moved by them the AGC drove the cell's gain
- * to either end (gsm-l1-rf.md fact 22). A call's neighbours are measured at their own gain
+ * to either end (gsm-l1-rf.md fact 22). A call's monitors run at their carrier's gain
  * (l1_slots_monitor_at()). The S68 keeps its stock trace's fixed gains: R2 0x12 in
  * the receive window, 0x2D in the monitors, the start-up gain in the search and the scan
  * (board-s68.md fact 76).

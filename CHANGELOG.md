@@ -79,7 +79,8 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
   `struct gsm_l1_pdch_power` to `pdch_param` and `osmo_l1ctl_inproc_packet_power()`. New line
   `telephony: gprs alpha <n>`.
 - With the gain calibration a call's RXLEV comes from its received bursts, full and subset apart
-  (`gsm_l1_tch_rxlev()`), and its neighbours are measured at their own gain.
+  (`gsm_l1_tch_rxlev()`), and its neighbours are measured at their own gain. The serving cell's
+  monitors count in its gain, as in the stock.
 - An IMMEDIATE ASSIGNMENT for packet service whose mobile allocation names no channel is ignored.
 - A packet access without an answer is tried again after 13 s, one that is rejected after the wait
   indication; queued uplink data waited for a downlink assignment before. An access is Max retrans +
