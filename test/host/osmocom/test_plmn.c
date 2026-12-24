@@ -113,6 +113,19 @@ static void missing_files(struct osmocom_ms *ms) {
 	assert(attached == -1 && !sub->sim_valid && asked == 0x6f07);
 }
 
+static void locigprs(struct osmocom_ms *ms) {
+	uint8_t file[14] = {0xc1, 2, 3, 4, 0xab, 0xcd, 0xef, 0x62, 0xf2, 0x10, 0x12, 0x34, 5, 0};
+	struct gsm_subscriber *sub = &ms->subscr;
+	assert(sizeof(struct gsm1111_ef_locigprs) == sizeof(file));
+	assert(!subscr_sim_locigprs(ms, file, sizeof(file)));
+	assert(sub->gprs.ptmsi == 0xc1020304 && sub->gprs.ptmsi_sig == 0xabcdef);
+	assert(sub->gprs.rai.lac == 0x1234 && sub->gprs.rai.rac == 5);
+	memset(file + 4, 0xff, 3);
+	assert(!subscr_sim_locigprs(ms, file, sizeof(file)));
+	assert(sub->gprs.ptmsi_sig == GSM_RESERVED_TMSI);
+	assert(subscr_sim_locigprs(ms, file, sizeof(file) - 1) < 0);
+}
+
 int main(void) {
 	struct osmocom_ms *ms = talloc_zero(NULL, struct osmocom_ms);
 	assert(ms);
@@ -202,6 +215,7 @@ int main(void) {
 	assert(!subscr_sim_ecc(ms, data, sizeof(data)));
 	assert(!ecc_bytes);
 	missing_files(ms);
+	locigprs(ms);
 	talloc_free(ms);
 	return 0;
 }

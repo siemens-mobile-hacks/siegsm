@@ -1,0 +1,691 @@
+sndcp: segments and XID blocks that made no sense no longer end the stack
+
+- SN-UNITDATA segments: one without its first, of another N-PDU, repeated
+  or past 1520 octets in all (TS 23.060 9.3) is dropped, and an unfinished
+  N-PDU with it. Reassembly wrote past its sums and kept segments for ever.
+- The XID parser read past the block's end and past its own arrays.
+- SNSM-ACTIVATE.ind takes only the SAPIs of SNDCP (3, 5, 9 and 11, TS
+  24.008 10.5.6.9), and a new context on an NSAPI replaces what an earlier
+  one left, on the SAPI the network chose.
+- A QoS profile that does not parse is a best effort one, not a failure.
+- No memory for a primitive or an entity refuses the request; the panics on
+  it are gone. An unsupported primitive is not freed twice.
+
+--- a/src/sndcp/sndcp.c
++++ b/src/sndcp/sndcp.c
+@@ -73,6 +73,10 @@ struct gprs_sndcp_mgmt_entity *gprs_sndcp_snme_alloc(uint32_t tlli)
+ 	snme->tlli = tlli;
+ 	snme->comp.proto = gprs_sndcp_comp_alloc(snme);
+ 	snme->comp.data = gprs_sndcp_comp_alloc(snme);
++	if (!snme->comp.proto || !snme->comp.data) {
++		talloc_free(snme);
++		return NULL;
++	}
+ 
+ 	llist_add(&snme->list, &g_sndcp_ctx->snme_list);
+ 
+@@ -103,9 +107,6 @@ struct gprs_sndcp_mgmt_entity *gprs_sndcp_snme_find_by_tlli(uint32_t tlli)
+ 
+ static void gprs_sndcp_snme_attach_sne(struct gprs_sndcp_mgmt_entity *snme, struct gprs_sndcp_entity *sne)
+ {
+-	if (snme->sne[sne->nsapi])
+-		osmo_panic("Trying to attach already existing SNDCP entity!\n");
+-
+ 	snme->sne[sne->nsapi] = sne;
+ }
+ 
+@@ -113,10 +114,6 @@ static void gprs_sndcp_snme_attach_sne(struct gprs_sndcp_mgmt_entity *snme, stru
+ static bool gprs_sndcp_snme_detach_sne(struct gprs_sndcp_mgmt_entity *snme, struct gprs_sndcp_entity *sne)
+ {
+ 	unsigned int i;
+-	if (!snme->sne[sne->nsapi])
+-		osmo_panic("Trying to detach already non-existing SNDCP entity!\n");
+-
+-	OSMO_ASSERT(sne->snme->sne[sne->nsapi] == sne);
+ 	snme->sne[sne->nsapi] = NULL;
+ 
+ 	for (i = 0; i < ARRAY_SIZE(snme->sne); i++) {
+@@ -132,6 +129,9 @@ struct gprs_sndcp_entity *gprs_sndcp_sne_alloc(struct gprs_sndcp_mgmt_entity *sn
+ {
+ 	struct gprs_sndcp_entity *sne;
+ 
++	if (nsapi >= ARRAY_SIZE(snme->sne) || llc_sapi >= ARRAY_SIZE(llc_default_params) || snme->sne[nsapi])
++		return NULL;
++
+ 	sne = talloc_zero(g_sndcp_ctx, struct gprs_sndcp_entity);
+ 	if (!sne)
+ 		return NULL;
+@@ -205,7 +205,8 @@ int gprs_sndcp_sne_submit_llc_ll_establish_req(struct gprs_sndcp_entity *sne)
+ 
+ 	llc_prim_tx = osmo_gprs_llc_prim_alloc_ll_establish_req(sne->snme->tlli, sne->llc_sapi,
+ 								sne->l3xid_req, sne->l3xid_req_len);
+-	OSMO_ASSERT(llc_prim_tx);
++	if (!llc_prim_tx)
++		return -ENOMEM;
+ 	rc = gprs_sndcp_prim_call_down_cb(llc_prim_tx);
+ 	return rc;
+ }
+@@ -217,7 +218,8 @@ int gprs_sndcp_sne_submit_llc_ll_xid_req(struct gprs_sndcp_entity *sne)
+ 
+ 	llc_prim_tx = osmo_gprs_llc_prim_alloc_ll_xid_req(sne->snme->tlli, sne->llc_sapi,
+ 							  sne->l3xid_req, sne->l3xid_req_len);
+-	OSMO_ASSERT(llc_prim_tx);
++	if (!llc_prim_tx)
++		return -ENOMEM;
+ 	rc = gprs_sndcp_prim_call_down_cb(llc_prim_tx);
+ 	return rc;
+ }
+@@ -228,7 +230,8 @@ int gprs_sndcp_sne_submit_llc_ll_unitdata_req(struct gprs_sndcp_entity *sne, uin
+ 	int rc;
+ 
+ 	llc_prim_tx = osmo_gprs_llc_prim_alloc_ll_unitdata_req(sne->snme->tlli, sne->llc_sapi, data, len);
+-	OSMO_ASSERT(llc_prim_tx);
++	if (!llc_prim_tx)
++		return -ENOMEM;
+ 	llc_prim_tx->ll.unitdata_req.qos_params.peak_throughput = sne->peak_throughput;
+ 	llc_prim_tx->ll.unitdata_req.qos_params.reliability_class = sne->reliability_class;
+ 	llc_prim_tx->ll.unitdata_req.radio_prio = sne->radio_prio;
+@@ -242,7 +245,8 @@ int gprs_sndcp_sne_submit_sn_xid_cnf(struct gprs_sndcp_entity *sne)
+ 	int rc;
+ 
+ 	sndcp_prim_tx = gprs_sndcp_prim_alloc_sn_xid_cnf(sne->snme->tlli, sne->llc_sapi, sne->nsapi);
+-	OSMO_ASSERT(sndcp_prim_tx);
++	if (!sndcp_prim_tx)
++		return -ENOMEM;
+ 	rc = gprs_sndcp_prim_call_up_cb(sndcp_prim_tx);
+ 	return rc;
+ }
+@@ -253,7 +257,8 @@ int gprs_sndcp_sne_submit_snsm_activate_rsp(struct gprs_sndcp_entity *sne)
+ 	int rc;
+ 
+ 	sndcp_prim_tx = gprs_sndcp_prim_alloc_snsm_activate_rsp(sne->snme->tlli, sne->nsapi);
+-	OSMO_ASSERT(sndcp_prim_tx);
++	if (!sndcp_prim_tx)
++		return -ENOMEM;
+ 	rc = gprs_sndcp_prim_call_snsm_cb(sndcp_prim_tx);
+ 	return rc;
+ }
+@@ -271,13 +276,28 @@ static inline int any_pcomp_or_dcomp_active(const struct gprs_sndcp_ctx *sgsn)
+ 		return false;
+ }
+ 
++/* Longest N-PDU accepted, TS 23.060 9.3 */
++#define SNDCP_MAX_NPDU_LEN	1520
++
++static void defrag_flush(struct gprs_sndcp_entity *sne)
++{
++	struct defrag_queue_entry *dqe, *dqe2;
++
++	llist_for_each_entry_safe(dqe, dqe2, &sne->defrag.frag_list, list) {
++		llist_del(&dqe->list);
++		talloc_free(dqe);
++	}
++	sne->defrag.no_more = sne->defrag.highest_seg = sne->defrag.seg_have = 0;
++	sne->defrag.tot_len = 0;
++}
++
+ /* Enqueue a fragment into the defragment queue */
+ static int defrag_enqueue(struct gprs_sndcp_entity *sne, uint8_t seg_nr,
+ 			  uint8_t *data, uint32_t data_len)
+ {
+ 	struct defrag_queue_entry *dqe;
+ 
+-	dqe = talloc_zero(g_sndcp_ctx, struct defrag_queue_entry);
++	dqe = talloc_zero(sne, struct defrag_queue_entry);
+ 	if (!dqe)
+ 		return -ENOMEM;
+ 	dqe->data = talloc_zero_size(dqe, data_len);
+@@ -422,8 +442,6 @@ static int defrag_segments(struct gprs_sndcp_entity *sne)
+ 
+ 	npdu_len = sne->defrag.tot_len;
+ 
+-	/* FIXME: cancel timer */
+-
+ 	/* actually send the N-PDU to the SGSN core code, which then
+ 	 * hands it off to the correct GTP tunnel + GGSN via gtp_data_req() */
+ 
+@@ -440,7 +458,7 @@ static int defrag_segments(struct gprs_sndcp_entity *sne)
+ 
+ 	/* Trigger SN-UNITDATA.ind to upper layers: */
+ 	sndcp_prim_tx = gprs_sndcp_prim_alloc_sn_unitdata_ind(sne->snme->tlli, sne->llc_sapi, sne->nsapi, expnd, npdu_len);
+-	rc = gprs_sndcp_prim_call_up_cb(sndcp_prim_tx);
++	rc = sndcp_prim_tx ? gprs_sndcp_prim_call_up_cb(sndcp_prim_tx) : -ENOMEM;
+ 
+ ret_free:
+ 	/* we must free the memory we allocated above; ownership is not transferred
+@@ -475,34 +493,41 @@ static int defrag_input(struct gprs_sndcp_entity *sne, uint8_t *hdr, unsigned in
+ 		/* first segment of a new packet.  Discard all leftover fragments of
+ 		 * previous packet */
+ 		if (!llist_empty(&sne->defrag.frag_list)) {
+-			struct defrag_queue_entry *dqe, *dqe2;
+ 			LOGSNE(sne, LOGL_INFO, "TLLI=0x%08x NSAPI=%u: Dropping "
+ 			     "SN-PDU %u due to insufficient segments (%04x)\n",
+ 			     sne->snme->tlli, sne->nsapi, sne->defrag.npdu,
+ 			     sne->defrag.seg_have);
+-			llist_for_each_entry_safe(dqe, dqe2, &sne->defrag.frag_list, list) {
+-				llist_del(&dqe->list);
+-				talloc_free(dqe);
+-			}
+ 		}
+ 		/* store the currently de-fragmented PDU number */
+ 		sne->defrag.npdu = npdu_num;
+ 
+ 		/* Re-set fragmentation state */
+-		sne->defrag.no_more = sne->defrag.highest_seg = sne->defrag.seg_have = 0;
+-		sne->defrag.tot_len = 0;
+-		/* FIXME: (re)start timer */
++		defrag_flush(sne);
++	} else if (llist_empty(&sne->defrag.frag_list) || sne->defrag.npdu != npdu_num) {
++		/* LLC keeps the order, so the first segment of this N-PDU is lost
++		 * and no more of the previous one will follow */
++		LOGSNE(sne, LOGL_INFO, "Dropping segment %u of SN-PDU %u without its first segment\n",
++		       suh->seg_nr, npdu_num);
++		defrag_flush(sne);
++		return -EIO;
++	}
++
++	if (sne->defrag.seg_have & (1 << suh->seg_nr)) {
++		LOGSNE(sne, LOGL_INFO, "Dropping repeated segment %u of SN-PDU %u\n",
++		       suh->seg_nr, npdu_num);
++		return 0;
+ 	}
+ 
+-	if (sne->defrag.npdu != npdu_num) {
+-		LOGSNE(sne, LOGL_INFO, "Segment for different SN-PDU "
+-			"(%u != %u)\n", npdu_num, sne->defrag.npdu);
+-		/* FIXME */
++	/* length without the SNDCP header */
++	len -= data - hdr;
++	if (sne->defrag.tot_len + len > SNDCP_MAX_NPDU_LEN) {
++		LOGSNE(sne, LOGL_NOTICE, "Dropping SN-PDU %u longer than %u octets\n",
++		       npdu_num, SNDCP_MAX_NPDU_LEN);
++		defrag_flush(sne);
++		return -EMSGSIZE;
+ 	}
+ 
+-	/* FIXME: check if seg_nr already exists */
+-	/* make sure to subtract length of SNDCP header from 'len' */
+-	rc = defrag_enqueue(sne, suh->seg_nr, data, len - (data - hdr));
++	rc = defrag_enqueue(sne, suh->seg_nr, data, len);
+ 	if (rc < 0)
+ 		return rc;
+ 
+@@ -837,7 +862,8 @@ int gprs_sndcp_sne_handle_sn_xid_rsp(struct gprs_sndcp_entity *sne, const struct
+ 	gprs_sndcp_dump_comp_fields(sne->l3_xid_comp_fields_req_from_peer, LOGL_DEBUG);
+ 
+ 	llc_prim_tx = osmo_gprs_llc_prim_alloc_ll_xid_resp(sne->snme->tlli, sne->llc_sapi, NULL, 256);
+-	OSMO_ASSERT(llc_prim_tx);
++	if (!llc_prim_tx)
++		return -ENOMEM;
+ 	msg = llc_prim_tx->oph.msg;
+ 	llc_prim_tx->ll.l3_pdu = msg->tail;
+ 	/* Compile modified SNDCP-XID bytes */
+@@ -880,7 +906,7 @@ int gprs_sndcp_sne_handle_llc_ll_unitdata_ind(struct gprs_sndcp_entity *sne, str
+ 		return -EINVAL;
+ 	}
+ 
+-	if (len < sizeof(*sch) + sizeof(*suh)) {
++	if (len < sizeof(*sch) + (scomph ? sizeof(*scomph) : 0) + sizeof(*suh)) {
+ 		LOGSNE(sne, LOGL_ERROR, "SN-UNITDATA PDU too short (%u)\n", len);
+ 		return -EIO;
+ 	}
+@@ -921,7 +947,7 @@ int gprs_sndcp_sne_handle_llc_ll_unitdata_ind(struct gprs_sndcp_entity *sne, str
+ 
+ 	/* Trigger SN-UNITDATA.ind to upper layers: */
+ 	sndcp_prim_tx = gprs_sndcp_prim_alloc_sn_unitdata_ind(sne->snme->tlli, sne->llc_sapi, sne->nsapi, expnd, npdu_len);
+-	rc = gprs_sndcp_prim_call_up_cb(sndcp_prim_tx);
++	rc = sndcp_prim_tx ? gprs_sndcp_prim_call_up_cb(sndcp_prim_tx) : -ENOMEM;
+ 
+ ret_free:
+ 	if (any_pcomp_or_dcomp_active(g_sndcp_ctx))
+@@ -1089,7 +1115,7 @@ int gprs_sndcp_snme_handle_llc_ll_xid_ind(struct gprs_sndcp_mgmt_entity *snme, u
+ 
+ 	/* Trigger SN-XID.ind to upper layers: */
+ 	sndcp_prim_tx = gprs_sndcp_prim_alloc_sn_xid_ind(sne->snme->tlli, sne->llc_sapi, sne->nsapi);
+-	rc = gprs_sndcp_prim_call_up_cb(sndcp_prim_tx);
++	rc = sndcp_prim_tx ? gprs_sndcp_prim_call_up_cb(sndcp_prim_tx) : -ENOMEM;
+ 	return rc;
+ }
+ 
+--- a/src/sndcp/sndcp_comp.c
++++ b/src/sndcp/sndcp_comp.c
+@@ -135,6 +135,8 @@ struct llist_head *gprs_sndcp_comp_alloc(const void *ctx)
+ 	struct llist_head *lh;
+ 
+ 	lh = talloc_zero(ctx, struct llist_head);
++	if (!lh)
++		return NULL;
+ 	INIT_LLIST_HEAD(lh);
+ 
+ 	return lh;
+--- a/src/sndcp/sndcp_prim.c
++++ b/src/sndcp/sndcp_prim.c
+@@ -143,8 +143,11 @@ struct osmo_gprs_sndcp_prim *gprs_sndcp_prim_alloc(unsigned int sap, unsigned in
+ 						   unsigned int extra_size)
+ {
+ 	struct msgb *msg = gprs_sndcp_prim_msgb_alloc(extra_size);
+-	struct osmo_gprs_sndcp_prim *sndcp_prim = msgb_sndcp_prim(msg);
++	struct osmo_gprs_sndcp_prim *sndcp_prim;
+ 
++	if (!msg)
++		return NULL;
++	sndcp_prim = msgb_sndcp_prim(msg);
+ 	osmo_prim_init(&sndcp_prim->oph, sap, type, operation, msg);
+ 	return sndcp_prim;
+ }
+@@ -163,6 +166,8 @@ struct osmo_gprs_sndcp_prim *osmo_gprs_sndcp_prim_alloc_sn_data_req(uint32_t tll
+ {
+ 	struct osmo_gprs_sndcp_prim *sndcp_prim;
+ 	sndcp_prim = sndcp_prim_sn_alloc(OSMO_GPRS_SNDCP_SN_DATA, PRIM_OP_REQUEST, npdu_len);
++	if (!sndcp_prim)
++		return NULL;
+ 	sndcp_prim->sn.tlli = tlli;
+ 	sndcp_prim->sn.sapi = sapi;
+ 	sndcp_prim->sn.data_req.nsapi = nsapi;
+@@ -176,6 +181,8 @@ struct osmo_gprs_sndcp_prim *osmo_gprs_sndcp_prim_alloc_sn_unitdata_req(uint32_t
+ {
+ 	struct osmo_gprs_sndcp_prim *sndcp_prim;
+ 	sndcp_prim = sndcp_prim_sn_alloc(OSMO_GPRS_SNDCP_SN_UNITDATA, PRIM_OP_REQUEST, npdu_len);
++	if (!sndcp_prim)
++		return NULL;
+ 	sndcp_prim->sn.tlli = tlli;
+ 	sndcp_prim->sn.sapi = sapi;
+ 	sndcp_prim->sn.unitdata_req.nsapi = nsapi;
+@@ -189,6 +196,8 @@ struct osmo_gprs_sndcp_prim *gprs_sndcp_prim_alloc_sn_unitdata_ind(uint32_t tlli
+ {
+ 	struct osmo_gprs_sndcp_prim *sndcp_prim;
+ 	sndcp_prim = sndcp_prim_sn_alloc(OSMO_GPRS_SNDCP_SN_UNITDATA, PRIM_OP_INDICATION, npdu_len);
++	if (!sndcp_prim)
++		return NULL;
+ 	sndcp_prim->sn.tlli = tlli;
+ 	sndcp_prim->sn.sapi = sapi;
+ 	sndcp_prim->sn.unitdata_req.nsapi = nsapi;
+@@ -202,6 +211,8 @@ struct osmo_gprs_sndcp_prim *osmo_gprs_sndcp_prim_alloc_sn_xid_req(uint32_t tlli
+ {
+ 	struct osmo_gprs_sndcp_prim *sndcp_prim;
+ 	sndcp_prim = sndcp_prim_sn_alloc(OSMO_GPRS_SNDCP_SN_XID, PRIM_OP_REQUEST, 0);
++	if (!sndcp_prim)
++		return NULL;
+ 	sndcp_prim->sn.tlli = tlli;
+ 	sndcp_prim->sn.sapi = sapi;
+ 	sndcp_prim->sn.xid_req.nsapi = nsapi;
+@@ -213,6 +224,8 @@ struct osmo_gprs_sndcp_prim *gprs_sndcp_prim_alloc_sn_xid_ind(uint32_t tlli, uin
+ {
+ 	struct osmo_gprs_sndcp_prim *sndcp_prim;
+ 	sndcp_prim = sndcp_prim_sn_alloc(OSMO_GPRS_SNDCP_SN_XID, PRIM_OP_INDICATION, 0);
++	if (!sndcp_prim)
++		return NULL;
+ 	sndcp_prim->sn.tlli = tlli;
+ 	sndcp_prim->sn.sapi = sapi;
+ 	sndcp_prim->sn.xid_ind.nsapi = nsapi;
+@@ -224,6 +237,8 @@ struct osmo_gprs_sndcp_prim *osmo_gprs_sndcp_prim_alloc_sn_xid_rsp(uint32_t tlli
+ {
+ 	struct osmo_gprs_sndcp_prim *sndcp_prim;
+ 	sndcp_prim = sndcp_prim_sn_alloc(OSMO_GPRS_SNDCP_SN_XID, PRIM_OP_RESPONSE, 0);
++	if (!sndcp_prim)
++		return NULL;
+ 	sndcp_prim->sn.tlli = tlli;
+ 	sndcp_prim->sn.sapi = sapi;
+ 	sndcp_prim->sn.xid_rsp.nsapi = nsapi;
+@@ -235,6 +250,8 @@ struct osmo_gprs_sndcp_prim *gprs_sndcp_prim_alloc_sn_xid_cnf(uint32_t tlli, uin
+ {
+ 	struct osmo_gprs_sndcp_prim *sndcp_prim;
+ 	sndcp_prim = sndcp_prim_sn_alloc(OSMO_GPRS_SNDCP_SN_XID, PRIM_OP_CONFIRM, 0);
++	if (!sndcp_prim)
++		return NULL;
+ 	sndcp_prim->sn.tlli = tlli;
+ 	sndcp_prim->sn.sapi = sapi;
+ 	sndcp_prim->sn.xid_ind.nsapi = nsapi;
+@@ -255,6 +272,8 @@ struct osmo_gprs_sndcp_prim *osmo_gprs_sndcp_prim_alloc_snsm_activate_ind(uint32
+ {
+ 	struct osmo_gprs_sndcp_prim *sndcp_prim;
+ 	sndcp_prim = sndcp_prim_snsm_alloc(OSMO_GPRS_SNDCP_SNSM_ACTIVATE, PRIM_OP_INDICATION, 0);
++	if (!sndcp_prim)
++		return NULL;
+ 	sndcp_prim->snsm.tlli = tlli;
+ 	sndcp_prim->snsm.activate_ind.nsapi = nsapi;
+ 	sndcp_prim->snsm.activate_ind.sapi = sapi;
+@@ -266,6 +285,8 @@ struct osmo_gprs_sndcp_prim *gprs_sndcp_prim_alloc_snsm_activate_rsp(uint32_t tl
+ {
+ 	struct osmo_gprs_sndcp_prim *sndcp_prim;
+ 	sndcp_prim = sndcp_prim_snsm_alloc(OSMO_GPRS_SNDCP_SNSM_ACTIVATE, PRIM_OP_RESPONSE, 0);
++	if (!sndcp_prim)
++		return NULL;
+ 	sndcp_prim->snsm.tlli = tlli;
+ 	sndcp_prim->snsm.activate_rsp.nsapi = nsapi;
+ 	return sndcp_prim;
+@@ -276,6 +297,8 @@ struct osmo_gprs_sndcp_prim *osmo_gprs_sndcp_prim_alloc_snsm_deactivate_ind(uint
+ {
+ 	struct osmo_gprs_sndcp_prim *sndcp_prim;
+ 	sndcp_prim = sndcp_prim_snsm_alloc(OSMO_GPRS_SNDCP_SNSM_DEACTIVATE, PRIM_OP_INDICATION, 0);
++	if (!sndcp_prim)
++		return NULL;
+ 	sndcp_prim->snsm.tlli = tlli;
+ 	sndcp_prim->snsm.deactivate_ind.nsapi = nsapi;
+ 	return sndcp_prim;
+@@ -286,6 +309,8 @@ struct osmo_gprs_sndcp_prim *gprs_sndcp_prim_alloc_snsm_deactivate_rsp(uint32_t
+ {
+ 	struct osmo_gprs_sndcp_prim *sndcp_prim;
+ 	sndcp_prim = sndcp_prim_snsm_alloc(OSMO_GPRS_SNDCP_SNSM_DEACTIVATE, PRIM_OP_RESPONSE, 0);
++	if (!sndcp_prim)
++		return NULL;
+ 	sndcp_prim->snsm.tlli = tlli;
+ 	sndcp_prim->snsm.deactivate_rsp.nsapi = nsapi;
+ 	return sndcp_prim;
+@@ -328,8 +353,11 @@ static int gprs_sndcp_prim_handle_sndcp_sn_data_req(struct osmo_gprs_sndcp_prim
+ {
+ 	int rc;
+ 	struct gprs_sndcp_entity *sne;
+-	OSMO_ASSERT(sndcp_prim->sn.data_req.npdu);
+-	OSMO_ASSERT(sndcp_prim->sn.data_req.npdu_len > 0);
++
++	if (!sndcp_prim->sn.data_req.npdu || sndcp_prim->sn.data_req.npdu_len == 0) {
++		rc = -EINVAL;
++		goto ret_free;
++	}
+ 
+ 	sne = gprs_sndcp_sne_by_dlci_nsapi(sndcp_prim->sn.tlli, sndcp_prim->sn.sapi,
+ 					   sndcp_prim->sn.data_req.nsapi);
+@@ -342,7 +370,7 @@ static int gprs_sndcp_prim_handle_sndcp_sn_data_req(struct osmo_gprs_sndcp_prim
+ 		goto ret_free;
+ 	}
+ 
+-	rc = gprs_sndcp_prim_handle_unsupported(sndcp_prim);
++	return gprs_sndcp_prim_handle_unsupported(sndcp_prim); /* freed there */
+ ret_free:
+ 	msgb_free(sndcp_prim->oph.msg);
+ 	return rc;
+@@ -353,8 +381,11 @@ static int gprs_sndcp_prim_handle_sndcp_sn_unitdata_req(struct osmo_gprs_sndcp_p
+ {
+ 	int rc;
+ 	struct gprs_sndcp_entity *sne;
+-	OSMO_ASSERT(sndcp_prim->sn.unitdata_req.npdu);
+-	OSMO_ASSERT(sndcp_prim->sn.unitdata_req.npdu_len > 0);
++
++	if (!sndcp_prim->sn.unitdata_req.npdu || sndcp_prim->sn.unitdata_req.npdu_len == 0) {
++		rc = -EINVAL;
++		goto ret_free;
++	}
+ 
+ 	sne = gprs_sndcp_sne_by_dlci_nsapi(sndcp_prim->sn.tlli, sndcp_prim->sn.sapi,
+ 					   sndcp_prim->sn.unitdata_req.nsapi);
+@@ -470,8 +501,9 @@ static int gprs_sndcp_prim_handle_llc_ll_unitdata_ind(struct osmo_gprs_llc_prim
+ 	int rc;
+ 	struct gprs_sndcp_entity *sne;
+ 	struct sndcp_common_hdr *sch = (struct sndcp_common_hdr *)llc_prim->ll.l3_pdu;
+-	OSMO_ASSERT(sch);
+-	OSMO_ASSERT(llc_prim->ll.l3_pdu_len > 0);
++
++	if (!sch || llc_prim->ll.l3_pdu_len == 0)
++		return -EINVAL;
+ 
+ 	sne = gprs_sndcp_sne_by_dlci_nsapi(llc_prim->ll.tlli, llc_prim->ll.sapi, sch->nsapi);
+ 	if (!sne) {
+@@ -578,7 +610,8 @@ int gprs_sndcp_prim_lower_up_llc_ll(struct osmo_gprs_llc_prim *llc_prim)
+ 		rc = gprs_sndcp_prim_handle_llc_ll_assign_ind(llc_prim);
+ 		break;
+ 	default:
+-		rc = gprs_sndcp_prim_handle_llc_ll_unsupported(llc_prim);
++		gprs_sndcp_prim_handle_llc_ll_unsupported(llc_prim);
++		rc = 1; /* freed there */
+ 	}
+ 	return rc;
+ }
+@@ -598,8 +631,8 @@ int osmo_gprs_sndcp_prim_lower_up(struct osmo_gprs_llc_prim *llc_prim)
+ 		rc = gprs_sndcp_prim_lower_up_llc_ll(llc_prim);
+ 		break;
+ 	default:
+-		rc = gprs_sndcp_prim_handle_llc_ll_unsupported(llc_prim);
+-		rc = 1;
++		gprs_sndcp_prim_handle_llc_ll_unsupported(llc_prim);
++		rc = 1; /* freed there */
+ 	}
+ 
+ 	/* Special return value '1' means: do not free */
+@@ -637,12 +670,29 @@ static int gprs_sndcp_prim_handle_sndcp_snsm_activate_ind(struct osmo_gprs_sndcp
+ 	uint8_t nsapi = sndcp_prim->snsm.activate_ind.nsapi;
+ 	struct gprs_sndcp_mgmt_entity *snme;
+ 	struct gprs_sndcp_entity *sne;
+-	struct osmo_gprs_sm_qos_profile_decoded decoded;
++	struct osmo_gprs_sm_qos_profile_decoded decoded = {};
+ 
+ 	LOGSNDCP(LOGL_INFO, "SNSM-ACTIVATE.ind (TLLI=0x%08x, SAPI=%u, NSAPI=%u)\n",
+ 		 tlli, sapi, nsapi);
+ 
++	switch (sapi) {
++	case OSMO_GPRS_LLC_SAPI_SNDCP3:
++	case OSMO_GPRS_LLC_SAPI_SNDCP5:
++	case OSMO_GPRS_LLC_SAPI_SNDCP9:
++	case OSMO_GPRS_LLC_SAPI_SNDCP11:
++		break;
++	default:
++		LOGSNDCP(LOGL_ERROR, "SNSM-ACTIVATE.ind: SAPI %u does not carry SNDCP\n", sapi);
++		return -EINVAL;
++	}
++
++	/* What an earlier context left behind may be on another SAPI. The last
++	 * entity takes the management entity with it. */
+ 	snme = gprs_sndcp_snme_find_by_tlli(tlli);
++	if (snme && (sne = gprs_sndcp_snme_get_sne(snme, nsapi))) {
++		gprs_sndcp_sne_free(sne);
++		snme = gprs_sndcp_snme_find_by_tlli(tlli);
++	}
+ 	if (!snme) {
+ 		snme = gprs_sndcp_snme_alloc(tlli);
+ 		if (!snme) {
+@@ -651,12 +701,10 @@ static int gprs_sndcp_prim_handle_sndcp_snsm_activate_ind(struct osmo_gprs_sndcp
+ 		}
+ 	}
+ 
+-	if (!(sne = gprs_sndcp_snme_get_sne(snme, nsapi))) {
+-		sne = gprs_sndcp_sne_alloc(snme, sapi, nsapi);
+-		if (!sne) {
+-			LOGSNME(snme, LOGL_ERROR, "Out of memory during ACTIVATE\n");
+-			return -ENOMEM;
+-		}
++	sne = gprs_sndcp_sne_alloc(snme, sapi, nsapi);
++	if (!sne) {
++		LOGSNME(snme, LOGL_ERROR, "Out of memory during ACTIVATE\n");
++		return -ENOMEM;
+ 	}
+ 
+ 	/* Nothing to do below if we are not MS. In NET mode, we wait for
+@@ -671,7 +719,7 @@ static int gprs_sndcp_prim_handle_sndcp_snsm_activate_ind(struct osmo_gprs_sndcp
+ 		       sndcp_prim->snsm.activate_ind.qos_profile_len,
+ 		       osmo_hexdump(sndcp_prim->snsm.activate_ind.qos_profile,
+ 				    sndcp_prim->snsm.activate_ind.qos_profile_len));
+-		return -EINVAL;
++		memset(&decoded, 0, sizeof(decoded));
+ 	}
+ 	sne->peak_throughput = decoded.qos_profile.data.peak_throughput;
+ 	sne->reliability_class = decoded.qos_profile.data.reliability_class;
+@@ -724,7 +772,8 @@ static int gprs_sndcp_prim_handle_sndcp_snsm_deactivate_ind(struct osmo_gprs_snd
+ 
+ 	/* TS 24.007 Appendix C.10 Submit SNSM-DEACTIVATE.rsp: */
+ 	sndcp_prim_tx = gprs_sndcp_prim_alloc_snsm_deactivate_rsp(tlli, nsapi);
+-	OSMO_ASSERT(sndcp_prim_tx);
++	if (!sndcp_prim_tx)
++		return -ENOMEM;
+ 	rc = gprs_sndcp_prim_call_snsm_cb(sndcp_prim_tx);
+ 	return rc;
+ }
+@@ -732,28 +781,22 @@ static int gprs_sndcp_prim_handle_sndcp_snsm_deactivate_ind(struct osmo_gprs_snd
+ /* 5.1.2.23 SNSM-MODIFY.indication: */
+ static int gprs_sndcp_prim_handle_sndcp_snsm_modify_ind(struct osmo_gprs_sndcp_prim *sndcp_prim)
+ {
+-	int rc = 0;
+-
+-	rc = gprs_sndcp_prim_handle_unsupported(sndcp_prim);
+-	return rc;
++	gprs_sndcp_prim_handle_unsupported(sndcp_prim);
++	return 1; /* freed there */
+ }
+ 
+ /* 5.1.2.26 SNSM-SEQUENCE.indication: */
+ static int gprs_sndcp_prim_handle_sndcp_snsm_sequence_ind(struct osmo_gprs_sndcp_prim *sndcp_prim)
+ {
+-	int rc = 0;
+-
+-	rc = gprs_sndcp_prim_handle_unsupported(sndcp_prim);
+-	return rc;
++	gprs_sndcp_prim_handle_unsupported(sndcp_prim);
++	return 1; /* freed there */
+ }
+ 
+ /* 5.1.2.28 SNSM-STOP-ASSIGN.indication: */
+ static int gprs_sndcp_prim_handle_sndcp_snsm_stop_assign_ind(struct osmo_gprs_sndcp_prim *sndcp_prim)
+ {
+-	int rc = 0;
+-
+-	rc = gprs_sndcp_prim_handle_unsupported(sndcp_prim);
+-	return rc;
++	gprs_sndcp_prim_handle_unsupported(sndcp_prim);
++	return 1; /* freed there */
+ }
+ 
+ /* SNDCP higher layers push SNDCP primitive down to SNDCP layer: */
+@@ -786,7 +829,8 @@ int osmo_gprs_sndcp_prim_dispatch_snsm(struct osmo_gprs_sndcp_prim *sndcp_prim)
+ 		rc = gprs_sndcp_prim_handle_sndcp_snsm_stop_assign_ind(sndcp_prim);
+ 		break;
+ 	default:
+-		rc = gprs_sndcp_prim_handle_unsupported(sndcp_prim);
++		gprs_sndcp_prim_handle_unsupported(sndcp_prim);
++		rc = 1; /* freed there */
+ 	}
+ 
+ 	/* Special return value '1' means: do not free */
+--- a/src/sndcp/sndcp_xid.c
++++ b/src/sndcp/sndcp_xid.c
+@@ -1107,7 +1107,8 @@ static enum gprs_sndcp_data_comp_algo lookup_algorithm_identifier_dcomp(int enti
+ /* Helper function for decode_comp_field(), decodes
+  * numeric pcomp/dcomp values */
+ static int decode_comp_values(struct gprs_sndcp_comp_field *comp_field,
+-			      const uint8_t *src, enum gprs_sndcp_xid_param_types compclass)
++			      const uint8_t *src, unsigned int src_len,
++			      enum gprs_sndcp_xid_param_types compclass)
+ {
+ 	int src_counter = 0;
+ 	int i;
+@@ -1154,6 +1155,9 @@ static int decode_comp_values(struct gprs_sndcp_comp_field *comp_field,
+ 			return -EINVAL;
+ 		}
+ 
++		if (src_len < (comp_field->comp_len + 1) / 2)
++			return -EINVAL;
++
+ 		for (i = 0; i < comp_field->comp_len; i++) {
+ 			if (i & 1) {
+ 				comp_field->comp[i] = (*src) & 0x0F;
+@@ -1183,6 +1187,8 @@ static int decode_pcomp_params(struct gprs_sndcp_comp_field *comp_field,
+ 	case RFC_1144:
+ 		comp_field->rfc1144_params = talloc_zero(comp_field, struct
+ 					gprs_sndcp_pcomp_rfc1144_params);
++		if (!comp_field->rfc1144_params)
++			return -ENOMEM;
+ 		rc = decode_pcomp_rfc1144_params(comp_field->rfc1144_params,
+ 						 src, src_len);
+ 		if (rc < 0)
+@@ -1191,14 +1197,18 @@ static int decode_pcomp_params(struct gprs_sndcp_comp_field *comp_field,
+ 	case RFC_2507:
+ 		comp_field->rfc2507_params = talloc_zero(comp_field, struct
+ 					gprs_sndcp_pcomp_rfc2507_params);
++		if (!comp_field->rfc2507_params)
++			return -ENOMEM;
+ 		rc = decode_pcomp_rfc2507_params(comp_field->rfc2507_params,
+ 						 src, src_len);
+ 		if (rc < 0)
+-			talloc_free(comp_field->rfc1144_params);
++			talloc_free(comp_field->rfc2507_params);
+ 		break;
+ 	case ROHC:
+ 		comp_field->rohc_params = talloc_zero(comp_field, struct
+ 					gprs_sndcp_pcomp_rohc_params);
++		if (!comp_field->rohc_params)
++			return -ENOMEM;
+ 		rc = decode_pcomp_rohc_params(comp_field->rohc_params, src,
+ 					      src_len);
+ 		if (rc < 0)
+@@ -1231,6 +1241,8 @@ static int decode_dcomp_params(struct gprs_sndcp_comp_field *comp_field,
+ 	case V42BIS:
+ 		comp_field->v42bis_params = talloc_zero(comp_field, struct
+ 					gprs_sndcp_dcomp_v42bis_params);
++		if (!comp_field->v42bis_params)
++			return -ENOMEM;
+ 		rc = decode_dcomp_v42bis_params(comp_field->v42bis_params, src,
+ 						src_len);
+ 		if (rc < 0)
+@@ -1239,6 +1251,8 @@ static int decode_dcomp_params(struct gprs_sndcp_comp_field *comp_field,
+ 	case V44:
+ 		comp_field->v44_params = talloc_zero(comp_field, struct
+ 					gprs_sndcp_dcomp_v44_params);
++		if (!comp_field->v44_params)
++			return -ENOMEM;
+ 		rc = decode_dcomp_v44_params(comp_field->v44_params, src,
+ 					     src_len);
+ 		if (rc < 0)
+@@ -1279,6 +1293,10 @@ static int decode_comp_field(struct gprs_sndcp_comp_field *comp_field,
+ 	if (src_len < 1 || !src)
+ 		return -EINVAL;
+ 
++	/* Entity, algorithm (only with the propose bit) and length */
++	if (src_len < (((*src) & 0x80) ? 3 : 2))
++		return -EINVAL;
++
+ 	/* Zero out target struct */
+ 	memset(comp_field, 0, sizeof(struct gprs_sndcp_comp_field));
+ 
+@@ -1324,12 +1342,14 @@ static int decode_comp_field(struct gprs_sndcp_comp_field *comp_field,
+ 	len = *src;
+ 	src_counter++;
+ 	src++;
++	if (len > src_len - src_counter)
++		return -EINVAL;
++	src_counter += len;
+ 
+ 	/* Decode PCOMP/DCOMP values */
+-	rc = decode_comp_values(comp_field, src, compclass);
++	rc = decode_comp_values(comp_field, src, len, compclass);
+ 	if (rc < 0)
+ 		return -EINVAL;
+-	src_counter += rc;
+ 	src += rc;
+ 	len -= rc;
+ 
+@@ -1341,9 +1361,7 @@ static int decode_comp_field(struct gprs_sndcp_comp_field *comp_field,
+ 	else
+ 		return -EINVAL;
+ 
+-	if (rc >= 0)
+-		src_counter += rc;
+-	else
++	if (rc < 0)
+ 		return -EINVAL;
+ 
+ 	/* Return consumed length */
+@@ -1372,6 +1390,8 @@ static int decode_xid_block(struct llist_head *comp_fields, uint8_t tag,
+ 		/* Parse and add comp_field */
+ 		comp_field =
+ 		    talloc_zero(comp_fields, struct gprs_sndcp_comp_field);
++		if (!comp_field)
++			return -ENOMEM;
+ 
+ 		rc = decode_comp_field(comp_field, val + byte_counter,
+ 				       tag_len - byte_counter, lt, lt_len, tag);
+@@ -1435,7 +1455,7 @@ static int gprs_sndcp_decode_xid(int *version, struct llist_head *comp_fields,
+ 		}
+ 
+ 		/* Decode sndcp xid version number */
+-		if (version && tag == SNDCP_XID_VERSION_NUMBER)
++		if (version && tag == SNDCP_XID_VERSION_NUMBER && tag_len > 0)
+ 			*version = val[0];
+ 
+ 		/* Decode compression parameters */
+@@ -1681,6 +1701,8 @@ struct llist_head *gprs_sndcp_parse_xid(int *version,
+ 	OSMO_ASSERT(src);
+ 
+ 	comp_fields = talloc_zero(ctx, struct llist_head);
++	if (!comp_fields)
++		return NULL;
+ 	INIT_LLIST_HEAD(comp_fields);
+ 
+ 	if (comp_fields_req) {

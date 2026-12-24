@@ -7,8 +7,9 @@
  *
  *   start      layer2_open() calls osmo_l23_gprs_start() once the mobile app made its ms: the
  *              stack's entities (as upstream's app_modem.c: l23_app_init() does), the FSM and the
- *              SIM's signals (attached: a GPRS attach; the card's answer to an authentication:
- *              on to GMM).
+ *              SIM's signals (attached: a GPRS attach; detached: the end of it; the card's answer
+ *              to an authentication: on to GMM).
+ *   attach     l23_gprs_retry.c decides when the phone attaches and activates its PDP contexts.
  *   the cell   the mobile app's cell selection syncs, selects and keeps the system information;
  *              the packet FSM gets the BCCH and CCCH blocks of the serving cell from in front of
  *              the mobile RR (the LAPDm entities' L3 callback), as RSLms messages in the form
@@ -20,8 +21,9 @@
  *              (osmo_l23_gprs_pdch_release). The app's re-sync of the layer 1 after it, for the
  *              CalypSo layer 1's sake, is not done: the camp never stopped.
  *
- * Not done: a cell reselection is not told to GMM (no routing area update); a transfer cut by
- * a dedicated channel or by a cell change ends by its timers.
+ * Not done: a cell reselection is not told to GMM (no routing area update; only a phone that is not
+ * attached looks at the area); a transfer cut by a dedicated channel or by a cell change ends by
+ * its timers.
  *
  * The VTY: the modem app's APN commands are installed beside the mobile app's, which are
  * the app's own (l23_vty_init is linked to __wrap_l23_vty_init), before the configuration is
@@ -65,6 +67,7 @@
 #include <osmocom/vty/command.h>
 #include <osmocom/vty/vty.h>
 
+#include "l23_gprs_retry.h"
 #include "l23_packet_access.h"
 #include <stdio.h>
 #include "l23_packet_page.h"
@@ -95,15 +98,12 @@ int osmo_l23_packet_capability(MS_RA_capability_value_t *cap) {
 /* GMM waits for the card's answer to an authentication it asked for; a circuit-switched
  * authentication's answer is not GMM's. */
 static bool gmm_authenticating(const struct osmocom_ms *ms) {
-	const struct gprs_gmm_entity *g;
+	const struct gprs_gmm_entity *g = g_gmm_ctx ? gprs_gmm_find_gmme_by_imsi(ms->subscr.imsi) : NULL;
 
-	if (!g_gmm_ctx)
-		return false;
-	g = llist_first_entry_or_null(&g_gmm_ctx->gmme_list, struct gprs_gmm_entity, list);
 	return g && g->auth_ciph.req.ac_ref_nr != 0xff &&
 	       g->auth_ciph.req.ac_ref_nr == ms->gmmlayer.ac_ref_nr &&
-	       (g->ms_fsm.fi->state == GPRS_GMM_MS_ST_REGISTERED_INITIATED ||
-	        g->ms_fsm.fi->state == GPRS_GMM_MS_ST_RAU_INITIATED);
+	       g->ms_fsm.fi->state != GPRS_GMM_MS_ST_NULL &&
+	       g->ms_fsm.fi->state != GPRS_GMM_MS_ST_DEREGISTERED;
 }
 
 static int subscr_signal(unsigned int subsys, unsigned int signal, void *handler_data,
@@ -121,7 +121,8 @@ static int subscr_signal(unsigned int subsys, unsigned int signal, void *handler
 	case S_L23_SUBSCR_SIM_DETACHED:
 		circuit_priority = false;
 		circuit_page.pending = false;
-		return modem_gmm_gmmreg_detach_req(ms);
+		osmo_l23_gprs_sim_removed(ms);
+		return 0;
 	case S_L23_SUBSCR_SIM_AUTH_RESP:
 		if (!gmm_authenticating(ms))
 			return 0;
@@ -273,6 +274,8 @@ static int rsl_tap(struct msgb *msg, struct lapdm_entity *le, void *ctx) {
 	if (cell_block && !circuit_priority)
 		to_grr(ms, msg, le);
 	int rc = rr_rcv[entity](msg, le, ctx);
+	if (cell_block)
+		osmo_l23_gprs_cell(ms);
 	/* The first serving block after PDCH also may carry a normal page.
 	 * Process that first, then answer the saved page only if still idle. */
 	if (ms->rrlayer.state != GSM48_RR_ST_IDLE && circuit_page.pending) {

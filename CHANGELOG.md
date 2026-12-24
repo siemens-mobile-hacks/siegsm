@@ -90,6 +90,17 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
   frame no longer stop the program; another mobile's timing advance and power are not taken
   (`rlcmac-invalid-messages.patch`).
 - The uplink LLC queue keeps its delay limit and its order after a TBF (`rlcmac-llc-queue.patch`).
+- Packet service follows TS 24.008 and the stock's pauses. A refused attach was repeated at once and
+  without end; an attach, routing area update or PDP context that fails is tried again after T3311,
+  T3302 or a growing pause, and after a refusal not before the SIM, the network or the area changes
+  (`port/inproc/l23_gprs_retry.c`). `struct l23_state` says `L23_GMM_IDLE` during the pauses.
+- A detach or PDP context deactivation by the network is answered and takes the interface down; a
+  detach did not before, and LLC stayed suspended after a failed routing area update
+  (`gmm-procedures.patch`, `sm-procedures.patch`, `common-apn-fsm.patch`).
+- Session management requests carry the transaction identifier flag 0, as the stock's; the P-TMSI
+  signature and the LLC SAPI the network chose are used; an XID command is answered as a response.
+- LLC, SNDCP, GMM and SM messages that make no sense no longer stop the program
+  (`llc-peer-frames.patch`, `sndcp-peer-frames.patch`).
 - `osmo_l23_cell()` returns the copy layer23's thread made after its last turn
   (`osmo_l23_cell_update()`) and may be called from any thread.
 - DNS servers are read from an IPCP Configure-Ack or -Nak whatever its identifier.

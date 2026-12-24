@@ -1,0 +1,123 @@
+modem: GMM's results go to the port's policy
+
+An attach reject was answered with the next attach at once, without end,
+whatever its cause; a detach left the app attached. Both, and an accept,
+go to port/inproc/l23_gprs_retry.c now, which keeps the packet identity
+(P-TMSI, its signature and the routing area, not the P-TMSI alone) and
+activates the PDP contexts. The detach request says power off: it is sent
+when the SIM goes or GSM is switched off. A released TLLI is forgotten.
+Unexpected primitives are refused, not asserted.
+
+--- a/osmocom-bb/src/host/layer23/src/modem/gmm.c
++++ b/osmocom-bb/src/host/layer23/src/modem/gmm.c
+@@ -48,11 +48,12 @@
+ #include <osmocom/bb/modem/sm.h>
+ #include <osmocom/bb/modem/modem.h>
+ 
++#include "l23_gprs_retry.h"
++
+ static int modem_gmm_prim_up_cb(struct osmo_gprs_gmm_prim *gmm_prim, void *user_data)
+ {
+ 	const char *pdu_name = osmo_gprs_gmm_prim_name(gmm_prim);
+ 	struct osmocom_ms *ms = user_data;
+-	struct osmobb_apn *apn;
+ 	int rc = 0;
+ 
+ 	switch (gmm_prim->oph.sap) {
+@@ -63,22 +64,13 @@ static int modem_gmm_prim_up_cb(struct osmo_gprs_gmm_prim *gmm_prim, void *user_
+ 				LOGP(DGMM, LOGL_NOTICE, "%s(): Rx %s: Attach success P-TMSI=0x%08x TLLI=0x%08x\n",
+ 				     __func__, pdu_name, gmm_prim->gmmreg.attach_cnf.acc.allocated_ptmsi,
+ 				     gmm_prim->gmmreg.attach_cnf.acc.allocated_tlli);
+-				ms->subscr.gprs.ptmsi = gmm_prim->gmmreg.attach_cnf.acc.allocated_ptmsi;
+ 				ms->gmmlayer.tlli = gmm_prim->gmmreg.attach_cnf.acc.allocated_tlli;
+-				app_data.modem_state = MODEM_ST_ATTACHED;
+-				/* Activate APN if not yet already: */
+-				llist_for_each_entry(apn, &ms->gprs.apn_list, list) {
+-					if (apn->fsm.fi->state != APN_ST_INACTIVE)
+-						continue;
+-					osmo_fsm_inst_dispatch(apn->fsm.fi, APN_EV_GMM_ATTACHED, NULL);
+-					modem_sm_smreg_pdp_act_req(ms, apn);
+-				}
++				osmo_l23_gprs_attached(ms);
+ 			} else {
+ 				uint8_t cause = gmm_prim->gmmreg.attach_cnf.rej.cause;
+ 				LOGP(DGMM, LOGL_ERROR, "%s(): Rx %s: Attach rejected, cause=%u (%s)\n",
+ 				     __func__, pdu_name, cause, get_value_string(gsm48_gmm_cause_names, cause));
+-				app_data.modem_state = MODEM_ST_IDLE;
+-				modem_gprs_attach_if_needed(ms);
++				osmo_l23_gprs_attach_failed(ms, cause);
+ 			}
+ 			break;
+ 		case OSMO_PRIM(OSMO_GPRS_GMM_GMMREG_SIM_AUTH, PRIM_OP_INDICATION):
+@@ -98,9 +90,17 @@ static int modem_gmm_prim_up_cb(struct osmo_gprs_gmm_prim *gmm_prim, void *user_
+ 						    gmm_prim->gmmreg.sim_auth_ind.rand, false);
+ 			break;
+ 		case OSMO_PRIM(OSMO_GPRS_GMM_GMMREG_DETACH, PRIM_OP_CONFIRM):
+-		case OSMO_PRIM(OSMO_GPRS_GMM_GMMREG_DETACH, PRIM_OP_INDICATION):
++			/* osmo_l23_gprs_sim_removed(), which asked for it, does the rest */
+ 			LOGP(DGMM, LOGL_NOTICE, "%s(): Rx %s\n", __func__, pdu_name);
+-			ms_dispatch_all_apn(ms, APN_EV_GMM_DETACHED, NULL);
++			break;
++		case OSMO_PRIM(OSMO_GPRS_GMM_GMMREG_DETACH, PRIM_OP_INDICATION):
++			LOGP(DGMM, LOGL_NOTICE, "%s(): Rx %s type=%s cause=%u (%s)\n", __func__, pdu_name,
++			     osmo_gprs_gmm_detach_network_type_name(gmm_prim->gmmreg.detach_ind.detach_type),
++			     gmm_prim->gmmreg.detach_ind.cause,
++			     get_value_string(gsm48_gmm_cause_names, gmm_prim->gmmreg.detach_ind.cause));
++			osmo_l23_gprs_detached(ms, gmm_prim->gmmreg.detach_ind.detach_type ==
++					       OSMO_GPRS_GMM_DETACH_NETWORK_TYPE_REATTACH_REQUIRED,
++					       gmm_prim->gmmreg.detach_ind.cause);
+ 			break;
+ 		default:
+ 			LOGP(DGMM, LOGL_ERROR, "%s(): Rx %s UNIMPLEMENTED\n", __func__, pdu_name);
+@@ -123,7 +123,7 @@ static int modem_gmm_prim_up_cb(struct osmo_gprs_gmm_prim *gmm_prim, void *user_
+ 		break;
+ 	default:
+ 		LOGP(DGMM, LOGL_ERROR, "%s(): Unexpected Rx %s\n", __func__, pdu_name);
+-		OSMO_ASSERT(0);
++		return -EINVAL;
+ 	}
+ 
+ 	return rc;
+@@ -141,7 +141,8 @@ static int modem_gmm_prim_down_cb(struct osmo_gprs_gmm_prim *gmm_prim, void *use
+ 
+ 	switch (gmm_prim->oph.sap) {
+ 	case OSMO_GPRS_GMM_SAP_GMMRR:
+-		OSMO_ASSERT(gmm_prim->oph.primitive == OSMO_GPRS_GMM_GMMRR_ASSIGN);
++		if (gmm_prim->oph.primitive != OSMO_GPRS_GMM_GMMRR_ASSIGN)
++			return -EINVAL;
+ 		/* Update app TLLI reference. This usually happens as a result of a RAU ACCEPT */
+ 		old_tlli = gmm_prim->gmmrr.tlli;
+ 		new_tlli = gmm_prim->gmmrr.assign_req.new_tlli;
+@@ -155,11 +156,11 @@ static int modem_gmm_prim_down_cb(struct osmo_gprs_gmm_prim *gmm_prim, void *use
+ 			if (new_tlli != OSMO_GPRS_GMM_TLLI_UNASSIGNED) {
+ 				LOGP(DGMM, LOGL_INFO, "%s(): Rx %s Update TLLI 0x%08x -> 0x%08x\n",
+ 				     __func__, pdu_name, old_tlli, new_tlli);
+-				ms_found->gmmlayer.tlli = new_tlli;
+ 			} else {
+-				LOGP(DGMM, LOGL_ERROR, "%s(): Rx %s with TLLI=0x%08x is being released, GMM should be restarted?\n",
++				LOGP(DGMM, LOGL_INFO, "%s(): Rx %s TLLI=0x%08x is released\n",
+ 				     __func__, pdu_name, old_tlli);
+ 			}
++			ms_found->gmmlayer.tlli = new_tlli;
+ 		} else {
+ 			if (old_tlli != OSMO_GPRS_GMM_TLLI_UNASSIGNED)
+ 				LOGP(DGMM, LOGL_NOTICE, "%s(): Rx %s with unknown TLLI=0x%08x, probably the MS is still attaching\n",
+@@ -179,7 +180,7 @@ static int modem_gmm_prim_down_cb(struct osmo_gprs_gmm_prim *gmm_prim, void *use
+ 	case OSMO_GPRS_GMM_SAP_GMMREG:
+ 	default:
+ 		LOGP(DGMM, LOGL_ERROR, "%s(): Unexpected Rx %s\n", __func__, pdu_name);
+-		OSMO_ASSERT(0);
++		return -EINVAL;
+ 	}
+ 
+ 	return rc;
+@@ -243,7 +244,8 @@ int modem_gmm_gmmreg_detach_req(const struct osmocom_ms *ms)
+ 	gmm_prim = osmo_gprs_gmm_prim_alloc_gmmreg_detach_req();
+ 	gmm_prim->gmmreg.detach_req.ptmsi = subscr->gprs.ptmsi;
+ 	gmm_prim->gmmreg.detach_req.detach_type = OSMO_GPRS_GMM_DETACH_MS_TYPE_GPRS;
+-	gmm_prim->gmmreg.detach_req.poweroff_type = OSMO_GPRS_GMM_DETACH_POWEROFF_TYPE_NORMAL;
++	/* The SIM is gone or GSM is being switched off: nobody waits for an answer */
++	gmm_prim->gmmreg.detach_req.poweroff_type = OSMO_GPRS_GMM_DETACH_POWEROFF_TYPE_POWEROFF;
+ 	rc = osmo_gprs_gmm_prim_upper_down(gmm_prim);
+ 	if (rc < 0)
+ 		LOGP(DMM, LOGL_ERROR, "Failed submitting GMMREG-DETACH.req\n");
