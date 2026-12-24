@@ -2,7 +2,8 @@
 #include <assert.h>
 #include <osmocom/core/logging.h>
 #undef LOGP
-#define LOGP(...) ((void)0)
+static char logged[256];
+#define LOGP(ss, level, ...) snprintf(logged, sizeof(logged), __VA_ARGS__)
 #include "subscriber.c"
 #include "networks.c"
 
@@ -32,10 +33,11 @@ static int card_signal(unsigned int subsys, unsigned int signal, void *handler_d
 /* Capture the actual SIM update queued by the subscriber. */
 static uint8_t written[12];
 static unsigned writes;
+static bool pin_job;
 
 struct msgb *gsm_sim_msgb_alloc(uint32_t handle, uint8_t job_type) {
-	assert(reading || job_type == SIM_JOB_UPDATE_BINARY);
-	struct msgb *msg = msgb_alloc(sizeof(struct sim_hdr) + sizeof(written), "test-sim");
+	pin_job = !reading && job_type != SIM_JOB_UPDATE_BINARY;
+	struct msgb *msg = msgb_alloc(sizeof(struct sim_hdr) + 32, "test-sim");
 	assert(msg);
 	memset(msgb_put(msg, sizeof(struct sim_hdr)), 0, sizeof(struct sim_hdr));
 	return msg;
@@ -45,6 +47,11 @@ void sim_job(struct osmocom_ms *ms, struct msgb *msg) {
 	const struct sim_hdr *h = (const void *)msg->data;
 	if (reading) {
 		asked = h->file;
+		msgb_free(msg);
+		return;
+	}
+	if (pin_job) {
+		assert(!strcmp((const char *)msg->data + sizeof(*h), "87654321"));
 		msgb_free(msg);
 		return;
 	}
@@ -183,6 +190,12 @@ int main(void) {
 	assert(llist_count(&sub->plmn_na) == 4 && writes == 14);
 	assert(!subscr_sim_ecc(ms, data, sizeof(data)));
 	assert(ecc_bytes == sizeof(data));
+	sub->sim_pin_required = true;
+	for (int mode = -1; mode <= 99; mode = mode == 2 ? 99 : mode + 1) {
+		logged[0] = '\0';
+		assert(!gsm_subscr_sim_pin_simcard(ms, "87654321", "1234", mode));
+		assert(logged[0] && !strpbrk(logged, "0123456789"));
+	}
 	assert(!gsm_subscr_exit(ms));
 	assert(!ecc_bytes);
 	sub->sim_valid = false;

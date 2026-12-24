@@ -582,7 +582,7 @@ out:
  * A failed exchange leaves the card out of step. It is reset and brought back to where the
  * successful commands left it, as layer23 believes it is: the DF path and the EF of the last
  * SELECTs (GSM 11.11 6.2: 3Fxx the MF, 7Fxx a DF under it, 5Fxx one level below, anything else
- * an EF), CHV1 verified again with the PIN that last passed, and for a GET RESPONSE the command
+ * an EF), CHV1 verified again with the PIN that last passed or that an UNBLOCK set, and for a GET RESPONSE the command
  * whose response it fetches. The command is then sent again. Commands whose repetition could
  * cost a PIN try or count twice (VERIFY, CHANGE, DISABLE, ENABLE, UNBLOCK CHV; INCREASE) are
  * not repeated. */
@@ -631,6 +631,11 @@ static void note(const uint8_t *apdu, size_t len, const uint8_t *resp, int n) {
 	} else if (ins == 0x20 && apdu[3] == 0x01 && len == 5u + CHV_LEN) {
 		for (unsigned int i = 0; i < CHV_LEN; i++)
 			chv1[i] = apdu[5 + i];
+		chv1_known = true;
+	} else if (ins == 0x2C && apdu[3] == 0x00 && len == 5u + 2u * CHV_LEN) {
+		/* UNBLOCK CHV1 set the PIN after the PUK. */
+		for (unsigned int i = 0; i < CHV_LEN; i++)
+			chv1[i] = apdu[5 + CHV_LEN + i];
 		chv1_known = true;
 	} else if (ins == 0x24 || ins == 0x26 || ins == 0x28 || ins == 0x2C) {
 		chv1_known = false;

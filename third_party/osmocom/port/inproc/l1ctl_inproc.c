@@ -288,7 +288,9 @@ int osmo_send_l1(struct osmocom_ms *ms, struct msgb *msg) {
 	if (msg->len >= sizeof(struct l1ctl_hdr) &&
 	    (msg->data[0] == L1CTL_FBSB_REQ || msg->data[0] == L1CTL_RESET_REQ))
 		paging.refresh = true;
-	DEBUGP(DL1C, "Sending: '%s'\n", osmo_hexdump(msg->data, msg->len));
+	/* A SIM command may carry a PIN or a PUK. */
+	if (msg->len >= sizeof(struct l1ctl_hdr) && msg->data[0] != L1CTL_SIM_REQ)
+		DEBUGP(DL1C, "Sending: '%s'\n", osmo_hexdump(msg->data, msg->len));
 	if (sink) {
 		stats.tx++;
 		rc = sink(sink_data, msg->data, msg->len);

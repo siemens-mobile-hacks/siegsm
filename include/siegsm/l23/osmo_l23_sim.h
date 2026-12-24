@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * The SIM's PIN, as the user typed it (l23_sim.c): osmo_l23_sim_pin() hands it to layer23's
- * select loop, which does what the mobile app's VTY command "sim-pin" does; the card's answer
- * comes back through layer 1, where the VERIFY CHV status word tells the telephony service.
+ * The SIM's PIN and PUK, as the user typed them (l23_sim.c): osmo_l23_sim_pin() and
+ * osmo_l23_sim_unblock() hand them to layer23's select loop, which does what the mobile app's VTY
+ * commands "sim pin" and "sim unblock-pin" do; the card's answer comes back through layer 1, where
+ * the status word of VERIFY or UNBLOCK CHV tells the application.
  */
 #pragma once
 
@@ -13,6 +14,13 @@ void osmo_l23_sim_init(void);
 
 /* 0: queued; -ENOTCONN: no app running; -EINVAL: not 4 to 8 digits. */
 int osmo_l23_sim_pin(const char *pin);
+
+/* Unblock a PIN blocked by wrong entries: the PUK and the PIN that takes the old one's place.
+ * Every wrong PUK costs one of the card's (usually ten) tries, and after the last the SIM is
+ * unusable for good: call it once for what the user typed. The answer is the puk_result
+ * callback. 0: queued; -ENOTCONN: no app running; -EINVAL: the PUK is not 8 digits or the PIN
+ * not 4 to 8; -EBUSY: a PIN or PUK still waits. */
+int osmo_l23_sim_unblock(const char *puk, const char *new_pin);
 
 /* The card answers again (services/telephony's retry): layer23 takes it as the VTY command
  * "sim reader" would, unless it already has one. 0: queued; -ENOTCONN: no app running. */

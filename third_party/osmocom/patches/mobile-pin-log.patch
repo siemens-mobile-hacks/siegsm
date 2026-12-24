@@ -1,0 +1,41 @@
+layer23: the SIM's PIN and PUK are not logged
+
+DMM is at INFO on the debug console, and the lines carried the digits.
+
+Against osmocom-bb 168b8c5 after mobile-sim-ecc.patch.
+
+--- a/osmocom-bb/src/host/layer23/src/common/subscriber.c
++++ b/osmocom-bb/src/host/layer23/src/common/subscriber.c
+@@ -1275,27 +1275,26 @@
+ 	switch (mode) {
+ 	case -1:
+ 		job = SIM_JOB_PIN1_DISABLE;
+-		LOGP(DMM, LOGL_INFO, "disabling PIN %s\n", pin1);
++		LOGP(DMM, LOGL_INFO, "disabling PIN\n");
+ 		break;
+ 	case 1:
+ 		job = SIM_JOB_PIN1_ENABLE;
+-		LOGP(DMM, LOGL_INFO, "enabling PIN %s\n", pin1);
++		LOGP(DMM, LOGL_INFO, "enabling PIN\n");
+ 		break;
+ 	case 2:
+ 		job = SIM_JOB_PIN1_CHANGE;
+-		LOGP(DMM, LOGL_INFO, "changing PIN %s to %s\n", pin1, pin2);
++		LOGP(DMM, LOGL_INFO, "changing PIN\n");
+ 		break;
+ 	case 99:
+ 		job = SIM_JOB_PIN1_UNBLOCK;
+-		LOGP(DMM, LOGL_INFO, "unblocking PIN %s with PUC %s\n", pin1,
+-			pin2);
++		LOGP(DMM, LOGL_INFO, "unblocking PIN\n");
+ 		break;
+ 	default:
+ 		if (!subscr->sim_pin_required) {
+ 			LOGP(DMM, LOGL_ERROR, "No PIN required now\n");
+ 			return 0;
+ 		}
+-		LOGP(DMM, LOGL_INFO, "entering PIN %s\n", pin1);
++		LOGP(DMM, LOGL_INFO, "entering PIN\n");
+ 		job = SIM_JOB_PIN1_UNLOCK;
+ 	}
+ 

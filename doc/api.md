@@ -193,7 +193,8 @@ included on their own.
 | `siegsm/l23/osmo_l23_call.h` | calls: dial, answer, hang up, hold, DTMF, call waiting, multiparty, emergency numbers |
 | `siegsm/l23/osmo_l23_sms.h`, `siegsm/sms.h` | SMS send/receive callbacks, store-on-SIM, the UTF-8 ↔ GSM 7-bit/UCS-2 codec and splitting |
 | `siegsm/l23/osmo_l23_ussd.h`, `siegsm/ussd.h` | USSD requests and replies |
-| `siegsm/l23/osmo_l23_sim.h` | PIN entry, SIM SMS records |
+| `siegsm/l23/osmo_l23_sim.h` | PIN and PUK entry, SIM SMS records |
+| `siegsm/l23/osmo_l23_time.h` | the network's time, zone and daylight saving |
 | `siegsm/l23/osmo_l23_cell.h`, `l23_rxqual.h` | serving and neighbour cells, quality |
 | `siegsm/l23/osmo_l23_pdp.h` | GPRS PDP follow-ups (DNS, SNDCP segment size) |
 | `siegsm/l23/osmo_l1ctl_inproc.h` | the in-process L1CTL transport (statistics, probes) |
@@ -202,10 +203,23 @@ included on their own.
 | `siegsm/stk.h`, `siegsm/cbch.h` | SIM toolkit menu, cell broadcast |
 
 **Events.** API 1.0 delivers application events through the callbacks of `struct
-siegsm_config` (radio switched, PIN result) and through the registration functions of the l23
+siegsm_config` (radio switched, PIN result, PUK result, network time) and through the registration functions of the l23
 headers (`osmo_l23_sms_callbacks`, `osmo_l23_ussd_callback`, …). Callbacks run on SieGSM's
 threads (the L1 worker or the layer23 loop) and must not block; the host forwards them to its
 own IPC.
+
+**PIN and PUK.** `osmo_l23_sim_pin()` and `osmo_l23_sim_unblock()` queue what the user typed; the
+card's answer is `pin_result` or `puk_result`, with the tries left as the card's STATUS counts them
+(TS 11.11 9.2.1). `l1_pin_tries()` and `l1_puk_tries()` give the last counts, also for a card that
+was blocked before the start. `puk_result` with `SIEGSM_PIN_BLOCKED` means that no PUK try is left:
+the SIM is unusable for good. SieGSM never sends a PUK a second time, neither after a failed
+exchange nor after a card reset, and logs no PIN and no PUK.
+
+**Network time.** `network_time` reports the time and zone of MM INFORMATION and GMM INFORMATION.
+Most networks send them after a location update, many never do. The time is UTC and the zone
+includes daylight saving; either may be missing (`has_utc`, `has_zone`), and an element with
+impossible digits counts as missing. SieGSM does not judge whether the time is right.
+`received_us` is `siegsm_time_us()` at the arrival, for a host that applies the time later.
 
 **Starting the stack (threaded mode).**
 

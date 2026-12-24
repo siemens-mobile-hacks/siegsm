@@ -271,6 +271,7 @@ target_link_libraries(osmo_gprs_rlcmac PUBLIC osmo_gprs_csn1 osmo_gsm)
 #   rlcmac-access-retry.patch        a packet access that fails is tried again
 #   rlcmac-invalid-messages.patch    messages that made no sense no longer end the stack
 #   rlcmac-llc-queue.patch           the uplink LLC queue keeps its limit and its order
+#   gmm-time.patch                    the network's time in GMM INFORMATION
 set(rlcmac_patched "${gen}/patched-gprs")
 set(rlcmac_patched_inc "${rlcmac_patched}/include/osmocom/gprs/rlcmac")
 set(rlcmac_patched_files "${rlcmac_patched}/src/rlcmac/gre.c"
@@ -284,7 +285,7 @@ set(rlcmac_patched_files "${rlcmac_patched}/src/rlcmac/gre.c"
 	"${rlcmac_patched}/src/rlcmac/tbf_ul_fsm.c" "${rlcmac_patched}/src/rlcmac/rlcmac_prim.c"
 	"${rlcmac_patched_inc}/rlc.h" "${rlcmac_patched_inc}/tbf_dl_ass_fsm.h"
 	"${rlcmac_patched_inc}/gre.h" "${rlcmac_patched_inc}/pdch_ul_controller.h")
-set(gmm_patched_files "${rlcmac_patched}/src/gmm/gmm_pdu.c")
+set(gmm_patched_files "${rlcmac_patched}/src/gmm/gmm_pdu.c" "${rlcmac_patched}/src/gmm/gmm.c")
 set(llc_patched_names llc.c llc_prim.c llc_grr.c llc_ll.c llc_llgmm.c llc_bssgp.c)
 list(TRANSFORM llc_patched_names PREPEND "${gprs}/src/llc/" OUTPUT_VARIABLE llc_fetched_files)
 list(TRANSFORM llc_patched_names PREPEND "${rlcmac_patched}/src/llc/" OUTPUT_VARIABLE llc_patched_files)
@@ -295,7 +296,7 @@ foreach(p rlcmac-n3104-freed-tbf rlcmac-t3168-single-block rlcmac-starting-time 
 		rlcmac-dl-ass-no-copy rlcmac-gprs-sns rlcmac-dl-ass-aborts-access rlcmac-match-before-pdch rlcmac-packet-page
 		rlcmac-packet-access rlcmac-alloc-fail llc-alloc-fail sndcp-alloc-fail rlcmac-packet-timing
 		rlcmac-control-ack rlcmac-power-control rlcmac-access-retry rlcmac-invalid-messages
-		rlcmac-llc-queue)
+		rlcmac-llc-queue gmm-time)
 	set(patch "${CMAKE_CURRENT_LIST_DIR}/patches/${p}.patch")
 	list(APPEND rlcmac_patches "${patch}")
 	list(APPEND rlcmac_patch_cmds
@@ -318,7 +319,8 @@ add_custom_command(OUTPUT ${rlcmac_patched_files} ${gmm_patched_files} ${llc_pat
 		"${gprs}/include/osmocom/gprs/rlcmac/tbf_dl_ass_fsm.h"
 		"${gprs}/include/osmocom/gprs/rlcmac/gre.h"
 		"${gprs}/include/osmocom/gprs/rlcmac/pdch_ul_controller.h" "${rlcmac_patched_inc}"
-	COMMAND ${CMAKE_COMMAND} -E copy "${gprs}/src/gmm/gmm_pdu.c" "${rlcmac_patched}/src/gmm"
+	COMMAND ${CMAKE_COMMAND} -E copy "${gprs}/src/gmm/gmm_pdu.c" "${gprs}/src/gmm/gmm.c"
+		"${rlcmac_patched}/src/gmm"
 	COMMAND ${CMAKE_COMMAND} -E copy ${llc_fetched_files} "${rlcmac_patched}/src/llc"
 	COMMAND ${CMAKE_COMMAND} -E copy "${gprs}/src/sndcp/sndcp.c" "${rlcmac_patched}/src/sndcp"
 	${rlcmac_patch_cmds}
@@ -330,6 +332,7 @@ add_custom_command(OUTPUT ${rlcmac_patched_files} ${gmm_patched_files} ${llc_pat
 		"${gprs}/include/osmocom/gprs/rlcmac/tbf_dl_ass_fsm.h" "${gprs}/src/gmm/gmm_pdu.c"
 		"${gprs}/include/osmocom/gprs/rlcmac/gre.h"
 		"${gprs}/include/osmocom/gprs/rlcmac/pdch_ul_controller.h"
+		"${gprs}/src/gmm/gmm.c"
 		${llc_fetched_files} "${gprs}/src/sndcp/sndcp.c"
 		${rlcmac_patches}
 	VERBATIM)
@@ -359,10 +362,11 @@ target_link_libraries(osmo_gprs_sndcp PUBLIC osmo_gsm)
 if(NOT OSMO_PORT STREQUAL "inproc")
 	target_link_libraries(osmo_gprs_sndcp PUBLIC m)
 endif()
-osmo_lib(osmo_gprs_gmm "${gprs}/src/gmm" gmm.c gmm_ms_fsm.c gmm_prim.c misc.c)
+osmo_lib(osmo_gprs_gmm "${gprs}/src/gmm" gmm_ms_fsm.c gmm_prim.c misc.c)
 add_dependencies(osmo_gprs_gmm osmo_patch_gprs)
 target_sources(osmo_gprs_gmm PRIVATE ${gmm_patched_files})
 set_property(TARGET osmo_gprs_gmm PROPERTY GMM_PDU_SRC "${rlcmac_patched}/src/gmm")
+target_include_directories(osmo_gprs_gmm PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../include")
 target_link_libraries(osmo_gprs_gmm PUBLIC osmo_gprs_common osmo_gsm)
 osmo_lib(osmo_gprs_sm "${gprs}/src/sm" misc.c sm.c sm_ms_fsm.c sm_pdu.c sm_prim.c sm_qos.c)
 target_link_libraries(osmo_gprs_sm PUBLIC osmo_gprs_common osmo_gsm)
@@ -380,14 +384,16 @@ osmo_lib(l23_common "${l23}/src/common" ${l23_common_src})
 # PLMN comparison in networks.c consistent with the same SIM records.
 set(plmn_patch "${CMAKE_CURRENT_LIST_DIR}/patches/mobile-plmn-records.patch")
 set(ecc_patch "${CMAKE_CURRENT_LIST_DIR}/patches/mobile-sim-ecc.patch")
+set(pin_log_patch "${CMAKE_CURRENT_LIST_DIR}/patches/mobile-pin-log.patch")
 set(plmn_root "${gen}/patched-plmn-records")
 set(plmn_src "${plmn_root}/src/host/layer23/src/common")
 add_custom_command(OUTPUT "${plmn_src}/subscriber.c" "${plmn_src}/networks.c"
 	COMMAND ${CMAKE_COMMAND} -E make_directory "${plmn_src}"
 	COMMAND ${CMAKE_COMMAND} -E copy "${l23}/src/common/subscriber.c" "${l23}/src/common/networks.c" "${plmn_src}"
 	COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${gen}"
-		git -C "${plmn_root}" apply -p2 "${plmn_patch}" "${ecc_patch}"
-	DEPENDS "${l23}/src/common/subscriber.c" "${l23}/src/common/networks.c" "${plmn_patch}" "${ecc_patch}" VERBATIM)
+		git -C "${plmn_root}" apply -p2 "${plmn_patch}" "${ecc_patch}" "${pin_log_patch}"
+	DEPENDS "${l23}/src/common/subscriber.c" "${l23}/src/common/networks.c" "${plmn_patch}" "${ecc_patch}"
+		"${pin_log_patch}" VERBATIM)
 target_sources(l23_common PRIVATE "${plmn_src}/subscriber.c" "${plmn_src}/networks.c")
 set_property(TARGET l23_common PROPERTY PLMN_SRC "${plmn_src}")
 
@@ -439,7 +445,7 @@ if(OSMO_PORT STREQUAL "inproc")
 		DEPENDS "${l23}/src/common/sim.c" "${sim_patch}" VERBATIM)
 	target_sources(l23_common PRIVATE "${sim_dir}/sim.c")
 	target_sources(l23_common PRIVATE "${inproc}/l1ctl_inproc.c" "${inproc}/l23_status.c" "${inproc}/l23_cell.c"
-		"${inproc}/l23_sim.c" "${inproc}/l23_call.c")
+		"${inproc}/l23_sim.c" "${inproc}/l23_call.c" "${inproc}/l23_time.c")
 	target_include_directories(l23_common PUBLIC "${CMAKE_CURRENT_LIST_DIR}/../../include")
 	target_compile_definitions(l23_common PRIVATE SIEGSM_SIM_ECC)
 	# The mobile app's l23_app_info has no TUN callback; the APNs take the modem app's (the one
@@ -470,8 +476,10 @@ else()
 	target_sources(l23_mobile PRIVATE "${l23}/src/mobile/gsm48_rr.c" "${l23}/src/mobile/gsm411_sms.c" "${l23}/src/mobile/gsm480_ss.c")
 endif()
 # gsm48_mm.c from a patched copy (patches/mobile-mm-no-cell-quiet.patch: MM's "no cell found"
-# while idle at debug, two lines per power scan without it).
+# while idle at debug, two lines per power scan without it; patches/mobile-mm-time.patch: the
+# network's time).
 set(mm_patch "${CMAKE_CURRENT_LIST_DIR}/patches/mobile-mm-no-cell-quiet.patch")
+set(mm_time_patch "${CMAKE_CURRENT_LIST_DIR}/patches/mobile-mm-time.patch")
 set(mm_patched "${gen}/patched-mm")
 set(mm_patched_file "${mm_patched}/src/host/layer23/src/mobile/gsm48_mm.c")
 add_custom_command(OUTPUT "${mm_patched_file}"
@@ -483,7 +491,9 @@ add_custom_command(OUTPUT "${mm_patched_file}"
 		apply -p2 --check "${mm_patch}"
 	COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${gen}" git -C "${mm_patched}"
 		apply -p2 "${mm_patch}"
-	DEPENDS "${l23}/src/mobile/gsm48_mm.c" "${mm_patch}" VERBATIM)
+	COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${gen}" git -C "${mm_patched}"
+		apply -p2 "${mm_time_patch}"
+	DEPENDS "${l23}/src/mobile/gsm48_mm.c" "${mm_patch}" "${mm_time_patch}" VERBATIM)
 target_sources(l23_mobile PRIVATE "${mm_patched_file}")
 # Apply the same cell-selection patches as the host neighbour test.
 osmo_mobile_patch(l23_mobile plmn-sim-insert gsm322.c

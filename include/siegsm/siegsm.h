@@ -20,6 +20,7 @@
 #include <siegsm/l23/osmo_l23_sim.h>
 #include <siegsm/l23/osmo_l23_sms.h>
 #include <siegsm/l23/osmo_l23_status.h>
+#include <siegsm/l23/osmo_l23_time.h>
 #include <siegsm/l23/osmo_l23_ussd.h>
 #include <siegsm/l23/osmo_mem.h>
 #include <siegsm/sim.h>
@@ -51,7 +52,7 @@ enum siegsm_pin_result {
 };
 
 /*
- * The application's events. Each may be NULL. radio runs on the layer 1 worker, pin_result on the
+ * The application's events. Each may be NULL. radio runs on the layer 1 worker, the others on the
  * layer23 thread; they must not block (forward them to the application's own queue or bus).
  */
 struct siegsm_config {
@@ -61,6 +62,11 @@ struct siegsm_config {
 	void (*radio)(void *ctx, bool on);
 	/* The SIM answered a PIN verification; tries left after a wrong one, 0 unknown. */
 	void (*pin_result)(void *ctx, enum siegsm_pin_result result, uint8_t tries);
+	/* The SIM answered osmo_l23_sim_unblock(): OK, the PIN is the new one; WRONG, the PUK was,
+	 * tries left (0 unknown); BLOCKED, no PUK try is left and the SIM is unusable for good. */
+	void (*puk_result)(void *ctx, enum siegsm_pin_result result, uint8_t tries);
+	/* The network told its time, its zone or both; t is valid during the call. */
+	void (*network_time)(void *ctx, const struct siegsm_network_time *t);
 };
 
 /*

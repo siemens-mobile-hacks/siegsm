@@ -9,6 +9,7 @@ static int record_loci(struct osmocom_ms *ms);
 static int record_rr(struct osmocom_ms *ms, struct msgb *msg);
 #define gsm_subscr_write_loci record_loci
 #define gsm48_rr_downmsg record_rr
+#define SIEGSM_INPROC 1
 #include "gsm48_mm.c"
 
 void *l23_ctx;
@@ -66,6 +67,27 @@ static void check_location_accept(const uint8_t *identity, size_t len, uint32_t 
 	msgb_free(msg);
 }
 
+void osmo_l23_sim_detached(void) {}
+
+static unsigned time_len;
+static uint8_t time_ies[16];
+
+void osmo_l23_time_rx(const uint8_t *ies, size_t len) {
+	assert(len <= sizeof(time_ies));
+	memcpy(time_ies, ies, len);
+	time_len = len;
+}
+
+static void check_information(void) {
+	const uint8_t info[] = {5, 0x32, 0x46, 0x40, 0x49, 1, 1};
+	struct msgb *msg = msgb_alloc(64, "mm information");
+	msg->l3h = msgb_put(msg, sizeof(info));
+	memcpy(msg->l3h, info, sizeof(info));
+	assert(gsm48_mm_rx_info(&phone, msg) == 0);
+	assert(time_len == 5 && !memcmp(time_ies, info + 2, 5));
+	msgb_free(msg);
+}
+
 int main(void) {
 	struct gsm48_mmlayer *mm = &phone.mmlayer;
 	struct gsm322_cellsel *cs = &phone.cellsel;
@@ -105,5 +127,6 @@ int main(void) {
 	check_location_accept(NULL, 0, 0x12345678);
 	check_location_accept(tmsi, sizeof(tmsi), 0x01020304);
 	check_location_accept(imsi, sizeof(imsi), GSM_RESERVED_TMSI);
+	check_information();
 	return 0;
 }

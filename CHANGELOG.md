@@ -103,3 +103,8 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
 - SIM Toolkit: commands that come before the menu or the text asked for are refused one by one, up to
   8, instead of ending the request. The menu's commands no longer cut in between a 9F xx and layer23's
   GET RESPONSE (`sim_apdu()` may return -EBUSY for them).
+- Added `osmo_l23_sim_unblock()` (PUK and new PIN), the config's `puk_result` callback and
+  `l1_puk_tries()`. After an unblock the SIM driver's recovery verifies the new PIN. PINs and PUKs
+  are no longer logged.
+- Added `siegsm/l23/osmo_l23_time.h` and the config's `network_time` callback: the time, zone and
+  daylight saving of MM INFORMATION and GMM INFORMATION.

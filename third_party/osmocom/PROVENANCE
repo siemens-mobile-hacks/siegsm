@@ -79,6 +79,8 @@ libosmo-gprs, every build (src/rlcmac, src/gmm, src/llc, src/sndcp and rlcmac's 
                                    dropped
   rlcmac-llc-queue.patch           a frame CoDel dropped is not sent, the limit stays after the first
                                    TBF, and a countdown's frames keep their order
+  gmm-time.patch                   GMM INFORMATION's time elements go to port/inproc/l23_time.c, in the
+                                   in-process build (gmm/gmm.c)
 port/rlcmac_size.c fails the build if the RLC/MAC entity or the block store grows back. The three
 alloc-fail patches are for memory running out (FW89's doc/gsm.md, "When memory runs out");
 test/host/osmocom/test_gprs_alloc_fail.c runs them without memory.
@@ -89,6 +91,7 @@ osmocom-bb src/host/layer23, every build:
                                    (common/subscriber.c, common/networks.c)
   mobile-sim-ecc.patch             the optional EF-ECC is read, and forgotten on detach
                                    (common/subscriber.c)
+  mobile-pin-log.patch             the PIN and the PUK are not logged (common/subscriber.c)
   mobile-no-a5-2.patch             no A5/2 (3GPP TS 43.020) and no railway bands in the support
                                    defaults; half rate stays, without AMR. test/emu/telephony.py
                                    --both decodes the classmarks on the air (common/support.c)
@@ -97,6 +100,8 @@ osmocom-bb src/host/layer23, every build:
   mobile-mm-no-cell-quiet.patch    disabled location updating stops in limited service without
                                    adding a forbidden PLMN or retrying recursively; MM's "no cell
                                    found" while idle is logged at debug (mobile/gsm48_mm.c)
+  mobile-mm-time.patch             MM INFORMATION's time elements go to port/inproc/l23_time.c, in the
+                                   in-process build (mobile/gsm48_mm.c)
   mobile-plmn-sim-insert.patch     a SIM inserted again after it was removed, or not read at the
                                    start, starts the PLMN selection (mobile/gsm322.c, as the next
                                    three)

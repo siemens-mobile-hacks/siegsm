@@ -7,7 +7,7 @@ static unsigned confirmations, requests, verified;
 static struct gsm_l1_msg last;
 static unsigned replayed, status_reads;
 static uint8_t verify_sw[2] = {0x91, 10};
-static int card_tries = 3, verify_len = 2;
+static int card_tries = 3, card_puk_tries = 10, verify_len = 2;
 static enum siegsm_pin_result told;
 static uint8_t told_tries;
 static struct gsm_l1_channel camped = {.band = GSM_L1_BAND_DCS1800, .arfcn = 600};
@@ -33,8 +33,8 @@ int osmo_l1ctl_inproc_rx(const uint8_t *msg, size_t len) {
 
 int gsm_l1_sim(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max) {
 	assert(apdu && max >= 2);
-	if (apdu[1] == 0x20) {
-		assert(len == 13);
+	if (apdu[1] == 0x20 || apdu[1] == 0x2c) {
+		assert(len == (apdu[1] == 0x20 ? 13 : 21));
 		memcpy(resp, verify_sw, 2);
 		return verify_len;
 	}
@@ -53,6 +53,7 @@ int gsm_l1_sim(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max) {
 	resp[4] = 0x3f;
 	resp[6] = 1;
 	resp[18] = 0x80 | card_tries;
+	resp[19] = 0x80 | card_puk_tries;
 	resp[22] = 0x90;
 	return 24;
 }
@@ -61,6 +62,16 @@ void siegsm_event_pin_result(enum siegsm_pin_result result, uint8_t tries) {
 	told = result;
 	told_tries = tries;
 	verified++;
+}
+
+static unsigned unblocked;
+static enum siegsm_pin_result puk_told;
+static uint8_t puk_told_tries;
+
+void siegsm_event_puk_result(enum siegsm_pin_result result, uint8_t tries) {
+	puk_told = result;
+	puk_told_tries = tries;
+	unblocked++;
 }
 
 void gsm_l1_tch_trace(struct gsm_l1_tch_trace *out) {
@@ -109,6 +120,45 @@ static void pin_counter(void) {
 	verify_len = -EIO;
 	verify(0x6f, 0, SIEGSM_PIN_ERROR, 0);
 	assert(l1_pin_tries() == 3);
+}
+
+static void unblock(uint8_t sw1, uint8_t sw2, enum siegsm_pin_result want, uint8_t tries) {
+	uint8_t cmd[21] = {0xa0, 0x2c, 0, 0, 16};
+	unsigned before = unblocked, pins = verified;
+	verify_sw[0] = sw1;
+	verify_sw[1] = sw2;
+	(void)submit(L1CTL_SIM_REQ, cmd, sizeof(cmd));
+	assert(unblocked == before + 1 && verified == pins);
+	assert(puk_told == want && puk_told_tries == tries);
+}
+
+static void puk_counter(void) {
+	verify_len = 2;
+	puk_tries = -1;
+	card_tries = 0;
+	card_puk_tries = 7;
+	verify(0x98, 0x40, SIEGSM_PIN_BLOCKED, 0);
+	assert(!l1_pin_tries() && l1_puk_tries() == 7);
+	card_puk_tries = 6;
+	unblock(0x98, 4, SIEGSM_PIN_WRONG, 6);
+	assert(!l1_pin_tries() && l1_puk_tries() == 6);
+	unblock(0x6f, 0, SIEGSM_PIN_ERROR, 0);
+	assert(l1_puk_tries() == 6);
+	card_tries = -1; /* no STATUS */
+	unblock(0x98, 4, SIEGSM_PIN_WRONG, 0);
+	assert(l1_puk_tries() == -1);
+	unblock(0x98, 0x40, SIEGSM_PIN_BLOCKED, 0);
+	assert(!l1_puk_tries());
+	card_tries = card_puk_tries = 0;
+	unblock(0x98, 4, SIEGSM_PIN_BLOCKED, 0);
+	assert(!l1_puk_tries());
+	unblock(0x90, 0, SIEGSM_PIN_OK, 0);
+	assert(l1_pin_tries() == 3 && l1_puk_tries() == 10);
+	/* CHV2's unblock is nobody's PUK here. */
+	uint8_t chv2[21] = {0xa0, 0x2c, 0, 2, 16};
+	unsigned before = unblocked;
+	(void)submit(L1CTL_SIM_REQ, chv2, sizeof(chv2));
+	assert(unblocked == before);
 }
 
 /* A held reset is answered with the camped cell's own system information only. */
@@ -248,6 +298,7 @@ int main(void) {
 	channel_orders();
 	power_parameters();
 	pin_counter();
+	puk_counter();
 	system_information();
 	return 0;
 }
