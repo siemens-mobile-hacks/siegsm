@@ -152,12 +152,24 @@ def cmd_vty(args):
 	sys.stdout.write(vty(args.port, *args.cmd))
 
 
+def ours(pid):
+	"""Whether PID is still a program spawn() started: each has a path under RUN in its arguments.
+	The numbers are reused, after a restart of the container above all."""
+	try:
+		return os.fsencode(RUN) + b'/' in Path(f'/proc/{pid}/cmdline').read_bytes()
+	except (FileNotFoundError, ProcessLookupError):
+		return False
+
+
 def cmd_stop(args):
 	pids = RUN / 'pids'
 	if not pids.exists():
 		return
 	for line in reversed(pids.read_text().splitlines()):
 		pid, name = line.split(maxsplit=1)
+		if not ours(pid):
+			print(f'{name} was not running')
+			continue
 		try:
 			os.kill(int(pid), signal.SIGTERM)
 			print(f'stopped {name}')

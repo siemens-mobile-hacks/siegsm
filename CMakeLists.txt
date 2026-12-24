@@ -63,8 +63,10 @@ elseif(BUILD_TESTING)
 	target_compile_options(test_api PRIVATE -Wall -Wextra -Wpedantic -Werror)
 	add_test(NAME api.test_api COMMAND test_api)
 	find_package(Python3 REQUIRED COMPONENTS Interpreter)
-	add_test(NAME tools.test_gsmnet COMMAND "${Python3_EXECUTABLE}" -B -m unittest -v test_gsmnet
-		WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/test/host/tools")
+	foreach(test test_gsmnet test_hostnet)
+		add_test(NAME tools.${test} COMMAND "${Python3_EXECUTABLE}" -B -m unittest -v ${test}
+			WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/test/host/tools")
+	endforeach()
 	if(SIEGSM_OSMOCOM)
 		set(FW89_PYTHON "${Python3_EXECUTABLE}")
 		add_subdirectory(test/host/osmocom)
