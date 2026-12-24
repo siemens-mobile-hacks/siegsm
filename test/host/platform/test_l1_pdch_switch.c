@@ -3,6 +3,8 @@
 
 #include <siegsm/port/l1hw.h>
 #include "l1_internal.h"
+#include <errno.h>
+#include "fake_agc.h"
 
 struct l1_sched_state l1;
 static unsigned polls, writes, confirms, starts, staged, committed;
@@ -17,7 +19,8 @@ bool l1hw_dsp_staging_busy(void) { return false; }
 void l1_cancel_rach(void) { assert(0); }
 bool l1_dsp_pending(void) { return false; }
 int l1_dsp_reply(void) { return 0; }
-bool l1_agc_on(void) { return false; }
+uint8_t l1_tx_pdch_pcl(uint8_t band, uint8_t tn) { (void)band; (void)tn; return 0; }
+void l1_tx_pdch_block_level(const struct l1_burst *b) { (void)b; }
 uint8_t l1_rxlev_of(int16_t level) { return level; }
 void l1hw_tpu_frame_ticks(uint32_t n) { ticks = n; }
 uint16_t l1hw_dsp_shared_get(unsigned int word) { (void)word; return 0; }

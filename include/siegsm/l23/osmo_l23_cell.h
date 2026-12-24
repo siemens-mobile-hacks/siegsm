@@ -89,6 +89,8 @@ struct l23_cell {
 	struct l23_neigh neigh[L23_CELL_NEIGH_MAX];
 };
 
-/* The cell now, read from the app's state (which races the app's thread: fine for values that
- * are only displayed). Returns 0, or -ENOTCONN when no app runs. */
+/* The cell as the app's thread copied it after its last turn. Any thread. Returns 0, or -ENOTCONN
+ * when no app runs. */
 int osmo_l23_cell(struct l23_cell *out);
+/* The copy, in the app's thread (l23_status.c calls it after each turn of the app's loop). */
+void osmo_l23_cell_update(void);

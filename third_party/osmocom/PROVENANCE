@@ -64,6 +64,11 @@ libosmo-gprs, every build (src/rlcmac, src/gmm, src/llc, src/sndcp and rlcmac's 
   llc-alloc-fail.patch             the LLC primitive and frame allocators return NULL, a frame
                                    without memory is dropped; the LLME made on the fly is checked
   sndcp-alloc-fail.patch           an N-PDU without a frame is dropped
+  rlcmac-packet-timing.patch       the timing advance of the assignments, the PACKET UPLINK ACK/NACK
+                                   and PACKET POWER CONTROL/TIMING ADVANCE goes to layer 1
+  rlcmac-control-ack.patch         the PACKET CONTROL ACKNOWLEDGEMENT as access bursts, the POLLING
+                                   bit, PACKET POLLING REQUEST, a starting time on any timeslot
+  rlcmac-power-control.patch       alpha, gamma and the cell's power control parameters go to layer 1
 port/rlcmac_size.c fails the build if the RLC/MAC entity or the block store grows back. The three
 alloc-fail patches are for memory running out (FW89's doc/gsm.md, "When memory runs out");
 test/host/osmocom/test_gprs_alloc_fail.c runs them without memory.
@@ -110,7 +115,8 @@ osmocom-bb src/host/layer23, the in-process build (OSMO_PORT=inproc) only:
                                    firmware shows the licences (mobile/main.c)
   modem-gprs-in-mobile.patch       the modem app's GPRS inside the mobile app:
     modem/grr.c    the packet access keeps its own request reference and state, because the mobile
-                   app owns ms->rrlayer; SI13 goes to RLC/MAC
+                   app owns ms->rrlayer; SI13 goes to RLC/MAC; the channel's timing advance
+                   and power are ordered; a short mobile allocation is read within its octets
     modem/vty.c    modem_vty_apn_init(): the APN commands and their node on their own
     modem/vty.h    its declaration; MODEM_APN_NODE gives the node its number, because the mobile
                    app's five nodes start where the modem app's APN node does

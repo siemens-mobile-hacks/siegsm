@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 /* Dedicated MM service uses the most recent idle substate. */
 #include <assert.h>
+#include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <osmocom/bb/common/ms.h>
@@ -8,10 +10,15 @@
 #include <osmocom/bb/mobile/gsm48_mm.h>
 #include <osmocom/core/linuxlist.h>
 
+#include <siegsm/l23/osmo_l23_cell.h>
 #include <siegsm/l23/osmo_l23_status.h>
 #include "l23_paging.h"
 
 LLIST_HEAD(ms_list);
+int osmo_port_select_main(int polling);
+int arfcn2index(uint16_t arfcn) {
+	return arfcn & 1023;
+}
 static struct osmocom_ms phone;
 
 static int registration(void) {
@@ -176,10 +183,43 @@ static void check_camped(void) {
 	assert(status().signal == 0);
 }
 
+/* The cell monitor reads from another thread: it gets the copy of the app's last turn, whatever the
+   app frees meanwhile. */
+static void check_cell(void) {
+	struct gsm322_cellsel *cs = &phone.cellsel;
+	struct gsm322_neighbour *nb = calloc(1, sizeof(*nb));
+	struct l23_cell cell;
+
+	assert(nb && osmo_l23_cell(&cell) == -ENOTCONN);
+	INIT_LLIST_HEAD(&cs->nb_list);
+	nb->arfcn = 77;
+	nb->state = GSM322_NB_RLA_C;
+	nb->rla_c_dbm = -80;
+	llist_add(&nb->entry, &cs->nb_list);
+	cs->selected = 1;
+	cs->sel_arfcn = 42;
+	osmo_port_select_main(1);
+	llist_del(&nb->entry);
+	free(nb);
+	cs->sel_arfcn = 43;
+	assert(osmo_l23_cell(&cell) == 0);
+	assert(cell.arfcn == 42 && cell.neigh_n == 1 && cell.neigh[0].arfcn == 77 &&
+	       cell.neigh[0].level_dbm == -80);
+	osmo_port_select_main(1);
+	assert(osmo_l23_cell(&cell) == 0 && cell.arfcn == 43 && cell.neigh_n == 0);
+	phone.started = false;
+	osmo_port_select_main(1);
+	assert(osmo_l23_cell(&cell) == -ENOTCONN);
+	phone.started = true;
+	cs->selected = 0;
+	cs->sel_arfcn = 0;
+}
+
 int main(void) {
 	struct gsm48_mmlayer *mm = &phone.mmlayer;
 	llist_add(&phone.entity, &ms_list);
 	phone.started = true;
+	check_cell();
 	phone.subscr.sim_valid = true;
 	phone.subscr.ustate = GSM_SIM_U1_UPDATED;
 	strcpy(phone.subscr.imsi, "001010000001000");

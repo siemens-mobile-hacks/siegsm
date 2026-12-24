@@ -1,15 +1,19 @@
 /* SPDX-License-Identifier: MIT */
 #include <assert.h>
+#include <stdio.h>
 
 #include <siegsm/port/l1hw.h>
 #include "l1_internal.h"
+#include <errno.h>
+#include "fake_agc.h"
+#include "l1_level.h"
 
 /* Link the production request dispatch without emulating unrelated hardware. */
 void l1_cancel_rach(void) {}
 void l1_clear_neighbours(void) {}
 void l1_pdch_reset(void) { assert(0); }
 void l1_flush_scan(void) { assert(0); }
-void l1_dsp_mon_index(unsigned int index) { (void)index; assert(0); }
+void l1_dsp_mon_index(unsigned int index) { (void)index; assert(l1_agc_on()); }
 void l1_set_neighbours(const struct gsm_l1_msg *m) { (void)m; assert(0); }
 void l1_pdch_apply(const struct gsm_l1_msg *m) { (void)m; assert(0); }
 void l1_queue_data(const struct gsm_l1_msg *m) { (void)m; assert(0); }
@@ -37,12 +41,42 @@ unsigned int l1hw_rf_index(uint8_t band, uint16_t arfcn) {
 	assert(0);
 }
 
-static uint16_t facch_present;
+static uint16_t facch_present, level_word, burst_quality, receive_gain;
 
 uint16_t l1hw_dsp_shared_get(unsigned int word) {
+	if (word == 0x8Au)
+		return level_word;
+	if (word == 0x8Fu)
+		return burst_quality;
+	if (fake_agc_on) /* check_levels() runs whole frames */
+		return 0;
 	assert(word == L1_W_TCH_FACCH_PRESENT);
 	return facch_present;
 }
+
+void l1hw_dsp_shared_set(unsigned int word, uint16_t value) {
+	assert(word == 0x8Au || fake_agc_on);
+	if (word == 0x8Au)
+		level_word = value;
+}
+
+volatile bool l1_tx_allowed;
+bool l1hw_antenna_detect(void) { return false; }
+bool l1hw_tx_second_set(void) { return false; }
+void l1_read_burst_level(void) {}
+struct l1_win *l1_win_begin(void) { return NULL; }
+void l1_win_frame(struct l1_win *w) { (void)w; }
+void l1_win_rx(struct l1_win *w) { (void)w; }
+void l1_win_tx(struct l1_win *w, bool high, unsigned int ta, bool normal) { (void)w; (void)high; (void)ta; (void)normal; }
+void l1_win_monitor(struct l1_win *w) { (void)w; }
+void l1_win_close(struct l1_win *w) { (void)w; }
+void l1_publish(unsigned int bank, const struct l1_win *w) { (void)bank; (void)w; }
+void l1_read_monitors(const struct l1_mon_hist *h) { (void)h; }
+bool l1_cipher_poll(void) { return true; }
+int l1_dsp_tch_dl(uint8_t b[GSM_L1_BLOCK_BYTES], bool facch, uint16_t *errors) { (void)b; (void)facch; (void)errors; return 0; }
+void l1_slots_receive(unsigned int bank, struct gsm_l1_channel c, uint16_t state) { (void)bank; (void)c; receive_gain = state; }
+void l1_slots_transmit(unsigned int bank, struct gsm_l1_channel c) { (void)bank; (void)c; }
+void l1_dedicated_slots(unsigned int bank, bool transmitting) { (void)bank; (void)transmitting; }
 
 static unsigned int ticks, starts, idles, claims, mode, primes;
 
@@ -150,6 +184,43 @@ static void check_half(void) {
 	l1.dm_chan_nr = 0;
 }
 
+/* A call with DTX: the bursts of the subset (TS 45.008 8.3) at -60 dBm, the others that were sent at
+ * -80 and those that weren't at -100 with no quality. */
+static void check_levels(uint8_t nr, uint16_t arfcn, int want) {
+	unsigned int tn = nr & 7u, phase = gsm_l1_tch_phase(nr, tn);
+	bool half = gsm_l1_half_rate(nr);
+
+	l1 = (struct l1_sched_state){.mode = L1_MODE_CAMP, .have_fn = true, .dsp_ready = true, .dm = true,
+	                             .dm_tch = true, .dm_tn = tn, .dm_chan_nr = nr, .tch_phase = 2,
+	                             .cell = {GSM_L1_BAND_GSM900, 30}, .dm_carrier = {GSM_L1_BAND_GSM900, arfcn}};
+	fake_agc_on = true;
+	l1_call_gain_start(l1.dm_carrier);
+	receive_gain = l1_call_gain(l1.dm_carrier);
+	for (l1.fn = 2080 + 13 * phase; l1.fn <= 2080 + 13 * phase + 208; l1.fn++, l1.frames++) {
+		unsigned int f = l1.fn % 104, age = l1_sacch_age(l1.fn, phase) % 26;
+		bool sid = half ? (phase & 1u ? f % 52 >= 14 && f % 52 <= 20 : f % 52 <= 6) : f >= 52 && f <= 59;
+		bool sub = age == 0 || sid, sent = f % 3 == 0;
+
+		/* The idle frame and the other subchannel's hold no burst of ours. */
+		if ((!half && age == 13) || !l1_tch_burst(l1.fn, nr))
+			sub = sent = false;
+		burst_quality = sub || sent ? 30000 : 100;
+		level_word = (uint16_t)(fake_level(sub ? 480 : sent ? 640 : 800, receive_gain) * 4);
+		if (!sub && !sent && arfcn == 30)
+			level_word = (uint16_t)(fake_level(640, receive_gain) * 4);
+		if (!half && age == 13) { /* the idle frame: someone else's, loud and clear */
+			burst_quality = 30000;
+			level_word = (uint16_t)(fake_level(100, receive_gain) * 4);
+		}
+		(void)l1_tch_frame_step(0);
+	}
+	if (gsm_l1_tch_rxlev() >> 8 != 50)
+		fprintf(stderr, "nr %#x arfcn %u: %#x\n", nr, arfcn, gsm_l1_tch_rxlev());
+	assert((gsm_l1_tch_rxlev() >> 8) == 50);
+	assert((gsm_l1_tch_rxlev() & 63) >= (want & 63) && (gsm_l1_tch_rxlev() & 63) <= want >> 8);
+	fake_agc_on = false;
+}
+
 static void check_reassignment(void) {
 	struct gsm_l1_msg param = {.type = GSM_L1_PARAM_REQ, .param.timing_advance = 17};
 	struct gsm_l1_msg channel = {.type = GSM_L1_DM_EST_REQ, .dm_est.tsc = 3,
@@ -194,6 +265,15 @@ static void check_reassignment(void) {
 int main(void) {
 	check_quality();
 	check_half();
+	for (unsigned int tn = 0; tn < 8; tn++) {
+		/* Full rate: 12 bursts at 50 and 88 at 30, 32 on the mean; off the BCCH carrier only a
+		 * third of the 88. Half rate: 12 and 40. */
+		check_levels(GSM_L1_CHAN_TCHF | tn, 30, 31 | 33 << 8);
+		check_levels(GSM_L1_CHAN_TCHF | tn, 62, 33 | 37 << 8);
+		check_levels(GSM_L1_CHAN_TCHH(0) | tn, 62, 33 | 43 << 8);
+		check_levels(GSM_L1_CHAN_TCHH(1) | tn, 62, 33 | 43 << 8);
+	}
+	l1 = (struct l1_sched_state){0};
 	static const unsigned int last[] = {90, 103, 12, 25, 38, 51, 64, 77};
 	static const unsigned int first[] = {12, 25, 38, 51, 64, 77, 90, 103};
 	for (unsigned int tn = 0; tn < 8; tn++) {

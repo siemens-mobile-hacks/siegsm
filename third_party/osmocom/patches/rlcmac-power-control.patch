@@ -1,0 +1,181 @@
+rlcmac: the network's uplink power parameters reach layer 1
+
+ALPHA and GAMMA (TS 45.008 10.2.1) of the assignments, PACKET UPLINK ACK/NACK and PACKET POWER
+CONTROL/TIMING ADVANCE were decoded and dropped. They go to osmo_l23_packet_power(), and the cell's
+ALPHA, averaging periods, Pb and PC_MEAS_CHAN (SI13, or PACKET POWER CONTROL/TIMING ADVANCE's global
+parameters) to osmo_l23_packet_cell_power() (both weak: port/inproc/l23_gprs.c).
+
+Not used: P0 and PR_MODE (the network's downlink power control) and N_AVG_I.
+
+--- a/src/rlcmac/rlcmac.c
++++ b/src/rlcmac/rlcmac.c
+@@ -236,6 +236,44 @@
+ 	return gprs_rlcmac_prim_call_down_cb(rlcmac_prim);
+ }
+ 
++/* The uplink power parameters (TS 45.008 10.2.1): alpha in tenths and each slot's gamma field (2 dB
++ * steps) from the messages for this MS, and the cell's own from SI13 or a PACKET POWER
++ * CONTROL/TIMING ADVANCE. 0xff leaves one as it is. */
++static void update_power(uint8_t alpha, const uint8_t gamma[8])
++{
++	extern void osmo_l23_packet_power(uint8_t alpha, const uint8_t gamma[8]) __attribute__((weak));
++
++	if (osmo_l23_packet_power)
++		osmo_l23_packet_power(alpha == 0xff ? alpha : OSMO_MIN(alpha, 10), gamma);
++}
++
++static void update_power_slot(uint8_t ts_nr, bool alpha_exists, uint8_t alpha, uint8_t gamma)
++{
++	uint8_t gammas[8];
++
++	memset(gammas, 0xff, sizeof(gammas));
++	gammas[ts_nr & 7] = gamma;
++	update_power(alpha_exists ? alpha : 0xff, gammas);
++}
++
++static void update_power_slots(const Power_Control_Parameters_t *p)
++{
++	uint8_t gammas[8];
++
++	for (unsigned int i = 0; i < ARRAY_SIZE(gammas); i++)
++		gammas[i] = p->Slot[i].Exist ? p->Slot[i].GAMMA_TN : 0xff;
++	update_power(p->ALPHA, gammas);
++}
++
++static void update_cell_power(uint8_t alpha, uint8_t t_avg_w, uint8_t t_avg_t, uint8_t pb, uint8_t pc_meas_chan)
++{
++	extern void osmo_l23_packet_cell_power(uint8_t alpha, uint8_t t_avg_w, uint8_t t_avg_t, uint8_t pb,
++					       uint8_t pc_meas_chan) __attribute__((weak));
++
++	if (osmo_l23_packet_cell_power)
++		osmo_l23_packet_cell_power(OSMO_MIN(alpha, 10), t_avg_w, t_avg_t, pb, pc_meas_chan);
++}
++
+ /* No valid timing advance in the assignment: the MS sends no normal burst until one comes. */
+ #define PDCH_TA_NONE 0xff
+ 
+@@ -305,6 +343,19 @@
+ 		rc = establish_pdch(ts_nr, ia, OSMO_MIN(ia->timing_advance, 63));
+ 		if (rc != 0)
+ 			return rc;
++		if (iaro->UnionType == 3) {
++			const Packet_Uplink_ImmAssignment_t *ul =
++				&iaro->u.hh.u.UplinkDownlinkAssignment.ul_dl.Packet_Uplink_ImmAssignment;
++
++			if (ul->UnionType == 0)
++				update_power_slot(ts_nr, ul->Access.SingleBlockAllocation.Exist_ALPHA,
++						  ul->Access.SingleBlockAllocation.ALPHA,
++						  ul->Access.SingleBlockAllocation.GAMMA);
++			else
++				update_power_slot(ts_nr, ul->Access.DynamicOrFixedAllocation.Exist_ALPHA,
++						  ul->Access.DynamicOrFixedAllocation.ALPHA,
++						  ul->Access.DynamicOrFixedAllocation.GAMMA);
++		}
+ 		rc = osmo_fsm_inst_dispatch(ul_tbf->ul_ass_fsm.fi,
+ 					    GPRS_RLCMAC_TBF_UL_ASS_EV_RX_CCCH_IMM_ASS,
+ 					    &d);
+@@ -336,6 +387,8 @@
+ 			    OSMO_MIN(ia->timing_advance, 63) : PDCH_TA_NONE);
+ 	if (rc != 0)
+ 		return rc;
++	if (pkdlass->Exist_TFI_to_TA_VALID)
++		update_power_slot(ts_nr, pkdlass->Exist_ALPHA, pkdlass->ALPHA, pkdlass->GAMMA);
+ 
+ 	ev_data = (struct tbf_start_ev_rx_ccch_imm_ass_ctx) {
+ 		.ts_nr = ts_nr,
+@@ -674,6 +727,12 @@
+ 	t3192 = gprs_rlcmac_decode_t3192(g_rlcmac_ctx->si13ro.u.PBCCH_Not_present.GPRS_Cell_Options.T3192);
+ 	osmo_tdef_set(g_rlcmac_ctx->T_defs, 3192, t3192, OSMO_TDEF_MS);
+ 
++	if (g_rlcmac_ctx->si13ro.UnionType == 0) {
++		const GPRS_Power_Control_Parameters_t *p =
++			&g_rlcmac_ctx->si13ro.u.PBCCH_Not_present.GPRS_Power_Control_Parameters;
++
++		update_cell_power(p->ALPHA, p->T_AVG_W, p->T_AVG_T, 0, p->PC_MEAS_CHAN);
++	}
+ 	return rc;
+ }
+ 
+@@ -721,17 +780,28 @@
+ static int gprs_rlcmac_handle_pkt_pwr_ctrl_ta(const struct gprs_rlcmac_dl_block_ind *dlbi)
+ {
+ 	const Packet_Power_Control_Timing_Advance_t *msg = &dlbi->dl_block.u.Packet_Power_Control_Timing_Advance;
+-	const Global_Packet_Timing_Advance_t *gta;
++	const Global_Packet_Timing_Advance_t *gta = NULL;
++	const Power_Control_Parameters_t *power = NULL;
+ 
+ 	if (msg->ID.UnionType != 0 || !find_tbf_by_global_tfi(&msg->ID.u.Global_TFI))
+ 		return -ENOENT;
+-	if (msg->UnionType == 0)
++	if (msg->Exist_Global_Power_Control_Parameters) {
++		const Global_Power_Control_Parameters_t *p = &msg->Global_Power_Control_Parameters;
++
++		update_cell_power(p->ALPHA, p->T_AVG_W, p->T_AVG_T, p->Pb, p->PC_MEAS_CHAN);
++	}
++	if (msg->UnionType == 0) {
+ 		gta = &msg->u.GlobalTimingAndPower.Global_Packet_Timing_Advance;
+-	else if (msg->u.GlobalTimingOrPower.UnionType == 0)
++		power = &msg->u.GlobalTimingAndPower.Power_Control_Parameters;
++	} else if (msg->u.GlobalTimingOrPower.UnionType == 0) {
+ 		gta = &msg->u.GlobalTimingOrPower.u.Global_Packet_Timing_Advance;
+-	else
+-		return 0;
+-	update_ta(gta->Exist_TIMING_ADVANCE_VALUE, gta->TIMING_ADVANCE_VALUE);
++	} else {
++		power = &msg->u.GlobalTimingOrPower.u.Power_Control_Parameters;
++	}
++	if (gta)
++		update_ta(gta->Exist_TIMING_ADVANCE_VALUE, gta->TIMING_ADVANCE_VALUE);
++	if (power)
++		update_power_slots(power);
+ 	return 0;
+ }
+ 
+@@ -766,6 +836,8 @@
+ 
+ 	update_ta(dlass->Packet_Timing_Advance.Exist_TIMING_ADVANCE_VALUE,
+ 		  dlass->Packet_Timing_Advance.TIMING_ADVANCE_VALUE);
++	if (dlass->Exist_Power_Control_Parameters)
++		update_power_slots(&dlass->Power_Control_Parameters);
+ 
+ 	ev_data = (struct tbf_start_ev_rx_pacch_pkt_ass_ctx) {
+ 		.ts_nr = dlbi->ts_nr,
+@@ -813,6 +885,8 @@
+ 		update_ta(common->Exist_Packet_Timing_Advance &&
+ 			  common->Packet_Timing_Advance.Exist_TIMING_ADVANCE_VALUE,
+ 			  common->Packet_Timing_Advance.TIMING_ADVANCE_VALUE);
++		if (common->Exist_Power_Control_Parameters)
++			update_power_slots(&common->Power_Control_Parameters);
+ 	}
+ 	rc = gprs_rlcmac_ul_tbf_handle_pkt_ul_ack_nack(ul_tbf, dlbi);
+ 	return rc;
+@@ -845,9 +919,26 @@
+ 		return -ENOENT;
+ 	}
+ 
+-	if (ulass->UnionType == 0)
+-		update_ta(ulass->u.PUA_GPRS_Struct.Packet_Timing_Advance.Exist_TIMING_ADVANCE_VALUE,
+-			  ulass->u.PUA_GPRS_Struct.Packet_Timing_Advance.TIMING_ADVANCE_VALUE);
++	if (ulass->UnionType == 0) {
++		const PUA_GPRS_t *gprs = &ulass->u.PUA_GPRS_Struct;
++
++		update_ta(gprs->Packet_Timing_Advance.Exist_TIMING_ADVANCE_VALUE,
++			  gprs->Packet_Timing_Advance.TIMING_ADVANCE_VALUE);
++		if (gprs->UnionType == 1 && gprs->u.Dynamic_Allocation.UnionType == 1) {
++			const Timeslot_Allocation_Power_Ctrl_Param_t *slots =
++				&gprs->u.Dynamic_Allocation.u.Timeslot_Allocation_Power_Ctrl_Param;
++			uint8_t gammas[8];
++
++			for (unsigned int i = 0; i < ARRAY_SIZE(gammas); i++)
++				gammas[i] = slots->Slot[i].Exist ? slots->Slot[i].GAMMA_TN : 0xff;
++			update_power(slots->ALPHA, gammas);
++		} else if (gprs->UnionType == 2 &&
++			   gprs->u.Single_Block_Allocation.Exist_ALPHA_and_GAMMA_TN) {
++			update_power_slot(gprs->u.Single_Block_Allocation.TIMESLOT_NUMBER, true,
++					  gprs->u.Single_Block_Allocation.ALPHA,
++					  gprs->u.Single_Block_Allocation.GAMMA_TN);
++		}
++	}
+ 
+ 	if (!gre->ul_tbf) {
+ 		LOGGRE(gre, LOGL_INFO, "TS=%u FN=%u Rx Pkt UL ASS: MS has no UL TBF\n",

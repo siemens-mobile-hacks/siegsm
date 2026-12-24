@@ -1,0 +1,456 @@
+/* SPDX-License-Identifier: MIT */
+/*
+ * The power level and the timing advance the transmit windows get (TS 45.008 10.2.1, TS 45.010
+ * 6.5.2 and 6.6) from the orders of a call and of the packet channel, which must not mix; and the
+ * length of the frame a CBCH on another timeslot gives back. The scheduler, the camp, the packet
+ * channel and the power code are the real ones: only the ramp's calibration is a fake.
+ */
+#include <assert.h>
+#include <string.h>
+
+#define l1_txpwr_ramp recorded_ramp
+#include "l1_txpower.c"
+#include <errno.h>
+#include "fake_agc.h"
+
+static struct {
+	unsigned windows;
+	uint8_t band, pcl;
+	unsigned ta;
+	bool normal;
+} sent;
+
+int l1_txpwr_ramp(const struct l1_txpwr_cal *c, uint8_t band, uint8_t pcl,
+                  const struct l1_txpwr_cond *cond, struct l1_txpwr_ramp *out) {
+	(void)c;
+	(void)cond;
+	memset(out, 0, sizeof(*out));
+	sent.band = band;
+	sent.pcl = pcl;
+	return 0;
+}
+
+void l1_win_tx(struct l1_win *w, bool high_band, unsigned int timing_advance, bool normal) {
+	(void)w;
+	assert(high_band == l1_high_band(sent.band));
+	sent.windows++;
+	sent.ta = timing_advance;
+	sent.normal = normal;
+}
+
+static uint32_t frame_ticks;
+void l1hw_tpu_frame_ticks(uint32_t n) { frame_ticks = n; }
+
+/* ---- the DSP: a downlink block when asked for, with a timing error of 40 ticks ---- */
+
+static bool block_there;
+static uint16_t level_word = 0xFFD5;
+uint16_t l1hw_dsp_shared_get(unsigned int word) {
+	return word == 0x8Fu ? 30000 : word == 0x8Cu ? 40 : word == 0x8Au ? level_word : 0;
+}
+bool l1_dsp_dl_block(uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int *status, uint8_t *errors) {
+	(void)block;
+	*status = 0;
+	*errors = 0;
+	return block_there;
+}
+
+volatile bool l1_tx_allowed = true;
+void l1_afc_tx_level(uint8_t pcl) { (void)pcl; }
+bool l1_afc_camp_block(uint16_t f, uint16_t l, uint16_t q, bool d) { (void)f; (void)l; (void)q; (void)d; return false; }
+void l1_afc_search_start(uint8_t band) { (void)band; }
+void l1_afc_serving_level(int16_t level) { (void)level; }
+uint16_t l1_afc_start(void) { return 0; }
+uint16_t l1_afc_word_taken(uint16_t w) { return w; }
+void l1_cipher_key(uint8_t algo, const uint8_t key[GSM_L1_KEY_BYTES], uint8_t len) { (void)algo; (void)key; (void)len; }
+bool l1_cipher_poll(void) { return false; }
+static int16_t monitor_level = L1_LEVEL_NONE;
+int16_t l1_dsp_camp_level(unsigned int region) { return region ? L1_LEVEL_NONE : monitor_level; }
+int l1_dsp_cch_rx(unsigned int tsc, enum l1_blk_class cls, uint32_t fn) { (void)tsc; (void)cls; (void)fn; return 0; }
+int l1_dsp_cch_tx(unsigned int tsc, uint32_t fn) { (void)tsc; (void)fn; return 0; }
+bool l1_dsp_dl_early(unsigned int bursts) { (void)bursts; return false; }
+void l1_dsp_frame_ack(void) {}
+void l1_dsp_mon_index(unsigned int index) { (void)index; }
+int l1_dsp_pdch(unsigned int tsc, unsigned int usf, uint32_t fn) { (void)tsc; (void)usf; (void)fn; return 0; }
+static bool packet_there;
+bool l1_dsp_pdch_dl(uint8_t b[GSM_L1_PDCH_MAX], uint8_t *len, bool *good, bool *data) {
+	memset(b, 0, GSM_L1_PDCH_MAX);
+	*len = 23;
+	*good = *data = true;
+	return packet_there;
+}
+static uint8_t staged[2], staged_len;
+void l1_dsp_pdch_ul(const uint8_t *b, uint8_t len, bool control) {
+	if (b) {
+		assert(control);
+		memcpy(staged, b, len < 2 ? len : 2);
+		staged_len = len;
+	}
+}
+bool l1_dsp_pdch_ul_selected(void) { return false; }
+bool l1_dsp_pending(void) { return false; }
+void l1_dsp_rach_words(uint8_t ra, uint8_t bsic) { (void)ra; (void)bsic; }
+int l1_dsp_reply(void) { return 0; }
+int l1_dsp_send(uint16_t id, const uint16_t *p, size_t n) { (void)id; (void)p; (void)n; return 0; }
+bool l1_dsp_setup_poll(void) { return true; }
+int l1_dsp_tch26(unsigned int tn, unsigned int tsc, uint32_t fn, uint8_t type, uint8_t sub) { (void)tn; (void)tsc; (void)fn; (void)type; (void)sub; return 0; }
+int l1_dsp_tch_dl(uint8_t b[GSM_L1_BLOCK_BYTES], bool facch, uint16_t *errors) { (void)b; (void)facch; (void)errors; return 0; }
+void l1_dsp_tch_facch_go(void) {}
+void l1_dsp_tch_ul(const uint8_t b[GSM_L1_BLOCK_BYTES], unsigned base) { (void)b; (void)base; }
+void l1_dsp_ul_block(const uint8_t b[GSM_L1_BLOCK_BYTES]) { (void)b; }
+void l1_flush_scan(void) {}
+bool l1_probe_frame(void) { return false; }
+void l1_publish(unsigned int bank, const struct l1_win *w) { (void)bank; (void)w; }
+void l1_publish_idle(unsigned int bank) { (void)bank; }
+void l1_publish_quiet(unsigned int bank) { (void)bank; }
+void l1_publish_rf_init(unsigned int bank, bool first) { (void)bank; (void)first; }
+void l1_sched_fbsb_frame(unsigned int bank) { (void)bank; }
+bool l1_sched_scan_frame(unsigned int bank) { (void)bank; return false; }
+static struct gsm_l1_channel monitored;
+static uint16_t monitor_gain;
+void l1_slots_monitor_at(unsigned int bank, struct gsm_l1_channel c, uint16_t state) { (void)bank; monitored = c; monitor_gain = state; }
+void l1_slots_monitor(unsigned int bank, struct gsm_l1_channel c) { (void)bank; (void)c; }
+uint16_t l1_slots_neighbour(unsigned int bank, unsigned int k, struct gsm_l1_channel c) { (void)bank; (void)k; (void)c; return 0; }
+static uint16_t receive_gain;
+void l1_slots_receive(unsigned int bank, struct gsm_l1_channel c, uint16_t state) { (void)bank; (void)c; receive_gain = state; }
+void l1_slots_transmit(unsigned int bank, struct gsm_l1_channel c) { (void)bank; (void)c; }
+struct l1_win *l1_win_begin(void) { return NULL; }
+void l1_win_close(struct l1_win *w) { (void)w; }
+void l1_win_frame(struct l1_win *w) { (void)w; }
+void l1_win_monitor(struct l1_win *w) { (void)w; }
+void l1_win_neighbour(struct l1_win *w, unsigned int k) { (void)w; (void)k; }
+void l1_win_rx(struct l1_win *w) { (void)w; }
+void l1hw_afc_set(uint16_t value, bool enable) { (void)value; (void)enable; }
+bool l1hw_antenna_detect(void) { return false; }
+bool l1hw_tx_second_set(void) { return false; }
+void l1hw_dsp_flags_clear(uint16_t flags) { (void)flags; }
+void l1hw_dsp_shared_fill(unsigned int word, uint16_t value, size_t n) { (void)word; (void)value; (void)n; }
+void l1hw_dsp_shared_set(unsigned int word, uint16_t value) { if (word == 0x8Au) level_word = value; }
+bool l1hw_dsp_staging_busy(void) { return false; }
+void l1hw_dsp_staging_claim(void) {}
+void l1hw_dsp_staging_release(void) {}
+void l1hw_dsp_xram_claim(void) {}
+void l1hw_dsp_xram_release(void) {}
+struct l1hw_rf_channel l1hw_rf_channel(unsigned int i) { (void)i; return (struct l1hw_rf_channel){0}; }
+unsigned int l1hw_rf_index(uint8_t band, uint16_t arfcn) { (void)band; (void)arfcn; return 0; }
+int16_t l1hw_rf_level_ref(void) { return 0; }
+void l1hw_tpu_mid_irq_tick(uint32_t tick) { (void)tick; }
+void l1hw_tpu_publish(unsigned int bank, const struct l1hw_tpu_event *e, size_t n, uint32_t groups) { (void)bank; (void)e; (void)n; (void)groups; }
+void l1hw_tpu_ramp(const uint16_t up[L1HW_TPU_RAMP_STEPS], const uint16_t down[L1HW_TPU_RAMP_STEPS]) { (void)up; (void)down; }
+void siegsm_sem_post(siegsm_sem_t *s) { (void)s; }
+
+static void call_order(uint8_t pcl, uint8_t ta) {
+	struct gsm_l1_msg m = {.type = GSM_L1_PARAM_REQ, .param = {.timing_advance = ta, .tx_power = pcl}};
+	l1_sched_apply(&m);
+}
+
+static void packet_order(uint8_t pcl, uint8_t ta) {
+	struct gsm_l1_msg m = {.type = GSM_L1_PDCH_PARAM_REQ,
+	                       .pdch_param = {.timing_advance = ta, .tx_power = pcl}};
+	l1_sched_apply(&m);
+}
+
+/* A frame of an uplink block on the packet channel. */
+static bool packet_burst(uint8_t pcl, unsigned ta) {
+	unsigned before = sent.windows;
+
+	l1.pdch_tx[0].slot.active = true;
+	l1.pdch_tx[0].fn = l1.fn + 1;
+	l1_pdch_window(0);
+	return sent.windows == before + 1 && sent.normal && sent.pcl == pcl && sent.ta == ta;
+}
+
+static bool access_burst(uint8_t ra, uint8_t pcl) {
+	unsigned before = sent.windows;
+
+	l1.tx_kind = L1_TX_RACH;
+	l1.rach_ra = ra;
+	l1_sched_camp_frame(0);
+	l1.tx_kind = L1_TX_NONE;
+	return sent.windows == before + 1 && !sent.normal && sent.pcl == pcl && sent.ta == 0;
+}
+
+static struct gsm_l1_msg indications[8];
+
+static void camp(uint8_t band, uint16_t arfcn) {
+	level_word = 0;
+	l1 = (struct l1_sched_state){.mode = L1_MODE_CAMP, .have_fn = true, .fn = 1000,
+	                             .cell = {.band = band, .arfcn = arfcn}, .pdch_tn = GSM_L1_PDCH_NONE,
+	                             .ind = {.slot = indications, .size = 8}};
+}
+
+static void check_orders(void) {
+	camp(GSM_L1_BAND_GSM900, 30);
+	/* A call near the cell: the lowest power, and an advance of its own. */
+	call_order(5, 0);
+	l1.dm = true;
+	call_order(19, 30);
+	for (unsigned i = 0; i < 102 * 20; i++)
+		l1_tx_frame(l1.fn++);
+	assert(l1.tx_level == 19 && l1.dm_ta == 30);
+	struct gsm_l1_msg end = {.type = GSM_L1_DM_REL_REQ};
+	l1_sched_apply(&end);
+
+	/* The next packet access: MS_TXPWR_MAX_CCH, no timing advance. */
+	packet_order(7, GSM_L1_PDCH_TA_NONE);
+	assert(access_burst(0x78, 7));
+	/* The circuit-switched access keeps its own level. */
+	assert(access_burst(0x10, 19));
+	/* An assignment without a timing advance: nothing goes out until one comes. */
+	assert(!packet_burst(7, 0) && !packet_burst(7, 30));
+	packet_order(GSM_L1_PDCH_POWER_KEEP, 12);
+	assert(packet_burst(7, 12));
+	packet_order(GSM_L1_PDCH_POWER_KEEP, GSM_L1_PDCH_TA_KEEP);
+	assert(packet_burst(7, 12));
+	packet_order(GSM_L1_PDCH_POWER_KEEP, 63);
+	assert(packet_burst(7, 63));
+	packet_order(GSM_L1_PDCH_POWER_KEEP, 0);
+	assert(packet_burst(7, 0));
+	packet_order(GSM_L1_PDCH_POWER_KEEP, 64);
+	assert(packet_burst(7, 63));
+
+	/* Neither side's orders reach the other. */
+	call_order(9, 3);
+	assert(packet_burst(7, 63));
+	packet_order(11, 40);
+	assert(l1.tx_level == 9 && l1.dm_ta == 3 && access_burst(0x10, 9));
+	assert(packet_burst(11, 40));
+
+	/* A new access forgets the advance, as leaving the cell does. */
+	packet_order(11, GSM_L1_PDCH_TA_NONE);
+	assert(!packet_burst(11, 40));
+	packet_order(11, 40);
+	struct gsm_l1_msg scan = {.type = GSM_L1_PM_REQ};
+	l1_sched_apply(&scan);
+	l1.mode = L1_MODE_CAMP;
+	assert(!packet_burst(11, 40));
+}
+
+/* The packet channel from here to frame end, on a cell received at power_x8. Each frame's transmit
+ * window goes to heard[]. */
+static struct {
+	bool on, normal;
+	uint8_t pcl;
+	unsigned ta;
+} heard[400];
+static uint32_t heard_from;
+
+static void packet_frames(uint32_t end, unsigned power_x8) {
+	for (; l1.fn < end; l1.fn++, l1.frames++) {
+		unsigned before = sent.windows;
+
+		packet_there = l1_pdch_block_start(l1.fn);
+		l1_pdch_frame_start();
+		level_word = (uint16_t)(fake_level(power_x8, receive_gain) * 4);
+		l1_pdch_window(0);
+		uint32_t at = l1.fn + 1 - heard_from;
+		assert(at < 400);
+		heard[at].on = sent.windows != before;
+		heard[at].normal = sent.normal;
+		heard[at].pcl = sent.pcl;
+		heard[at].ta = sent.ta;
+	}
+	packet_there = false;
+}
+
+static void uplink(uint32_t fn, uint8_t len, uint8_t a, uint8_t b) {
+	struct gsm_l1_msg m = {.type = GSM_L1_PDCH_UL_REQ,
+	                       .pdch_ul = {.tn = 7, .fn = fn, .len = len, .block = {a, b}}};
+	l1_sched_apply(&m);
+}
+
+/* Four bursts from fn and none beside them. */
+static bool four(uint32_t fn, bool normal, uint8_t pcl, unsigned ta) {
+	for (uint32_t f = fn - 4; f < fn + 8; f++) {
+		bool on = f >= fn && f < fn + 4;
+
+		if (heard[f - heard_from].on != on)
+			return false;
+		if (on && (heard[f - heard_from].normal != normal || heard[f - heard_from].pcl != pcl ||
+		           heard[f - heard_from].ta != ta))
+			return false;
+	}
+	return true;
+}
+
+static bool silent(uint32_t fn) {
+	for (uint32_t f = fn; f < fn + 4; f++)
+		if (heard[f - heard_from].on)
+			return false;
+	return true;
+}
+
+/* A network without the advance polls for access bursts to measure it (TS 44.060 11.2.2, TS 45.010
+ * 6.6): they go out at the packet power with the advance 0, while the blocks wait for its answer. */
+static void check_access_ack(void) {
+	struct gsm_l1_msg channel = {.type = GSM_L1_PDCH_REQ,
+	                             .pdch_req = {.tn = 7, .uplink = true, .start_fn = UINT32_MAX}};
+
+	camp(GSM_L1_BAND_GSM900, 30);
+	l1.dsp_ready = true;
+	l1.fn = heard_from = 3120;
+	packet_order(7, GSM_L1_PDCH_TA_NONE);
+	l1_sched_apply(&channel);
+	packet_frames(3158, 480);
+	uplink(3163, 1, 0x7F, 0); /* CTRL_ACK 3; as a block it would be the filler */
+	packet_frames(3171, 480);
+	assert(four(3163, false, 7, 0) && staged_len == 1 && staged[0] == 0x7F);
+	uplink(3176, 23, 0x40, 0x07);
+	packet_frames(3184, 480);
+	assert(silent(3176)); /* a normal burst has no advance to go by */
+	uplink(3189, 2, 0xFC, 0x07);
+	packet_frames(3197, 480);
+	assert(four(3189, false, 7, 0) && staged_len == 2 && staged[0] == 0xFC && staged[1] == 0x07);
+
+	/* PACKET POWER CONTROL/TIMING ADVANCE answers with the value. */
+	packet_order(GSM_L1_PDCH_POWER_KEEP, 12);
+	uplink(3202, 23, 0x40, 0x07);
+	packet_frames(3210, 480);
+	assert(four(3202, true, 7, 12) && staged_len == 23);
+	uplink(3215, 1, 0x7F, 0);
+	packet_frames(3223, 480);
+	assert(four(3215, false, 7, 0)); /* an access burst has none even now */
+
+	/* Alpha 0.5 and gamma 20 dB at -60 dBm: 25 dBm, level 9; the access bursts alike. */
+	struct gsm_l1_msg power = {.type = GSM_L1_PDCH_PARAM_REQ,
+	                           .pdch_param = {.timing_advance = GSM_L1_PDCH_TA_KEEP,
+	                                          .tx_power = GSM_L1_PDCH_POWER_KEEP, .has_power = true}};
+	memset(&power.pdch_param.power, GSM_L1_PDCH_POWER_KEEP, sizeof(power.pdch_param.power));
+	power.pdch_param.power.alpha = 5;
+	power.pdch_param.power.gamma[7] = 10;
+	l1_sched_apply(&power);
+	uplink(3228, 23, 0x40, 0x07);
+	packet_frames(3236, 480);
+	assert(four(3228, true, 9, 12));
+	uplink(3241, 1, 0x7F, 0);
+	packet_frames(3249, 480);
+	assert(four(3241, false, 9, 0));
+
+	/* The next access's assignment starts from the cell's limit again. */
+	packet_order(7, 12);
+	uplink(3254, 23, 0x40, 0x07);
+	packet_frames(3262, 480);
+	assert(four(3254, true, 7, 12));
+
+	/* Without the phone's calibration the level says nothing: MS_TXPWR_MAX_CCH. */
+	l1_sched_apply(&power);
+	l1.cell.arfcn = 31;
+	fake_uncalibrated = true;
+	packet_frames(3314, 480);
+	uplink(3319, 23, 0x40, 0x07);
+	packet_frames(3327, 480);
+	assert(four(3319, true, 7, 12));
+	fake_uncalibrated = false;
+	l1_pdch_reset();
+}
+
+/* The phone's power classes bound the cell's level as in calls (class 4 low band, 1 high band). */
+static void check_classes(void) {
+	static const struct {
+		uint8_t band, order, pcl;
+	} want[] = {
+		{GSM_L1_BAND_GSM900, 0, 5}, {GSM_L1_BAND_GSM900, 31, 19}, {GSM_L1_BAND_GSM850, 2, 5},
+		{GSM_L1_BAND_DCS1800, 0, 0}, {GSM_L1_BAND_DCS1800, 29, 0}, {GSM_L1_BAND_DCS1800, 16, 15},
+		{GSM_L1_BAND_PCS1900, 30, 0}, {GSM_L1_BAND_PCS1900, 4, 4},
+	};
+	for (unsigned i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+		camp(want[i].band, 600);
+		packet_order(want[i].order, 5);
+		assert(access_burst(0x70, want[i].pcl));
+		assert(packet_burst(want[i].pcl, 5));
+	}
+}
+
+/* A call: the serving and assigned carriers' levels with their windows' gains, a neighbour's with its
+ * own (EL71 A0BEC336, A0BB4D66). Each of the two is received at a known power whatever the gain, so
+ * a level read with another's gain or without one shows in the RXLEV. */
+static void check_call_levels(uint8_t nr, uint8_t mode, uint16_t arfcn) {
+	enum { SERVING_X8 = 480, NEIGHBOUR_X8 = 640 };
+	bool traffic = gsm_l1_traffic(nr);
+	struct gsm_l1_msg est = {.type = GSM_L1_DM_EST_REQ,
+	                         .dm_est = {.chan_nr = nr, .tsc = 3, .tch_mode = mode,
+	                                    .assignment = {.fixed = true,
+	                                                   .carrier = {GSM_L1_BAND_GSM900, arfcn}}}};
+	struct gsm_l1_msg nb = {.type = GSM_L1_NEIGH_PM_REQ, .neigh_pm_req = {.n = 1, .slots = {60}}};
+	unsigned int sum = 0, count = 0;
+
+	camp(GSM_L1_BAND_GSM900, 30);
+	fake_gain[30] = 20;
+	fake_gain[60] = 13;
+	l1.dsp_ready = true;
+	l1.fn = 1040;
+	l1_sched_apply(&est);
+	l1_sched_apply(&nb);
+	assert(l1.nb_n == 1);
+	monitor_gain = 0;
+	receive_gain = 0;
+	for (unsigned i = 0; i < 416; i++, l1.fn++, l1.frames++) {
+		if (l1.monitor[l1.frames & 3u].valid && l1.monitor[l1.frames & 3u].due == l1.frames) {
+			assert(monitored.arfcn == 60);
+			monitor_level = fake_level(NEIGHBOUR_X8, l1.monitor[l1.frames & 3u].gain);
+		}
+		unsigned before = l1.nb[0].count, was = l1.nb[0].sum;
+		l1_collect_monitor();
+		if (l1.nb[0].count == before + 1) {
+			sum += l1.nb[0].sum - was;
+			count++;
+		}
+		monitor_level = L1_LEVEL_NONE;
+		l1_select_dedicated(&l1, l1.fn + 1);
+		l1_tch_frame_start();
+		level_word = (uint16_t)(fake_level(SERVING_X8, receive_gain) * 4);
+		block_there = l1.rx_bursts && l1.fn >= l1.rx_fn + 3;
+		if (traffic)
+			(void)l1_tch_frame_step(0);
+		else
+			l1_sched_camp_frame(0);
+	}
+	block_there = false;
+	assert(count > 10 && sum / count == l1_agc_rxlev(NEIGHBOUR_X8));
+	assert(l1.rxlev == l1_agc_rxlev(SERVING_X8));
+	if (traffic)
+		assert(gsm_l1_tch_rxlev() == (50 | 50 << 8));
+	struct gsm_l1_msg end = {.type = GSM_L1_DM_REL_REQ};
+	l1_sched_apply(&end);
+}
+
+/* EL71 A0A6F39E: the CBCH's shift comes back in one frame. A timing correction due in that frame
+ * waits for the next one. */
+static void check_cbch_correction(void) {
+	camp(GSM_L1_BAND_GSM900, 30);
+	l1_timing_camp_frame(true, 2);
+	block_there = true;
+	l1.rx_carrier = l1.cell;
+	l1.rx_chan_nr = GSM_L1_CHAN_CCCH;
+	l1.rx_bursts = 4;
+	l1.rx_fn = l1.fn - 4;
+	l1_sched_camp_frame(0);
+	block_there = false;
+	for (unsigned i = 0; i < 101; i++)
+		l1_timing_camp_frame(false, 2);
+	l1.rx_bursts = 0;
+	l1.cbch_shift = 1250;
+	l1.rx_fn = l1.fn + 1 - 3;
+	frame_ticks = 0;
+	l1_sched_frame();
+	assert(!l1.cbch_shift && frame_ticks == L1HW_TPU_FRAME_TICKS - 1250);
+	l1_timing_camp_frame(false, 2);
+	assert(frame_ticks == L1HW_TPU_FRAME_TICKS - 1250);
+	l1_sched_frame();
+	l1_timing_camp_frame(false, 2);
+	assert(frame_ticks == L1HW_TPU_FRAME_TICKS + 40);
+}
+
+int main(void) {
+	fake_agc_on = true;
+	check_orders();
+	check_classes();
+	check_access_ack();
+	check_call_levels(GSM_L1_CHAN_SDCCH4(1), 0, 30);
+	check_call_levels(GSM_L1_CHAN_SDCCH8(3) | 1, 0, 62);
+	check_call_levels(GSM_L1_CHAN_TCHF | 2, 1, 30);
+	check_call_levels(GSM_L1_CHAN_TCHF | 3, 1, 62);
+	check_call_levels(GSM_L1_CHAN_TCHH(1) | 4, 1, 62);
+	check_cbch_correction();
+	return 0;
+}

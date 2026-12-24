@@ -105,6 +105,7 @@ enum gsm_l1_msg_type {
 	GSM_L1_NEIGH_PM_REQ,
 	GSM_L1_PDCH_REQ,
 	GSM_L1_PDCH_UL_REQ,
+	GSM_L1_PDCH_PARAM_REQ,
 	GSM_L1_TCH_MODE_REQ,
 	GSM_L1_DM_FREQ_REQ,
 	GSM_L1_CBCH_REQ,
@@ -197,6 +198,21 @@ static inline unsigned int gsm_l1_channel_type(uint8_t nr, uint8_t mode) {
 		return mode <= 1u ? 9u : 0u;
 	return gsm_l1_tch_type(mode);
 }
+
+#define GSM_L1_PDCH_TA_KEEP    0x7Fu
+#define GSM_L1_PDCH_TA_NONE    0xFFu
+#define GSM_L1_PDCH_POWER_KEEP 0xFFu
+
+/* An uplink block this short is no block: its octets go out as four access bursts, eight bits, or
+ * eleven with the last three in the second octet (TS 44.060 11.2.2). */
+#define GSM_L1_PDCH_ACCESS_MAX 2u
+
+/* The packet uplink's power parameters (TS 45.008 10.2.1), as the network codes them.
+ * GSM_L1_PDCH_POWER_KEEP leaves an alpha or gamma as it is, and in cell_alpha all of the cell's. */
+struct gsm_l1_pdch_power {
+	uint8_t alpha, gamma[8];
+	uint8_t cell_alpha, t_avg_w, t_avg_t, pb, pc_meas_chan;
+};
 
 struct gsm_l1_msg {
 	uint8_t type; /* enum gsm_l1_msg_type */
@@ -306,6 +322,15 @@ struct gsm_l1_msg {
 			uint8_t timing_advance;
 			uint8_t tx_power;
 		} param;
+		/* PDCH_PARAM_REQ: the same for the packet channel and its access bursts, kept apart from
+		 * the dedicated channel's. Until a timing advance comes after GSM_L1_PDCH_TA_NONE, the
+		 * channel sends access bursts alone (TS 45.010 6.5.2). */
+		struct {
+			uint8_t timing_advance; /* 0..63, GSM_L1_PDCH_TA_KEEP or GSM_L1_PDCH_TA_NONE */
+			uint8_t tx_power;       /* the level of MS_TXPWR_MAX_CCH, or GSM_L1_PDCH_POWER_KEEP */
+			bool has_power;
+			struct gsm_l1_pdch_power power;
+		} pdch_param;
 		/* CRYPTO_REQ: ciphering on the dedicated channel. */
 		struct {
 			uint8_t chan_nr;
@@ -380,8 +405,8 @@ typedef void (*gsm_l1_indication_t)(void *ctx, const struct gsm_l1_msg *ind);
  * negative errno; -EBUSY when a session is already up.
  */
 int gsm_l1_start(gsm_l1_indication_t cb, void *ctx);
-/* Ends the session: the scheduler stops, the receiver and the DSP go off, the mixed-signal domain
- * leaves the PLL. Requests queued are dropped. */
+/* Ends the session: the scheduler stops, the receiver and the DSP go off, layer 1 gives
+ * up the mixed-signal domain's PLL (l1hw_clock_ms_pll()). Requests queued are dropped. */
 void gsm_l1_stop(void);
 
 /*
@@ -669,6 +694,9 @@ struct gsm_l1_tch_trace {
 /* Latest complete TCH/F period, full quality in bits 3:0 and subset in 7:4.
  * Returns -1 until a period completes or after release. */
 int gsm_l1_tch_quality(void);
+/* RXLEV of the same period, full in bits 5:0 and subset in 13:8, from the calibrated levels of its
+ * bursts. -1 without a period, and on a phone without the gain calibration. */
+int gsm_l1_tch_rxlev(void);
 void gsm_l1_tch_trace(struct gsm_l1_tch_trace *out);
 
 /*

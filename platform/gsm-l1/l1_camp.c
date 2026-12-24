@@ -11,6 +11,7 @@
 
 #include "l1_afc.h"
 #include "l1_internal.h"
+#include "l1_level.h"
 #include "l1_timing.h"
 
 #define BCCH_FIRST 2u /* T3 2-5 */
@@ -227,7 +228,7 @@ void l1_timing_camp_start(void) {
 
 /* A serving-cell block of the idle camp: its timing word with its quality and level checks. */
 static void timing_block_word(void) {
-	uint16_t level = l1hw_dsp_shared_get(0x8Au);
+	uint16_t level = l1_level_word();
 
 	if (l1.dm || l1.rx_carrier.arfcn != l1.cell.arfcn || l1.rx_carrier.band != l1.cell.band)
 		return;
@@ -241,7 +242,7 @@ static void timing_block_word(void) {
  * Mid-frame interrupt, after the camp's step: every 51 n idle frames (n the paging period) the
  * update, whose mean moves the frame's end by that many ticks, as the stock's A0984810 does at
  * its next frame. Held on a dedicated or the packet channel (their own windows move the frame),
- * and deferred while a CBCH on another timeslot has moved it.
+ * and deferred while a CBCH on another timeslot has moved it, and in the frame that moves it back.
  */
 void l1_timing_camp_frame(bool held, uint8_t n) {
 	if (held) {
@@ -255,7 +256,7 @@ void l1_timing_camp_frame(bool held, uint8_t n) {
 		timing_frames = 0;
 		timing_pending += l1_timing_update(&timing);
 	}
-	if (timing_pending && !l1.cbch_shift) {
+	if (timing_pending && !l1.cbch_shift && l1.cbch_back != l1.frames) {
 		l1hw_tpu_frame_ticks((uint32_t)((int32_t)L1HW_TPU_FRAME_TICKS + timing_pending));
 		timing_pending = 0;
 	}
@@ -274,16 +275,14 @@ void l1_timing_info(int16_t *last, uint16_t *samples, uint32_t *moves, int32_t *
 
 /* ---- results of the window that ran last frame (its record is two interrupts old) ---- */
 
-/* The serving cell's level from a burst the DSP equalised: word 0x8A (RX_LEVEL) of the per-frame
- * block the stock reads after every burst (T-EL71-IDLE 7.3105 s). Its scale is the monitor's. */
 /*
- * Word 0x8A's level isn't in the monitors' units (in the emulator 0x0528 before a camp and small
- * negatives camped, whatever the gain: gsm-l1-rf.md fact 22), so with the AGC the serving cell's
- * RXLEV comes from its monitors (l1_read_monitors()) and the burst level is left alone. The S68
- * keeps its fixed gains and this reading.
+ * The serving cell's level from a burst the DSP equalised: word 0x8A of the per-frame block the
+ * stock reads after every burst (T-EL71-IDLE 7.3105 s). With the AGC it is read with its window's
+ * gain (l1_level.h) on the dedicated and packet channels, and the camp's RXLEV comes from the
+ * serving monitors (l1_read_monitors()). The S68 has its fixed gains and this reading.
  */
 void l1_read_burst_level(void) {
-	int16_t level = (int16_t)l1hw_dsp_shared_get(0x8Au);
+	int16_t level = (int16_t)l1hw_dsp_shared_get(L1_W_BURST_LEVEL);
 
 	if (!l1_agc_on() && level > 0)
 		l1.rxlev = l1_rxlev_of(level);
@@ -296,7 +295,7 @@ static void afc_block_word(void) {
 
 	if (!l1.dm && (l1.rx_carrier.arfcn != l1.cell.arfcn || l1.rx_carrier.band != l1.cell.band))
 		return;
-	if (l1_afc_camp_block(freq, l1hw_dsp_shared_get(0x8Au), l1hw_dsp_shared_get(0x8Fu), l1.dm))
+	if (l1_afc_camp_block(freq, l1_level_word(), l1hw_dsp_shared_get(0x8Fu), l1.dm))
 		l1hw_dsp_shared_set(L1_W_BLOCK_FREQ, l1_afc_word_taken(freq));
 }
 
@@ -325,6 +324,40 @@ static void drx_early_block(void) {
 	l1.drx_info.early[k]++;
 }
 
+/* The bursts of an SDCCH or its SACCH: the block's RXLEV is their mean, or the last one's again
+ * when none has a valid level. */
+static struct {
+	uint32_t sum;
+	uint8_t n;
+} block_level;
+
+static void dedicated_level(void) {
+	struct l1_burst b;
+
+	if (!l1.rx_bursts || l1.fn < l1.rx_fn || l1.fn >= l1.rx_fn + BLOCK)
+		return;
+	if (l1.fn == l1.rx_fn)
+		memset(&block_level, 0, sizeof(block_level));
+	if (!l1_call_burst(&b))
+		return;
+	block_level.sum += b.power;
+	block_level.n++;
+}
+
+static void dedicated_rxlev(void) {
+	if (block_level.n)
+		l1.rxlev = l1_agc_rxlev((int32_t)(block_level.sum / block_level.n));
+	memset(&block_level, 0, sizeof(block_level));
+}
+
+/* EL71 A0B1B75C takes the own paging block of every paging period. */
+static void paging_level(void) {
+	uint16_t raw = l1_level_word();
+
+	if (l1_agc_on() && raw <= L1_BURST_LEVEL_MAX)
+		l1_tx_pdch_idle_level(l1_agc_power(l1.cell, l1.rx_gain, (int16_t)(raw >> 2)), l1.cbch_period);
+}
+
 static void poll_dl_block(bool early) {
 	struct gsm_l1_msg ind;
 	unsigned int status;
@@ -339,6 +372,8 @@ static void poll_dl_block(bool early) {
 		ind.data_ind.link_id = l1.rx_link_id;
 		ind.data_ind.fn = l1.rx_fn;
 		l1_read_burst_level();
+		if (l1.dm)
+			dedicated_rxlev();
 		afc_block_word();
 		timing_block_word();
 		ind.data_ind.rx_level = l1.rxlev;
@@ -357,6 +392,7 @@ static void poll_dl_block(bool early) {
 		if (l1.rx_chan_nr == GSM_L1_CHAN_CCCH && drx_plan() && paging_start(l1.rx_fn, false)) {
 			if (ind.data_ind.fire_crc == GSM_L1_CRC_OK) {
 				read_page_mode(b);
+				paging_level();
 				l1.drx_info.decoded++;
 			} else {
 				l1.drx_info.crc_bad++;
@@ -447,8 +483,21 @@ struct gsm_l1_channel l1_dedicated_monitor(bool transmitting) {
 	uint32_t due = l1.frames + 2u;
 	unsigned int i = l1.nb_at;
 	l1.nb_at = (i + 1u) % l1.nb_n;
-	l1.monitor[due & 3u] = (struct l1_due_monitor){.due = due, .slot = i, .valid = true};
+	l1.monitor[due & 3u] = (struct l1_due_monitor){
+	        .due = due, .gain = l1_agc_gain(l1.nb[i].c), .slot = i, .valid = true};
 	return l1.nb[i].c;
+}
+
+/* With the AGC a neighbour is measured at its own gain (EL71 A0BB4D66). The serving carrier's
+ * monitor is not read in a call. */
+void l1_dedicated_slots(unsigned int bank, bool transmitting) {
+	struct gsm_l1_channel c = l1_dedicated_monitor(transmitting);
+	const struct l1_due_monitor *m = &l1.monitor[(l1.frames + 2u) & 3u];
+
+	if (l1_agc_on() && m->valid && m->due == l1.frames + 2u)
+		l1_slots_monitor_at(bank, c, m->gain);
+	else
+		l1_slots_monitor(bank, c);
 }
 
 static void report_neighbours(void) {
@@ -478,8 +527,9 @@ void l1_collect_monitor(void) {
 		return;
 	if (h->valid && h->due == l1.frames && h->slot < l1.nb_n) {
 		int16_t level = l1_dsp_camp_level(0);
-		if (level > 0) {
-			l1.nb[h->slot].sum += l1_rxlev_of(level);
+		if (l1_agc_on() ? level != L1_LEVEL_NONE : level > 0) {
+			l1.nb[h->slot].sum += l1_agc_on() ? l1_agc_measured(l1.nb[h->slot].c, h->gain, level) :
+			                                    l1_rxlev_of(level);
 			l1.nb[h->slot].count++;
 		}
 	}
@@ -731,7 +781,8 @@ void l1_camp_frame_start(void) {
 		return;
 	if (slot->active) {
 		l1.tx_kind = L1_TX_BLOCK; /* a later burst of the block */
-	} else if (slot->pending) {
+	} else if (slot->pending && (t3 == ul || c102 == sacch)) {
+		/* Only at a block's first frame: the DSP sends four bursts from here on. */
 		write_control_block(slot);
 		(void)l1_dsp_cch_tx(l1.dm_tsc, next);
 		l1_block_started(slot, next + BLOCK);
@@ -868,6 +919,8 @@ void l1_sched_camp_frame(unsigned int bank) {
 
 	(void)l1_cipher_poll();
 	l1_read_monitors(hist);
+	if (l1.dm)
+		dedicated_level();
 	poll_dl_block(false);
 	memset(hist, 0, sizeof(*hist));
 
@@ -892,11 +945,13 @@ void l1_sched_camp_frame(unsigned int bank) {
 	l1_win_frame(w);
 	if (rx) {
 		if (pos == 0)
-			l1.rx_gain = l1_agc_gain(carrier);
+			l1.rx_gain = l1.dm ? l1_call_gain(carrier) : l1_agc_gain(carrier);
 		l1_slots_receive(bank, carrier, l1.rx_gain);
+		l1_level_window(carrier, l1.rx_gain);
 		l1_win_rx(w);
 	}
-	if ((tx || rach) && l1_tx_window(carrier))
+	uint8_t pcl = rach && l1_packet_ra(l1.rach_ra) ? l1.pdch_power : l1.tx_level;
+	if ((tx || rach) && l1_tx_window(carrier, pcl))
 		l1_win_tx(w, l1_high_band(carrier.band), rach ? 0u : l1.dm_ta, !rach);
 	else if (rach)
 		l1.pdch_stat.rach_blocked++;
@@ -904,7 +959,10 @@ void l1_sched_camp_frame(unsigned int bank) {
 	unsigned int nbs = free_frame && !l1.dm && !pdch && l1.nb_n ? l1_nb_round_take() : 0;
 
 	if (l1.dm || pdch || (free_frame && nbs == 0)) {
-		l1_slots_monitor(bank, l1.dm ? l1_dedicated_monitor(tx || rach || pdch) : carrier);
+		if (l1.dm)
+			l1_dedicated_slots(bank, tx || rach || pdch);
+		else
+			l1_slots_monitor(bank, carrier);
 		l1_win_monitor(w);
 		hist->serving = !l1.dm;
 	} else if (nbs) {

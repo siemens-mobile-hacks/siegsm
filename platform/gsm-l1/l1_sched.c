@@ -10,6 +10,7 @@
 #include <siegsm/port/os.h>
 
 #include "l1_internal.h"
+#include "l1_level.h"
 
 struct l1_sched_state l1;
 
@@ -99,6 +100,7 @@ static void to_idle(void) {
 	l1.freq_pending = false;
 	l1_tch_off();
 	l1.dm_ta = l1.ta_order = 0;
+	l1.pdch_ta_valid = false;
 	clear_dedicated_blocks();
 	l1_cancel_rach();
 	l1.afc_access = false;
@@ -222,7 +224,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 				break;
 			if (l1.rach_pending) {
 				/* A circuit request takes precedence over packet access. */
-				if ((l1.rach_ra & 0xF0u) != 0x70u || (m->rach_req.ra & 0xF0u) == 0x70u)
+				if (!l1_packet_ra(l1.rach_ra) || l1_packet_ra(m->rach_req.ra))
 					break;
 				l1_cancel_rach();
 			}
@@ -271,6 +273,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			/* A queued retry would claim the uplink during SABM. */
 			l1_cancel_rach();
 			l1.dedicated = m->dm_est.assignment;
+			l1_call_gain_start(l1_assigned_carrier(&l1.dedicated, l1.cell, l1.fn + 1u));
 			l1.freq_pending = false;
 			l1.dm_chan_nr = nr;
 			l1.dm_tsc = m->dm_est.tsc & 7u;
@@ -310,7 +313,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 		case GSM_L1_DM_REL_REQ:
 			l1.freq_pending = false;
 			l1.afc_access = false;
-			if ((l1.rach_ra & 0xF0u) != 0x70u)
+			if (!l1_packet_ra(l1.rach_ra))
 				l1_cancel_rach();
 			/* End the SDCCH before resuming common-channel reads. TCH uses IDLE
 			 * in l1_tch_release() instead (gsm-l1-dsp.md facts 44, 46). */
@@ -329,6 +332,11 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			break;
 		case GSM_L1_PARAM_REQ:
 			l1_tx_param(m->param.tx_power, m->param.timing_advance);
+			break;
+		case GSM_L1_PDCH_PARAM_REQ:
+			l1_tx_pdch_param(m->pdch_param.tx_power, m->pdch_param.timing_advance);
+			if (m->pdch_param.has_power)
+				l1_tx_pdch_power(&m->pdch_param.power);
 			break;
 		case GSM_L1_CRYPTO_REQ:
 			l1.dm_cipher = m->crypto.algo;
@@ -488,6 +496,7 @@ void l1_sched_frame(void) {
 				l1hw_tpu_frame_ticks(L1HW_TPU_FRAME_TICKS - l1.cbch_shift);
 				l1hw_tpu_mid_irq_tick(9000u - l1.cbch_shift);
 				l1.cbch_shift = 0;
+				l1.cbch_back = l1.frames;
 			} else {
 				l1hw_tpu_mid_irq_tick(L1_MID_FRAME_TICKS);
 			}

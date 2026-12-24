@@ -36,6 +36,23 @@ if(TARGET osmo_gprs_rlcmac)
 	add_test(NAME osmocom.rlcmac_sba_wrap COMMAND test_rlcmac_dl_ass_access wrap)
 	add_test(NAME osmocom.rlcmac_sba_boundary COMMAND test_rlcmac_dl_ass_access boundary)
 	add_test(NAME osmocom.rlcmac_dl_ass_access COMMAND test_rlcmac_dl_ass_access)
+	add_executable(test_packet_ta test_packet_ta.c)
+	target_link_libraries(test_packet_ta PRIVATE osmo_gprs_rlcmac osmo_flags)
+	target_compile_options(test_packet_ta PRIVATE -UNDEBUG)
+	foreach(mode valid invalid uplink)
+		add_test(NAME osmocom.packet_ta_${mode} COMMAND test_packet_ta ${mode})
+	endforeach()
+	add_executable(test_packet_ack test_packet_ack.c)
+	target_link_libraries(test_packet_ack PRIVATE osmo_gprs_rlcmac osmo_flags)
+	target_compile_options(test_packet_ack PRIVATE -UNDEBUG)
+	foreach(control_ack_type 0 1)
+		foreach(access_burst_type 0 1)
+			foreach(assignment poll late none uplink)
+				add_test(NAME osmocom.packet_ack_${control_ack_type}${access_burst_type}_${assignment}
+					COMMAND test_packet_ack ${control_ack_type} ${access_burst_type} ${assignment})
+			endforeach()
+		endforeach()
+	endforeach()
 endif()
 
 if(TARGET l23_common)
@@ -108,7 +125,8 @@ if(TARGET l23_common)
 		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include")
 	target_link_libraries(test_l23_detach PRIVATE osmo_flags pthread)
 	add_test(NAME osmocom.detach COMMAND test_l23_detach)
-	add_executable(test_l23_status test_l23_status.c "${inproc}/l23_status.c")
+	add_executable(test_l23_status test_l23_status.c "${inproc}/l23_status.c"
+		"${inproc}/l23_cell.c")
 	target_include_directories(test_l23_status PRIVATE "${siegsm_inc}" "${inproc}"
 		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include")
 	target_compile_options(test_l23_status PRIVATE -UNDEBUG)
@@ -125,6 +143,30 @@ if(TARGET l23_common)
 		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include")
 	target_link_libraries(test_l23_sms PRIVATE osmo_flags pthread)
 	add_test(NAME osmocom.sms_release COMMAND test_l23_sms)
+	add_executable(test_pco_dns test_pco_dns.c "${inproc}/l23_pdp.c")
+	target_include_directories(test_pco_dns PRIVATE "${siegsm_inc}")
+	target_compile_options(test_pco_dns PRIVATE -UNDEBUG)
+	target_link_libraries(test_pco_dns PRIVATE osmo_core osmo_flags)
+	add_test(NAME osmocom.pco_dns COMMAND test_pco_dns)
+	# grr.c as the phone's build patches it, without the patch's other files.
+	set(grr_dir "${CMAKE_CURRENT_BINARY_DIR}/gen/patched-grr")
+	set(grr_src src/host/layer23/src/modem)
+	set(grr_patch "${CMAKE_CURRENT_LIST_DIR}/../../../third_party/osmocom/patches/modem-gprs-in-mobile.patch")
+	add_custom_command(OUTPUT "${grr_dir}/${grr_src}/grr.c"
+		COMMAND ${CMAKE_COMMAND} -E remove_directory "${grr_dir}"
+		COMMAND ${CMAKE_COMMAND} -E make_directory "${grr_dir}/${grr_src}"
+		COMMAND ${CMAKE_COMMAND} -E copy "${FW89_OSMOCOM_SRC}/osmocom-bb/${grr_src}/grr.c" "${grr_dir}/${grr_src}"
+		COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${CMAKE_CURRENT_BINARY_DIR}"
+			git -C "${grr_dir}" apply -p2 "--include=${grr_src}/grr.c" "${grr_patch}"
+		DEPENDS "${FW89_OSMOCOM_SRC}/osmocom-bb/${grr_src}/grr.c" "${grr_patch}" VERBATIM)
+	add_executable(test_grr test_grr.c "${grr_dir}/${grr_src}/grr.c")
+	set_source_files_properties("${grr_dir}/${grr_src}/grr.c" PROPERTIES HEADER_FILE_ONLY ON)
+	target_include_directories(test_grr PRIVATE "${grr_dir}/${grr_src}" "${siegsm_inc}"
+		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include" "${FW89_OSMOCOM_SRC}/osmocom-bb/include")
+	target_compile_options(test_grr PRIVATE -UNDEBUG -fsanitize=address,undefined -fno-sanitize-recover=all)
+	target_link_options(test_grr PRIVATE -fsanitize=address,undefined)
+	target_link_libraries(test_grr PRIVATE osmo_gsm osmo_core osmo_flags)
+	add_test(NAME osmocom.grr COMMAND test_grr)
 endif()
 
 enable_language(C)

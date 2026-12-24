@@ -40,7 +40,19 @@ static void add_nameserver(const uint8_t *addr) {
 	     addr[0], addr[1], addr[2], addr[3], rc == 0 ? "" : " could not be added");
 }
 
-static void ipcp(const uint8_t *opt, uint8_t len) {
+/* An IPCP packet (RFC 1332, 1661): code, identifier, a two-octet length that counts these four,
+ * and the options. The network's servers come in a Configure-Ack or -Nak; a Configure-Reject only
+ * repeats what was asked for. */
+static void ipcp(const uint8_t *packet, uint8_t len) {
+	if (len < 4u || (packet[0] != 2u && packet[0] != 3u))
+		return;
+	unsigned int length = (unsigned int)packet[2] << 8 | packet[3];
+
+	if (length < 4u || length > len)
+		return;
+	const uint8_t *opt = packet + 4;
+
+	len = (uint8_t)(length - 4u);
 	for (unsigned int i = 0; i + 2u <= len;) {
 		if (opt[i + 1u] < 2u)
 			break;

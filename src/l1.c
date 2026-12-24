@@ -1200,6 +1200,42 @@ static int request_radio_off(const struct l1ctl_hdr *h, size_t n) {
 	}
 }
 
+_Static_assert(INPROC_TA_KEEP == GSM_L1_PDCH_TA_KEEP && INPROC_TA_NONE == GSM_L1_PDCH_TA_NONE &&
+               INPROC_POWER_KEEP == GSM_L1_PDCH_POWER_KEEP, "layer 1 takes the same values");
+
+/* The packet channel's orders; the log tells the changes (the network may repeat an advance in
+ * every acknowledgement). */
+static int pdch_param(const struct l1ctl_par_req *req, const struct osmo_l1ctl_packet_power *power) {
+	static uint8_t ta = GSM_L1_PDCH_TA_NONE, max_power;
+	struct gsm_l1_msg m = {.type = GSM_L1_PDCH_PARAM_REQ};
+
+	m.pdch_param.timing_advance = (uint8_t)req->ta;
+	m.pdch_param.tx_power = req->tx_power;
+	if (power) {
+		m.pdch_param.has_power = true;
+		m.pdch_param.power.alpha = power->alpha;
+		memcpy(m.pdch_param.power.gamma, power->gamma, sizeof(power->gamma));
+		m.pdch_param.power.cell_alpha = power->cell_alpha;
+		m.pdch_param.power.t_avg_w = power->t_avg_w;
+		m.pdch_param.power.t_avg_t = power->t_avg_t;
+		m.pdch_param.power.pb = power->pb;
+		m.pdch_param.power.pc_meas_chan = power->pc_meas_chan;
+	}
+	int rc = queue(&m);
+	if (rc)
+		return rc;
+	if (power && power->alpha != INPROC_POWER_KEEP)
+		printf("telephony: gprs alpha %u\n", power->alpha);
+	uint8_t new_ta = m.pdch_param.timing_advance == GSM_L1_PDCH_TA_KEEP ? ta : m.pdch_param.timing_advance;
+	uint8_t new_power = req->tx_power == GSM_L1_PDCH_POWER_KEEP ? max_power : req->tx_power;
+
+	if (new_ta != ta || new_power != max_power)
+		printf("telephony: gprs ta %d pcl %u\n", new_ta == GSM_L1_PDCH_TA_NONE ? -1 : new_ta, new_power);
+	ta = new_ta;
+	max_power = new_power;
+	return 0;
+}
+
 static int request(const uint8_t *msg, size_t len) {
 	const struct l1ctl_hdr *h = (const struct l1ctl_hdr *)msg;
 	const uint8_t *p = h->data;
@@ -1343,7 +1379,8 @@ static int request(const uint8_t *msg, size_t len) {
 			m.pdch_req.start_fn = UINT32_MAX;
 			m.pdch_req.assignment = assignment;
 			m.pdch_req.tsc = req->tsc & 7u;
-			m.pdch_req.uplink = (ul_slotmask | dl_slotmask) != 0;
+			/* Before any TBF: a starting time still to come and the poll at it need the RTS_INDs. */
+			m.pdch_req.uplink = true;
 			int rc = queue(&m);
 			if (rc)
 				return rc;
@@ -1439,6 +1476,14 @@ static int request(const uint8_t *msg, size_t len) {
 		/* After the uplink info header, as layer23's l1ctl_tx_param_req() puts it */
 		if (n < sizeof(struct l1ctl_info_ul) + sizeof(struct l1ctl_par_req))
 			return -EINVAL;
+		if ((((const struct l1ctl_info_ul *)p)->chan_nr & 0xF8u) == CHAN_PDCH) {
+			const struct l1ctl_par_req *order =
+			        (const struct l1ctl_par_req *)(p + sizeof(struct l1ctl_info_ul));
+			bool power = n >= sizeof(struct l1ctl_info_ul) + sizeof(*order) +
+			                          sizeof(struct osmo_l1ctl_packet_power);
+
+			return pdch_param(order, power ? (const struct osmo_l1ctl_packet_power *)(order + 1) : NULL);
+		}
 		p += sizeof(struct l1ctl_info_ul);
 		m.type = GSM_L1_PARAM_REQ;
 		m.param.timing_advance = ((const struct l1ctl_par_req *)p)->ta;
@@ -1563,14 +1608,17 @@ static int request(const uint8_t *msg, size_t len) {
 	case L1CTL_GPRS_UL_BLOCK_REQ: {
 		const struct l1ctl_gprs_ul_block_req *req = (const struct l1ctl_gprs_ul_block_req *)p;
 
-		if (n < sizeof(*req) || gsm_l1_pdch_coding(n - sizeof(*req)) < 0 || pdch_tn == GSM_L1_PDCH_NONE)
+		size_t len = n - sizeof(*req);
+
+		if (n <= sizeof(*req) || pdch_tn == GSM_L1_PDCH_NONE ||
+		    (len > GSM_L1_PDCH_ACCESS_MAX && gsm_l1_pdch_coding(len) < 0))
 			return -EINVAL;
 		memset(&m, 0, sizeof(m));
 		m.type = GSM_L1_PDCH_UL_REQ;
 		/* A poll can still be due on the old control slot. */
 		m.pdch_ul.tn = req->hdr.tn;
 		m.pdch_ul.fn = ntohl(req->hdr.fn);
-		m.pdch_ul.len = (uint8_t)(n - sizeof(*req));
+		m.pdch_ul.len = (uint8_t)len;
 		memcpy(m.pdch_ul.block, req->data, m.pdch_ul.len);
 		/* The console follows the packet traffic at a distance: a line per block would cost
 		 * the stack its block pace (the console drains at the baud rate). */

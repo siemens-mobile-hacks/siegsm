@@ -12,12 +12,16 @@
 
 #include "l1_agc.h"
 #include "l1_internal.h"
+#include "l1_level.h"
+#include "l1_pktpwr.h"
 #include "l1_txpwr.h"
 
 _Static_assert(L1HW_CAL_INLINE_MAX == 16u, "l1_find_blocks() copies 16 bytes");
 _Static_assert(L1HW_TPU_RAMP_STEPS == L1_TXPWR_RAMP, "a ramp is 16 values");
 
 static struct l1_txpwr_cal cal;
+static struct l1_pktpwr packet;
+static struct gsm_l1_channel packet_cell; /* whose level packet holds */
 static uint8_t tx_copy[L1_TX_BLOCKS][L1HW_CAL_INLINE_MAX];
 static unsigned int battery_raw; /* the monitor's own state; the stock starts it at 0 */
 static volatile uint8_t battery_state;
@@ -54,6 +58,7 @@ void l1_tx_load(void) {
 	temp_dk = 0;
 	temp_status = GSM_L1_TEMP_NOT_READ;
 	next_ramp.armed = false;
+	l1_pktpwr_reset(&packet);
 	l1_find_blocks(l1_tx_block_id, L1_TX_BLOCKS, src, tx_copy);
 	if (l1_txpwr_parse(src, &cal, &bad) != 0) {
 		l1hw_rf_am_loop(NULL);
@@ -88,6 +93,57 @@ void l1_tx_param(uint8_t pcl, uint8_t ta) {
 	l1.ta_order = ta & 0x7fu;
 	if (!l1.dm)
 		l1_tx_dm_start();
+}
+
+/* EL71 A0B1ED44 (at most 63), A0BB29C4 (an order without an advance keeps the last) and
+ * A0B18764 (none, at a new access). */
+void l1_tx_pdch_param(uint8_t pcl, uint8_t ta) {
+	if (pcl != GSM_L1_PDCH_POWER_KEEP) {
+		l1.pdch_power = pcl & 0x1fu;
+		l1_pktpwr_new(&packet);
+	}
+	if (ta == GSM_L1_PDCH_TA_KEEP)
+		return;
+	l1.pdch_ta_valid = ta != GSM_L1_PDCH_TA_NONE;
+	l1.pdch_ta = !l1.pdch_ta_valid ? 0 : ta > 63 ? 63 : ta;
+}
+
+void l1_tx_pdch_power(const struct gsm_l1_pdch_power *orders) {
+	l1_pktpwr_orders(&packet, orders);
+}
+
+uint8_t l1_tx_pdch_pcl(uint8_t band, uint8_t tn) {
+	return l1_pktpwr_pcl(&packet, band, tn, l1.pdch_power);
+}
+
+/* A level counts only with the phone's own calibration: without it the power stays the cell's. */
+static bool serving_level_ok(void) {
+	if (l1.cell.arfcn != packet_cell.arfcn || l1.cell.band != packet_cell.band) {
+		packet_cell = l1.cell;
+		l1_pktpwr_forget_level(&packet);
+	}
+	return l1_agc_on() && l1_agc_status(NULL) == 0;
+}
+
+void l1_tx_pdch_idle_level(uint16_t power_x8, uint8_t paging_period) {
+	if (serving_level_ok())
+		l1_pktpwr_idle(&packet, power_x8, paging_period);
+}
+
+void l1_tx_pdch_block_level(const struct l1_burst *bursts) {
+	uint32_t sum = 0;
+
+	if (!serving_level_ok())
+		return;
+	for (unsigned int i = 0; i < 4; i++) {
+		if (bursts[i].c.arfcn == l1.cell.arfcn && bursts[i].c.band == l1.cell.band)
+			sum += bursts[i].power;
+		else if (packet.pc_meas_chan)
+			sum += l1_pktpwr_pb(&packet, bursts[i].power);
+		else
+			return;
+	}
+	l1_pktpwr_block(&packet, (uint16_t)(sum / 4u));
 }
 
 void l1_tx_sacch_header(uint8_t block[GSM_L1_BLOCK_BYTES]) {
@@ -127,14 +183,14 @@ void l1_tx_frame(uint32_t fn) {
 	}
 }
 
-bool l1_tx_window(struct gsm_l1_channel c) {
+bool l1_tx_window(struct gsm_l1_channel c, uint8_t pcl) {
 	struct l1_txpwr_ramp r;
 	bool ant = ant_det();
 	struct l1_txpwr_cond cond = {
 	        tx_set(ant), temp_state, battery_state, ant, l1_txpwr_channel(c.band, c.arfcn)};
 
 	if (!l1_tx_allowed ||
-	        l1_txpwr_ramp(&cal, c.band, l1_txpwr_pcl(c.band, l1.tx_level), &cond, &r) != 0)
+	        l1_txpwr_ramp(&cal, c.band, l1_txpwr_pcl(c.band, pcl), &cond, &r) != 0)
 		return false;
 	memcpy(next_ramp.up, r.up, sizeof(r.up));
 	memcpy(next_ramp.down, r.down, sizeof(r.down));

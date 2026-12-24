@@ -1,4 +1,4 @@
-mobile: use the L1CTL error counts in the serving-cell report
+mobile: use layer 1's levels and error counts in the serving-cell report
 
 Against osmocom-bb 168b8c5.
 
@@ -40,7 +40,7 @@ Against osmocom-bb 168b8c5.
 +sysinfo_event:
  	/* send sysinfo event to other layers */
  	nmsg = gsm322_msgb_alloc(GSM322_EVENT_SYSINFO);
-@@ -3775,5 +3786,12 @@
+@@ -3775,5 +3786,17 @@
  		serv_rxlev_full = serv_rxlev_sub =
  			(meas->rxlev + (meas->frames / 2)) / meas->frames;
 -		serv_rxqual_full = serv_rxqual_sub = 0; // FIXME
@@ -52,9 +52,14 @@ Against osmocom-bb 168b8c5.
 +			serv_rxqual_full = serv_rxqual_sub =
 +				l23_control_rxqual(meas->berr, meas->frames);
 +		}
++		int level = gsm_l1_tch_rxlev();
++		if (level >= 0) {
++			serv_rxlev_full = level & 63;
++			serv_rxlev_sub = level >> 8 & 63;
++		}
  	}
  
-@@ -3782,44 +3800,15 @@
+@@ -3782,44 +3805,15 @@
  	memset(&bcch_f_nc, 0, sizeof(bcch_f_nc));
  	if (rep_valid) {
 -		int8_t strongest, current;

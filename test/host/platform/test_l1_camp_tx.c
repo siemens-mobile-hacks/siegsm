@@ -3,6 +3,8 @@
 #include <stdio.h>
 
 #include "l1_internal.h"
+#include <errno.h>
+#include "fake_agc.h"
 struct l1_sched_state l1;
 static int writes, commands;
 static uint8_t sent[2], control_header[2];
@@ -46,8 +48,15 @@ static unsigned sacch_reads, sacch_skips, sacch_data, report_periods;
 static uint32_t sacch_fn;
 static unsigned sacch_crc;
 
-bool l1_agc_on(void) {
-	return false;
+bool l1_dsp_setup_poll(void) { return true; }
+void l1_dsp_rach_words(uint8_t ra, uint8_t bsic) {
+	(void)ra;
+	(void)bsic;
+}
+void l1_slots_monitor_at(unsigned int bank, struct gsm_l1_channel c, uint16_t state) {
+	(void)bank;
+	(void)c;
+	(void)state;
 }
 
 uint16_t l1hw_dsp_shared_get(unsigned int word) {
@@ -137,6 +146,34 @@ static int check_burst(bool late) {
 		l1_camp_frame_tx();
 	return writes != 2 || commands != 2 || sent[0] != 3 || sent[1] != 1 ||
 	       l1.tx_dcch.pending || l1.tx_dcch.queued;
+}
+
+/* A block queued in the middle of its four frames waits for the next one: the DSP sends four bursts
+ * from the frame it gets the command in. */
+static int check_late_block(void) {
+	const unsigned start = 15; /* SDCCH/8 subchannel 0 */
+
+	for (unsigned late = 0; late < 5; late++) {
+		l1 = (struct l1_sched_state){.mode = L1_MODE_CAMP, .have_fn = true, .dm = true,
+		        .dsp_ready = true, .dm_sdcch8 = true, .dm_chan_nr = 0x40,
+		        .fn = 51 * 3 + start - 1 + late};
+		struct gsm_l1_msg m = {.type = GSM_L1_DATA_REQ, .data_req.chan_nr = l1.dm_chan_nr};
+		uint32_t first = 0;
+		unsigned windows = 0;
+		commands = 0;
+		l1_queue_data(&m);
+		for (unsigned i = 0; i < 60; i++, l1.fn++) {
+			l1_camp_frame_tx();
+			l1_camp_frame_start();
+			if (l1.tx_kind == L1_TX_BLOCK && !windows++)
+				first = l1.fn + 1;
+		}
+		if (windows != 4 || commands != 1 || first % 51 != start) {
+			fprintf(stderr, "block queued %u frames late: %u windows from T3 %u\n", late, windows, first % 51);
+			return 1;
+		}
+	}
+	return 0;
 }
 
 static uint8_t sacch_header[4];
@@ -617,6 +654,7 @@ static int check_facch_schedule(void) {
 
 int main(void) {
 	int errors = check_burst(false) + check_burst(true) + check_facch() + check_sync_rules();
+	errors += check_late_block();
 	errors += check_sacch_signalling();
 	errors += check_sacch_result();
 	errors += check_report_snapshot();

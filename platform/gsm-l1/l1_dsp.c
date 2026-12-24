@@ -497,6 +497,8 @@ int l1_dsp_tch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], bool facch, uint16_t *error
 #define W_PDCH_DL      0x3B2u /* per channel, 0x1E words apart: ?, status, coding, the block */
 #define PDCH_CHANNELS  4u
 #define UL_CONTROL     6u
+#define UL_ACCESS_8    4u /* A0B2002E, A0B20056: four access bursts of 8 or 11 bits */
+#define UL_ACCESS_11   5u
 
 /* As the stock's dsp_start_pdch (A0B1FDEA) for one timeslot of GPRS: the frame of the first block
  * in words 2-4 (FN mod 104, T3, T1), the buffer offsets, then TSC, mode 0 (GPRS), 0, the four
@@ -525,7 +527,14 @@ bool l1_dsp_pdch_ul_selected(void) {
 void l1_dsp_pdch_ul(const uint8_t *block, uint8_t len, bool control) {
 	for (unsigned int n = 0; n < PDCH_CHANNELS; n++)
 		l1hw_dsp_shared_set(W_PDCH_UL + 0x52u * n, 0xFFFFu);
-	if (block) {
+	if (block && len <= GSM_L1_PDCH_ACCESS_MAX) {
+		control = true;
+		l1hw_dsp_shared_set(W_PDCH_UL + 1u, 0); /* the training sequence */
+		l1hw_dsp_shared_set(W_PDCH_UL + 2u, 0); /* the advance the window is moved by */
+		l1hw_dsp_shared_set(W_PDCH_UL + 3u, len == 1u ? block[0] : (uint16_t)(block[0] | (block[1] & 7u) << 8));
+		l1hw_dsp_shared_set(W_PDCH_UL + 4u, l1.bsic & 0x3Fu);
+		l1hw_dsp_shared_set(W_PDCH_UL, len == 1u ? UL_ACCESS_8 : UL_ACCESS_11);
+	} else if (block) {
 		l1hw_dsp_shared_set(W_PDCH_UL, control ? UL_CONTROL : (unsigned int)gsm_l1_pdch_coding(len));
 		for (unsigned int i = (len + 1u) / 2u; i-- > 0;) {
 			uint16_t word = block[2 * i];

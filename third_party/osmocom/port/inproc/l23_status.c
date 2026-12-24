@@ -25,6 +25,7 @@
 #include <osmocom/gsm/gsm23003.h>
 #include <osmocom/gsm/gsm48.h>
 
+#include <siegsm/l23/osmo_l23_cell.h>
 #include <siegsm/l23/osmo_l23_status.h>
 
 static void (*volatile loop_hook)(void);
@@ -40,6 +41,7 @@ int osmo_port_select_main(int polling) {
 	int rc = osmo_select_main(polling);
 	void (*hook)(void) = loop_hook;
 
+	osmo_l23_cell_update();
 	if (hook)
 		hook();
 	return rc;

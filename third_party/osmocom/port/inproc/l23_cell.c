@@ -4,10 +4,12 @@
  * (api/osmo_l23_cell.h): layer23's cell selection (gsm322_cellsel: the selected cell, its CGI,
  * its system information, C1 and C2, the neighbour list), its radio resource (gsm48_rrlayer:
  * the dedicated channel, ciphering, the timing advance and power ordered) and the receive
- * statistics the L1CTL callbacks keep. Read only: nothing here talks to the app's thread, so the
- * values may be one block apart from each other; they are displayed, not acted on.
+ * statistics the L1CTL callbacks keep. The lists behind them change and are freed in the app's
+ * thread, so that thread copies them after each turn of its loop (l23_status.c) and the readers
+ * take the last copy.
  */
 #include <errno.h>
+#include <pthread.h>
 #include <string.h>
 
 #include <osmocom/bb/common/ms.h>
@@ -100,7 +102,7 @@ static unsigned idle_neighbours(struct gsm322_cellsel *cs, struct l23_cell *out)
 	return n;
 }
 
-int osmo_l23_cell(struct l23_cell *out) {
+static int read_cell(struct l23_cell *out) {
 	struct osmocom_ms *ms;
 	struct gsm322_cellsel *cs;
 	struct gsm48_rrlayer *rr;
@@ -189,4 +191,28 @@ int osmo_l23_cell(struct l23_cell *out) {
 	out->neigh_n = (uint8_t)(rr->dm_est ? meas_neighbours(&rr->meas, out) :
 	                          idle_neighbours(cs, out));
 	return 0;
+}
+
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static struct l23_cell latest;
+static int latest_rc = -ENOTCONN;
+
+void osmo_l23_cell_update(void) {
+	struct l23_cell now;
+	int rc = read_cell(&now);
+
+	pthread_mutex_lock(&lock);
+	latest_rc = rc;
+	if (rc == 0)
+		latest = now;
+	pthread_mutex_unlock(&lock);
+}
+
+int osmo_l23_cell(struct l23_cell *out) {
+	pthread_mutex_lock(&lock);
+	int rc = latest_rc;
+	if (rc == 0)
+		*out = latest;
+	pthread_mutex_unlock(&lock);
+	return rc;
 }

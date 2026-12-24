@@ -13,6 +13,8 @@
 #include <siegsm/port/l1hw.h>
 
 #include "l1_internal.h"
+#include "l1_level.h"
+#include "l1_timing.h"
 
 #define MF         26u
 #define SACCH_MF   104u /* the SACCH multiframe: four traffic multiframes */
@@ -47,9 +49,22 @@ static struct {
 	bool subset_stolen;
 } period;
 
+/* The levels of the period's bursts, -dBm x 8. */
+static volatile int rxlev = -1;
+static struct {
+	uint32_t full, sub;
+	uint8_t full_n, sub_n;
+} levels;
+
 static void reset_quality(void) {
 	quality = -1;
+	rxlev = -1;
 	memset(&period, 0, sizeof(period));
+	memset(&levels, 0, sizeof(levels));
+}
+
+int gsm_l1_tch_rxlev(void) {
+	return rxlev;
 }
 
 int gsm_l1_tch_quality(void) {
@@ -163,6 +178,52 @@ static void tch_xram(bool claim) {
 void l1_tch_xram_release(void) {
 	reset_quality();
 	tch_xram(false);
+}
+
+/* TS 45.008 8.3: the subset is the SACCH's bursts and those of the SID frame. */
+static bool subset_burst(uint32_t fn) {
+	if (l1_sacch_age(fn, traffic_phase()) % MF == 0)
+		return true;
+	if (!gsm_l1_half_rate(l1.dm_chan_nr))
+		return fn % SACCH_MF >= 52u && fn % SACCH_MF < 60u;
+	unsigned int f = fn % 52u;
+
+	return traffic_phase() & 1u ? f >= 14u && f < 21u : f < 7u;
+}
+
+/* EL71 A0BAE12E: with DTX a burst off the BCCH carrier may not have been sent, so that one of the
+ * full set counts only when it was received well (0x17C). */
+#define SENT_QUALITY 0x17Cu
+
+static void measure_level(uint32_t fn) {
+	struct l1_burst b;
+	bool idle = !gsm_l1_half_rate(l1.dm_chan_nr) && l1_sacch_age(fn, traffic_phase()) % MF == 13u;
+
+	if (fn % SACCH_MF == 13u * traffic_phase()) {
+		if (levels.sub_n) {
+			unsigned int sub = l1_agc_rxlev((int32_t)(levels.sub / levels.sub_n));
+			unsigned int full = levels.full_n ? l1_agc_rxlev((int32_t)(levels.full / levels.full_n)) : sub;
+
+			rxlev = (int)(full | sub << 8);
+		} else {
+			rxlev = -1;
+		}
+		memset(&levels, 0, sizeof(levels));
+	}
+	if (idle || !l1_tch_burst(fn, l1.dm_chan_nr) || !l1_call_burst(&b))
+		return;
+	bool sub = subset_burst(fn);
+
+	if (!sub && (b.c.arfcn != l1.cell.arfcn || b.c.band != l1.cell.band) &&
+	    l1_timing_quality(l1hw_dsp_shared_get(0x8Fu)) < SENT_QUALITY)
+		return;
+	l1.rxlev = l1_agc_rxlev(b.power);
+	levels.full += b.power;
+	levels.full_n++;
+	if (sub) {
+		levels.sub += b.power;
+		levels.sub_n++;
+	}
 }
 
 static void dl_ind(uint8_t link_id, uint32_t fn, uint16_t errors,
@@ -353,8 +414,10 @@ bool l1_tch_frame_step(unsigned int bank) {
 	bool on = l1.tch_phase == 2u;
 	struct l1_win *w = l1_win_begin();
 
-	if (on)
+	if (on) {
+		measure_level(l1.fn);
 		l1_tch_downlink();
+	}
 	(void)l1_cipher_poll();
 	l1_read_monitors(hist);
 	memset(hist, 0, sizeof(*hist));
@@ -364,14 +427,17 @@ bool l1_tch_frame_step(unsigned int bank) {
 		l1.tch_rx = l1.dm_carrier;
 		if (l1_sacch_age(next, traffic_phase()) == 0)
 			l1.sacch_rx = l1.dm_carrier;
-		l1_slots_receive(bank, l1.dm_carrier, l1_agc_gain(l1.dm_carrier));
+		uint16_t gain = l1_call_gain(l1.dm_carrier);
+
+		l1_slots_receive(bank, l1.dm_carrier, gain);
+		l1_level_window(l1.dm_carrier, gain);
 		l1_win_rx(w);
 		l1_slots_transmit(bank, l1.dm_carrier);
-		if (l1_tx_window(l1.dm_carrier))
+		if (l1_tx_window(l1.dm_carrier, l1.tx_level))
 			l1_win_tx(w, l1_high_band(l1.dm_carrier.band), l1.dm_ta, true);
 	}
 	if (on) {
-		l1_slots_monitor(bank, l1_dedicated_monitor(false));
+		l1_dedicated_slots(bank, false);
 		l1_win_monitor(w);
 		l1.tch_stat.ta = l1.dm_ta;
 	}

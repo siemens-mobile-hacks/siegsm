@@ -319,6 +319,39 @@ int osmo_l1ctl_inproc_ul_tbf(struct osmocom_ms *ms, uint8_t ref, uint8_t mask,
 	return osmo_send_l1(ms, msg);
 }
 
+int osmo_l1ctl_inproc_pdch_param(struct osmocom_ms *ms, uint8_t ta, uint8_t tx_power) {
+	struct l1ctl_hdr *hdr;
+	struct l1ctl_info_ul *ul;
+	struct l1ctl_par_req *req;
+	struct msgb *msg = msgb_alloc(sizeof(*hdr) + sizeof(*ul) + sizeof(*req), "PDCH param");
+	if (!msg)
+		return -ENOMEM;
+	hdr = (void *)msgb_put(msg, sizeof(*hdr));
+	*hdr = (struct l1ctl_hdr){.msg_type = L1CTL_PARAM_REQ};
+	ul = (void *)msgb_put(msg, sizeof(*ul));
+	*ul = (struct l1ctl_info_ul){.chan_nr = RSL_CHAN_OSMO_PDCH};
+	req = (void *)msgb_put(msg, sizeof(*req));
+	*req = (struct l1ctl_par_req){.ta = (int8_t)ta, .tx_power = tx_power};
+	return osmo_send_l1(ms, msg);
+}
+
+int osmo_l1ctl_inproc_packet_power(struct osmocom_ms *ms, const struct osmo_l1ctl_packet_power *power) {
+	struct l1ctl_hdr *hdr;
+	struct l1ctl_info_ul *ul;
+	struct l1ctl_par_req *req;
+	struct msgb *msg = msgb_alloc(sizeof(*hdr) + sizeof(*ul) + sizeof(*req) + sizeof(*power), "PDCH power");
+	if (!msg)
+		return -ENOMEM;
+	hdr = (void *)msgb_put(msg, sizeof(*hdr));
+	*hdr = (struct l1ctl_hdr){.msg_type = L1CTL_PARAM_REQ};
+	ul = (void *)msgb_put(msg, sizeof(*ul));
+	*ul = (struct l1ctl_info_ul){.chan_nr = RSL_CHAN_OSMO_PDCH};
+	req = (void *)msgb_put(msg, sizeof(*req));
+	*req = (struct l1ctl_par_req){.ta = INPROC_TA_KEEP, .tx_power = INPROC_POWER_KEEP};
+	memcpy(msgb_put(msg, sizeof(*power)), power, sizeof(*power));
+	return osmo_send_l1(ms, msg);
+}
+
 void osmo_l1ctl_inproc_set_sink(osmo_l1ctl_sink_t s, void *data) {
 	sink = s;
 	sink_data = data;

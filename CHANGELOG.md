@@ -65,3 +65,23 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
 - The AFC tracks the network's frequency as the stock does, and its learning is saved into EEFULL
   5439 +0x34 through `l1hw_cal_eefull_write()`.
 - PCS 1900 transmits through the high bands' window group, as the stock does.
+- The packet channel has a timing advance and a power level of its own: added
+  `GSM_L1_PDCH_PARAM_REQ` and `osmo_l1ctl_inproc_pdch_param()`. Its bursts follow the advance of the
+  assignment and of the PACCH messages (`rlcmac-packet-timing.patch`) and are left out while there
+  is none. New line `telephony: gprs ta <n> pcl <n>`.
+- The PACKET CONTROL ACKNOWLEDGEMENT goes out as four access bursts where the cell or the poll asks
+  for them, and the POLLING bit and PACKET POLLING REQUEST are answered (`rlcmac-control-ack.patch`).
+  `GSM_L1_PDCH_UL_REQ` takes blocks of one or two octets for them (`GSM_L1_PDCH_ACCESS_MAX`).
+- A final PACKET UPLINK ACK/NACK that offered a new TBF while data waited could stop the program:
+  RLC/MAC asserted that its poll came with this phone's USF. A downlink TBF with a starting time now
+  starts on every timeslot, not on 0 alone.
+- The packet uplink's power follows alpha and gamma (`rlcmac-power-control.patch`): added
+  `struct gsm_l1_pdch_power` to `pdch_param` and `osmo_l1ctl_inproc_packet_power()`. New line
+  `telephony: gprs alpha <n>`.
+- With the gain calibration a call's RXLEV comes from its received bursts, full and subset apart
+  (`gsm_l1_tch_rxlev()`), and its neighbours are measured at their own gain.
+- An IMMEDIATE ASSIGNMENT for packet service whose mobile allocation names no channel is ignored.
+- `osmo_l23_cell()` returns the copy layer23's thread made after its last turn
+  (`osmo_l23_cell_update()`) and may be called from any thread.
+- DNS servers are read from an IPCP Configure-Ack or -Nak whatever its identifier.
+- An uplink block queued after its first frame waits for the channel's next block.

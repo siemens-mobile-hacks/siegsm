@@ -1,0 +1,241 @@
+rlcmac: the packet control acknowledgement as four access bursts
+
+A cell whose SI13 has CONTROL_ACK_TYPE 0 wants the PACKET CONTROL ACKNOWLEDGEMENT as four access
+bursts (TS 44.060 11.2.2): it measures the timing advance from them. Upstream always sent an RLC/MAC
+block, with the reserved CTRL_ACK 0, and ignored the POLLING bit of a downlink IMMEDIATE ASSIGNMENT
+and the PACKET POLLING REQUEST.
+
+- The acknowledgement's format follows CONTROL_ACK_TYPE, or a PACKET POLLING REQUEST's TYPE_OF_ACK.
+  As access bursts it is one octet (ACCESS_BURST_TYPE 0, 8 bit) or two (11 bit); layer 1 knows it
+  from a block by its length.
+- CTRL_ACK is 3; as access bursts 0 when it asks for a new TBF (9.3.2.4.2). That poll no longer
+  asserts that the block came with this MS's USF: it is reserved by the poll, and with another USF
+  the assertion stopped the phone.
+- POLLING with a starting time still to come: the acknowledgement goes at that block (TS 44.018
+  3.5.3.1.2).
+- A downlink TBF with a starting time never started on a timeslot other than 0: the slot compared
+  was never set. The frame number alone decides.
+
+EL71v45: A0D8D20E (format), A0D912EC (contents), A0D8D3BE (the POLLING bit), A0D8E588 (polls).
+
+--- a/include/osmocom/gprs/rlcmac/gre.h
++++ b/include/osmocom/gprs/rlcmac/gre.h
+@@ -5,6 +5,7 @@
+ 
+ #include <osmocom/gprs/rlcmac/rlcmac.h>
+ #include <osmocom/gprs/rlcmac/llc_queue.h>
++#include <osmocom/gprs/rlcmac/pdch_ul_controller.h>
+ #include <osmocom/gprs/rlcmac/tbf_dl_ass_fsm.h>
+ 
+ struct gprs_rlcmac_dl_tbf;
+@@ -54,6 +55,10 @@
+ 				   enum gprs_rlcmac_radio_priority radio_prio);
+ 
+ struct msgb *gprs_rlcmac_gre_create_pkt_ctrl_ack(const struct gprs_rlcmac_entity *gre);
++struct msgb *gprs_rlcmac_gre_create_pkt_ctrl_ack_as(const struct gprs_rlcmac_entity *gre,
++						    enum gprs_rlcmac_ctrl_ack_format format);
++bool gprs_rlcmac_ctrl_ack_in_access_bursts(enum gprs_rlcmac_ctrl_ack_format format);
++struct msgb *gprs_rlcmac_create_access_burst_ack(uint8_t ctrl_ack);
+ 
+ void gprs_rlcmac_entity_dl_tbf_freed(struct gprs_rlcmac_entity *gre, const struct gprs_rlcmac_dl_tbf *ul_tbf);
+ void gprs_rlcmac_entity_ul_tbf_freed(struct gprs_rlcmac_entity *gre, const struct gprs_rlcmac_ul_tbf *ul_tbf);
+--- a/include/osmocom/gprs/rlcmac/pdch_ul_controller.h
++++ b/include/osmocom/gprs/rlcmac/pdch_ul_controller.h
+@@ -40,10 +40,17 @@
+ };
+ extern const struct value_string gprs_rlcmac_pdch_ulc_poll_reason_names[];
+ 
++enum gprs_rlcmac_ctrl_ack_format {
++	GPRS_RLCMAC_CTRL_ACK_CELL, /* as SI13's CONTROL_ACK_TYPE has it */
++	GPRS_RLCMAC_CTRL_ACK_ACCESS_BURSTS,
++	GPRS_RLCMAC_CTRL_ACK_BLOCK,
++};
++
+ struct gprs_rlcmac_pdch_ulc_node {
+ 	struct rb_node node;	/*! entry in gprs_rlcmac_pdch_ulc->tree_root */
+ 	uint32_t fn;
+ 	enum gprs_rlcmac_pdch_ulc_poll_reason reason;
++	enum gprs_rlcmac_ctrl_ack_format ack_format; /* of the PKT CTRL ACK */
+ 	union {
+ 		struct gprs_rlcmac_tbf *tbf;
+ 		struct gprs_rlcmac_entity *gre;
+--- a/src/rlcmac/gre.c
++++ b/src/rlcmac/gre.c
+@@ -287,8 +287,41 @@
+ 	return rlc_oct_cnt;
+ }
+ 
++bool gprs_rlcmac_ctrl_ack_in_access_bursts(enum gprs_rlcmac_ctrl_ack_format format)
++{
++	if (format == GPRS_RLCMAC_CTRL_ACK_CELL)
++		return g_rlcmac_ctx->si13_available &&
++		       !g_rlcmac_ctx->si13ro.u.PBCCH_Not_present.GPRS_Cell_Options.CONTROL_ACK_TYPE;
++	return format == GPRS_RLCMAC_CTRL_ACK_ACCESS_BURSTS;
++}
++
++/* TS 44.060 11.2.2: 011111cc in the 8 bit format, 11111100 1cc in the 11 bit one, whose last three
++ * bits are the second octet's. Layer 1 sends the octets as four access bursts: a block has more. */
++struct msgb *gprs_rlcmac_create_access_burst_ack(uint8_t ctrl_ack)
++{
++	bool long_format = g_rlcmac_ctx->si13_available &&
++			   g_rlcmac_ctx->si13ro.u.PBCCH_Not_present.GPRS_Cell_Options.ACCESS_BURST_TYPE;
++	struct msgb *msg = msgb_alloc(2, "pkt_ctrl_ack_ab");
++
++	if (!msg)
++		return NULL;
++	if (long_format) {
++		msgb_put_u8(msg, 0xfc);
++		msgb_put_u8(msg, 0x04 | (ctrl_ack & 3));
++	} else {
++		msgb_put_u8(msg, 0x7c | (ctrl_ack & 3));
++	}
++	return msg;
++}
++
+ struct msgb *gprs_rlcmac_gre_create_pkt_ctrl_ack(const struct gprs_rlcmac_entity *gre)
+ {
++	return gprs_rlcmac_gre_create_pkt_ctrl_ack_as(gre, GPRS_RLCMAC_CTRL_ACK_CELL);
++}
++
++struct msgb *gprs_rlcmac_gre_create_pkt_ctrl_ack_as(const struct gprs_rlcmac_entity *gre,
++						    enum gprs_rlcmac_ctrl_ack_format format)
++{
+ 	struct msgb *msg;
+ 	struct bitvec bv;
+ 	RlcMacUplink_t ul_block;
+@@ -296,6 +329,9 @@
+ 
+ 	OSMO_ASSERT(gre);
+ 
++	if (gprs_rlcmac_ctrl_ack_in_access_bursts(format))
++		return gprs_rlcmac_create_access_burst_ack(3);
++
+ 	msg = msgb_alloc(GSM_MACBLOCK_LEN, "pkt_ctrl_ack");
+ 	if (!msg)
+ 		return NULL;
+--- a/src/rlcmac/rlcmac.c
++++ b/src/rlcmac/rlcmac.c
+@@ -344,6 +344,16 @@
+ 		.iaro = iaro,
+ 	};
+ 	rc = gprs_rlcmac_tbf_start_from_ccch(&gre->dl_tbf_dl_ass_fsm, &ev_data);
++
++	/* TS 44.018 3.5.3.1.2: the poll is for the block at the starting time, and is ignored without
++	 * one still to come. */
++	if (rc == 0 && pkdlass->Exist_TFI_to_TA_VALID && pkdlass->POLLING && pkdlass->Exist_TBF_STARTING_TIME) {
++		uint32_t poll_fn = TBF_StartingTime_to_fn(&pkdlass->TBF_STARTING_TIME, fn);
++
++		if (gsm0502_fncmp(poll_fn, fn) > 0 && fn_valid(poll_fn))
++			gprs_rlcmac_pdch_ulc_reserve(g_rlcmac_ctx->sched.ulc[ts_nr], poll_fn,
++						     GPRS_RLCMAC_PDCH_ULC_POLL_DL_ASS, gre);
++	}
+ 	return rc;
+ }
+ 
+@@ -850,6 +860,27 @@
+ 	return rc;
+ }
+ 
++/* TS 44.060 11.2.12: the message names the acknowledgement's format, whatever SI13 says. */
++static int gprs_rlcmac_handle_pkt_polling_req(const struct gprs_rlcmac_dl_block_ind *dlbi)
++{
++	const Packet_Polling_Request_t *msg = &dlbi->dl_block.u.Packet_Polling_Request;
++	struct gprs_rlcmac_pdch_ulc *ulc = g_rlcmac_ctx->sched.ulc[dlbi->ts_nr];
++	struct gprs_rlcmac_entity *gre = NULL;
++	uint32_t poll_fn;
++
++	if (msg->ID.UnionType == 0)
++		gre = find_gre_by_global_tfi(&msg->ID.u.Global_TFI);
++	else if (msg->ID.UnionType == 1)
++		gre = gprs_rlcmac_find_entity_by_tlli(msg->ID.u.TLLI);
++	if (!gre || !dlbi->dl_block.SP)
++		return -ENOENT;
++	poll_fn = rrbp2fn(dlbi->fn, dlbi->dl_block.RRBP);
++	if (gprs_rlcmac_pdch_ulc_reserve(ulc, poll_fn, GPRS_RLCMAC_PDCH_ULC_POLL_DL_ASS, gre) == 0)
++		gprs_rlcmac_pdch_ulc_get_node(ulc, poll_fn)->ack_format =
++			msg->TYPE_OF_ACK ? GPRS_RLCMAC_CTRL_ACK_BLOCK : GPRS_RLCMAC_CTRL_ACK_ACCESS_BURSTS;
++	return 0;
++}
++
+ static int gprs_rlcmac_handle_gprs_dl_ctrl_block(const struct osmo_gprs_rlcmac_prim *rlcmac_prim)
+ {
+ 	struct bitvec *bv;
+@@ -897,6 +928,9 @@
+ 	case OSMO_GPRS_RLCMAC_DL_MSGT_PACKET_POWER_CONTROL_TIMING_ADVANCE:
+ 		rc = gprs_rlcmac_handle_pkt_pwr_ctrl_ta(dlbi);
+ 		break;
++	case OSMO_GPRS_RLCMAC_DL_MSGT_PACKET_POLLING_REQ:
++		rc = gprs_rlcmac_handle_pkt_polling_req(dlbi);
++		break;
+ 	case OSMO_GPRS_RLCMAC_DL_MSGT_PACKET_PAGING_REQUEST: {
+ 		extern bool osmo_l23_packet_page(const Packet_Paging_Request_t *) __attribute__((weak));
+ 		if (!osmo_l23_packet_page || !osmo_l23_packet_page(&dlbi->dl_block.u.Packet_Paging_Request))
+--- a/src/rlcmac/rlcmac_enc.c
++++ b/src/rlcmac/rlcmac_enc.c
+@@ -417,5 +417,5 @@
+ 	ctrl_ack->R = 0; /* MS sent channel request message once */
+ 
+ 	ctrl_ack->TLLI = tlli;
+-	ctrl_ack->CTRL_ACK = 0; /* not clear what this should be set to. TS 44.060 Table 11.2.2.2 */
++	ctrl_ack->CTRL_ACK = 3; /* TS 44.060 Table 11.2.2.2; 0 is reserved in this format */
+ }
+--- a/src/rlcmac/sched.c
++++ b/src/rlcmac/sched.c
+@@ -38,7 +38,8 @@
+ 	struct gprs_rlcmac_ul_tbf *poll_ul_ack_new_ul_tbf; /* 9.3.2.4.2  (answer with PKT RES REQ) */
+ 	struct gprs_rlcmac_ul_tbf *poll_ul_ack; /* 11.2.2 (answer with PKT CTRL ACK) */
+ 	struct gprs_rlcmac_ul_tbf *poll_ul_ass; /* (answer Pkt UL ASS with PKT CTRL ACK) */
+-	struct gprs_rlcmac_entity *poll_dl_ass; /* (answer Pkt DL ASS with PKT CTRL ACK) */
++	struct gprs_rlcmac_entity *poll_dl_ass; /* (answer Pkt DL ASS or Pkt Polling Req with PKT CTRL ACK) */
++	enum gprs_rlcmac_ctrl_ack_format ack_format; /* poll_dl_ass's */
+ 	struct gprs_rlcmac_ul_tbf *ul_ass;	/* PCU grants USF/SBA: transmit Pkt Res Req (2phase access)*/
+ };
+ 
+@@ -81,6 +82,7 @@
+ 			break;
+ 		case GPRS_RLCMAC_PDCH_ULC_POLL_DL_ASS:
+ 			tbfs->poll_dl_ass = node->gre;
++			tbfs->ack_format = node->ack_format;
+ 			break;
+ 		case GPRS_RLCMAC_PDCH_ULC_POLL_UL_ACK:
+ 			/* TS 44.060: 9.3.2.4.2 If the PACKET UPLINK ACK/NACK message
+@@ -198,9 +200,15 @@
+ 			gprs_rlcmac_ul_tbf_free(gre->ul_tbf);
+ 			return NULL;
+ 		}
+-		/* New UL TBF is ready to send the Pkt Res Req: */
+-		OSMO_ASSERT(gprs_rlcmac_tbf_ul_ass_rts(gre->ul_tbf, bi));
++		/* New UL TBF is ready to send the Pkt Res Req, in the block the poll reserved for this MS
++		 * whatever USF came with it. */
+ 		msg = gprs_rlcmac_tbf_ul_ass_create_rlcmac_msg(gre->ul_tbf, bi);
++		/* 9.3.2.4.2: where the acknowledgement is access bursts, CTRL_ACK 0 asks for the new
++		 * TBF; T3168 runs from there as after the Pkt Res Req. */
++		if (msg && gprs_rlcmac_ctrl_ack_in_access_bursts(GPRS_RLCMAC_CTRL_ACK_CELL)) {
++			msgb_free(msg);
++			return gprs_rlcmac_create_access_burst_ack(0);
++		}
+ 		if (msg)
+ 			return msg;
+ 	}
+@@ -214,7 +222,7 @@
+ 	if (tbfs->poll_dl_ass) {
+ 		LOGRLCMAC(LOGL_DEBUG, "(ts=%u,fn=%u,usf=%u) Tx Pkt Control Ack (DL ASS poll)\n",
+ 			  bi->ts, bi->fn, bi->usf);
+-		msg = gprs_rlcmac_gre_create_pkt_ctrl_ack(tbfs->poll_dl_ass);
++		msg = gprs_rlcmac_gre_create_pkt_ctrl_ack_as(tbfs->poll_dl_ass, tbfs->ack_format);
+ 		if (msg)
+ 			return msg;
+ 	}
+--- a/src/rlcmac/tbf_dl_ass_fsm.c
++++ b/src/rlcmac/tbf_dl_ass_fsm.c
+@@ -346,8 +346,8 @@
+ void gprs_rlcmac_tbf_start_fn_tick(struct gprs_rlcmac_tbf_dl_ass_fsm_ctx *ctx, uint32_t fn, uint8_t ts_nr)
+ {
+ 	OSMO_ASSERT(gprs_rlcmac_tbf_start_pending(ctx));
+-	if (fn != ctx->tbf_starting_time ||
+-	    ts_nr != ctx->ts_nr)
++	/* The starting time is a frame number on any slot, and its own RTS may have been missed. */
++	if (gsm0502_fncmp(fn, ctx->tbf_starting_time) < 0)
+ 		return;
+ 
+ 	osmo_fsm_inst_dispatch(ctx->fi, GPRS_RLCMAC_TBF_DL_ASS_EV_TBF_STARTING_TIME, NULL);

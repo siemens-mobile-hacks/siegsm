@@ -246,6 +246,7 @@ void l1_publish_scan(unsigned int bank);
 void l1_slots_receive(unsigned int bank, struct gsm_l1_channel c, uint16_t state);
 uint16_t l1_slots_receive_sync(unsigned int bank, struct gsm_l1_channel c);
 void l1_slots_monitor(unsigned int bank, struct gsm_l1_channel c);
+void l1_slots_monitor_at(unsigned int bank, struct gsm_l1_channel c, uint16_t state);
 /* The sync and scan slots return the gain state they were written with (l1_agc_gain()), for
  * the reading that comes of them; the camp's neighbour slots 0. */
 uint16_t l1_slots_neighbour(unsigned int bank, unsigned int k, struct gsm_l1_channel c);
@@ -469,6 +470,7 @@ struct l1_sched_state {
 	uint32_t drx_bcch_fn; /* the start of the BCCH block read last */
 	struct gsm_l1_sleep_info drx_info;
 	uint16_t cbch_shift, grant_wait;
+	uint32_t cbch_back; /* the frame (frames) whose length brought the CBCH's shift back */
 	uint32_t cbch_skip_fn;
 	uint8_t bsic;
 	uint8_t tsc; /* the serving cell's */
@@ -529,6 +531,10 @@ struct l1_sched_state {
 	uint8_t pdch_ul_ref;     /* uplink TBF owning pending data */
 	uint8_t pdch_candidate; /* pending data index + 1 until the DSP selects it */
 	uint8_t pdch_rxlev;      /* its level, RXLEV */
+	uint8_t pdch_ta;         /* the packet channel's own timing advance, when pdch_ta_valid */
+	bool pdch_ta_valid;
+	uint8_t pdch_power;      /* MS_TXPWR_MAX_CCH's level: its most, and its access's */
+	uint8_t pdch_tx_pcl;     /* the level of the block going out */
 	uint8_t pdch_release_frames; /* the release asked for: frames since (0: none; thirty end it whatever came) */
 	struct {
 		struct l1_pdch_slot {
@@ -561,6 +567,7 @@ struct l1_sched_state {
 	uint32_t nb_round_from; /* the frame the round started */
 	struct l1_due_monitor {
 		uint32_t due;
+		uint16_t gain;
 		uint8_t slot;
 		bool valid;
 	} monitor[4];
@@ -639,6 +646,8 @@ bool l1_rach_frame_ok(uint32_t fn);
 void l1_cancel_rach(void);
 void l1_tx_conf(uint8_t link_id);
 void l1_read_burst_level(void);
+/* The monitor of a dedicated channel's frame: its slots, for l1_dedicated_monitor()'s channel. */
+void l1_dedicated_slots(unsigned int bank, bool transmitting);
 void l1_clear_neighbours(void);
 struct gsm_l1_channel l1_dedicated_monitor(bool transmitting);
 void l1_collect_monitor(void);
@@ -725,13 +734,21 @@ struct l1_agc_src;
 /* The EELITE blocks ids[0..n) into src[0..n); a block the index holds itself goes to copy[i]. */
 void l1_find_blocks(const uint16_t *ids, unsigned int n, struct l1_agc_src *src, uint8_t (*copy)[16]);
 
+/* A packet access's CHANNEL REQUEST (TS 44.018 table 9.1.8.1: 0111xxxx). */
+static inline bool l1_packet_ra(uint8_t ra) {
+	return (ra & 0xF0u) == 0x70u;
+}
+
 /*
  * The transmit power (l1_txpower.c, l1_txpwr.h). l1_tx_load() at the layer's start reads the
  * phone's transmit calibration and hands the AM loop's pairs to the RF telegrams. The level:
  * l1_tx_param() records the network's orders. l1_tx_dm_start() applies the assignment.
  * During a dedicated channel l1_tx_frame() applies the advance, snapshots the power
  * and steps toward the new target on the channel's scheduled frames.
- * l1_tx_window() when a window transmits on c: false when the band can't (no calibration for it),
+ * l1_tx_pdch_param() records the packet channel's orders, which take effect at once,
+ * l1_tx_pdch_power() its power parameters; l1_tx_pdch_pcl() is the level of a block that starts
+ * (l1_pktpwr.h), from the levels of l1_tx_pdch_idle_level() and l1_tx_pdch_block_level().
+ * l1_tx_window() when a window transmits on c at the level pcl: false when the band can't (no calibration for it),
  * the window is then left without its transmit; the ramp goes to the TPU at the next frame start
  * (l1_tx_frame_ramp()), as the stock writes it. l1_tx_battery() takes a battery reading and
  * l1_tx_temperature() a board temperature reading (thread); l1_tx_temp_info() what the report shows.
@@ -739,10 +756,16 @@ void l1_find_blocks(const uint16_t *ids, unsigned int n, struct l1_agc_src *src,
 int l1_tx_check(unsigned int *bad_block_id); /* 0 or -errno with the block's id */
 void l1_tx_load(void);
 void l1_tx_param(uint8_t pcl, uint8_t ta);
+void l1_tx_pdch_param(uint8_t pcl, uint8_t ta);
+void l1_tx_pdch_power(const struct gsm_l1_pdch_power *orders);
+uint8_t l1_tx_pdch_pcl(uint8_t band, uint8_t tn);
+struct l1_burst;
+void l1_tx_pdch_idle_level(uint16_t power_x8, uint8_t paging_period);
+void l1_tx_pdch_block_level(const struct l1_burst *bursts); /* its four */
 void l1_tx_sacch_header(uint8_t block[GSM_L1_BLOCK_BYTES]);
 void l1_tx_dm_start(void);
 void l1_tx_frame(uint32_t fn);
-bool l1_tx_window(struct gsm_l1_channel c);
+bool l1_tx_window(struct gsm_l1_channel c, uint8_t pcl);
 void l1_tx_frame_ramp(void);
 void l1_tx_battery(int mv);
 void l1_tx_temperature(int err, int dk); /* err: 0, or the reading's -errno */
@@ -821,6 +844,12 @@ extern volatile bool l1_tx_allowed;
 int l1_agc_status(unsigned int *bad_block_id);
 uint16_t l1_agc_gain(struct gsm_l1_channel c);
 uint8_t l1_agc_measured(struct gsm_l1_channel c, uint16_t used, int16_t level);
+/* The state after a level read at used, the state a carrier starts at from another's, and the
+ * power (-dBm x 8) of a level: none changes the channel's own state. */
+uint16_t l1_agc_moved(struct gsm_l1_channel c, uint16_t used, int16_t level);
+uint16_t l1_agc_start(struct gsm_l1_channel c, uint16_t from);
+uint16_t l1_agc_power(struct gsm_l1_channel c, uint16_t used, int16_t level);
+uint8_t l1_agc_rxlev(int32_t power_x8);
 bool l1_agc_on(void);
 #define L1_MON_REGION (4u * (l1.frames & 1u)) /* of the window being published */
 

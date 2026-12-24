@@ -246,9 +246,9 @@ osmo_lib(osmo_gprs_rlcmac "${gprs}/src/rlcmac" codel.c coding_scheme.c csn1_ts_2
 	ts_44_060.c ts_44_064.c misc.c)
 target_link_libraries(osmo_gprs_rlcmac PUBLIC osmo_gprs_csn1 osmo_gsm)
 # rlcmac's rlcmac.c, rlcmac_dec.c, rlcmac_enc.c, tbf_ul.c, tbf_dl.c, llc_queue.c, tbf_ul_ass_fsm.c,
-# tbf_dl_ass_fsm.c, rlc.h and tbf_dl_ass_fsm.h, gmm's gmm_pdu.c, llc's llc.c and primitive
+# tbf_dl_ass_fsm.c, sched.c, gre.c, rlc.h, tbf_dl_ass_fsm.h, gre.h and pdch_ul_controller.h, gmm's gmm_pdu.c, llc's llc.c and primitive
 # allocators and sndcp's sndcp.c are built from patched copies, the patches applied in this
-# order; the fetched tree is kept. The two headers are rlcmac's own (nothing outside src/rlcmac includes them), so only
+# order; the fetched tree is kept. The four headers are rlcmac's own (nothing outside src/rlcmac includes them), so only
 # osmo_gprs_rlcmac sees the patched copies, ahead of the fetched ones:
 #   rlcmac-n3104-freed-tbf.patch      no T3180 on a TBF that N3104_MAX freed
 #   rlcmac-t3168-single-block.patch   Retry after a missed single block or T3168 expiry
@@ -265,6 +265,9 @@ target_link_libraries(osmo_gprs_rlcmac PUBLIC osmo_gprs_csn1 osmo_gsm)
 #   rlcmac-alloc-fail.patch          no memory for a control block or a TBF drops it, not the stack
 #   llc-alloc-fail.patch             no memory for a primitive or a frame drops the frame
 #   sndcp-alloc-fail.patch           no memory for an N-PDU's copy refuses it
+#   rlcmac-packet-timing.patch       the timing advance of the PACCH messages reaches layer 1
+#   rlcmac-control-ack.patch         the control acknowledgement as access bursts, the POLLING bit
+#   rlcmac-power-control.patch       alpha, gamma and the cell's power parameters reach layer 1
 set(rlcmac_patched "${gen}/patched-gprs")
 set(rlcmac_patched_inc "${rlcmac_patched}/include/osmocom/gprs/rlcmac")
 set(rlcmac_patched_files "${rlcmac_patched}/src/rlcmac/gre.c"
@@ -275,7 +278,8 @@ set(rlcmac_patched_files "${rlcmac_patched}/src/rlcmac/gre.c"
 	"${rlcmac_patched}/src/rlcmac/tbf_ul.c" "${rlcmac_patched}/src/rlcmac/tbf_dl.c"
 	"${rlcmac_patched}/src/rlcmac/llc_queue.c"
 	"${rlcmac_patched}/src/rlcmac/tbf_ul_ass_fsm.c" "${rlcmac_patched}/src/rlcmac/tbf_dl_ass_fsm.c"
-	"${rlcmac_patched_inc}/rlc.h" "${rlcmac_patched_inc}/tbf_dl_ass_fsm.h")
+	"${rlcmac_patched_inc}/rlc.h" "${rlcmac_patched_inc}/tbf_dl_ass_fsm.h"
+	"${rlcmac_patched_inc}/gre.h" "${rlcmac_patched_inc}/pdch_ul_controller.h")
 set(gmm_patched_files "${rlcmac_patched}/src/gmm/gmm_pdu.c")
 set(llc_patched_names llc.c llc_prim.c llc_grr.c llc_ll.c llc_llgmm.c llc_bssgp.c)
 list(TRANSFORM llc_patched_names PREPEND "${gprs}/src/llc/" OUTPUT_VARIABLE llc_fetched_files)
@@ -285,7 +289,8 @@ set(rlcmac_patch_cmds)
 set(rlcmac_patches)
 foreach(p rlcmac-n3104-freed-tbf rlcmac-t3168-single-block rlcmac-starting-time rlcmac-assigned-usf rlcmac-final-ack-no-poll gmm-ms-capabilities
 		rlcmac-dl-ass-no-copy rlcmac-gprs-sns rlcmac-dl-ass-aborts-access rlcmac-match-before-pdch rlcmac-packet-page
-		rlcmac-packet-access rlcmac-alloc-fail llc-alloc-fail sndcp-alloc-fail)
+		rlcmac-packet-access rlcmac-alloc-fail llc-alloc-fail sndcp-alloc-fail rlcmac-packet-timing
+		rlcmac-control-ack rlcmac-power-control)
 	set(patch "${CMAKE_CURRENT_LIST_DIR}/patches/${p}.patch")
 	list(APPEND rlcmac_patches "${patch}")
 	list(APPEND rlcmac_patch_cmds
@@ -304,7 +309,9 @@ add_custom_command(OUTPUT ${rlcmac_patched_files} ${gmm_patched_files} ${llc_pat
 		"${gprs}/src/rlcmac/tbf_dl.c" "${gprs}/src/rlcmac/llc_queue.c"
 		"${gprs}/src/rlcmac/tbf_dl_ass_fsm.c" "${rlcmac_patched}/src/rlcmac"
 	COMMAND ${CMAKE_COMMAND} -E copy "${gprs}/include/osmocom/gprs/rlcmac/rlc.h"
-		"${gprs}/include/osmocom/gprs/rlcmac/tbf_dl_ass_fsm.h" "${rlcmac_patched_inc}"
+		"${gprs}/include/osmocom/gprs/rlcmac/tbf_dl_ass_fsm.h"
+		"${gprs}/include/osmocom/gprs/rlcmac/gre.h"
+		"${gprs}/include/osmocom/gprs/rlcmac/pdch_ul_controller.h" "${rlcmac_patched_inc}"
 	COMMAND ${CMAKE_COMMAND} -E copy "${gprs}/src/gmm/gmm_pdu.c" "${rlcmac_patched}/src/gmm"
 	COMMAND ${CMAKE_COMMAND} -E copy ${llc_fetched_files} "${rlcmac_patched}/src/llc"
 	COMMAND ${CMAKE_COMMAND} -E copy "${gprs}/src/sndcp/sndcp.c" "${rlcmac_patched}/src/sndcp"
@@ -314,6 +321,8 @@ add_custom_command(OUTPUT ${rlcmac_patched_files} ${gmm_patched_files} ${llc_pat
 		"${gprs}/src/rlcmac/tbf_dl.c" "${gprs}/src/rlcmac/llc_queue.c"
 		"${gprs}/src/rlcmac/tbf_dl_ass_fsm.c" "${gprs}/include/osmocom/gprs/rlcmac/rlc.h"
 		"${gprs}/include/osmocom/gprs/rlcmac/tbf_dl_ass_fsm.h" "${gprs}/src/gmm/gmm_pdu.c"
+		"${gprs}/include/osmocom/gprs/rlcmac/gre.h"
+		"${gprs}/include/osmocom/gprs/rlcmac/pdch_ul_controller.h"
 		${llc_fetched_files} "${gprs}/src/sndcp/sndcp.c"
 		${rlcmac_patches}
 	VERBATIM)
@@ -324,6 +333,13 @@ add_dependencies(osmo_gprs_rlcmac osmo_patch_gprs)
 target_sources(osmo_gprs_rlcmac PRIVATE ${rlcmac_patched_files}
 	"${CMAKE_CURRENT_LIST_DIR}/port/rlcmac_size.c")
 target_include_directories(osmo_gprs_rlcmac BEFORE PRIVATE "${rlcmac_patched}/include")
+# An older build's objects name the fetched header in their dependencies: without this, one patched
+# since then leaves them with the old structures.
+get_target_property(rlcmac_sources osmo_gprs_rlcmac SOURCES)
+list(FILTER rlcmac_sources INCLUDE REGEX "\\.c$")
+set_property(SOURCE ${rlcmac_sources} APPEND PROPERTY OBJECT_DEPENDS
+	"${rlcmac_patched_inc}/rlc.h" "${rlcmac_patched_inc}/tbf_dl_ass_fsm.h"
+	"${rlcmac_patched_inc}/gre.h" "${rlcmac_patched_inc}/pdch_ul_controller.h")
 osmo_lib(osmo_gprs_llc "${gprs}/src/llc" crc24.c llc_pdu.c llc_xid.c misc.c)
 add_dependencies(osmo_gprs_llc osmo_patch_gprs)
 target_sources(osmo_gprs_llc PRIVATE ${llc_patched_files})

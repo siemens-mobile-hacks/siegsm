@@ -29,12 +29,14 @@ effective bands in the additional ones. The GPRS class stays 1 until the schedul
 
 ## Radio lifecycle: what is not verified
 
-`gsm_l1_stop()` and every failed start give the mixed-signal clock back to the oscillator, and
-`l1_start()` works again after `l1_stop()` or a failed start: it waits for the old worker and starts
+`gsm_l1_stop()` and every failed start give up the mixed-signal clock (`l1hw_clock_ms_pll(false)`),
+and `l1_start()` works again after `l1_stop()` or a failed start: it waits for the old worker and starts
 from a clean state (`test/host/osmocom/test_l1_restart.c`). Open:
 
-- Audio can share the clock. It plays with either source, but switching the radio off or on while
-  it plays has not been tried on a phone.
+- Audio needs the clock on the PLL: on the oscillator it plays at a quarter of its speed. A host
+  whose audio shares the domain therefore keeps it on the PLL while the DSP runs and may ignore
+  layer 1's call, as FW89 does. Switching the radio off or on while sound plays has not been tried
+  on a phone.
 - `l1_stop()` returns before the worker has ended, and only the next `l1_start()` waits for it. A
   host about to reboot the DSP has no call for that ([Q7 of the API](api.md#10-open-questions)).
 

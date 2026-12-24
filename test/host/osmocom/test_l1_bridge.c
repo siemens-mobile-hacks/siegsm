@@ -135,6 +135,69 @@ static void system_information(void) {
 	resync(0);
 }
 
+/* The packet channel's timing advance and power stay apart from the dedicated channel's. */
+static void channel_orders(void) {
+	uint8_t msg[sizeof(struct l1ctl_info_ul) + sizeof(struct l1ctl_par_req)] = {CHAN_PDCH};
+	struct l1ctl_par_req *req = (void *)(msg + sizeof(struct l1ctl_info_ul));
+
+	req->ta = (int8_t)INPROC_TA_NONE;
+	req->tx_power = 7;
+	assert(!submit(L1CTL_PARAM_REQ, msg, sizeof(msg)));
+	assert(last.type == GSM_L1_PDCH_PARAM_REQ);
+	assert(last.pdch_param.timing_advance == GSM_L1_PDCH_TA_NONE && last.pdch_param.tx_power == 7);
+	req->ta = 63;
+	req->tx_power = INPROC_POWER_KEEP;
+	assert(!submit(L1CTL_PARAM_REQ, msg, sizeof(msg)));
+	assert(last.type == GSM_L1_PDCH_PARAM_REQ);
+	assert(last.pdch_param.timing_advance == 63 && last.pdch_param.tx_power == GSM_L1_PDCH_POWER_KEEP);
+	msg[0] = 0x41; /* SDCCH/8 */
+	req->ta = 4;
+	req->tx_power = 9;
+	assert(!submit(L1CTL_PARAM_REQ, msg, sizeof(msg)));
+	assert(last.type == GSM_L1_PARAM_REQ && last.param.timing_advance == 4 && last.param.tx_power == 9);
+}
+
+/* The uplink's power parameters come after the same request, with nothing else changed. */
+static void power_parameters(void) {
+	struct {
+		struct l1ctl_info_ul ul;
+		struct l1ctl_par_req req;
+		struct osmo_l1ctl_packet_power power;
+	} __attribute__((packed)) msg = {
+	        .ul.chan_nr = CHAN_PDCH, .req = {.ta = INPROC_TA_KEEP, .tx_power = INPROC_POWER_KEEP},
+	        .power = {.alpha = 5, .gamma = {1, 2, 3, 4, 5, 6, 7, 8}, .cell_alpha = 6, .t_avg_w = 13,
+	                  .t_avg_t = 9, .pb = 3, .pc_meas_chan = 1}};
+	const struct gsm_l1_pdch_power *p = &last.pdch_param.power;
+
+	assert(!submit(L1CTL_PARAM_REQ, &msg, sizeof(msg)));
+	assert(last.type == GSM_L1_PDCH_PARAM_REQ && last.pdch_param.has_power);
+	assert(last.pdch_param.timing_advance == GSM_L1_PDCH_TA_KEEP);
+	assert(last.pdch_param.tx_power == GSM_L1_PDCH_POWER_KEEP);
+	assert(p->alpha == 5 && !memcmp(p->gamma, msg.power.gamma, 8) && p->cell_alpha == 6);
+	assert(p->t_avg_w == 13 && p->t_avg_t == 9 && p->pb == 3 && p->pc_meas_chan == 1);
+	assert(!submit(L1CTL_PARAM_REQ, &msg, sizeof(msg) - sizeof(msg.power)));
+	assert(!last.pdch_param.has_power);
+}
+
+/* An uplink block of the packet channel: a coding scheme's length, or the octets of access bursts. */
+static void uplink_blocks(void) {
+	struct {
+		struct l1ctl_gprs_ul_block_req req;
+		uint8_t data[60];
+	} __attribute__((packed)) msg = {.req.hdr = {.fn = htonl(3193), .tn = 2}, .data = {0x7f, 0x05}};
+
+	for (size_t len = 0; len < sizeof(msg.data); len++) {
+		bool ok = len == 1 || len == 2 || len == 23 || len == 34 || len == 40 || len == 54;
+		unsigned before = requests;
+
+		assert(submit(L1CTL_GPRS_UL_BLOCK_REQ, &msg, sizeof(msg.req) + len) == (ok ? 0 : -EINVAL));
+		assert(requests == before + ok);
+		if (ok)
+			assert(last.type == GSM_L1_PDCH_UL_REQ && last.pdch_ul.len == len && last.pdch_ul.tn == 2 &&
+			       last.pdch_ul.fn == 3193 && last.pdch_ul.block[0] == 0x7f);
+	}
+}
+
 int main(void) {
 	radio_up = true;
 	struct l1ctl_ccch_mode_req ccch = {.ccch_mode = 1};
@@ -155,6 +218,9 @@ int main(void) {
 	refusal = 0;
 	assert(!submit(L1CTL_DM_EST_REQ, est, sizeof(est)));
 	assert(pdch_tn == 2 && packet_tsc == 3);
+	/* A poll at a starting time comes before any TBF: its block is asked for from here on. */
+	assert(last.type == GSM_L1_PDCH_REQ && last.pdch_req.uplink && !last.pdch_req.usf_assigned);
+	uplink_blocks();
 
 	struct l1ctl_gprs_ul_tbf_cfg_req ul = {.slotmask = 4, .tbf_ref = 5};
 	assert(!submit(L1CTL_GPRS_UL_TBF_CFG_REQ, &ul, sizeof(ul)));
@@ -179,6 +245,8 @@ int main(void) {
 	uint8_t pin[13] = {0xa0, 0x20, 0, 1, 8};
 	assert(!submit(L1CTL_SIM_REQ, pin, sizeof(pin)));
 	assert(verified == 1 && confirmations == 2 && told == SIEGSM_PIN_OK && !told_tries);
+	channel_orders();
+	power_parameters();
 	pin_counter();
 	system_information();
 	return 0;

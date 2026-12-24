@@ -21,7 +21,8 @@
  *   U+5     the frame start: the block is confirmed
  * The upper layers name the block with the USF of the last block received; they answer with a
  * data block when that USF is theirs, and with a control block whenever the network polled for
- * one there. The DSP gets the assigned USF at configuration (8 for single-block or downlink
+ * one there: an acknowledgement in access bursts is one or two octets instead of a block (fact 62).
+ * The DSP gets the assigned USF at configuration (8 for single-block or downlink
  * only), and again between two blocks when that assignment changes (fact 39).
  */
 #include <string.h>
@@ -29,6 +30,7 @@
 #include <siegsm/port/l1hw.h>
 
 #include "l1_internal.h"
+#include "l1_level.h"
 
 #define BLOCK 4u
 #define RTS_LEAD 9u /* frames between an RTS_IND's step and the block it names */
@@ -132,8 +134,13 @@ static uint32_t block_of(uint32_t fn) {
 	return fn;
 }
 
-static bool is_control(const uint8_t *block) {
-	return (block[0] & 0xC0u) == 0x40u; /* 44.060's control MAC header: payload type 1 */
+static bool is_access(uint8_t len) {
+	return len && len <= GSM_L1_PDCH_ACCESS_MAX;
+}
+
+/* 44.060's control MAC header, payload type 1, or an acknowledgement in access bursts. */
+static bool is_control(const struct l1_pdch_slot *slot) {
+	return is_access(slot->len) || (slot->block[0] & 0xC0u) == 0x40u;
 }
 
 /* The DSP's answer to the last command: taken (-ID) at its next frame task, or refused. */
@@ -197,6 +204,43 @@ static void start(void) {
 	l1.pdch_on_fn = first;
 }
 
+/* The levels of the block being received, taken burst by burst at the mid-frame step. */
+static struct {
+	uint32_t fn;
+	uint8_t n;
+	struct l1_burst burst[BLOCK];
+} levels;
+
+static void burst_level(void) {
+	uint32_t first = block_of(l1.fn);
+	struct l1_burst b;
+
+	if (!l1_level_take(&b) || l1.fn - first >= BLOCK)
+		return;
+	if (levels.fn != first) {
+		levels.fn = first;
+		levels.n = 0;
+	}
+	if (levels.n < BLOCK)
+		levels.burst[levels.n++] = b;
+}
+
+/* A block the DSP decoded was sent, so its bursts say something about the carrier. */
+static void block_level(uint32_t fn) {
+	uint32_t sum = 0;
+
+	if (!levels.n || levels.fn != fn)
+		return;
+	for (unsigned int i = 0; i < levels.n; i++) {
+		l1_call_gain_add(&levels.burst[i]);
+		sum += levels.burst[i].power;
+	}
+	l1.pdch_rxlev = l1_agc_rxlev((int32_t)(sum / levels.n));
+	if (levels.n == BLOCK)
+		l1_tx_pdch_block_level(levels.burst);
+	levels.n = 0;
+}
+
 /* The block the DSP decoded last, reported as the one whose fourth burst came DL_LAG frames
  * before. */
 static void downlink(void) {
@@ -225,7 +269,7 @@ static void downlink(void) {
 	ind.pdch_dl.usf = ind.pdch_dl.block[0] & 7u; /* the first octet's last bits (44.060) */
 	ind.pdch_dl.fire_crc = GSM_L1_CRC_OK;
 	if (l1_agc_on()) {
-		l1.pdch_rxlev = l1.rxlev; /* from the serving monitor of every packet frame */
+		block_level(fn);
 	} else {
 		level = (int16_t)l1hw_dsp_shared_get(0x8Au);
 		if (level > 0)
@@ -256,7 +300,7 @@ static int pick(uint32_t u) {
 			best = (int)i;
 			continue;
 		}
-		bool c = is_control(slot->block), cb = is_control(l1.pdch_tx[best].slot.block);
+		bool c = is_control(slot), cb = is_control(&l1.pdch_tx[best].slot);
 
 		if ((c && !cb) || (c == cb && (int32_t)(fn - l1.pdch_tx[best].fn) < 0))
 			best = (int)i;
@@ -310,7 +354,7 @@ static void uplink(bool release) {
 	if (!l1_pdch_block_start(u) || u < l1.pdch_on_fn)
 		return;
 	i = pick(u);
-	if (i >= 0 && (release || l1.pdch_dsp_usf == L1_PDCH_NO_USF) && !is_control(l1.pdch_tx[i].slot.block))
+	if (i >= 0 && (release || l1.pdch_dsp_usf == L1_PDCH_NO_USF) && !is_control(&l1.pdch_tx[i].slot))
 		i = -1;
 	if (i < 0) {
 		l1_dsp_pdch_ul(NULL, 0, false);
@@ -318,8 +362,8 @@ static void uplink(bool release) {
 	}
 	struct l1_pdch_slot *slot = &l1.pdch_tx[i].slot;
 
-	l1_dsp_pdch_ul(slot->block, slot->len, is_control(slot->block));
-	if (is_control(slot->block)) {
+	l1_dsp_pdch_ul(slot->block, slot->len, is_control(slot));
+	if (is_control(slot)) {
 		activate(i, u);
 		l1.pdch_stat.tx_control++;
 	} else {
@@ -334,7 +378,7 @@ static bool uplink_busy(void) {
 	for (unsigned int i = 0; i < TX_SLOTS; i++) {
 		const struct l1_pdch_slot *slot = &l1.pdch_tx[i].slot;
 
-		if (slot->active || (slot->pending && is_control(slot->block)))
+		if (slot->active || (slot->pending && is_control(slot)))
 			return true;
 	}
 	return false;
@@ -386,7 +430,7 @@ void l1_pdch_frame_start(void) {
 
 				if (slot->active && l1.pdch_tx[i].fn == l1.fn + 1u) {
 					slot->active = false;
-					slot->pending = is_control(slot->block);
+					slot->pending = is_control(slot);
 				}
 			}
 			l1_dsp_pdch_ul(NULL, 0, false);
@@ -416,6 +460,7 @@ void l1_pdch_frame_start(void) {
 			l1.pdch_new_usf = again.usf;
 			l1.pdch_ul_ref = again.ul_ref;
 			l1.pdch_phase = PHASE_STOP;
+			l1_call_gain_start(l1_assigned_carrier(&l1.packet, l1.cell, l1.fn + 1u));
 		}
 		break;
 	}
@@ -465,24 +510,39 @@ void l1_pdch_window(unsigned int bank) {
 	struct l1_mon_hist *hist = &l1.hist[l1.frames % 3u];
 	struct l1_win *w = l1_win_begin();
 	bool on = l1.pdch_phase != PHASE_BACK;
-	bool tx = false;
+	const struct l1_pdch_slot *tx = NULL;
+	bool tx_first = false;
 
 	l1_pdch_frame_step(next);
 	(void)l1_cipher_poll();
 	l1_read_monitors(hist);
 	memset(hist, 0, sizeof(*hist));
+	burst_level();
+	if (l1_pdch_block_start(next))
+		l1_call_gain_move();
 	for (unsigned int i = 0; i < TX_SLOTS; i++) {
-		if (l1.pdch_tx[i].slot.active && (uint32_t)(next - l1.pdch_tx[i].fn) < BLOCK)
-			tx = true;
+		if (!l1.pdch_tx[i].slot.active || (uint32_t)(next - l1.pdch_tx[i].fn) >= BLOCK)
+			continue;
+		tx = &l1.pdch_tx[i].slot;
+		tx_first = next == l1.pdch_tx[i].fn;
 	}
 	l1_win_frame(w);
 	if (on) {
 		l1.pdch_carrier = l1_assigned_carrier(&l1.packet, l1.cell, next);
-		l1_slots_receive(bank, l1.pdch_carrier, l1_agc_gain(l1.pdch_carrier));
+		uint16_t gain = l1_call_gain(l1.pdch_carrier);
+
+		l1_slots_receive(bank, l1.pdch_carrier, gain);
+		l1_level_window(l1.pdch_carrier, gain);
 		l1_win_rx(w);
-		if (tx && l1_tx_window(l1.pdch_carrier)) {
+		if (tx_first)
+			l1.pdch_tx_pcl = l1_tx_pdch_pcl(l1.pdch_carrier.band, l1.pdch_tn);
+		/* Without a timing advance no normal burst goes out: the block is lost on the air. An
+		 * access burst has none, for the network to measure it (EL71 A0BAF780). */
+		bool access = tx && is_access(tx->len);
+
+		if (tx && (access || l1.pdch_ta_valid) && l1_tx_window(l1.pdch_carrier, l1.pdch_tx_pcl)) {
 			l1_slots_transmit(bank, l1.pdch_carrier);
-			l1_win_tx(w, l1_high_band(l1.pdch_carrier.band), l1.dm_ta, true);
+			l1_win_tx(w, l1_high_band(l1.pdch_carrier.band), access ? 0 : l1.pdch_ta, !access);
 		}
 		l1_slots_monitor(bank, l1.pdch_carrier);
 		l1_win_monitor(w);
@@ -499,17 +559,17 @@ static void retire_data(void) {
 	for (unsigned i = 0; i < TX_SLOTS; i++) {
 		struct l1_pdch_slot *slot = &l1.pdch_tx[i].slot;
 
-		if (!is_control(slot->block))
+		if (!is_control(slot))
 			slot->pending = false;
 	}
 }
 
-/* A packet access's CHANNEL REQUEST (TS 44.018 table 9.1.8.1: 0111xxxx) still waiting for its
+/* A packet access's CHANNEL REQUEST still waiting for its
  * slot when a packet channel is established: the channel ended the access, answered or aborted by
  * a downlink assignment (3.5.2.1.2), and the burst is dropped. Sent after the channel, as it
  * waited for, it asked the network for an uplink TBF nobody would use. */
 static void drop_packet_access(void) {
-	if ((l1.rach_ra & 0xF0u) == 0x70u)
+	if (l1_packet_ra(l1.rach_ra))
 		l1_cancel_rach();
 }
 
@@ -555,6 +615,7 @@ void l1_pdch_apply(const struct gsm_l1_msg *m) {
 		again.on = false;
 		if (l1.pdch_phase == PHASE_OFF) {
 			l1.pdch_phase = PHASE_STOP;
+			l1_call_gain_start(l1_assigned_carrier(&m->pdch_req.assignment, l1.cell, l1.fn + 1u));
 		} else if (l1.pdch_phase == PHASE_RELEASE) {
 			l1.pdch_phase = PHASE_ON; /* the channel again before it ended: it goes on */
 		} else if (m->pdch_req.tsc != l1.pdch_tsc && moved) {
@@ -573,20 +634,22 @@ void l1_pdch_apply(const struct gsm_l1_msg *m) {
 	case GSM_L1_PDCH_UL_REQ: {
 		unsigned int idx = TX_SLOTS;
 		uint32_t local_fn = l1_pdch_local_fn(l1.fn, m->pdch_ul.fn);
+		bool access = is_access(m->pdch_ul.len);
+		bool control = access || (m->pdch_ul.block[0] & 0xC0u) == 0x40u;
 
 		l1.pdch_stat.ul_req++;
 		if (l1.pdch_phase != PHASE_ON || m->pdch_ul.tn != l1.pdch_tn ||
-		    gsm_l1_pdch_coding(m->pdch_ul.len) < 0 ||
-		    (is_control(m->pdch_ul.block) && m->pdch_ul.len != GSM_L1_BLOCK_BYTES) ||
+		    (!access && gsm_l1_pdch_coding(m->pdch_ul.len) < 0) ||
+		    (!access && control && m->pdch_ul.len != GSM_L1_BLOCK_BYTES) ||
 		    !l1_pdch_block_start(m->pdch_ul.fn)) {
 			l1.pdch_stat.tx_late++;
 			break;
 		}
-		if (m->pdch_ul.block[0] == 0x7Fu) {
+		if (!access && m->pdch_ul.block[0] == 0x7Fu) {
 			l1.pdch_stat.tx_dummy++; /* the upper layers' filler on a grant: the network skips it */
 			break;
 		}
-		if (l1.pdch_new_usf == L1_PDCH_NO_USF && !is_control(m->pdch_ul.block)) {
+		if (l1.pdch_new_usf == L1_PDCH_NO_USF && !control) {
 			/* A late reply to an RTS cannot reinstate a withdrawn allocation. */
 			l1.pdch_stat.tx_late++;
 			break;
@@ -595,11 +658,11 @@ void l1_pdch_apply(const struct gsm_l1_msg *m) {
 			if (!l1.pdch_tx[i].slot.pending && !l1.pdch_tx[i].slot.active)
 				idx = i;
 		}
-		if (idx == TX_SLOTS && is_control(m->pdch_ul.block)) {
+		if (idx == TX_SLOTS && control) {
 			/* No slot: a control block takes the place of a data block waiting (the network
 			 * polls for the control block, and the data block comes again on its nack). */
 			for (unsigned int i = 0; i < TX_SLOTS; i++) {
-				if (l1.pdch_tx[i].slot.pending && !is_control(l1.pdch_tx[i].slot.block))
+				if (l1.pdch_tx[i].slot.pending && !is_control(&l1.pdch_tx[i].slot))
 					idx = i;
 			}
 			if (idx != TX_SLOTS)

@@ -386,7 +386,8 @@ void l1hw_cpu_request(enum l1hw_cpu_client client, enum l1hw_cpu_level level);
  * gsm_l1_slept(), siegsm/gsm_l1.h): given when the scheduler starts, NULLs when it stops. Thread. */
 void l1hw_sleep_client(uint32_t (*frames)(void), void (*slept)(uint32_t frames));
 /* The mixed-signal domain's clock: the PLL (104 MHz, which the modulator's symbol rate needs)
- * or the oscillator (26 MHz). Thread. */
+ * or the oscillator (26 MHz), as layer 1 needs it. A host whose audio shares the domain may tie the
+ * PLL to the DSP's power instead and ignore this. Thread. */
 void l1hw_clock_ms_pll(bool on);
 
 #ifdef __cplusplus

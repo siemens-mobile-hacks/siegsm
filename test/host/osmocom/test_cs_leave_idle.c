@@ -34,6 +34,8 @@ void mobile_exit(struct osmocom_ms *ms, int force) { assert(0); }
 struct msgb *gsm48_mmevent_msgb_alloc(int msg_type) { assert(0); }
 int gsm48_mmevent_msg(struct osmocom_ms *ms, struct msgb *msg) { assert(0); }
 int gsm_l1_tch_quality(void) { return 0x32; }
+static int tch_rxlev = -1;
+int gsm_l1_tch_rxlev(void) { return tch_rxlev; }
 
 #define SERV 517 /* DCS 1800: no band flag */
 #define NEIGH 512
@@ -319,6 +321,7 @@ static void initial_report(uint8_t channel, bool hopping) {
 	for (unsigned i = 0; i < 3; i++) {
 		ms->meas.frames = 1;
 		ms->meas.rxlev = 34 + i;
+		tch_rxlev = i == 2 ? 40 | 35 << 8 : -1; /* layer 1's own full and subset levels */
 		gsm48_rr_tch_period(ms, channel);
 		if (!gsm_l1_traffic(channel)) {
 			assert(llist_empty(&ms->l2_wq.msg_queue));
@@ -330,7 +333,8 @@ static void initial_report(uint8_t channel, bool hopping) {
 		struct l1ctl_info_ul *ul = (void *)hdr->data;
 		assert(hdr->msg_type == L1CTL_DATA_REQ && ul->chan_nr == channel && ul->link_id == 0x40);
 		const struct gsm48_meas_res *mr = (const void *)(ul->payload + 7);
-		assert(!mr->meas_valid && mr->rxlev_full == 34 + i);
+		assert(!mr->meas_valid && mr->rxlev_full == (i == 2 ? 40 : 34 + i));
+		assert(mr->rxlev_sub == (i == 2 ? 35 : 34 + i));
 		assert(mr->rxqual_full == 2 && mr->rxqual_sub == 3);
 		assert(!ms->meas.frames && osmo_timer_pending(&ms->rrlayer.t_meas));
 		msgb_free(msg);

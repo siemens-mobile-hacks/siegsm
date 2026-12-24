@@ -73,6 +73,7 @@ int osmo_l23_gprs_pdch_release(struct osmocom_ms *ms);
 int osmo_l23_rr_packet_page(struct osmocom_ms *ms, uint8_t need, uint8_t type);
 bool osmo_l23_packet_access_blocked(void);
 bool osmo_l23_packet_page(const Packet_Paging_Request_t *req);
+void osmo_l23_packet_ta(uint8_t ta);
 
 /* The APN node comes after the mobile app's last one (MODEM_APN_NODE, third_party/osmocom/
  * CMakeLists.txt): both apps' own first node is layer23's last plus one. */
@@ -170,6 +171,32 @@ bool osmo_l23_gprs_full_ccch(const struct osmocom_ms *ms) {
 		}
 	}
 	return false;
+}
+
+/* RLC/MAC's (patches/rlcmac-packet-timing.patch): a new timing advance, at the same power. */
+void osmo_l23_packet_ta(uint8_t ta) {
+	if (gprs_ms)
+		(void)osmo_l1ctl_inproc_pdch_param(gprs_ms, ta, INPROC_POWER_KEEP);
+}
+
+/* RLC/MAC's (patches/rlcmac-power-control.patch): the uplink's power parameters. */
+void osmo_l23_packet_power(uint8_t alpha, const uint8_t gamma[8]) {
+	struct osmo_l1ctl_packet_power p = {.alpha = alpha, .cell_alpha = INPROC_POWER_KEEP};
+
+	memcpy(p.gamma, gamma, sizeof(p.gamma));
+	if (gprs_ms)
+		(void)osmo_l1ctl_inproc_packet_power(gprs_ms, &p);
+}
+
+void osmo_l23_packet_cell_power(uint8_t alpha, uint8_t t_avg_w, uint8_t t_avg_t, uint8_t pb,
+                                uint8_t pc_meas_chan) {
+	struct osmo_l1ctl_packet_power p = {.alpha = INPROC_POWER_KEEP, .cell_alpha = alpha,
+	                                    .t_avg_w = t_avg_w, .t_avg_t = t_avg_t, .pb = pb,
+	                                    .pc_meas_chan = pc_meas_chan};
+
+	memset(p.gamma, INPROC_POWER_KEEP, sizeof(p.gamma));
+	if (gprs_ms)
+		(void)osmo_l1ctl_inproc_packet_power(gprs_ms, &p);
 }
 
 static uint32_t page_time_ms(void) {

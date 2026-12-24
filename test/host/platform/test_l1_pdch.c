@@ -10,6 +10,7 @@
 /* EL71 DSP shared RAM, gsm-l1-dsp.md facts 41, 42, 47 and 48. */
 enum { UL = 0x26a, DL = 0x3b2 };
 static uint16_t ram[0x600];
+struct l1_sched_state l1;
 
 uint16_t l1hw_dsp_shared_get(unsigned int word) {
 	return ram[word];
@@ -171,6 +172,14 @@ int main(void) {
 	assert(errors == 12);
 	l1_dsp_pdch_ul(tx, 23, true);
 	assert(ram[UL] == 6 && l1_dsp_pdch_ul_selected());
+	/* The acknowledgement in access bursts (EL71 A0B2002E, A0B20056): 8 bits, then 11. */
+	l1.bsic = 0x2d;
+	memset(ram, 0xaa, sizeof(ram));
+	l1_dsp_pdch_ul((const uint8_t[]){0x7f}, 1, true);
+	assert(!memcmp(ram + UL, (const uint16_t[]){4, 0, 0, 0x7f, 0x2d}, 10));
+	assert(ram[UL + 0x52] == 0xffff && l1_dsp_pdch_ul_selected());
+	l1_dsp_pdch_ul((const uint8_t[]){0xfc, 0x07}, 2, true);
+	assert(!memcmp(ram + UL, (const uint16_t[]){5, 0, 0, 0x7fc, 0x2d}, 10));
 	l1_dsp_pdch_ul(NULL, 0, false);
 	assert(ram[UL] == 0xffff && !l1_dsp_pdch_ul_selected());
 	return 0;

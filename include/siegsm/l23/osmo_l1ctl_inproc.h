@@ -25,6 +25,25 @@ struct osmo_l1ctl_usf {
 int osmo_l1ctl_inproc_ul_tbf(struct osmocom_ms *ms, uint8_t ref, uint8_t mask,
         uint32_t start_fn, const uint8_t usf[8]);
 
+/* The packet channel's timing advance (0..63) and highest power (MS_TXPWR_MAX_CCH as a power control
+ * level), its access bursts' too: an L1CTL_PARAM_REQ on RSL_CHAN_OSMO_PDCH. Both have a value that
+ * keeps the last order; with INPROC_TA_NONE the channel sends access bursts alone until an advance
+ * comes. A power order starts an access: it forgets the last assignment's alpha and gammas. */
+#define INPROC_TA_KEEP    0x7Fu
+#define INPROC_TA_NONE    0xFFu
+#define INPROC_POWER_KEEP 0xFFu
+int osmo_l1ctl_inproc_pdch_param(struct osmocom_ms *ms, uint8_t ta, uint8_t tx_power);
+
+/* The packet channel's power parameters (TS 45.008 10.2.1), after such a request that keeps both:
+ * the fields as the network codes them, INPROC_POWER_KEEP for an alpha or a gamma not given; with
+ * cell_alpha INPROC_POWER_KEEP the rest of the cell's stay as they are too. */
+struct osmo_l1ctl_packet_power {
+	uint8_t alpha;    /* the assignment's, in tenths */
+	uint8_t gamma[8]; /* per timeslot, 2 dB steps */
+	uint8_t cell_alpha, t_avg_w, t_avg_t, pb, pc_meas_chan;
+};
+int osmo_l1ctl_inproc_packet_power(struct osmocom_ms *ms, const struct osmo_l1ctl_packet_power *power);
+
 /* Derived schedule only. A zero period withdraws permission to use an
  * unreserved CCCH block. The callback runs on the Layer23 thread. */
 struct osmo_l1ctl_paging {
