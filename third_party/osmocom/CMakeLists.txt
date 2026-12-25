@@ -573,7 +573,7 @@ if(OSMO_PORT STREQUAL "inproc")
 			apply -p2 "${gprs_patch}"
 		DEPENDS "${l23}/src/modem/grr.c" "${l23}/src/modem/vty.c"
 			"${l23}/include/osmocom/bb/modem/vty.h" "${gprs_patch}" VERBATIM)
-	osmo_lib(l23_gprs "${l23}/src/modem" rlcmac.c)
+	osmo_lib(l23_gprs "${l23}/src/modem")
 	osmo_l23_patch(l23_gprs modem packet-attach app_modem.c)
 	osmo_l23_patch(l23_gprs modem gmm-results gmm.c)
 	osmo_l23_patch(l23_gprs modem pdp-results sm.c)
@@ -581,6 +581,8 @@ if(OSMO_PORT STREQUAL "inproc")
 	# patches/modem-tun-alloc.patch: a packet for the TUN without a msgb is dropped.
 	osmo_l23_patch(l23_gprs modem tun-alloc sndcp.c
 		"${CMAKE_CURRENT_LIST_DIR}/patches/modem-xid-answer.patch")
+	# patches/modem-pdch-msgb-free.patch: every packet channel message is freed.
+	osmo_l23_patch(l23_gprs modem pdch-msgb-free rlcmac.c)
 	target_include_directories(l23_gprs PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../include" "${inproc}")
 	target_sources(l23_gprs PRIVATE "${modem}/grr.c" "${modem}/vty.c" "${inproc}/l23_gprs.c"
 		"${inproc}/l23_gprs_retry.c" "${inproc}/l23_state.c")

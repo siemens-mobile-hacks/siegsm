@@ -335,6 +335,14 @@ if(TARGET l23_mobile)
 		add_test(NAME osmocom.packet_data_${mode} COMMAND test_packet_data ${mode})
 	endforeach()
 
+	add_executable(test_pdch_msgb test_pdch_msgb.c)
+	osmo_l23_patch(test_pdch_msgb modem pdch-msgb-free rlcmac.c)
+	target_include_directories(test_pdch_msgb PRIVATE "${l23}/include")
+	target_compile_options(test_pdch_msgb PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
+	target_link_options(test_pdch_msgb PRIVATE -Wl,--gc-sections)
+	target_link_libraries(test_pdch_msgb PRIVATE l23_common osmo_gprs_rlcmac osmo_gprs_gmm osmo_flags)
+	add_test(NAME osmocom.pdch_msgb COMMAND test_pdch_msgb)
+
 	add_executable(test_mm_disabled test_mm_disabled.c)
 	osmo_mobile_patch(test_mm_disabled mm-no-cell-quiet gsm48_mm.c
 		"${sms_root}/third_party/osmocom/patches/mobile-mm-time.patch")
