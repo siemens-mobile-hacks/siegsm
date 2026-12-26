@@ -219,6 +219,7 @@ static void start(void) {
 	 * timeslot's frame, and the windows keep timeslot 0's places (as the stock's, fact 40). */
 	l1_frame_shift(L1HW_TPU_FRAME_TICKS + TS_TICKS * l1.pdch_tn);
 	moved = true;
+	l1_packet_monitor_start();
 	l1.pdch_on_fn = first;
 }
 
@@ -654,7 +655,7 @@ void l1_pdch_frame_step(uint32_t next) {
 
 /*
  * The window of the frame published now, while the frame runs on the timeslot: the receive and
- * the serving cell's monitor in every frame (the DSP takes the bursts of its blocks), the transmit
+ * a monitor in every frame (the DSP takes the bursts of its blocks), the transmit
  * in the four frames of a block whose record is set. Ending, the window is empty.
  */
 void l1_pdch_window(unsigned int bank) {
@@ -701,13 +702,8 @@ void l1_pdch_window(unsigned int bank) {
 			l1_slots_transmit(bank, l1.pdch_carrier);
 			l1_win_tx(w, l1_high_band(l1.pdch_carrier.band), access ? 0 : l1.pdch_ta, !access);
 		}
-		if (l1_agc_on())
-			l1_slots_monitor_at(bank, l1.pdch_carrier, gain);
-		else
-			(void)l1_slots_monitor(bank, l1.pdch_carrier);
+		l1_packet_slots(bank);
 		l1_win_monitor(w);
-		hist->serving = l1.pdch_carrier.band == l1.cell.band && l1.pdch_carrier.arfcn == l1.cell.arfcn;
-		hist->gain[0] = gain;
 	}
 	l1_win_close(w);
 	/* The index stays while the interference's results come in. */

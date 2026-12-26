@@ -85,6 +85,7 @@ bool l1_dsp_pending(void) {
 	return false;
 }
 
+bool l1_pdch_moved(void) { return false; }
 bool l1_pdch_busy(void) {
 	return false;
 }

@@ -712,6 +712,9 @@ bool l1_rach_frame_ok(uint32_t fn);
 void l1_cancel_rach(void);
 void l1_tx_conf(uint8_t link_id);
 void l1_read_burst_level(void);
+/* The monitor of a packet channel's frame: its slots, for the next carrier of the round. */
+void l1_packet_slots(unsigned int bank);
+void l1_packet_monitor_start(void);
 /* The monitor of a dedicated channel's frame: its slots, for l1_dedicated_monitor()'s channel. */
 void l1_dedicated_slots(unsigned int bank, bool transmitting);
 void l1_clear_neighbours(void);

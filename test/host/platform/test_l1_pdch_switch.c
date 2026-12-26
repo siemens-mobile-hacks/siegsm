@@ -25,6 +25,8 @@ uint8_t l1_tx_pdch_n_avg_i(void) { return 0; }
 unsigned int l1_dsp_mon_next(void) { return 0; }
 int16_t l1_dsp_camp_level(unsigned int region) { (void)region; return L1_LEVEL_NONE; }
 void l1_win_interference(struct l1_win *w) { (void)w; }
+void l1_packet_slots(unsigned int bank) { (void)bank; }
+void l1_packet_monitor_start(void) {}
 void l1_tx_pdch_block_level(const struct l1_burst *b) { (void)b; }
 uint8_t l1_rxlev_of(int16_t level) { return level; }
 void l1hw_tpu_frame_ticks(uint32_t n) { ticks = n; }

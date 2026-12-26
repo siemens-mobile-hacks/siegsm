@@ -15,6 +15,7 @@ void *l23_ctx;
 
 static unsigned left;
 
+bool osmo_l23_rlcmac_network_reselects(void) { return false; }
 void osmo_l23_rlcmac_leave_channel(void) { left++; }
 
 int main(void) {

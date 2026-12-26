@@ -97,6 +97,7 @@ libosmo-gprs, every build (src/rlcmac, src/gmm, src/llc, src/sndcp and rlcmac's 
   rlcmac-leave-channel.patch       the packet channel is left at once, the LLC queues stay (rlcmac/)
   rlcmac-channel-quality.patch     the quality reports carry what layer 1 and RLC measured (rlcmac/)
   rlcmac-interference.patch        the cell's N_AVG_I reaches layer 1 (rlcmac/)
+  rlcmac-network-order.patch       tells whether the network moves the MS, NC2 (rlcmac/)
 port/rlcmac_size.c fails the build if the RLC/MAC entity or the block store grows back. The three
 alloc-fail patches are for memory running out (FW89's doc/gsm.md, "When memory runs out");
 test/host/osmocom/test_gprs_alloc_fail.c runs them without memory.
@@ -152,6 +153,7 @@ osmocom-bb src/host/layer23, every build:
   mobile-equivalent-select.patch   the last network first, then its equivalents
   mobile-deaf-cell.patch           another cell after a random access without an answer
   mobile-deaf-packet-cell.patch    the same after two packet accesses in a row
+  mobile-transfer-reselection.patch  another cell during a packet transfer
   mobile-visited-classes.patch     which special access classes count in a network
   mobile-t310.patch                T310 only runs without tones of the network (mobile/gsm48_cc.c,
                                    as the next two)

@@ -106,22 +106,27 @@ static struct {
 	uint16_t power_x8[4]; /* the timeslots' */
 	unsigned frames[26];  /* interference windows by frame number */
 } mon;
-static void mon_results(unsigned n, uint16_t gain) {
+/* The BCCH carriers: the serving cell's, 30, at -60 dBm, the others 1 dB weaker each from 60 on. */
+static unsigned mon_carrier(struct gsm_l1_channel c) {
+	return c.arfcn == 30 ? 480 : 480 + 8 * (c.arfcn - 59u);
+}
+static void mon_results(unsigned n, struct gsm_l1_channel c, uint16_t gain) {
 	for (unsigned k = 0; k < n; k++) {
 		bool given = mon.index < 8;
 
-		mon.word[given ? mon.index : 0] = (uint16_t)fake_level(n == 1 ? 300 : mon.power_x8[k], gain);
+		mon.word[given ? mon.index : 0] = (uint16_t)fake_level(n == 1 ? mon_carrier(c) : mon.power_x8[k], gain);
 		mon.index = !given ? 0xFFFF : (mon.index + 1) % 8;
 	}
 }
 static void mon_frame(void) {
 	if (!mon.published)
 		return;
-	mon_results(mon.waiting, mon.waiting_gain);
+	mon_results(mon.waiting, mon.waiting_c, mon.waiting_gain);
 	mon.waiting = mon.lost ? 0 : mon.published;
+	mon.waiting_c = mon.c;
 	mon.waiting_gain = mon.gain;
 	if (!mon.late) {
-		mon_results(mon.waiting, mon.waiting_gain);
+		mon_results(mon.waiting, mon.waiting_c, mon.waiting_gain);
 		mon.waiting = 0;
 	}
 	mon.published = 0;
@@ -408,11 +413,13 @@ static struct {
 static uint32_t heard_from;
 static unsigned confirmed;
 static uint32_t confirmed_fn;
+static struct gsm_l1_msg report; /* the last levels of the neighbours */
 
 static void packet_frames(uint32_t end, unsigned power_x8) {
 	for (; l1.fn < end; l1.fn++, l1.frames++) {
 		unsigned before = sent.windows;
 
+		l1_collect_monitor();
 		packet_there = l1_pdch_block_start(l1.fn);
 		l1_pdch_frame_start();
 		if (mon.on)
@@ -427,6 +434,8 @@ static void packet_frames(uint32_t end, unsigned power_x8) {
 		heard[at].ta = sent.ta;
 		struct gsm_l1_msg ind;
 		while (l1_ring_get(&l1.ind, &ind)) {
+			if (ind.type == GSM_L1_NEIGH_PM_IND)
+				report = ind;
 			if (ind.type != GSM_L1_PDCH_UL_CONF)
 				continue;
 			confirmed++;
@@ -620,6 +629,44 @@ static void check_interference(bool late) {
 	packet_frames(3300, 480);
 	gsm_l1_pdch_quality(&q);
 	assert(q.i_level[2] == 0xFF && !mon.frames[12] && !mon.frames[25]);
+	l1_pdch_reset();
+	memset(&mon, 0, sizeof(mon));
+}
+
+/* The serving cell and the neighbours take turns on the packet channel, also while blocks go out, and
+ * are reported every 52-multiframe (EL71 A0B1D5B4). */
+static void check_packet_neighbours(uint16_t arfcn) {
+	struct gsm_l1_msg nb = {.type = GSM_L1_NEIGH_PM_REQ,
+	                        .neigh_pm_req = {.n = 10, .slots = {60, 61, 62, 63, 64, 65, 66, 67, 68, 69}}};
+
+	memset(&mon, 0, sizeof(mon));
+	mon.on = true;
+	mon.index = UINT16_MAX;
+	memcpy(mon.power_x8, (uint16_t[]){640, 640, 640, 640}, sizeof(mon.power_x8));
+	memset(fake_gain, 0, sizeof(fake_gain));
+	camp(GSM_L1_BAND_GSM900, 30);
+	l1.dsp_ready = true;
+	l1.fn = heard_from = 3120;
+	l1.frames = 1;
+	l1_sched_apply(&nb);
+	interference_channel(arfcn, 2, 0);
+	packet_frames(3173, 480);
+	report.type = 0;
+	for (uint32_t u = 3185; u < 3224; u += 4) {
+		if (u % 13 == 12)
+			u++;
+		packet_frames(u - 10, 480);
+		uplink(u, 23, 0x40, 0x07);
+	}
+	packet_frames(3223, 480);
+	assert(heard[3198 - heard_from].on && heard[3202 - heard_from].on && !report.type);
+	packet_frames(3226, 480);
+	assert(report.type == GSM_L1_NEIGH_PM_IND && report.neigh_pm_ind.n == 11);
+	assert(report.neigh_pm_ind.cells[0].c.arfcn == 30 && report.neigh_pm_ind.cells[0].rxlev == 50);
+	assert(l1.rxlev == 50);
+	for (unsigned i = 1; i < 11; i++)
+		assert(report.neigh_pm_ind.cells[i].c.arfcn == 59 + i &&
+		       report.neigh_pm_ind.cells[i].rxlev == 50 - i);
 	l1_pdch_reset();
 	memset(&mon, 0, sizeof(mon));
 }
@@ -1370,6 +1417,8 @@ int main(void) {
 	check_late_control();
 	check_interference(false);
 	check_interference(true);
+	check_packet_neighbours(30);
+	check_packet_neighbours(90);
 	check_usf_change();
 	check_refused_block(true);
 	check_refused_block(false);

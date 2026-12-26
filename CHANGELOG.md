@@ -179,3 +179,6 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
 - The phone tells the packet network where it is: routing area and cell updates, combined attach,
   update and detach in network mode of operation I. The packet identity and key are kept on the SIM
   (EF-LOCIGPRS, EF-KcGPRS). A routing area update that fails leaves the phone registered.
+- A packet transfer is left for a better cell or when the serving one is lost
+  (`mobile-transfer-reselection.patch`, `rlcmac-network-order.patch`): layer 1 measures the neighbours on
+  the packet channel, and `GSM_L1_NEIGH_PM_IND` has the serving cell's level there too.

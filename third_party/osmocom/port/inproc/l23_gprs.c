@@ -88,6 +88,11 @@ void osmo_l23_packet_quality(uint8_t *c_value, uint8_t *sign_var, uint8_t i_leve
 /* patches/mobile-packet-suspend.patch, patches/rlcmac-leave-channel.patch */
 void osmo_l23_gprs_circuit_access(struct osmocom_ms *ms);
 void osmo_l23_rlcmac_leave_channel(void);
+/* patches/mobile-transfer-reselection.patch, patches/rlcmac-network-order.patch */
+bool osmo_l23_gprs_ready(const struct osmocom_ms *ms);
+bool osmo_l23_gprs_cell_change_allowed(void);
+void osmo_l23_gprs_leave_cell(struct osmocom_ms *ms);
+bool osmo_l23_rlcmac_network_reselects(void);
 
 /* The APN node comes after the mobile app's last one (MODEM_APN_NODE, third_party/osmocom/
  * CMakeLists.txt): both apps' own first node is layer23's last plus one. */
@@ -263,6 +268,27 @@ void osmo_l23_gprs_circuit_access(struct osmocom_ms *ms) {
 		osmo_l23_rlcmac_leave_channel();
 	else if (grr_access(ms))
 		osmo_fsm_inst_state_chg(ms->grr_fi, GRR_ST_PACKET_NOT_READY, 0, 0);
+}
+
+bool osmo_l23_gprs_ready(const struct osmocom_ms *ms) {
+	const struct gprs_gmm_entity *g;
+
+	if (ms != gprs_ms || !g_gmm_ctx)
+		return false;
+	llist_for_each_entry(g, &g_gmm_ctx->gmme_list, list)
+		if (gprs_gmm_gmme_ready_timer_running(g))
+			return true;
+	return false;
+}
+
+bool osmo_l23_gprs_cell_change_allowed(void) {
+	return !osmo_l23_rlcmac_network_reselects();
+}
+
+/* GSM322 goes to another cell. The LLC frames waiting go on there. */
+void osmo_l23_gprs_leave_cell(struct osmocom_ms *ms) {
+	if (ms == gprs_ms && grr_transfer(ms))
+		osmo_l23_rlcmac_leave_channel();
 }
 
 /* A copy of an RSLms message to the packet FSM's callback (modem_grr_rslms_cb), which frees it. */
