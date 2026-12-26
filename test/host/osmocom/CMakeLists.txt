@@ -76,6 +76,7 @@ if(TARGET osmo_gprs_rlcmac)
 			release_uplink release_uplink_polled release_poll_lost release_uplink_of_both release_downlink
 			release_downlink_alone release_uplink_normal release_uplink_at_once release_others slot_released slot_kept
 			window_lost window_acknowledged window_lost_both
+			n3102_cell_lost n3102_recovers n3102_new_cell n3102_off n3102_not_sent
 			reject_request reject_without_wait reject_new_cell reject_in_downlink reject_others
 			uplink_moves uplink_new_usf uplink_starts_later uplink_polls_left uplink_finishing uplink_keeps_rest
 			uplink_twice uplink_refused uplink_other_slot uplink_others request_answered request_refused

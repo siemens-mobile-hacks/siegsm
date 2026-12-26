@@ -20,6 +20,7 @@ void *l23_ctx;
 const struct l23_app_info l23_app_info;
 
 void gsm_l1_pdch_quality(struct gsm_l1_pdch_quality *q) { memset(q, 0, sizeof(*q)); }
+void gsm322_packet_access_failed(struct osmocom_ms *phone) { (void)phone; }
 
 static struct osmo_l1ctl_packet_assignment sent;
 static unsigned messages;

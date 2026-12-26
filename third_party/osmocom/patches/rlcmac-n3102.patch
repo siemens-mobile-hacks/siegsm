@@ -1,0 +1,143 @@
+rlcmac: a cell that keeps losing the uplink's acknowledgements is left
+
+TS 44.060 9.3.3.2: N3102 starts at the cell's PAN_MAX. T3182's expiry takes PAN_DEC from it, a PACKET UPLINK
+ACK/NACK that moves the window adds PAN_INC. At zero the MS looks for another cell (9.4.2). The phone tried
+again in the same cell for ever. The EL71 counts the same way (A0E1EC20, A0E1FF46, A0EFED7A) and starts a
+cell reselection (A0E0EA90, A0D8C2F4, A0E0B8F0). Without PAN_DEC or PAN_INC there is no counter.
+
+--- a/include/osmocom/gprs/rlcmac/gre.h
++++ b/include/osmocom/gprs/rlcmac/gre.h
+@@ -75,6 +75,9 @@ bool gprs_rlcmac_poll_pending(void);
+ void gprs_rlcmac_entity_release_tbfs(struct gprs_rlcmac_entity *gre);
+ void gprs_rlcmac_entity_release_dl_tbf(struct gprs_rlcmac_entity *gre);
+ void gprs_rlcmac_wait_after_reject(unsigned int wait_ms);
++void gprs_rlcmac_n3102_reset(void);
++void gprs_rlcmac_n3102_increase(void);
++bool gprs_rlcmac_n3102_decrease(void);
+ 
+ 
+ #define LOGGRE(gre, level, fmt, args...) \
+--- a/src/rlcmac/gre.c
++++ b/src/rlcmac/gre.c
+@@ -254,6 +254,52 @@ void gprs_rlcmac_wait_after_reject(unsigned int wait_ms)
+ 	osmo_timer_schedule(&t3172, wait_ms / 1000, wait_ms % 1000 * 1000);
+ }
+ 
++/* TS 44.060 9.3.3.2: the cell's trust. N3102_START: not counted yet in this cell. */
++#define N3102_START UINT16_MAX
++static uint16_t n3102 = N3102_START;
++
++/* The cell's options, or NULL when they switch the counter off */
++static const GPRS_Cell_Options_t *n3102_options(void)
++{
++	const GPRS_Cell_Options_t *o = &g_rlcmac_ctx->si13ro.u.PBCCH_Not_present.GPRS_Cell_Options;
++
++	if (!g_rlcmac_ctx->si13_available || g_rlcmac_ctx->si13ro.UnionType != 0)
++		return NULL;
++	return o->Exist_PAN && o->PAN_DEC && o->PAN_INC ? o : NULL;
++}
++
++/* TS 44.060 12.24: PAN_MAX stands for 4, 8, ... 32. */
++static uint16_t n3102_limited(unsigned int value, const GPRS_Cell_Options_t *o)
++{
++	return OSMO_MIN(value, (o->PAN_MAX + 1u) * 4u);
++}
++
++void gprs_rlcmac_n3102_reset(void)
++{
++	n3102 = N3102_START;
++}
++
++/* A PACKET UPLINK ACK/NACK moved the window. */
++void gprs_rlcmac_n3102_increase(void)
++{
++	const GPRS_Cell_Options_t *o = n3102_options();
++
++	if (o)
++		n3102 = n3102_limited(n3102_limited(n3102, o) + o->PAN_INC, o);
++}
++
++/* T3182 expired. Returns true when the MS has to leave the cell. */
++bool gprs_rlcmac_n3102_decrease(void)
++{
++	const GPRS_Cell_Options_t *o = n3102_options();
++
++	if (!o)
++		return false;
++	n3102 = n3102_limited(n3102, o);
++	n3102 -= OSMO_MIN(n3102, o->PAN_DEC);
++	return n3102 == 0;
++}
++
+ /* Whether MS has data queued from upper layers waiting to be transmitted in the
+  * Tx queue (an active UL TBF may still have some extra data) */
+ bool gprs_rlcmac_entity_have_tx_data_queued(const struct gprs_rlcmac_entity *gre)
+--- a/src/rlcmac/rlcmac.c
++++ b/src/rlcmac/rlcmac.c
+@@ -106,6 +106,7 @@ void osmo_l23_rlcmac_new_cell(void);
+ void osmo_l23_rlcmac_new_cell(void)
+ {
+ 	gprs_rlcmac_wait_after_reject(0);
++	gprs_rlcmac_n3102_reset();
+ }
+ 
+ /* The cell's NETWORK_CONTROL_ORDER is NC2: the network moves the MS (TS 44.060 5.6.1), which still
+@@ -129,6 +130,7 @@ static void gprs_rlcmac_ctx_free(void)
+ 	struct gprs_rlcmac_entity *gre;
+ 	osmo_timer_del(&cs_release_timer);
+ 	gprs_rlcmac_wait_after_reject(0);
++	gprs_rlcmac_n3102_reset();
+ 
+ 	while ((gre = llist_first_entry_or_null(&g_rlcmac_ctx->gre_list, struct gprs_rlcmac_entity, entry)))
+ 		gprs_rlcmac_entity_free(gre);
+--- a/src/rlcmac/tbf_ul.c
++++ b/src/rlcmac/tbf_ul.c
+@@ -333,6 +333,7 @@ int gprs_rlcmac_ul_tbf_handle_pkt_ul_ack_nack(struct gprs_rlcmac_ul_tbf *ul_tbf,
+ 		.data_len = sizeof(bits_data),
+ 		.cur_bit = 0,
+ 	};
++	uint16_t v_a;
+ 	int rc;
+ 	struct tbf_ul_ass_ev_rx_ul_ack_nack ev_ack = {
+ 		.dlbi = dlbi,
+@@ -347,7 +348,10 @@ int gprs_rlcmac_ul_tbf_handle_pkt_ul_ack_nack(struct gprs_rlcmac_ul_tbf *ul_tbf,
+ 		bsn_begin, bsn_end, num_blocks,
+ 		(gprs_rlcmac_extract_rbb(&bits, show_bits), show_bits));
+ 
++	v_a = gprs_rlcmac_rlc_ul_window_v_a(ul_tbf->ulw);
+ 	rc = gprs_rlcmac_ul_tbf_update_window(ul_tbf, bsn_begin, &bits);
++	if (gprs_rlcmac_rlc_ul_window_v_a(ul_tbf->ulw) != v_a)
++		gprs_rlcmac_n3102_increase();
+ 
+ 	bool was_finished = gprs_rlcmac_tbf_ul_state(ul_tbf) == GPRS_RLCMAC_TBF_UL_ST_FINISHED;
+ 	osmo_fsm_inst_dispatch(ul_tbf->state_fsm.fi, GPRS_RLCMAC_TBF_UL_EV_RX_UL_ACK_NACK, &ev_ack);
+--- a/src/rlcmac/tbf_ul_fsm.c
++++ b/src/rlcmac/tbf_ul_fsm.c
+@@ -407,9 +407,13 @@ static struct osmo_fsm_state tbf_ul_fsm_states[] = {
+ 	},
+ };
+ 
++/* TS 44.060 9.4.2: an abnormal release with cell reselection */
++extern void osmo_l23_packet_cell_lost(void) __attribute__((weak));
++
+ static int tbf_ul_fsm_timer_cb(struct osmo_fsm_inst *fi)
+ {
+ 	struct gprs_rlcmac_tbf_ul_fsm_ctx *ctx = (struct gprs_rlcmac_tbf_ul_fsm_ctx *)fi->priv;
++	bool cell_lost;
+ 
+ 	switch (fi->T) {
+ 	case 3164:
+@@ -444,8 +448,12 @@ static int tbf_ul_fsm_timer_cb(struct osmo_fsm_inst *fi)
+ 		break;
+ 	case 3182:
+ 		LOGPFSML(ctx->fi, LOGL_NOTICE, "T3182 timeout\n");
+-		/* TS 44.060 table 13.1, EL71 A0EFED7A: an abnormal release with random access. */
++		/* TS 44.060 table 13.1, EL71 A0EFED7A: an abnormal release with random access, and in another
++		 * cell when it happens too often. */
++		cell_lost = gprs_rlcmac_n3102_decrease();
+ 		gprs_rlcmac_entity_release_tbfs(ctx->tbf->gre);
++		if (cell_lost && osmo_l23_packet_cell_lost)
++			osmo_l23_packet_cell_lost();
+ 		break;
+ 	default:
+ 		OSMO_ASSERT(0);

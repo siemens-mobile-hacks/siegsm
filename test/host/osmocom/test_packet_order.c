@@ -665,10 +665,95 @@ static void window_lost_both(void) {
 	silent(fn, 20);
 }
 
+/* RAD2-5, TS 44.060 9.3.3.2: N3102. Each TBF is acknowledged once, which resolves the contention and adds
+ * PAN_INC, and then T3182 takes PAN_DEC. The cell's options: PAN_MAX 4. */
+static unsigned cells_lost;
+void osmo_l23_rlcmac_new_cell(void) __attribute__((weak));
+void osmo_l23_packet_cell_lost(void);
+void osmo_l23_packet_cell_lost(void) {
+	assert(!gre()->ul_tbf && !gre()->dl_tbf);
+	cells_lost++;
+}
+
+static void cell_options(uint8_t dec, uint8_t inc) {
+	GPRS_Cell_Options_t *o = &g_rlcmac_ctx->si13ro.u.PBCCH_Not_present.GPRS_Cell_Options;
+
+	g_rlcmac_ctx->si13_available = true;
+	o->Exist_PAN = dec || inc;
+	o->PAN_DEC = dec;
+	o->PAN_INC = inc;
+	o->PAN_MAX = 0;
+}
+
+/* Returns after so many TBFs lost one after the other; the first runs from fn on. */
+static uint32_t lose_uplinks(uint32_t fn, unsigned count) {
+	for (;;) {
+		fn = blocks_for(fill_window(fn), 5.2);
+		assert(!gre()->ul_tbf);
+		if (!--count)
+			return fn;
+		send_len(0x11, 1500);
+		run(0.5);
+		releases = 0;
+		assign_uplink(NONE);
+		fn += 1300;
+		assert(rts(fn, UL_USF) == A_DATA);
+		pacch(uplink_ack(1, false), ACK_NACK, fn + 4);
+		fn += 13;
+	}
+}
+
+static void n3102_cell_lost(void) {
+	cell_options(3, 1);
+	lose_uplinks(uplink_runs(3) + 13, 1);
+	assert(!cells_lost);
+	releases = 0;
+	send_len(0x11, 1500);
+	run(0.5);
+	assign_uplink(NONE);
+	assert(rts(DATA + 13000, UL_USF) == A_DATA);
+	pacch(uplink_ack(1, false), ACK_NACK, DATA + 13004);
+	/* An acknowledgement that acknowledges nothing new adds nothing. */
+	for (unsigned i = 0; i < 4; i++)
+		pacch(uplink_ack(1, false), ACK_NACK, DATA + 13017 + 13 * i);
+	lose_uplinks(DATA + 13078, 1);
+	assert(cells_lost == 1);
+}
+
+static void n3102_recovers(void) {
+	cell_options(3, 3);
+	lose_uplinks(uplink_runs(3) + 13, 5);
+	assert(!cells_lost);
+}
+
+static void n3102_new_cell(void) {
+	cell_options(3, 1);
+	lose_uplinks(uplink_runs(3) + 13, 1);
+	osmo_l23_rlcmac_new_cell();
+	releases = 0;
+	send_len(0x11, 1500);
+	run(0.5);
+	assign_uplink(NONE);
+	assert(rts(DATA + 13000, UL_USF) == A_DATA);
+	pacch(uplink_ack(1, false), ACK_NACK, DATA + 13004);
+	lose_uplinks(DATA + 13013, 1);
+	assert(!cells_lost);
+}
+
+static void n3102_off(void) {
+	cell_options(7, 0);
+	lose_uplinks(uplink_runs(3) + 13, 3);
+	assert(!cells_lost);
+}
+
+static void n3102_not_sent(void) {
+	cell_options(0, 0);
+	lose_uplinks(uplink_runs(3) + 13, 3);
+	assert(!cells_lost);
+}
+
 /* RAD2-7, TS 44.060 7.1.3.2.2, 8.1.1.1.3a and 11.2.1: PACKET ACCESS REJECT. The entry before ours is
  * another phone's. wait: in s, or with fine in units of 20 ms; negative: none. */
-void osmo_l23_rlcmac_new_cell(void) __attribute__((weak));
-
 static void reject(uint32_t fn, RejectID_t id, int wait, bool fine) {
 	RlcMacDownlink_t msg = {0};
 	Packet_Access_Reject_t *r = &msg.u.Packet_Access_Reject;
@@ -1490,6 +1575,7 @@ int main(int argc, char **argv) {
 		T(release_uplink_normal), T(release_uplink_at_once), T(release_others),
 		T(slot_released), T(slot_kept),
 		T(window_lost), T(window_acknowledged), T(window_lost_both),
+		T(n3102_cell_lost), T(n3102_recovers), T(n3102_new_cell), T(n3102_off), T(n3102_not_sent),
 		T(reject_request), T(reject_without_wait), T(reject_new_cell),
 		T(reject_in_downlink), T(reject_others),
 		T(uplink_moves), T(uplink_new_usf), T(uplink_starts_later), T(uplink_polls_left),

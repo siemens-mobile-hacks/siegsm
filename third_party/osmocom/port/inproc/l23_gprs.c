@@ -102,6 +102,9 @@ bool osmo_l23_gprs_ready(const struct osmocom_ms *ms);
 bool osmo_l23_gprs_cell_change_allowed(void);
 void osmo_l23_gprs_leave_cell(struct osmocom_ms *ms);
 bool osmo_l23_rlcmac_network_reselects(void);
+/* patches/rlcmac-n3102.patch, patches/mobile-deaf-packet-cell.patch */
+void osmo_l23_packet_cell_lost(void);
+void gsm322_packet_access_failed(struct osmocom_ms *ms);
 
 /* The APN node comes after the mobile app's last one (MODEM_APN_NODE, third_party/osmocom/
  * CMakeLists.txt): both apps' own first node is layer23's last plus one. */
@@ -352,6 +355,16 @@ bool osmo_l23_gprs_cell_change_allowed(void) {
 void osmo_l23_gprs_leave_cell(struct osmocom_ms *ms) {
 	if (ms == gprs_ms && grr_transfer(ms))
 		osmo_l23_rlcmac_leave_channel();
+}
+
+/* RLC/MAC's transfers fail in this cell (N3102): another one, if there is one, also when the network
+ * orders the reselections itself (TS 45.008 10.1.3.1). What waits is sent there, or here again. */
+void osmo_l23_packet_cell_lost(void) {
+	if (!gprs_ms)
+		return;
+	LOGP(DRR, LOGL_NOTICE, "The packet transfers fail in this cell\n");
+	osmo_l23_gprs_leave_cell(gprs_ms);
+	gsm322_packet_access_failed(gprs_ms);
 }
 
 /* A copy of an RSLms message to the packet FSM's callback (modem_grr_rslms_cb), which frees it. */

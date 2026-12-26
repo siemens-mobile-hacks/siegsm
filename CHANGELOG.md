@@ -212,6 +212,8 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
   during a packet transfer.
 - Frequency hopping with ARFCN 0 in a mobile allocation: it is the first carrier of the sequence, not the last, for
   calls and signalling channels (`mobile-hopping-order.patch`) and for packet channels.
+- N3102 (TS 44.060 9.3.3.2): a cell that loses the uplink's acknowledgements too often, by its own `PAN_DEC`,
+  `PAN_INC` and `PAN_MAX`, is left for another one (`rlcmac-n3102.patch`).
 - GSM off in a connection on a cell without IMSI attachment ends the connection and the SIM's session at once
   (`mobile-detach-connection.patch`).
 - The way back from a search or a choice of a network, and to the automatic choice, waits for the end of a call.
