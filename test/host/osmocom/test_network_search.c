@@ -16,6 +16,10 @@ static int mm_event(struct osmocom_ms *ms, struct msgb *msg);
 #define gsm48_mmevent_msg mm_event
 #define l23_vty_ms_notify ignore_notify
 #include "gsm322.c"
+#include <errno.h>
+#include <osmocom/core/timer.h>
+#include <siegsm/l23/osmo_l23_network.h>
+#include "l23_network.h"
 
 void *l23_ctx;
 int (*l23_app_start)(void), (*l23_app_work)(void), (*l23_app_exit)(void);
@@ -435,6 +439,203 @@ static void test_deaf_packet_cell(void) {
 	assert(!access_failed);
 }
 
+/* ---- the user's choice (port/inproc/l23_network.c) ---- */
+
+static unsigned tells;
+static struct l23_network_choice told;
+
+static void changed(void) {
+	tells++;
+	osmo_l23_network_choice(&told);
+}
+
+/* The loop of the app for ms milliseconds, its timers included. */
+static void loop(unsigned ms) {
+	for (unsigned t = 0; t <= ms; t += 250) {
+		osmo_select_main(1);
+		run();
+		osmo_l23_network_update();
+		run();
+		if (t < ms) {
+			osmo_gettimeofday_override_add(0, 250000);
+			osmo_clock_override_add(CLOCK_MONOTONIC, 0, 250000000);
+		}
+	}
+}
+
+/* On the home network, three others around, the last of them refuses the phone. */
+static void at_home(void) {
+	start(1, 1);
+	if (llist_empty(&ms_list))
+		llist_add_tail(&phone->entity, &ms_list);
+	phone->rrlayer.state = GSM48_RR_ST_IDLE;
+	phone->mmlayer.state = GSM48_MM_ST_MM_IDLE;
+	osmo_l23_network_callback(changed);
+	air[0] = (struct air){40, 1, 1, 5};
+	air[1] = (struct air){60, 262, 2, 6};
+	air[2] = (struct air){20, 262, 3, 7};
+	event(GSM322_EVENT_SWITCH_ON);
+	event(GSM322_EVENT_REG_SUCCESS);
+	loop(0);
+	assert(on(1, 1) && plmn->state == GSM322_A2_ON_PLMN);
+	tells = 0;
+}
+
+static void gone(void) {
+	llist_del(&phone->entity);
+	INIT_LLIST_HEAD(&ms_list);
+}
+
+static bool automatic(void) {
+	return phone->settings.plmn_mode == PLMN_MODE_AUTO && !told.manual;
+}
+
+static void search(void) {
+	assert(osmo_l23_network_search() == 0);
+	loop(1000);
+	assert(told.state == L23_NETWORK_LIST);
+}
+
+static void test_choice(void) {
+	struct l23_network n;
+
+	at_home();
+	air[3] = (struct air){60, 262, 2, 8}; /* another cell of the same */
+	search();
+	assert(told.found == 3 && !told.manual && tells == 2);
+	assert(osmo_l23_network_get(0, &n) == 0 && n.mcc == 1 && n.mnc == 1 && !n.forbidden);
+	assert(osmo_l23_network_get(1, &n) == 0 && n.mnc == 2 && n.signal == 4 && n.name[0]);
+	assert(osmo_l23_network_get(2, &n) == 0 && n.mnc == 3 && n.signal == 2);
+	assert(osmo_l23_network_get(3, &n) == -ENOENT);
+	assert(cs->state == GSM322_C7_CAMPED_ANY_CELL); /* for emergency calls */
+
+	assert(osmo_l23_network_choose(262, 3, false) == 0);
+	loop(1000);
+	assert(told.state == L23_NETWORK_TRYING && told.last.mnc == 3 && on(262, 3));
+	event(GSM322_EVENT_REG_SUCCESS);
+	loop(1000);
+	assert(told.state == L23_NETWORK_CHOSEN && told.manual && on(262, 3));
+	assert(phone->settings.plmn_mode == PLMN_MODE_MANUAL && plmn->state == GSM322_M2_ON_PLMN);
+
+	/* Out of coverage: it stays the chosen one and is found again. */
+	unsigned before = tells;
+	air[2].level = 0;
+	event(GSM322_EVENT_NO_CELL_FOUND);
+	loop(1000);
+	assert(plmn->state == GSM322_M3_NOT_ON_PLMN && tells == before);
+	air[2].level = 30;
+	loop(40000);
+	assert(on(262, 3) && plmn->state == GSM322_M1_TRYING_RPLMN && tells == before);
+	event(GSM322_EVENT_REG_SUCCESS);
+
+	/* Another one that refuses the phone: back to the last choice */
+	search();
+	assert(osmo_l23_network_choose(262, 2, false) == 0);
+	loop(500);
+	gsm_subscr_add_forbidden_plmn(sim, &(struct osmo_plmn_id){.mcc = 262, .mnc = 2}, 11);
+	event(GSM322_EVENT_ROAMING_NA);
+	loop(1000);
+	assert(told.state == L23_NETWORK_REFUSED && told.last.mnc == 2 && told.manual && on(262, 3));
+	event(GSM322_EVENT_REG_SUCCESS);
+
+	assert(osmo_l23_network_automatic() == 0);
+	loop(500);
+	assert(automatic() && told.state == L23_NETWORK_IDLE && cs->state == GSM322_C3_CAMPED_NORMALLY);
+	event(GSM322_EVENT_REG_SUCCESS);
+	assert(plmn->state == GSM322_A2_ON_PLMN);
+	gone();
+}
+
+/* Each way out without a registration ends on the home network again. */
+static void test_choice_fails(void) {
+	enum { EMPTY, CANCELLED, IN_SEARCH, FORGOTTEN, AWAY, REFUSES, SILENT, ROUNDS };
+
+	for (unsigned round = 0; round < ROUNDS; round++) {
+		at_home();
+		if (round == EMPTY)
+			memset(air, 0, sizeof(air));
+		if (round == IN_SEARCH) {
+			assert(osmo_l23_network_search() == 0 && osmo_select_main(1) >= 0);
+			gsm322_plmn_dequeue(phone);
+			gsm322_cs_dequeue(phone);
+			assert(cs->state == GSM322_PLMN_SEARCH);
+			assert(osmo_l23_network_cancel() == 0);
+			loop(500);
+		} else if (round == EMPTY) {
+			assert(osmo_l23_network_search() == 0);
+			loop(1000);
+			assert(told.state == L23_NETWORK_NONE && automatic());
+			air[0] = (struct air){40, 1, 1, 5};
+			loop(60000);
+		} else {
+			search();
+		}
+		if (round == CANCELLED)
+			assert(osmo_l23_network_cancel() == 0);
+		if (round == FORGOTTEN)
+			loop(L23_NETWORK_LIST_S * 1000);
+		if (round >= AWAY) {
+			if (round == AWAY)
+				air[1].level = 0;
+			assert(osmo_l23_network_choose(262, 2, false) == 0);
+			loop(500);
+			if (round == REFUSES) {
+				gsm_subscr_add_forbidden_plmn(sim, &plmn->plmn, 11);
+				event(GSM322_EVENT_ROAMING_NA);
+			}
+			loop(round == SILENT ? 181000 : 1000);
+			assert(told.state == (round == REFUSES ? L23_NETWORK_REFUSED : L23_NETWORK_NOT_FOUND));
+			assert(told.last.mcc == 262 && told.last.mnc == 2);
+		}
+		loop(1000);
+		assert(automatic() && on(1, 1));
+		event(GSM322_EVENT_REG_SUCCESS);
+		assert(plmn->state == GSM322_A2_ON_PLMN);
+		gone();
+	}
+}
+
+/* In a call or without a SIM nothing changes. */
+static void test_choice_not_now(void) {
+	at_home();
+	phone->rrlayer.state = GSM48_RR_ST_DEDICATED;
+	assert(osmo_l23_network_search() == 0);
+	loop(500);
+	assert(told.state == L23_NETWORK_BUSY && automatic() && on(1, 1) && scans == 1);
+	phone->rrlayer.state = GSM48_RR_ST_IDLE;
+	sim->sim_valid = 0;
+	assert(osmo_l23_network_search() == 0);
+	loop(500);
+	assert(told.state == L23_NETWORK_NO_SIM && automatic());
+	assert(osmo_l23_network_choose(0, 1, false) == -EINVAL);
+	assert(osmo_l23_network_search() == 0 && osmo_l23_network_cancel() == 0);
+	loop(500);
+	assert(told.state == L23_NETWORK_IDLE);
+	gone();
+}
+
+/* A start with a chosen network that refuses the phone, or a SIM without a last network. */
+static void test_choice_start(void) {
+	for (unsigned fresh = 0; fresh < 2; fresh++) {
+		at_home();
+		sim->plmn_valid = !fresh;
+		sim->plmn = (struct osmo_plmn_id){.mcc = 262, .mnc = 2};
+		phone->settings.plmn_mode = PLMN_MODE_MANUAL;
+		plmn->state = GSM322_M0_NULL;
+		event(GSM322_EVENT_SWITCH_ON);
+		if (!fresh) {
+			assert(on(262, 2));
+			gsm_subscr_add_forbidden_plmn(sim, &plmn->plmn, 11);
+			sim->plmn_valid = 0;
+			event(GSM322_EVENT_ROAMING_NA);
+		}
+		loop(1000);
+		assert(automatic() && on(1, 1));
+		assert(told.state == (fresh ? L23_NETWORK_IDLE : L23_NETWORK_REFUSED));
+		gone();
+	}
+}
+
 int main(void) {
 	osmo_init_logging2(NULL, &log_info);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
@@ -446,5 +647,12 @@ int main(void) {
 	test_equivalents();
 	test_deaf_cell();
 	test_deaf_packet_cell();
+	osmo_gettimeofday_override = true;
+	osmo_clock_override_enable(CLOCK_MONOTONIC, true);
+	osmo_l23_network_init();
+	test_choice();
+	test_choice_fails();
+	test_choice_not_now();
+	test_choice_start();
 	return 0;
 }

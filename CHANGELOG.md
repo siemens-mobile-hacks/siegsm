@@ -177,3 +177,7 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
 - The phone tells the packet network where it is: routing area and cell updates, combined attach,
   update and detach in network mode of operation I. The packet identity and key are kept on the SIM
   (EF-LOCIGPRS, EF-KcGPRS). A routing area update that fails leaves the phone registered.
+- Added `siegsm/l23/osmo_l23_apn.h`: the access point with user and password (PAP), set at run time in
+  place of the configuration's name.
+- Added `siegsm/l23/osmo_l23_network.h`: a search for networks, a choice from its list, and back to the
+  automatic choice; a search or a choice that fails goes back to the network from before.
