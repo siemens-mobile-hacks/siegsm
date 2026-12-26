@@ -198,7 +198,7 @@ static void dispatch(void *unused) {
 	rp_ref++;
 	pthread_mutex_unlock(&lock);
 	if (!repeats)
-		l23_sms_reference_used(ms, payload.reference);
+		l23_sms_reference_used(payload.reference);
 	int rc = gsm411_tx_sms_submit(ms, sca, sms);
 	if (rc < 0 && active)
 		finish(rc);

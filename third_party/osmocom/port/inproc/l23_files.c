@@ -24,8 +24,6 @@
 
 #define RETRY_S    10
 #define RETRIES    5
-#define DF_GSM     0x7f20
-#define DF_TELECOM 0x7f10
 
 /* EF-SMSS: byte 0 is the TP-MR used last. Read by any thread. */
 static uint8_t smss[16];
@@ -109,23 +107,33 @@ static void written(struct osmocom_ms *ms, struct msgb *msg) {
 	msgb_free(msg);
 }
 
-void l23_sms_reference_used(struct osmocom_ms *ms, uint8_t reference) {
-	if (sms_reference < 0 || smss[0] == reference)
+void l23_sim_update(uint16_t dir, uint16_t file, uint8_t record, const uint8_t *data, size_t n) {
+	struct osmocom_ms *ms = at.ms;
+	if (!ms)
 		return;
-	sms_reference = smss[0] = reference;
 	uint32_t handle = sim_open(ms, written);
-	struct msgb *msg = handle ? gsm_sim_msgb_alloc(handle, SIM_JOB_UPDATE_BINARY) : NULL;
+	struct msgb *msg = handle ? gsm_sim_msgb_alloc(handle,
+	        record ? SIM_JOB_UPDATE_RECORD : SIM_JOB_UPDATE_BINARY) : NULL;
 	if (!msg) {
 		if (handle)
 			sim_close(ms, handle);
 		return;
 	}
 	struct sim_hdr *sh = (struct sim_hdr *)msg->data;
-	sh->path[0] = DF_TELECOM;
+	sh->path[0] = dir;
 	sh->path[1] = 0;
-	sh->file = 0x6f43;
-	memcpy(msgb_put(msg, smss_n), smss, smss_n);
+	sh->file = file;
+	sh->rec_no = record;
+	sh->rec_mode = 4; /* absolute */
+	memcpy(msgb_put(msg, n), data, n);
 	sim_job(ms, msg);
+}
+
+void l23_sms_reference_used(uint8_t reference) {
+	if (sms_reference < 0 || smss[0] == reference)
+		return;
+	sms_reference = smss[0] = reference;
+	l23_sim_update(DF_TELECOM, 0x6f43, 0, smss, smss_n);
 }
 
 static const struct l23_file files[] = {
@@ -137,6 +145,8 @@ static const struct l23_file files[] = {
 	{DF_TELECOM, 0x6f4b, true, 0, l23_fdn_extended, l23_fdn_extension, l23_fdn_extensions_end},
 	{DF_TELECOM, 0x6f43, false, 0, sms_service, on_smss, NULL},
 	{DF_TELECOM, 0x6f42, true, 1, NULL, on_smsp, NULL},
+	{DF_GSM, 0x6fca, true, 1, NULL, l23_waiting_status, NULL},
+	{DF_GSM, 0x6f11, false, 0, NULL, l23_waiting_cphs, l23_waiting_end},
 };
 #define FILES (sizeof(files) / sizeof(files[0]))
 
@@ -253,6 +263,7 @@ static void forget(void) {
 	sms_reference = -1;
 	sms_validity = 0xff;
 	l23_fdn_forget();
+	l23_waiting_forget();
 }
 
 static int on_signal(unsigned subsys, unsigned signal, void *handler, void *data) {

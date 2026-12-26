@@ -18,6 +18,7 @@
 #include <siegsm/l23/osmo_l23_fdn.h>
 #include <siegsm/l23/osmo_l23_sim.h>
 #include <siegsm/l23/osmo_l23_sms.h>
+#include <siegsm/l23/osmo_l23_waiting.h>
 
 #include "l23_files.h"
 
@@ -230,7 +231,7 @@ static void messages(void) {
 	insert(-1u);
 	assert(osmo_l23_sms_last_reference() == 41 && osmo_l23_sms_validity() == 0xa7);
 	card.updates = 0;
-	l23_sms_reference_used(ms, 42);
+	l23_sms_reference_used(42);
 	run(-1u);
 	assert(osmo_l23_sms_last_reference() == 42 && card.updates == 1 && card.updated == 0x6f43);
 	assert(card.written_n == 2 && card.written[0] == 42 && card.written[1] == 0xfe);
@@ -246,9 +247,57 @@ static void messages(void) {
 	card_put(0x7f20, 0x6f38, 0, sst_none, sizeof(sst_none));
 	insert(-1u);
 	card.updates = 0;
-	l23_sms_reference_used(ms, 7);
+	l23_sms_reference_used(7);
 	run(-1u);
 	assert(osmo_l23_sms_last_reference() == -1 && !card.updates);
+}
+
+static unsigned told;
+static uint8_t told_count[4];
+
+static void on_waiting(const uint8_t count[4]) {
+	told++;
+	memcpy(told_count, count, 4);
+}
+
+static void waiting(void) {
+	static uint8_t mwis[2][5] = {{0x05, 3, 9, 0, 0}}, flags[2] = {0x5a, 0x55};
+
+	osmo_l23_waiting_callback(on_waiting);
+	begin();
+	insert(-1u);
+	osmo_l23_waiting_keep((uint8_t[]){1, 0, 0, 0});
+	card.updates = 0;
+	run(-1u);
+	assert(!told && !card.updates); /* the card keeps nothing */
+
+	card_put(0x7f20, 0x6f11, 0, flags, sizeof(flags));
+	insert(-1u);
+	assert(told == 1 && !memcmp(told_count, "\xff\0\0\0", 4));
+	osmo_l23_waiting_keep((uint8_t[]){0, 1, 0, 0});
+	run(-1u);
+	assert(card.updates == 1 && card.updated == 0x6f11 && !memcmp(card.written, "\x55\x55", 2));
+
+	card_put(0x7f20, 0x6fca, 5, mwis, sizeof(mwis));
+	insert(-1u);
+	assert(told == 2 && !memcmp(told_count, "\3\0\xff\0", 4));
+	card.updates = 0;
+	/* Written once: the count of a kind that is off is cleared. */
+	osmo_l23_waiting_keep(told_count);
+	osmo_l23_waiting_keep(told_count);
+	run(-1u);
+	assert(card.updates == 1 && !memcmp(card.written, "\5\3\0\0\0", 5));
+	card.updates = 0;
+	osmo_l23_waiting_keep((uint8_t[]){0xff, 0, 2, 0});
+	run(-1u);
+	assert(card.updates == 1 && card.updated == 0x6fca && card.updated_record == 1);
+	assert(card.written_n == 5 && !memcmp(card.written, "\x05\0\0\2\0", 5));
+
+	/* Records too short, or never written. */
+	card_put(0x7f20, 0x6fca, 4, mwis, 4);
+	card_put(0x7f20, 0x6f11, 0, "\xff", 1);
+	insert(-1u);
+	assert(told == 2);
 }
 
 int main(void) {
@@ -267,5 +316,6 @@ int main(void) {
 	calls();
 	unknown();
 	messages();
+	waiting();
 	return 0;
 }

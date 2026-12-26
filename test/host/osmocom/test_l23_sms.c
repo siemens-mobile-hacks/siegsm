@@ -19,7 +19,7 @@
 /* Fixed dialling's answer. */
 static int fdn;
 int osmo_l23_fdn_check(const char *number) { (void)number; return fdn; }
-void l23_sms_reference_used(struct osmocom_ms *ms, uint8_t reference) { (void)ms; (void)reference; }
+void l23_sms_reference_used(uint8_t reference) { (void)reference; }
 
 LLIST_HEAD(ms_list);
 static struct osmocom_ms phone;

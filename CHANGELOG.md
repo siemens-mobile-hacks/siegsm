@@ -141,3 +141,5 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
   longer 21.
 - The IMEISV is the IMEI's first 14 digits and two of the firmware's version, which
   `osmo_l1ctl_inproc_set_software_version()` sets.
+- Added `siegsm/l23/osmo_l23_waiting.h`: the SIM's mailbox indications (EF-MWIS, CPHS), read with the
+  card and kept there.

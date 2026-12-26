@@ -7,6 +7,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define DF_GSM     0x7f20
+#define DF_TELECOM 0x7f10
+
 struct l23_file {
 	uint16_t dir, file;
 	bool records;         /* linear fixed or cyclic, else transparent */
@@ -25,10 +28,17 @@ bool l23_sim_service(unsigned service);
 unsigned l23_sim_phase(void);
 
 void l23_files_init(void);
+/* Writes a file, or a record (from 1), of the card that was read last. A failure stays unknown. */
+void l23_sim_update(uint16_t dir, uint16_t file, uint8_t record, const uint8_t *data, size_t n);
 
 /* Keeps the TP-MR about to be sent in the card's EF-SMSS, if it has one. */
-struct osmocom_ms;
-void l23_sms_reference_used(struct osmocom_ms *ms, uint8_t reference);
+void l23_sms_reference_used(uint8_t reference);
+
+/* l23_waiting.c */
+void l23_waiting_forget(void);
+void l23_waiting_status(unsigned record, unsigned count, const uint8_t *data, size_t n);
+void l23_waiting_cphs(unsigned record, unsigned count, const uint8_t *data, size_t n);
+void l23_waiting_end(int result, bool valid);
 
 /* l23_fdn.c */
 bool l23_fdn_wanted(void);

@@ -166,7 +166,7 @@ if(TARGET l23_common)
 			git -C "${files_dir}" apply -p2 ${files_patches}
 		DEPENDS "${FW89_OSMOCOM_SRC}/osmocom-bb/${files_src}/sim.c" ${files_patches} VERBATIM)
 	add_executable(test_sim_files test_sim_files.c "${files_dir}/${files_src}/sim.c"
-		"${inproc}/l23_files.c" "${inproc}/l23_fdn.c" "${plmn_src}/networks.c")
+		"${inproc}/l23_files.c" "${inproc}/l23_fdn.c" "${inproc}/l23_waiting.c" "${plmn_src}/networks.c")
 	add_dependencies(test_sim_files l23_common)
 	target_include_directories(test_sim_files PRIVATE "${siegsm_inc}" "${inproc}" "${plmn_src}"
 		"${FW89_OSMOCOM_SRC}/osmocom-bb/${files_src}"

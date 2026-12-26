@@ -50,8 +50,7 @@ static unsigned card_writes;
 
 int osmo_l23_sms_last_reference(void) { return -1; }
 uint8_t osmo_l23_sms_validity(void) { return 0xff; }
-void l23_sms_reference_used(struct osmocom_ms *ms, uint8_t reference) {
-	assert(ms == phone);
+void l23_sms_reference_used(uint8_t reference) {
 	card_ref = reference;
 	card_writes++;
 }
