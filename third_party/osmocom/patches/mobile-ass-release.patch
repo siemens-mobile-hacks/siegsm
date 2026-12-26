@@ -3,6 +3,7 @@ mobile: the link ends while an assignment waits for its starting time
 Until layer 2 is suspended the old channel's link is the connection's. When it failed, or
 the network released it, RR went back to the channel of an earlier assignment, or to none,
 as after a failed new one. cd_last has a channel only once the phone has left it.
+A failed new channel also left a message behind.
 
 --- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
 +++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
@@ -37,3 +38,13 @@ as after a failed new one. cd_last has a channel only once the phone has left it
  		/* deactivate channel */
  		l1ctl_tx_dm_rel_req(ms);
  		ms->meas.rl_fail = 0;
+@@ -6824,9 +6834,6 @@ static int gsm48_rr_rel_cnf(struct osmocom_ms *ms, struct msgb *msg)
+ 		gsm48_rr_activate_channel(ms, &rr->cd_now, ma, ma_len);
+ 
+ 		/* re-establish old link */
+-		nmsg = gsm48_l3_msgb_alloc();
+-		if (!nmsg)
+-			return -ENOMEM;
+ 		rr->modify_state = GSM48_RR_MOD_ASSIGN_RESUME;
+ 		return gsm48_rr_tx_ass_fail(ms,
+ 			GSM48_RR_CAUSE_PROT_ERROR_UNSPC,

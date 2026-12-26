@@ -17,6 +17,7 @@ static int record_rslms(struct msgb *msg, struct lapdm_channel *lc);
 static void record_timer(struct osmo_timer_list *timer, int seconds, int microseconds);
 
 /* Declared before the renaming, so that only RR's calls are taken. */
+#include <osmocom/core/talloc.h>
 #include <osmocom/core/timer.h>
 #include <osmocom/bb/common/l1ctl.h>
 #include <siegsm/gsm_l1.h>
@@ -99,6 +100,7 @@ static int record_crypto(uint8_t algo, const uint8_t *key, uint8_t len) {
 #undef osmo_timer_schedule
 
 struct l23_global_config l23_cfg;
+extern void *tall_msgb_ctx;
 struct llist_head ms_list;
 void *l23_ctx;
 char *config_dir;
@@ -270,8 +272,11 @@ static void test_assignment_fails(void) {
 	confirm(gsm48_rr_susp_cnf_dedicated);
 	assert(seen.dm_est == 1 && seen.arfcn == 62);
 	assert(seen.prim == RSL_MT_RES_REQ && seen.l3[1] == GSM48_MT_RR_ASS_COMPL);
-	/* No answer on the new channel: layer 2 gives up. */
+	/* No answer on the new channel: layer 2 gives up. Every message sent has been freed. */
+	size_t messages = talloc_total_blocks(tall_msgb_ctx);
+
 	confirm(gsm48_rr_rel_cnf);
+	assert(talloc_total_blocks(tall_msgb_ctx) == messages);
 	assert(seen.dm_est == 2 && seen.arfcn == 30);
 	failure(RSL_MT_RECON_REQ, 0x2f, 0x6f);
 	assert(ms.rrlayer.cd_now.chan_nr == 0x41);
@@ -1104,6 +1109,7 @@ static void test_suspension(void) {
 }
 
 int main(void) {
+	msgb_talloc_ctx_init(NULL, 0);
 	osmo_init_logging2(NULL, &log_info);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
 	test_support();
