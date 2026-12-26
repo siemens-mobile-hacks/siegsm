@@ -126,13 +126,7 @@ static void test_direct_1(void) {
 
 	assert(order(&f) == 0);
 	EXPECT(33, 1, 20, 26, 47);
-	/* ARFCN 0 is the eleventh in the bitmap, and the first of the hopping list. */
-	cell_channels(true);
-	f = direct_1(11, 0x04, 0x02);
-	assert(order(&f) == 0);
-	EXPECT(33, 1, 0, 23);
-	cell_channels(false);
-	f.u.Direct_encoding_1.MAIO = 2;
+	f.u.Direct_encoding_1.MAIO = 3;
 	refused(&f);
 	f = direct_1(8, 0, 0);
 	refused(&f);
@@ -164,6 +158,51 @@ static void test_direct_2(void) {
 	f = indirect(15);
 	assert(order(&f) == 0);
 	EXPECT(7, 1, 100, 101, 108);
+	/* From 1022 on, over the end: 1022, 0 and 1. */
+	f = (Frequency_Parameters_t){.TSC = 6,
+	                             .UnionType = 3,
+	                             .u.Direct_encoding_2 = {.MAIO = 2, .HSN = 7, .Length_of_MA_Frequency_List = 5,
+	                                                     .MA_Frequency_List = {0x8f, 0xff, 0x30, 0, 0}}};
+	assert(order(&f) == 0);
+	EXPECT(7, 2, 0, 1, 1022);
+	f = indirect(15);
+	assert(order(&f) == 0);
+	EXPECT(7, 1, 0, 1, 1022);
+}
+
+/* TS 44.018 10.5.2.21, TS 44.060 12.10a: ARFCN 0 is the cell allocation's last channel, here the eleventh.
+ * TS 45.002 6.2.3: the hopping list begins with the lowest ARFCN, 0 too. */
+static void test_arfcn_0(void) {
+	static const uint8_t alloc[2] = {0x04, 0x02};
+	Frequency_Parameters_t f = direct_1(11, 0x04, 0x02);
+
+	cell_channels(true);
+	assert(order(&f) == 0);
+	EXPECT(33, 1, 0, 23);
+	f = direct_1(8, 0, 0);
+	f.u.Direct_encoding_1.GPRS_Mobile_Allocation.UnionType = 1;
+	f.u.Direct_encoding_1.GPRS_Mobile_Allocation.u.ARFCN_index_list =
+	        (ARFCN_index_list_t){.ElementsOf_ARFCN_INDEX = 8, .ARFCN_INDEX = {0, 1, 2, 3, 4, 5, 6, 7}};
+	assert(order(&f) == 0);
+	EXPECT(33, 1, 0, 44, 47);
+	f.u.Direct_encoding_1.GPRS_Mobile_Allocation.u.ARFCN_index_list =
+	        (ARFCN_index_list_t){.ElementsOf_ARFCN_INDEX = 8, .ARFCN_INDEX = {10, 1, 2, 3, 4, 5, 6, 7}};
+	assert(order(&f) == 0);
+	EXPECT(33, 1, 20, 44, 47);
+	osmo_l23_packet_first_carriers(12, alloc, 2);
+	f = indirect(15);
+	assert(order(&f) == 0);
+	EXPECT(12, 1, 0, 23);
+	g_rlcmac_ctx->si13_available = true;
+	g_rlcmac_ctx->si13ro.Exist_MA = 1;
+	g_rlcmac_ctx->si13ro.GPRS_Mobile_Allocation = direct_1(11, 0x04, 0x02).u.Direct_encoding_1.GPRS_Mobile_Allocation;
+	f = indirect(14);
+	assert(order(&f) == 0);
+	EXPECT(33, 1, 0, 23);
+	cell_channels(false);
+	memset(&g_rlcmac_ctx->si13ro, 0, sizeof(g_rlcmac_ctx->si13ro));
+	g_rlcmac_ctx->si13_available = false;
+	osmo_l23_packet_first_carriers(0, NULL, 0);
 }
 
 static void test_indirect(void) {
@@ -228,6 +267,7 @@ int main(void) {
 	test_arfcn();
 	test_direct_1();
 	test_direct_2();
+	test_arfcn_0();
 	test_indirect();
 	test_slots();
 	return 0;

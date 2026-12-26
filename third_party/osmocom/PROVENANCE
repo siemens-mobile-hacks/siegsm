@@ -187,7 +187,7 @@ osmocom-bb src/host/layer23, the in-process build (OSMO_PORT=inproc) only:
   mobile-emergency-bearer.patch    EMERGENCY SETUP with the bearer capability
   mobile-refuse-data-calls.patch   data and fax calls are refused without a data channel
   mobile-rxqual.patch              L1CTL's error counts in the serving cell's report
-                                   (mobile/gsm48_rr.c, as the next fifteen)
+                                   (mobile/gsm48_rr.c, as the next sixteen)
   mobile-packet-page.patch         takes the circuit paging of the PACCH
   mobile-initial-report.patch      the first measurement report is queued on the new channel
   mobile-tch-period.patch          measurements are refreshed at the TCH reporting boundary
@@ -206,6 +206,7 @@ osmocom-bb src/host/layer23, the in-process build (OSMO_PORT=inproc) only:
   mobile-visited-classes-rr.patch  the access classes of mobile-visited-classes.patch for requests
   mobile-packet-suspend.patch      a connection ends the packet channel and suspends the packet
                                    service
+  mobile-hopping-order.patch       ARFCN 0 is the first carrier of a hopping list
   mobile-sms.patch                 a received TPDU goes to storage before the RP-ACK, and the result
                                    of a submission is reported (mobile/gsm411_sms.c)
   mobile-ussd.patch                phone USSD sessions are bound to their own SS transaction and get
@@ -216,7 +217,8 @@ osmocom-bb src/host/layer23, the in-process build (OSMO_PORT=inproc) only:
   modem-gprs-in-mobile.patch       the modem app's GPRS inside the mobile app:
     modem/grr.c    the packet access keeps its own request reference and state, because the mobile
                    app owns ms->rrlayer; SI13 goes to RLC/MAC; the channel's timing advance
-                   and power are ordered; a short mobile allocation is read within its octets;
+                   and power are ordered; a short mobile allocation is read within its octets,
+                   and ARFCN 0 is the first of its carriers;
                    a packet channel on the 1900 band;
                    Max retrans + 1 channel requests by Tx-integer, and a pause after an access
                    that failed or was rejected

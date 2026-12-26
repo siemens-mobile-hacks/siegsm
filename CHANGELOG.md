@@ -210,6 +210,8 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
 - `l23/osmo_l1ctl_inproc.h`: added `osmo_l1ctl_inproc_packet_param_start()` and
   `osmo_l1ctl_inproc_packet_assignment()`, the starting frame, the carriers and the timeslots of an assignment
   during a packet transfer.
+- Frequency hopping with ARFCN 0 in a mobile allocation: it is the first carrier of the sequence, not the last, for
+  calls and signalling channels (`mobile-hopping-order.patch`) and for packet channels.
 - GSM off in a connection on a cell without IMSI attachment ends the connection and the SIM's session at once
   (`mobile-detach-connection.patch`).
 - The way back from a search or a choice of a network, and to the automatic choice, waits for the end of a call.

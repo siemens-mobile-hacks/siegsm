@@ -120,7 +120,7 @@ static void check_orders(void) {
 	lp = (struct osmo_gprs_rlcmac_l1ctl_prim){.pdch_est_req = {.fh = true, .ta = 3,
 	        .fhp = {.ma_len = 2, .ma = {0x06, 0x01}}}};
 	osmo_fsm_inst_dispatch(fi, GRR_EV_PDCH_ESTABLISH_REQ, &lp);
-	assert(!strcmp(order, "ph") && hops == 3 && hop[0] == 10 && hop[1] == 19 && hop[2] == 0);
+	assert(!strcmp(order, "ph") && hops == 3 && hop[0] == 0 && hop[1] == 10 && hop[2] == 19);
 
 	/* A packet channel of a PCS 1900 cell, whose number DCS 1800 has too. */
 	for (unsigned pcs = 0; pcs < 2; pcs++) {
@@ -153,6 +153,12 @@ static void check_allocations(void) {
 	assert(grr_hopping_channels(&ms, all, 1, ma) == 8 && ma[7] == 17);
 	assert(grr_hopping_channels(&ms, all, 8, ma) == 64 && ma[63] == 73);
 	assert(grr_hopping_channels(&ms, all, 0, ma) == 0);
+	/* ARFCN 0 has the cell allocation's last bit, and the hopping list's first place (TS 45.002 6.2.3). */
+	cell_channels(3, false);
+	ms.cellsel.sel_si.freq[0].mask = 1;
+	assert(grr_hopping_channels(&ms, (const uint8_t[]){0x0a}, 1, ma) == 2 && ma[0] == 0 && ma[1] == 11);
+	assert(grr_hopping_channels(&ms, (const uint8_t[]){0x08}, 1, ma) == 1 && ma[0] == 0);
+	assert(grr_hopping_channels(&ms, (const uint8_t[]){0x07}, 1, ma) == 3 && ma[0] == 10);
 }
 
 static unsigned assignment(bool hopping, uint8_t len, uint8_t octet) {

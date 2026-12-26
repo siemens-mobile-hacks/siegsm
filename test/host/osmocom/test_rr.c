@@ -666,6 +666,37 @@ static void test_assignment_hopping(void) {
 	}
 }
 
+/* TS 45.002 6.2.3: the hopping list begins with the lowest ARFCN, 0 too. In a mobile allocation's bits it
+ * comes after the cell's other channels (TS 44.018 10.5.2.21). */
+static void test_assignment_hopping_arfcn_0(void) {
+	static const struct {
+		uint8_t len, element[11];
+		uint16_t ma[3];
+		uint8_t n;
+	} with_0[] = {
+		{3, {GSM48_IE_MA_AFTER, 1, 0x05}, {0, 70}, 2},
+		{3, {GSM48_IE_MA_AFTER, 1, 0x07}, {0, 70, 72}, 3},
+		{3, {GSM48_IE_MA_AFTER, 1, 0x04}, {0}, 1},
+		{3, {GSM48_IE_MA_AFTER, 1, 0x03}, {70, 72}, 2},
+		{6, {GSM48_IE_FREQ_L_AFTER, 4, 0x8e, 0, 0x20}, {0, 2}, 2},
+		{10, {GSM48_IE_FRQSHORT_AFTER, 0x8e, 0, 0x20}, {0, 2}, 2},
+		{10, {GSM48_IE_F_CH_SEQ_AFTER, 0, 0x20}, {0, 2}, 2},
+	};
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(with_0); i++) {
+		uint8_t data[64] = {0x06, GSM48_MT_RR_ASS_CMD, 0x0a, 3 << 5 | 0x10, 0, 0x05};
+
+		memcpy(data + 6, with_0[i].element, with_0[i].len);
+		dedicated();
+		si.freq[0].mask = si.freq[70].mask = si.freq[72].mask = FREQ_TYPE_SERV;
+		receive(gsm48_rr_rx_ass_cmd, data, 6 + with_0[i].len);
+		assert(seen.prim == RSL_MT_SUSP_REQ);
+		confirm(gsm48_rr_susp_cnf_dedicated);
+		assert(seen.hopping == 1 && seen.ma_len == with_0[i].n);
+		assert(!memcmp(seen.ma, with_0[i].ma, seen.ma_len * sizeof(seen.ma[0])));
+	}
+}
+
 static void cipher_command(uint8_t setting) {
 	const uint8_t data[] = {0x06, GSM48_MT_RR_CIPH_M_CMD, setting};
 
@@ -1137,6 +1168,7 @@ int main(void) {
 	test_handover_then_idle();
 	test_starting_time();
 	test_assignment_hopping();
+	test_assignment_hopping_arfcn_0();
 	test_cipher();
 	test_suspension();
 	return 0;
