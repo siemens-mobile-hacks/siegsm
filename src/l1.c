@@ -1718,7 +1718,7 @@ static int request(const uint8_t *msg, size_t len) {
 static volatile bool stopping; /* l1_stop() seen by the worker */
 static bool worker_runs;       /* from l1_start() to the worker's end (lock) */
 
-#define DETACH_MS 3000u
+#define DETACH_MS 5000u /* as T3220 (TS 24.008) and the EL71 stock (A0DA6E00) */
 
 static uint32_t radio_ms(void) {
 	struct timespec now;

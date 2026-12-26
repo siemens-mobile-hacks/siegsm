@@ -2,10 +2,24 @@
 /* l1_start() after l1_stop() and after a failed start: the old worker has ended, nothing of its
  * session is left, and the layer is stopped as often as it was started. */
 #include <assert.h>
+#include <stdatomic.h>
+#include <time.h>
+
+/* Layer 1's clock, which the test moves on while the phone waits for the detach. */
+static atomic_uint skipped_ms;
+
+static int test_clock(clockid_t id, struct timespec *now) {
+	int ret = clock_gettime(id, now);
+
+	now->tv_sec += skipped_ms / 1000u;
+	return ret;
+}
+#define clock_gettime test_clock
 #include "../../../src/l1.c"
 
 static atomic_int starts, stops, layer_up;
 static int refusal;
+static atomic_int detaching, waits;
 
 int gsm_l1_start(gsm_l1_indication_t cb, void *ctx) {
 	(void)ctx;
@@ -26,6 +40,10 @@ void gsm_l1_stop(void) {
 unsigned int gsm_l1_work(unsigned timeout_ms) {
 	(void)timeout_ms;
 	assert(layer_up);
+	if (detaching) {
+		skipped_ms += 1000;
+		waits++;
+	}
 	usleep(2000);
 	return 0;
 }
@@ -144,7 +162,7 @@ void osmo_l1ctl_inproc_set_sink(osmo_l1ctl_sink_t sink, void *data) {
 }
 
 int osmo_l23_sim_detaching(void) {
-	return 0;
+	return detaching;
 }
 
 void siegsm_event_pin_result(enum siegsm_pin_result result, uint8_t tries) {
@@ -186,6 +204,12 @@ int main(void) {
 		assert(!reset_held && !held_resets && pdch_tn == GSM_L1_PDCH_NONE && !ul_slotmask);
 		assert(!pm_parts && !cbch_active && !si_have[0]);
 	}
+	/* A detach that gets no answer holds the switch-off up for five seconds. */
+	detaching = 1;
+	assert(l1_radio(false) == 0 && !l1_radio_on());
+	assert(waits == 5);
+	detaching = 0;
+	assert(l1_radio(true) == 0);
 	l1_stop();
 	while (layer_up)
 		usleep(1000);
