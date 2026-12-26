@@ -195,7 +195,32 @@ static bool subset_burst(uint32_t fn) {
  * full set counts, for the level and the gain, only when it was received well (0x17C). */
 #define SENT_QUALITY 0x17Cu
 
-static void measure_level(uint32_t fn) {
+/* Word 0x18A: the DSP's encoder has nothing to say in the next burst; 0x18B: some were left out
+ * (gsm-l1-dsp.md fact 68). */
+#define W_DTX_SKIP 0x18Au
+#define W_DTX_USED 0x18Bu
+
+/* DTX_ON when what the cell allows this channel changes. */
+static void dtx_order(void) {
+	bool on = gsm_l1_half_rate(l1.dm_chan_nr) ? l1.dtx_half : l1.dtx_full;
+	uint16_t param = on;
+
+	if (on != l1.dtx_on && !l1_dsp_pending() && l1_dsp_send(L1_CMD_DTX_ON, &param, 1) == 0)
+		l1.dtx_on = on;
+}
+
+/* EL71 A0BB0B5C: a silent burst stays out; the SACCH's, the SID frame's and the idle frame's never. */
+static bool dtx_skip(uint32_t fn) {
+	bool idle = !gsm_l1_half_rate(l1.dm_chan_nr) && l1_sacch_age(fn, traffic_phase()) % MF == 13u;
+
+	return l1.dtx_on && !idle && !subset_burst(fn) && l1hw_dsp_shared_get(W_DTX_SKIP) != 0;
+}
+
+bool l1_tch_dtx_used(void) {
+	return l1.dm_tch && l1.dtx_on && l1hw_dsp_shared_get(W_DTX_USED) != 0;
+}
+
+static void measure_burst(uint32_t fn) {
 	struct l1_burst b;
 	bool idle = !gsm_l1_half_rate(l1.dm_chan_nr) && l1_sacch_age(fn, traffic_phase()) % MF == 13u;
 
@@ -216,7 +241,8 @@ static void measure_level(uint32_t fn) {
 	bool sent = sub || (l1.tch_rx.arfcn == l1.cell.arfcn && l1.tch_rx.band == l1.cell.band) ||
 	            l1_timing_quality(l1hw_dsp_shared_get(0x8Fu)) >= SENT_QUALITY;
 
-	if (!l1_call_burst(&b, sent))
+	l1_sync_burst(sub ? L1_SYNC_CHANNEL : L1_SYNC_TRAFFIC);
+	if (!l1_call_burst(&b, sent) || !l1_level_counts(b.c))
 		return;
 	l1.rxlev = l1_agc_rxlev(b.power);
 	levels.full += b.power;
@@ -286,6 +312,7 @@ void l1_tch_downlink(void) {
 			dl_ind(GSM_L1_LINK_SACCH, l1.fn, errors, result > 0 ? block : NULL);
 			if (result > 0) {
 				l1_tx_param(block[0], block[1]);
+				l1_sacch_options(block);
 				l1.tch_stat.sacch_rx++;
 			}
 			sacch = errors;
@@ -378,7 +405,7 @@ void l1_tch_frame_start(void) {
 		    l1_dsp_tch26(l1.dm_tn, l1.dm_tsc, l1.fn + 1u, l1.tch_type, sub) != 0)
 			return;
 		reset_quality();
-		l1.tch_restart = false;
+		l1.tch_restart = l1.dtx_on = false; /* TCH_26 starts without DTX */
 	} else if (l1.tch_phase == 1u) {
 		if (!l1.dsp_ready || l1_dsp_pending())
 			return;
@@ -386,17 +413,18 @@ void l1_tch_frame_start(void) {
 		if (l1_dsp_tch26(l1.dm_tn, l1.dm_tsc, l1.fn + 1u, l1.tch_type, sub) != 0)
 			return;
 		reset_quality();
+		l1.dtx_on = false;
 		l1.tch_phase = 2;
 		l1.tch_stat.fn = l1.fn + 1u;
 		l1.tx_dcch.active = l1.tx_acch.active = false;
 		/* The frame starting now runs to the end of its timeslot tn: the next interrupt is the
 		 * timeslot's frame. */
 		frame_tn = l1.dm_tn;
-		l1hw_tpu_frame_ticks(L1HW_TPU_FRAME_TICKS + TS_TICKS * frame_tn);
+		l1_frame_shift(L1HW_TPU_FRAME_TICKS + TS_TICKS * frame_tn);
 	} else if (l1.tch_phase == 3u) {
 		/* The frame runs on to timeslot 0 of the frame after the next, which the next interrupt
 		 * starts: that frame is the one skipped. */
-		l1hw_tpu_frame_ticks(L1HW_TPU_FRAME_TICKS + TS_TICKS * (8u - frame_tn));
+		l1_frame_shift(L1HW_TPU_FRAME_TICKS + TS_TICKS * (8u - frame_tn));
 		l1.fn++;
 		l1.tch_phase = l1.tch_again ? 1u : 0u;
 		l1.tch_again = false;
@@ -416,8 +444,9 @@ bool l1_tch_frame_step(unsigned int bank) {
 	struct l1_win *w = l1_win_begin();
 
 	if (on) {
-		measure_level(l1.fn);
+		measure_burst(l1.fn);
 		l1_tch_downlink();
+		dtx_order();
 	}
 	(void)l1_cipher_poll();
 	l1_read_monitors(hist);
@@ -434,7 +463,9 @@ bool l1_tch_frame_step(unsigned int bank) {
 		l1_level_window(l1.dm_carrier, gain);
 		l1_win_rx(w);
 		l1_slots_transmit(bank, l1.dm_carrier);
-		if (l1_tx_window(l1.dm_carrier, l1.tx_level))
+		if (dtx_skip(next))
+			l1.tch_stat.dtx++;
+		else if (l1_tx_window(l1.dm_carrier, l1.tx_level))
 			l1_win_tx(w, l1_high_band(l1.dm_carrier.band), l1.dm_ta, true);
 	}
 	if (on) {
@@ -474,7 +505,7 @@ void l1_tch_off(void) {
 	if (l1.tch_phase == 2u)
 		(void)l1_dsp_send(L1_CMD_IDLE, NULL, 0);
 	if (l1.tch_phase >= 2u) {
-		l1hw_tpu_frame_ticks(L1HW_TPU_FRAME_TICKS + TS_TICKS * (8u - frame_tn));
+		l1_frame_shift(L1HW_TPU_FRAME_TICKS + TS_TICKS * (8u - frame_tn));
 		l1.fn++;
 	}
 	l1.dm_tch = false;

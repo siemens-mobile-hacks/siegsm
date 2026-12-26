@@ -65,11 +65,15 @@ static unsigned int record_of(struct gsm_l1_channel c) {
 	return c.band == l1.cell.band && c.arfcn == l1.cell.arfcn ? SERVING : OTHER;
 }
 
+void l1_camp_gain_start(void) {
+	memset(record, 0, sizeof(record));
+	bursts = 0;
+}
+
 /* EL71 A0B22248: one step from the serving cell's state at the reference level, so that only the
  * calibrations of the two carriers make a difference. */
 void l1_call_gain_start(struct gsm_l1_channel first) {
-	memset(record, 0, sizeof(record));
-	bursts = 0;
+	l1_camp_gain_start();
 	record[OTHER].c = first;
 	record[OTHER].gain = l1_agc_start(first, l1_agc_gain(l1.cell));
 }
@@ -78,14 +82,14 @@ uint16_t l1_call_gain(struct gsm_l1_channel c) {
 	return record_of(c) == SERVING ? l1_agc_gain(c) : record[OTHER].gain;
 }
 
-void l1_call_gain_add(const struct l1_burst *b) {
+unsigned int l1_call_gain_add(const struct l1_burst *b) {
 	unsigned int i = record_of(b->c);
 
 	if (b->gain != l1_call_gain(b->c))
-		return; /* a window from before the last move */
+		return 0; /* a window from before the last move */
 	record[i].c = b->c;
 	record[i].sum += b->level;
-	record[i].n++;
+	return ++record[i].n;
 }
 
 void l1_call_gain_move(void) {

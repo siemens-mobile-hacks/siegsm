@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* The idle camp's downlink timing tracking (l1_timing.h). */
+/* The downlink timing tracking of the idle camp and of the channels (l1_timing.h). */
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -36,4 +36,61 @@ int16_t l1_timing_update(struct l1_timing_track *t) {
 		t->moved += mean;
 	}
 	return mean;
+}
+
+#define CHANNEL_CHECK   312u   /* the counter from which the mean is looked at */
+#define CHANNEL_SUM_MAX 26000  /* above it the mean is looked at right away */
+#define CHANNEL_OFFSET  4      /* the smallest mean that moves a frame (ticks) */
+#define CHANNEL_MOVE    2
+#define CHANNEL_SHIFTS  8u
+
+static void channel_clear(struct l1_timing_channel *c) {
+	c->sum = 0;
+	c->count = 0;
+	c->counter = 0;
+	c->mean = 0;
+	c->shift = 0;
+	c->limit = 2;
+}
+
+void l1_timing_channel_start(struct l1_timing_channel *c, uint8_t step) {
+	*c = (struct l1_timing_channel){.step = step};
+	channel_clear(c);
+}
+
+bool l1_timing_channel_sample(struct l1_timing_channel *c, uint16_t quality, int16_t toa) {
+	if (quality <= L1_TIMING_QUALITY_MIN)
+		return false;
+	c->sum += toa;
+	c->count++;
+	if (c->sum > CHANNEL_SUM_MAX)
+		c->counter = CHANNEL_CHECK + 1u;
+	if (c->count != 1u << c->shift)
+		return true;
+	c->mean = c->sum >> c->shift;
+	if (c->shift < CHANNEL_SHIFTS)
+		c->shift++;
+	if (c->shift != c->limit)
+		return true;
+	if (c->mean > -CHANNEL_OFFSET && c->mean < CHANNEL_OFFSET)
+		channel_clear(c);
+	else if (c->limit < CHANNEL_SHIFTS)
+		c->limit++;
+	return true;
+}
+
+int l1_timing_channel_check(struct l1_timing_channel *c) {
+	int move = 0;
+
+	c->counter += c->step;
+	if (c->counter < CHANNEL_CHECK)
+		return 0;
+	if (c->mean >= CHANNEL_OFFSET)
+		move = CHANNEL_MOVE;
+	else if (c->mean <= -CHANNEL_OFFSET)
+		move = -CHANNEL_MOVE;
+	c->last = c->mean;
+	c->samples = c->count;
+	channel_clear(c);
+	return move;
 }

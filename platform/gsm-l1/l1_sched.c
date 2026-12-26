@@ -9,6 +9,7 @@
 #include <siegsm/port/l1hw.h>
 #include <siegsm/port/os.h>
 
+#include "l1_afc.h"
 #include "l1_internal.h"
 #include "l1_level.h"
 
@@ -107,8 +108,11 @@ static void to_idle(void) {
 	l1_pdch_reset();
 	l1.cbch_enabled = l1.cbch_reserved = l1.cbch_selected = false;
 	l1.cbch_period = l1.si3_period = 0;
+	l1.pwrc = l1.dtx_full = l1.dtx_half = false;
 	l1.page_mode = L1_PAGE_NORMAL;
-	l1.drx_wake = l1.drx_monitors = 0;
+	l1.drx_wake = l1.drx_monitors = l1.drx_dsp = 0;
+	l1.drx_measured = false;
+	l1.idle_frames = 0;
 	l1.grant_wait = 0;
 	l1.mode = L1_MODE_IDLE;
 }
@@ -149,13 +153,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 				l1.scan_from = 0;
 				l1.scan_to = L1HW_RF_CHANNELS;
 			}
-			l1.scan_at = l1.scan_from;
-			l1.scan_tail = 0;
-			l1.scan_pass = 0;
-			memset(l1.hist, 0, sizeof(l1.hist));
-			for (unsigned int h = 0; h < 3; h++)
-				for (unsigned int slot = 0; slot < L1_NB_PER_FRAME; slot++)
-					l1.hist[h].scan_req[slot] = UINT16_MAX;
+			l1_sched_scan_start();
 			l1hw_dsp_shared_fill(L1_W_MON_VALUES, UINT16_MAX, 8);
 			l1.scan_ind.type = GSM_L1_PM_IND;
 			l1.scan_ind.flags = 0;
@@ -179,9 +177,14 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			l1.cell = m->fbsb_req.cell;
 			l1.fbsb_ccch_mode = m->fbsb_req.ccch_mode;
 			l1.fbsb_timeout_frames = m->fbsb_req.timeout_frames ? m->fbsb_req.timeout_frames : 20000u;
+			if (l1.fbsb_timeout_frames < L1_FBSB_FRAMES)
+				l1.fbsb_timeout_frames = L1_FBSB_FRAMES;
 			l1_afc_search_start(l1.cell.band);
 			afc_start();
 			l1.fc_tries = 0;
+			l1_fcch_start(&l1.fc_search);
+			l1.fc_clock = l1.fc_waited = 0;
+			l1.fc_length = 0;
 			memset(l1.fbsb_trace, 0, sizeof(l1.fbsb_trace));
 			l1.sch_tries = 0;
 			l1.count = 0;
@@ -275,6 +278,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			l1.dedicated = m->dm_est.assignment;
 			l1_call_gain_start(l1_assigned_carrier(&l1.dedicated, l1.cell, l1.fn + 1u));
 			l1.freq_pending = false;
+			l1_timing_channel_restart();
 			l1.dm_chan_nr = nr;
 			l1.dm_tsc = m->dm_est.tsc & 7u;
 			/* PARAM_REQ already supplied this assignment's TA and power. */
@@ -319,8 +323,10 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			 * in l1_tch_release() instead (gsm-l1-dsp.md facts 44, 46). */
 			if (l1.dm && !l1.dm_tch)
 				(void)l1_dsp_send(L1_CMD_BB_OFF, NULL, 0);
-			if (l1.dm)
+			if (l1.dm) {
 				l1_clear_neighbours();
+				l1_camp_gain_start();
+			}
 			l1.dm = false;
 			l1_tch_release();
 			clear_dedicated_blocks();
@@ -390,8 +396,29 @@ static void on_frame(int irq, void *arg) {
 	cpu_hold();
 }
 
+/* The AFC's state, and for 0x0F and 0x11 whether this frame is its update's (gsm-l1-rf.md fact 55):
+ * the traffic channel's positions 13 and 65 of 104, and once the first burst of the packet
+ * channel's 52-multiframe was read. */
+uint8_t l1_afc_state(bool *due) {
+	if (l1_pdch_busy()) {
+		*due = l1.fn % 52u == 1u;
+		return L1_AFC_TRACK_PACKET;
+	}
+	if (l1.dm && l1.dm_tch) {
+		unsigned int start = 13u * gsm_l1_tch_phase(l1.dm_chan_nr, l1.dm_tn);
+
+		*due = (l1.fn % 104u + 104u - start) % 52u == 13u;
+		return L1_AFC_TRACK_TRAFFIC;
+	}
+	if (l1.dm)
+		return L1_AFC_TRACK_DEDICATED;
+	return l1.afc_access ? L1_AFC_TRACK_ACCESS : L1_AFC_TRACK_IDLE;
+}
+
 /* Mid-frame (INT1): the camp's step, once the frame's bursts are decoded (l1_camp.c). */
 static void on_mid(int irq, void *arg) {
+	uint8_t state = L1_AFC_TRACK_IDLE;
+
 	(void)irq;
 	(void)arg;
 	l1_subrange_camp(l1.mode == L1_MODE_CAMP);
@@ -400,10 +427,9 @@ static void on_mid(int irq, void *arg) {
 		 * a dedicated channel: after the packet channel the camp is idle again (0x0D), not 0x0E. */
 		if (l1_pdch_busy())
 			l1.afc_access = false;
-		enum l1_afc_phase phase = l1_pdch_busy() ? L1_AFC_PHASE_HELD
-		                          : l1.dm        ? L1_AFC_PHASE_DEDICATED
-		                          : l1.afc_access ? L1_AFC_PHASE_ACCESS : L1_AFC_PHASE_IDLE;
-		uint16_t afc = l1_afc_camp_frame(phase, l1.cell.band, l1.si3_period);
+		bool due = false;
+		state = l1_afc_state(&due);
+		uint16_t afc = l1_afc_camp_frame(state, l1.cell.band, l1.si3_period, due);
 
 		if (afc) {
 			l1hw_afc_set(afc & 0x7FFFu, true);
@@ -415,10 +441,32 @@ static void on_mid(int irq, void *arg) {
 		l1_sched_camp_frame(l1.bank ^= 1u);
 	}
 	if (l1.mode == L1_MODE_CAMP)
-		l1_timing_camp_frame(l1.dm || l1_pdch_busy(), l1.si3_period);
+		l1_timing_camp_frame(state, l1.si3_period);
 	if (l1.ind.head != l1.ind_tail_seen && l1.wake)
 		siegsm_sem_post(l1.wake);
 	l1.ind_tail_seen = l1.ind.tail;
+}
+
+/* Between two searches the receiver is off, as after the stock's scan (A0BB1D7C); the next request
+ * waits for it. */
+#define IDLE_RF_FRAMES 8u
+
+static void idle_frame(unsigned int bank) {
+	if (l1.drx_wake && --l1.drx_wake == 0) {
+		l1_publish_rf_init(bank, false);
+		return;
+	}
+	l1_publish_idle(bank);
+	if (l1.rf_off) {
+		if (l1.req.head != l1.req.tail) {
+			l1_rf_power(true);
+			l1.drx_wake = 2;
+			l1.idle_frames = 0;
+		}
+	} else if (!l1.drx_wake && ++l1.idle_frames > IDLE_RF_FRAMES) {
+		l1_rf_power(false);
+		l1.idle_frames = 0;
+	}
 }
 
 /*
@@ -444,7 +492,7 @@ void l1_sched_frame(void) {
 	 * Draining the next PM_REQ here used to discard a range before its
 	 * first measurement, leaving the bridge waiting forever for F_LAST. */
 	/* Hold requests across a shifted CBCH receive until TN0 is restored. */
-	while (l1.probe.phase <= PROBE_QUEUED && !l1.cbch_shift &&
+	while (l1.probe.phase <= PROBE_QUEUED && !l1.cbch_shift && !l1_rf_waking() &&
 	       l1.mode != L1_MODE_OFF && l1.mode != L1_MODE_SCAN &&
 	       !l1.reset_wait && l1_ring_get(&l1.req, &m))
 		l1_sched_apply(&m);
@@ -477,7 +525,7 @@ void l1_sched_frame(void) {
 			}
 			break;
 		case L1_MODE_IDLE:
-			l1_publish_idle(bank);
+			idle_frame(bank);
 			break;
 		case L1_MODE_SCAN:
 			if (!l1_sched_scan_frame(bank)) {
@@ -494,10 +542,9 @@ void l1_sched_frame(void) {
 				break;
 			if (l1.cbch_shift && l1.fn == l1.rx_fn + 3u) {
 				/* EL71 A0A6F39E. End the fourth burst's frame on TN0. */
-				l1hw_tpu_frame_ticks(L1HW_TPU_FRAME_TICKS - l1.cbch_shift);
+				l1_frame_shift(L1HW_TPU_FRAME_TICKS - l1.cbch_shift);
 				l1hw_tpu_mid_irq_tick(9000u - l1.cbch_shift);
 				l1.cbch_shift = 0;
-				l1.cbch_back = l1.frames;
 			} else {
 				l1hw_tpu_mid_irq_tick(L1_MID_FRAME_TICKS);
 			}
@@ -551,7 +598,10 @@ int l1_sched_start(void) {
 	boot_frames = 0;
 	l1.mode = L1_MODE_OFF;
 	l1.rf_init_sent = false;
+	l1.rf_off = false;
+	l1.drx_wake = 0;
 	l1_agc_load();
+	l1_sched_scan_reset();
 	l1_tx_load();
 	ret = l1hw_rf_board_init();
 	if (ret < 0)

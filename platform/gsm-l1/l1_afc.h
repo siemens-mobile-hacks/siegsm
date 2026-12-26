@@ -76,8 +76,16 @@ uint16_t l1_afc_curve(const struct l1_afc_cal *cal, int32_t f);
 #define L1_AFC_TRACK_SEARCH      0x0Bu /* the stock's state for a cell search (gain set 0) */
 #define L1_AFC_TRACK_IDLE        0x0Du /* the idle camp (gain set 1), updated every paging period */
 #define L1_AFC_TRACK_ACCESS      0x0Eu /* from the first access burst (set 2), every 51 frames */
-#define L1_AFC_TRACK_DEDICATED   0x10u /* a dedicated channel (gain set 2), every 51 frames */
+#define L1_AFC_TRACK_TRAFFIC     0x0Fu /* a traffic channel (set 2), every 52 frames */
+#define L1_AFC_TRACK_DEDICATED   0x10u /* an SDCCH (set 2), every 51 frames */
+#define L1_AFC_TRACK_PACKET      0x11u /* the packet channel (set 2), every 52 frames */
 #define L1_AFC_TRACK_BLOCK_CLAMP 2000  /* a block's word is clamped to this; a sync word is not */
+
+/* A category of the packet channel's bursts (A0B21690). */
+struct l1_afc_category {
+	int32_t sum;
+	uint16_t count, refused;
+};
 
 struct l1_afc_track {
 	int32_t f;        /* the correction the last update gave (the stock's S+8) */
@@ -85,7 +93,9 @@ struct l1_afc_track {
 	int32_t rest;     /* S+0xC: what the last division by D left */
 	int32_t sum;      /* the words since the last update */
 	uint16_t count;
-	uint16_t hq;      /* the block words with quality >= 0x140 (the stock's count at +0x44) */
+	uint16_t hq;      /* the words with quality >= 0x140 (the stock's count at +0x44) */
+	bool fast;        /* 0x0F's step after ten words, until its first update */
+	struct l1_afc_category good, other; /* the stock's categories 3 and 1; 0 is sum and count */
 	int16_t x1, x2;   /* the last two measurements */
 	int16_t k;        /* S+4: the interval the integral is scaled with */
 	int16_t left;     /* updates left at this gain index */
@@ -113,10 +123,18 @@ void l1_afc_track_reset(struct l1_afc_track *t, int32_t f);
  * makes it start over as after another class of state (the stock's dedicated and packet ones). */
 void l1_afc_track_enter(struct l1_afc_track *t, uint8_t state, uint8_t band, uint8_t n,
         bool class_change);
-/* A word from an SCH result's FCCH (as read) or from a received block (clamped; quality the
- * block's word 0x8F scaled as the stock does, l1_timing_quality()). */
+/* A word from an SCH result's FCCH (as read) or from a received burst (clamped; quality the
+ * burst's word 0x8F scaled as the stock does, l1_timing_quality()): always taken, or a traffic
+ * channel's that may not have been sent, only when received well. */
 void l1_afc_track_sync(struct l1_afc_track *t, int16_t word);
-void l1_afc_track_block(struct l1_afc_track *t, int16_t word, uint16_t quality);
+void l1_afc_track_burst(struct l1_afc_track *t, int16_t word, uint16_t quality);
+void l1_afc_track_burst_if_good(struct l1_afc_track *t, int16_t word, uint16_t quality);
+/* A packet channel's burst (gsm-l1-rf.md fact 55); kind is its word 0x87. */
+void l1_afc_track_packet(struct l1_afc_track *t, int16_t word, uint16_t quality, uint16_t kind);
+/* The mean of the words since the last update, 0 without any. */
+int32_t l1_afc_track_mean(const struct l1_afc_track *t);
+/* 0x0F's fast step: true when it moved f. */
+bool l1_afc_track_fast(struct l1_afc_track *t);
 /* The update: the mean of the words since the last one, the schedule's gains; returns the new
  * correction. k: the interval (frames) since the last update, k_prev the nominal one. */
 int32_t l1_afc_track_update(struct l1_afc_track *t, int16_t k, int16_t k_prev);
@@ -205,7 +223,7 @@ struct l1_afc_learn_io {
 int l1_afc_learn_save(const struct l1_afc_learn_io *io, const uint8_t *loaded,
         const uint8_t *prev, const uint8_t *rec);
 
-/* Word 0x90 of a block: fresh (not yet taken) and with a usable level word (0x8A), as the stock
+/* Word 0x90 of a burst: fresh (not yet taken) and with a usable level word (0x8A), as the stock
  * takes it; l1_afc_word_taken() the value the stock writes back to mark it. */
 bool l1_afc_word_fresh(uint16_t freq, uint16_t level);
 uint16_t l1_afc_word_taken(uint16_t freq);

@@ -31,10 +31,13 @@ struct l1_txpwr_cal {
 	uint16_t thresh[6]; /* block 15: temperature low, high, step (0.1 K); battery low, high, step
 	                       (mV) */
 	bool two_sets;      /* block 5 holds two sets: the slider and RF_ANT_DET pick one */
+	bool fixed;         /* block 28 is there: it says the set and the nibble, not the sensors */
+	bool fixed_high;
+	uint8_t fixed_set;
 	uint16_t am_loop[4][2]; /* block 27's four (a, b) pairs (l1hw_rf_am_loop()) */
 };
 
-/* The stock's checks of blocks 1-7, 15 and 27 (fact 30): 0, or -ENOENT/-EINVAL with *bad the index
+/* The stock's checks of blocks 1-7, 15, 27 and 28 (facts 30, 48): 0, or -ENOENT/-EINVAL with *bad the index
  * in l1_tx_block_id. src as l1_tx_cal_check()'s. */
 int l1_txpwr_parse(
         const struct l1_agc_src src[L1_TX_BLOCKS], struct l1_txpwr_cal *cal, unsigned int *bad);
@@ -49,7 +52,7 @@ uint8_t l1_txpwr_toward(uint8_t band, uint8_t cur, uint8_t target);
 /* The stock's channel index of an ARFCN in a band (fact 34), or L1_TXPWR_CHANNELS. */
 unsigned int l1_txpwr_channel(uint8_t band, uint16_t arfcn);
 
-/* What a burst's ramp depends on besides the level. */
+/* What a burst's ramp depends on besides the level. Block 28 (fact 48) replaces set and ant_det. */
 struct l1_txpwr_cond {
 	uint8_t set;  /* 0, or 1 with two sets (fact 35) */
 	uint8_t temp; /* temperature and battery states 0-2 (fact 33) */

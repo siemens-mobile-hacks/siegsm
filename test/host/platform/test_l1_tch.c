@@ -13,6 +13,7 @@ void l1_cancel_rach(void) {}
 void l1_clear_neighbours(void) {}
 void l1_pdch_reset(void) { assert(0); }
 void l1_flush_scan(void) { assert(0); }
+void l1_sched_scan_start(void) { assert(0); }
 void l1_dsp_mon_index(unsigned int index) { (void)index; assert(l1_agc_on()); }
 void l1_set_neighbours(const struct gsm_l1_msg *m) { (void)m; assert(0); }
 void l1_pdch_apply(const struct gsm_l1_msg *m) { (void)m; assert(0); }
@@ -27,6 +28,8 @@ bool l1_rach_frame_ok(uint32_t fn) { (void)fn; assert(0); }
 uint16_t l1_afc_start(void) { assert(0); }
 void l1_afc_search_start(uint8_t band) { (void)band; assert(0); }
 void l1_afc_tx_level(uint8_t pcl) { (void)pcl; }
+void l1_sync_burst(enum l1_sync_use use) { (void)use; }
+void l1_timing_channel_restart(void) {}
 void l1hw_afc_set(uint16_t value, bool enable) { (void)value; (void)enable; assert(0); }
 void l1hw_dsp_shared_fill(unsigned int word, uint16_t value, size_t n) {
 	(void)word;
@@ -42,12 +45,18 @@ unsigned int l1hw_rf_index(uint8_t band, uint16_t arfcn) {
 }
 
 static uint16_t facch_present, level_word, burst_quality, receive_gain;
+static uint16_t dtx_skip, dtx_used;
+static unsigned int sent_bursts, dtx_orders, dtx_param;
 
 uint16_t l1hw_dsp_shared_get(unsigned int word) {
 	if (word == 0x8Au)
 		return level_word;
 	if (word == 0x8Fu)
 		return burst_quality;
+	if (word == 0x18Au)
+		return dtx_skip;
+	if (word == 0x18Bu)
+		return dtx_used;
 	if (fake_agc_on) /* check_levels() runs whole frames */
 		return 0;
 	assert(word == L1_W_TCH_FACCH_PRESENT);
@@ -61,7 +70,8 @@ void l1hw_dsp_shared_set(unsigned int word, uint16_t value) {
 }
 
 volatile bool l1_tx_allowed;
-bool l1hw_antenna_detect(void) { return false; }
+/* Asked once for each transmit window. */
+bool l1hw_antenna_detect(void) { sent_bursts++; return false; }
 bool l1hw_tx_second_set(void) { return false; }
 void l1_read_burst_level(void) {}
 struct l1_win *l1_win_begin(void) { return NULL; }
@@ -107,6 +117,12 @@ bool l1_dsp_pending(void) {
 }
 
 int l1_dsp_send(uint16_t id, const uint16_t *params, size_t n) {
+	if (id == L1_CMD_DTX_ON) {
+		assert(n == 1);
+		dtx_param = params[0];
+		dtx_orders++;
+		return 0;
+	}
 	assert((id == L1_CMD_IDLE || id == L1_CMD_BB_OFF) && !params && !n);
 	if (id == L1_CMD_IDLE)
 		idles++;
@@ -247,6 +263,117 @@ static void check_levels(uint8_t nr, uint16_t arfcn, int want) {
 	fake_agc_on = false;
 }
 
+/* A channel on two carriers, the cell's at -50 dBm and the other lowered to -80: with PWRC only the
+ * other is reported, but the gain follows both. */
+static int hopping_level(bool pwrc, unsigned count) {
+	l1 = (struct l1_sched_state){.mode = L1_MODE_CAMP, .have_fn = true, .dsp_ready = true, .dm = true,
+	                             .dm_tch = true, .dm_chan_nr = GSM_L1_CHAN_TCHF, .tch_phase = 2,
+	                             .cell = {GSM_L1_BAND_GSM900, 30},
+	                             .dedicated = {.count = count, .ma = {30, 62}, .carrier = {GSM_L1_BAND_GSM900, 0}}};
+	uint8_t si6[GSM_L1_BLOCK_BYTES] = {0, 0, 3, 3, 0x2D, 6, 0x1E, [14] = pwrc ? 0x40 : 0};
+
+	l1_sacch_options(si6);
+	assert(l1.pwrc == pwrc);
+	si6[14] ^= 0x40;
+	si6[6] = 0x1D; /* an SI5 has no cell options */
+	l1_sacch_options(si6);
+	assert(l1.pwrc == pwrc);
+
+	fake_agc_on = true;
+	burst_quality = 30000;
+	l1_call_gain_start(l1.cell);
+	fake_measured.n = 0;
+	for (l1.fn = 2080; l1.fn <= 2288; l1.fn++, l1.frames++) {
+		l1.dm_carrier = l1_assigned_carrier(&l1.dedicated, l1.cell, l1.fn);
+		level_word = (uint16_t)(fake_level(l1.dm_carrier.arfcn == 30 ? 400 : 640, l1_call_gain(l1.dm_carrier)) * 4);
+		l1.dm_carrier = l1_assigned_carrier(&l1.dedicated, l1.cell, l1.fn + 1u);
+		(void)l1_tch_frame_step(0);
+	}
+	fake_agc_on = false;
+	assert(fake_measured.n && fake_measured.c.arfcn == 30);
+	return gsm_l1_tch_rxlev();
+}
+
+static void check_pwrc(void) {
+	assert(hopping_level(true, 2) == (30 | 30 << 8));
+	assert((hopping_level(false, 2) & 63) == 45 && gsm_l1_tch_rxlev() >> 8 > 40);
+	assert(hopping_level(true, 1) == (60 | 60 << 8)); /* one carrier: nothing to leave out */
+}
+
+/* Bursts sent in a multiframe of a silent call, the cell's DTX indicator (SI6 bits 8, 6, 5) given. */
+static unsigned int silent_multiframe(uint8_t nr, uint8_t options, bool silent) {
+	unsigned int phase = gsm_l1_tch_phase(nr, nr & 7u);
+	uint8_t si6[GSM_L1_BLOCK_BYTES] = {0, 0, 3, 3, 0x2D, 6, 0x1E, [14] = options};
+
+	l1 = (struct l1_sched_state){.mode = L1_MODE_CAMP, .have_fn = true, .dsp_ready = true, .dm = true,
+	                             .dm_tch = true, .dm_tn = nr & 7u, .dm_chan_nr = nr, .tch_phase = 2,
+	                             .cell = {GSM_L1_BAND_GSM900, 30}, .dm_carrier = {GSM_L1_BAND_GSM900, 30}};
+	fake_agc_on = true;
+	l1_call_gain_start(l1.dm_carrier);
+	l1_sacch_options(si6);
+	dtx_skip = silent;
+	dtx_used = 1;
+	sent_bursts = dtx_orders = 0;
+	for (l1.fn = 2079 + 13 * phase; l1.fn < 2079 + 13 * phase + 104; l1.fn++, l1.frames++) {
+		unsigned int before = sent_bursts;
+
+		(void)l1_tch_frame_step(0);
+		if (subset(l1.fn + 1u, gsm_l1_half_rate(nr), phase) && l1_tch_burst(l1.fn + 1u, nr))
+			assert(sent_bursts == before + 1u);
+	}
+	fake_agc_on = false;
+	return sent_bursts;
+}
+
+/* TS 44.018 table 10.5.2.3a.2 for bits 8, 6, 5; the stock's count of bursts it may leave out
+ * (schedules A0C80D12, A0C809D2, A0C80B72). */
+static void check_dtx(void) {
+	static const bool full[] = {1, 1, 0, 1, 1, 1, 0, 1}, half[] = {0, 0, 0, 1, 1, 1, 1, 1};
+
+	for (unsigned int i = 0; i < 8; i++) {
+		uint8_t options = (uint8_t)((i & 4u) << 5 | (i & 3u) << 4);
+
+		for (unsigned int tn = 0; tn < 8; tn++) {
+			for (unsigned int kind = 0; kind < 3; kind++) {
+				uint8_t nr = (uint8_t)((kind ? GSM_L1_CHAN_TCHH(kind - 1u) : GSM_L1_CHAN_TCHF) | tn);
+				bool allowed = kind ? half[i] : full[i];
+				unsigned int speech = silent_multiframe(nr, options, false);
+				unsigned int silence;
+
+				assert(l1.tch_stat.dtx == 0 && dtx_orders == allowed && (!allowed || dtx_param == 1));
+				assert(l1_tch_dtx_used() == allowed);
+				silence = silent_multiframe(nr, options, true);
+				if (allowed)
+					assert(l1.tch_stat.dtx == (kind ? 40 : 88) && silence + l1.tch_stat.dtx == speech);
+				else
+					assert(silence == speech);
+			}
+		}
+	}
+	/* The cell takes it back in the call. */
+	(void)silent_multiframe(GSM_L1_CHAN_TCHF, 0, true);
+	uint8_t report[GSM_L1_BLOCK_BYTES] = {0, 0, 1, 3, 0x49, 6, 0x15, 0x92}, other[GSM_L1_BLOCK_BYTES] = {0, 0, 1, 3, 0x49, 6, 0x16, 0x92};
+
+	l1_tx_sacch_header(report);
+	l1_tx_sacch_header(other);
+	assert(report[7] == 0xD2 && other[7] == 0x92);
+	uint8_t si6[GSM_L1_BLOCK_BYTES] = {0, 0, 3, 3, 0x2D, 6, 0x1E, [14] = 0x20};
+
+	l1_sacch_options(si6);
+	fake_agc_on = true;
+	(void)l1_tch_frame_step(0);
+	assert(dtx_orders == 2 && dtx_param == 0 && !l1_tch_dtx_used());
+	l1_tx_sacch_header(report);
+	assert(report[7] == 0x92);
+	/* The BCCH's options speak for the full rate only: their bit 8 is something else. */
+	l1_cell_options(0x80, false);
+	assert(l1.dtx_full && !l1.dtx_half);
+	l1_cell_options(0xA0, false);
+	assert(!l1.dtx_full && !l1.dtx_half);
+	fake_agc_on = false;
+	dtx_skip = dtx_used = 0;
+}
+
 static void check_reassignment(void) {
 	struct gsm_l1_msg param = {.type = GSM_L1_PARAM_REQ, .param.timing_advance = 17};
 	struct gsm_l1_msg channel = {.type = GSM_L1_DM_EST_REQ, .dm_est.tsc = 3,
@@ -299,6 +426,8 @@ int main(void) {
 		check_levels(GSM_L1_CHAN_TCHH(0) | tn, 62, 33 | 43 << 8);
 		check_levels(GSM_L1_CHAN_TCHH(1) | tn, 62, 33 | 43 << 8);
 	}
+	check_pwrc();
+	check_dtx();
 	l1 = (struct l1_sched_state){0};
 	static const unsigned int last[] = {90, 103, 12, 25, 38, 51, 64, 77};
 	static const unsigned int first[] = {12, 25, 38, 51, 64, 77, 90, 103};

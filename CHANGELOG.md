@@ -165,3 +165,7 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
   `code_result` tells the end with `L23_SIM_FDN_ON`, `L23_SIM_FDN_OFF` and `L23_SIM_FDN_WRITE`.
 - `struct l23_status` has the network's whole name (`name`, 24 characters) and the SIM's service
   provider for a second line (`provider`).
+- `l1hw.h`: added `l1hw_rf_board_power()`, the receiver's supply between two paging blocks and two
+  searches; a port that returns false keeps it on. Added `l1hw_dsp_idle_ok()`: false while anyone but
+  layer 1 uses the DSP. `struct gsm_l1_sleep_info` has `rounds`, `rf_off`
+  and `rf_off_frames`.

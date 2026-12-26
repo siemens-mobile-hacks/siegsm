@@ -19,10 +19,11 @@ enum {
 	TX_RAMP,
 	TX_CHAN,
 	TX_THRESH,
-	TX_AMLOOP
+	TX_AMLOOP,
+	TX_FIXED
 };
 
-const uint16_t l1_tx_block_id[L1_TX_BLOCKS] = {1, 2, 3, 4, 5, 6, 7, 15, 27};
+const uint16_t l1_tx_block_id[L1_TX_BLOCKS] = {1, 2, 3, 4, 5, 6, 7, 15, 27, 28};
 
 #define TX_VERSION    0x4Bu /* 'K' */
 #define TX_PCLS       32u
@@ -71,9 +72,18 @@ int l1_txpwr_parse(
 	for (unsigned int b = 0; b < L1_TX_BLOCKS; b++) {
 		*bad = b;
 		if (!src[b].found || !src[b].data) {
-			if (b == TX_APC4) /* GSM 850: the band doesn't transmit (fact 25) */
+			/* GSM 850: the band doesn't transmit (fact 25); block 28: the sensors decide */
+			if (b == TX_APC4 || b == TX_FIXED)
 				continue;
 			return -ENOENT;
+		}
+		if (b == TX_FIXED) { /* any version, as the stock */
+			if (src[b].size < 2u)
+				return -EINVAL;
+			cal->fixed = true;
+			cal->fixed_high = src[b].data[0] != 0;
+			cal->fixed_set = src[b].data[1];
+			continue;
 		}
 		if (src[b].version != (b == TX_AMLOOP ? 1u : TX_VERSION) || !size_ok(b, src[b].size))
 			return -EINVAL;
@@ -178,7 +188,9 @@ static int channel_steps(const struct l1_txpwr_cal *cal, const struct l1_txpwr_c
 }
 
 int l1_txpwr_ramp(const struct l1_txpwr_cal *cal, uint8_t band, uint8_t pcl,
-        const struct l1_txpwr_cond *c, struct l1_txpwr_ramp *out) {
+        const struct l1_txpwr_cond *cond, struct l1_txpwr_ramp *out) {
+	struct l1_txpwr_cond fixed = *cond;
+	const struct l1_txpwr_cond *c = &fixed;
 	uint32_t at;
 	uint16_t v;
 	unsigned int profile;
@@ -186,6 +198,10 @@ int l1_txpwr_ramp(const struct l1_txpwr_cal *cal, uint8_t band, uint8_t pcl,
 
 	if (!cal->ok || band >= TX_BANDS || !cal->apc[band] || pcl >= TX_PCLS)
 		return -EINVAL;
+	if (cal->fixed) {
+		fixed.set = cal->two_sets ? cal->fixed_set : 0;
+		fixed.ant_det = cal->fixed_high;
+	}
 	/* Never substitute zero correction for an invalid carrier or select a
 	 * different power profile for an out-of-range sensor state. */
 	if (c->channel >= L1_TXPWR_CHANNELS || c->temp > 2 || c->battery > 2 || c->set > 1 ||
