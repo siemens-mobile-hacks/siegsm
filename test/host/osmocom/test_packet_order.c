@@ -357,6 +357,171 @@ static void index_downlink_again(void) {
 	assert(ta_index == 3);
 }
 
+/* RAD2-3, TS 44.060 8.1.1.4, 8.1.2.8 and 11.2.26: PACKET TBF RELEASE. */
+static void tbf_release(uint32_t fn, uint8_t uplink_tfi, bool ul, bool dl, uint8_t cause, int rrbp) {
+	RlcMacDownlink_t msg = {.SP = rrbp >= 0, .RRBP = (uint8_t)(rrbp < 0 ? 0 : rrbp)};
+	Packet_TBF_Release_t *r = &msg.u.Packet_TBF_Release;
+
+	r->Global_TFI.UnionType = uplink_tfi == NONE;
+	if (uplink_tfi == NONE)
+		r->Global_TFI.u.DOWNLINK_TFI = DL_TFI;
+	else
+		r->Global_TFI.u.UPLINK_TFI = uplink_tfi;
+	r->UPLINK_RELEASE = ul;
+	r->DOWNLINK_RELEASE = dl;
+	r->TBF_RELEASE_CAUSE = cause;
+	pacch(&msg, OSMO_GPRS_RLCMAC_DL_MSGT_PACKET_TBF_RELEASE, fn);
+}
+
+#define NORMAL   0
+#define ABNORMAL 2
+
+/* An acknowledgement of CTRL_ACK 3, the only block the phone still sends. */
+#define CTRL_ACK OSMO_GPRS_RLCMAC_UL_MSGT_PACKET_CONTROL_ACK
+
+/* The frames that waited go out after a new access. */
+static void access_again(uint8_t mark, uint32_t fn) {
+	run(0.5);
+	assert(releases == 1 && requests == 2 && grr == ACCESS);
+	assign_uplink(NONE);
+	assert(rts(fn, UL_USF) == A_DATA && memchr(block, mark, block_len));
+}
+
+static void release_uplink(void) {
+	uint32_t fn = uplink_runs(3);
+
+	send(0x22);
+	tbf_release(fn, UL_TFI, true, false, ABNORMAL, -1);
+	assert(!gre()->ul_tbf && ta_index == NONE && !ul_cfg.mask);
+	silent(fn + 13, 20);
+	access_again(0x22, DATA + 1300);
+}
+
+/* The poll is answered, also the latest there is, before the channel goes. */
+static void release_uplink_polled(void) {
+	uint32_t fn = uplink_runs(3);
+
+	tbf_release(fn, UL_TFI, true, false, ABNORMAL, 3);
+	silent(fn + 13, 2);
+	run(17 * 0.0046);
+	assert(!releases);
+	silent(fn + 22, 1);
+	assert(rts(fn + 26, 7) == CTRL_ACK);
+	silent(fn + 30, 10);
+	run(0.05);
+	assert(releases == 1);
+}
+
+/* A poll whose block layer 1 never asked for doesn't keep the channel. */
+static void release_poll_lost(void) {
+	uint32_t fn = uplink_runs(3);
+
+	tbf_release(fn, UL_TFI, true, false, ABNORMAL, 0);
+	run(0.3);
+	assert(releases == 1);
+}
+
+static void release_uplink_of_both(void) {
+	uint32_t fn = both_run(3, 12);
+
+	downlink_data(fn, 1, true); /* polled for */
+	tbf_release(fn, UL_TFI, true, false, ABNORMAL, -1);
+	assert(!gre()->ul_tbf && !gre()->dl_tbf && ta_index == NONE);
+	silent(fn + 13, 20);
+	run(0.1);
+	assert(releases == 1);
+}
+
+static void release_downlink(void) {
+	uint32_t fn = both_run(3, 12);
+
+	downlink_data(fn, 1, true);
+	tbf_release(fn, NONE, false, true, ABNORMAL, 1);
+	assert(!gre()->dl_tbf && gre()->ul_tbf && ta_index == 3);
+	assert(rts(fn + 13, 7) == NOTHING); /* the acknowledgement of the TBF that is gone */
+	assert(rts(fn + 17 + (fn % 13 == 8 || fn % 13 == 9), 7) == CTRL_ACK);
+	assert(rts(fn + 26, UL_USF) == A_DATA);
+	run(0.3);
+	assert(!releases);
+}
+
+static void release_downlink_alone(void) {
+	uint32_t fn = both_run(3, 12);
+
+	tbf_release(fn, NONE, true, true, NORMAL, -1);
+	assert(!gre()->dl_tbf && !gre()->ul_tbf && ta_index == NONE);
+	silent(fn + 13, 20);
+}
+
+/* Normally, the LLC frame that is being sent goes out to its end, and nothing after it. */
+static void release_uplink_normal(void) {
+	uint32_t fn = uplink_runs(NONE);
+	unsigned blocks = 0, cv = 15, bsn = 2;
+
+	send(0x22);
+	tbf_release(fn, UL_TFI, true, false, NORMAL, -1);
+	assert(gre()->ul_tbf);
+	for (fn += 13; cv; fn += 13) {
+		assert(rts(fn, UL_USF) == A_DATA && !memchr(block, 0x22, block_len));
+		cv = block[0] >> 2 & 15;
+		assert(++blocks < 100);
+		if (++bsn % 32 == 0)
+			pacch(uplink_ack(bsn & 127, false), ACK_NACK, fn + 4);
+	}
+	assert(blocks > 60);
+	pacch(uplink_ack(bsn & 127, true), ACK_NACK, fn);
+	assert(!gre()->ul_tbf);
+	access_again(0x22, fn + 1300);
+}
+
+/* Before its first block there is no frame to end. */
+static void release_uplink_at_once(void) {
+	send(0x11);
+	assign_uplink(NONE);
+	tbf_release(DATA - 13, UL_TFI, true, false, NORMAL, -1);
+	silent(DATA, 20);
+	access_again(0x11, DATA + 1300);
+}
+
+/* Another phone's, one for a direction there is none in, and one for neither. */
+static void release_others(void) {
+	uint32_t fn = uplink_runs(3);
+
+	tbf_release(fn, UL_TFI + 1, true, true, ABNORMAL, 0);
+	tbf_release(fn, NONE, true, true, ABNORMAL, 0);
+	tbf_release(fn, UL_TFI, false, true, ABNORMAL, 0);
+	tbf_release(fn, UL_TFI, false, false, ABNORMAL, 0);
+	assert(rts(fn + 13, 7) == NOTHING && rts(fn + 17, UL_USF) == A_DATA && ta_index == 3);
+}
+
+/* RAD2-6, 8.3 and 11.2.15: PACKET PDCH RELEASE names the timeslots that stay. */
+static void pdch_release(uint32_t fn, uint8_t slots_left) {
+	RlcMacDownlink_t msg = {0};
+
+	msg.u.Packet_PDCH_Release.TIMESLOTS_AVAILABLE = slots_left;
+	pacch(&msg, OSMO_GPRS_RLCMAC_DL_MSGT_PACKET_PDCH_RELEASE, fn);
+}
+
+static void slot_released(void) {
+	uint32_t fn = both_run(3, 12);
+
+	send(0x22);
+	downlink_data(fn, 1, true);
+	pdch_release(fn, (uint8_t)~(0x80 >> TS));
+	assert(!gre()->ul_tbf && !gre()->dl_tbf && releases == 1 && ta_index == NONE);
+	silent(fn + 13, 20);
+	access_again(0x22, DATA + 1300);
+}
+
+static void slot_kept(void) {
+	uint32_t fn = both_run(3, 12);
+
+	downlink_data(fn, 1, true);
+	pdch_release(fn, 0x80 >> TS);
+	assert(rts(fn + 13, 7) == OSMO_GPRS_RLCMAC_UL_MSGT_PACKET_DOWNLINK_ACK_NACK);
+	assert(rts(fn + 17, UL_USF) == A_DATA && !releases && ta_index == 12);
+}
+
 int main(int argc, char **argv) {
 	static const struct log_info_cat cats[] = {{.name = "DRLCMAC", .enabled = 1, .loglevel = LOGL_FATAL}};
 	static const struct log_info logs = {.cat = cats, .num_cat = 1};
@@ -367,6 +532,10 @@ int main(int argc, char **argv) {
 #define T(name) {#name, name}
 		T(index_downlink_ends), T(index_uplink_ends), T(index_new_uplink), T(index_both_end),
 		T(index_downlink_again),
+		T(release_uplink), T(release_uplink_polled), T(release_poll_lost),
+		T(release_uplink_of_both), T(release_downlink), T(release_downlink_alone),
+		T(release_uplink_normal), T(release_uplink_at_once), T(release_others),
+		T(slot_released), T(slot_kept),
 	};
 
 	assert(argc == 2);

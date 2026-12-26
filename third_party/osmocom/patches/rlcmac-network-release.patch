@@ -1,0 +1,244 @@
+rlcmac: the network ends a TBF, or takes its timeslot
+
+PACKET TBF RELEASE and PACKET PDCH RELEASE were ignored: the phone went on sending in each block with its
+USF, which the network gives to another MS, or on a timeslot the cell needs for a call. T3180 doesn't end
+that, as every block sent starts it again.
+
+PACKET TBF RELEASE (TS 44.060 8.1.1.4, 8.1.2.8): an uplink TBF ends at once and takes the downlink one
+along, but with the cause "normal release", for the uplink alone, only after the LLC frame that is being
+sent. The downlink TBF ends alone (EL71 A0E0EE74). The frames that wait get a new access. The poll in the
+message is answered before the channel goes: that waits for polls still to come, 26 frames at most.
+
+PACKET PDCH RELEASE (8.3): when the timeslot is not among those that stay, the channel is left at once,
+with polls unanswered (A0E0EEFE). An assignment that waits for its start must not lead to a released slot.
+
+--- a/include/osmocom/gprs/rlcmac/gre.h
++++ b/include/osmocom/gprs/rlcmac/gre.h
+@@ -44,6 +44,7 @@ struct gprs_rlcmac_entity {
+ 
+ 	bool freeing; /* Set to true during destructor */
+ 	struct osmo_timer_list defer_pkt_idle_timer;
++	uint8_t defer_pkt_idle_polls; /* how often it waited for the answer to a poll */
+ };
+ 
+ struct gprs_rlcmac_entity *gprs_rlcmac_entity_alloc(uint32_t tlli);
+@@ -69,6 +70,9 @@ struct msgb *gprs_rlcmac_create_access_burst_ack(uint8_t ctrl_ack);
+ void gprs_rlcmac_entity_dl_tbf_freed(struct gprs_rlcmac_entity *gre, const struct gprs_rlcmac_dl_tbf *ul_tbf);
+ void gprs_rlcmac_entity_ul_tbf_freed(struct gprs_rlcmac_entity *gre, const struct gprs_rlcmac_ul_tbf *ul_tbf);
+ void gprs_rlcmac_ta_index_ended(struct gprs_rlcmac_entity *gre);
++bool gprs_rlcmac_poll_pending(void);
++void gprs_rlcmac_entity_release_tbfs(struct gprs_rlcmac_entity *gre);
++void gprs_rlcmac_entity_release_dl_tbf(struct gprs_rlcmac_entity *gre);
+ 
+ 
+ #define LOGGRE(gre, level, fmt, args...) \
+--- a/include/osmocom/gprs/rlcmac/tbf_ul.h
++++ b/include/osmocom/gprs/rlcmac/tbf_ul.h
+@@ -60,6 +60,7 @@ int gprs_rlcmac_ul_tbf_submit_configure_req(const struct gprs_rlcmac_ul_tbf *ul_
+ 
+ void gprs_rlcmac_ul_tbf_countdown_proc_update_cv(struct gprs_rlcmac_ul_tbf *ul_tbf);
+ 
++void gprs_rlcmac_ul_tbf_end_after_llc_frame(struct gprs_rlcmac_ul_tbf *ul_tbf);
+ bool gprs_rlcmac_ul_tbf_in_contention_resolution(const struct gprs_rlcmac_ul_tbf *ul_tbf);
+ unsigned int gprs_rlcmac_ul_tbf_n3104_max(const struct gprs_rlcmac_ul_tbf *ul_tbf);
+ bool gprs_rlcmac_ul_tbf_have_data(const struct gprs_rlcmac_ul_tbf *ul_tbf);
+--- a/src/rlcmac/gre.c
++++ b/src/rlcmac/gre.c
+@@ -46,6 +46,12 @@ static void _defer_pkt_idle_timer_cb(void *data)
+ 	if (gre->dl_tbf || gprs_rlcmac_tbf_start_pending(&gre->dl_tbf_dl_ass_fsm) ||
+ 	    (gre->ul_tbf && !gprs_rlcmac_tbf_ul_ass_wait_ccch_imm_ass(gre->ul_tbf)))
+ 		return;
++	/* The latest one is 26 frames after its message (TS 44.060 10.4.5). */
++	if (gprs_rlcmac_poll_pending() && gre->defer_pkt_idle_polls < 5) {
++		gre->defer_pkt_idle_polls++;
++		osmo_timer_schedule(&gre->defer_pkt_idle_timer, 0, DEFER_SCHED_PDCH_REL_REQ_uS);
++		return;
++	}
+ 	gprs_rlcmac_submit_l1ctl_pdch_rel_req();
+ 	/* Wait for L1CTL-CCCH_READY.ind before attempting new pkt-access-procedure if needed. */
+ }
+@@ -143,6 +149,7 @@ void gprs_rlcmac_entity_dl_tbf_freed(struct gprs_rlcmac_entity *gre, const struc
+ 	 * packet-access-procedure if we still have data to be transmitted.
+ 	 */
+ 	/* We have to defer going to CCCH a bit to leave space for last PKT CTRL ACK to be transmitted */
++	gre->defer_pkt_idle_polls = 0;
+ 	osmo_timer_schedule(&gre->defer_pkt_idle_timer, 0, DEFER_SCHED_PDCH_REL_REQ_uS);
+ }
+ 
+@@ -179,9 +186,25 @@ void gprs_rlcmac_entity_ul_tbf_freed(struct gprs_rlcmac_entity *gre, const struc
+ 	 * packet-access-procedure if we still have data to be transmitted.
+ 	 */
+ 	/* We have to defer going to CCCH a bit to leave space for last PKT CTRL ACK to be transmitted */
++	gre->defer_pkt_idle_polls = 0;
+ 	osmo_timer_schedule(&gre->defer_pkt_idle_timer, 0, DEFER_SCHED_PDCH_REL_REQ_uS);
+ }
+ 
++/* The network ends the downlink TBF, with the one that waits for its starting time. */
++void gprs_rlcmac_entity_release_dl_tbf(struct gprs_rlcmac_entity *gre)
++{
++	gprs_rlcmac_tbf_dl_ass_fsm_drop(&gre->dl_tbf_dl_ass_fsm);
++	gprs_rlcmac_dl_tbf_free(gre->dl_tbf);
++}
++
++/* TS 44.060 8.7.2, an abnormal release with random access: both directions end, and the frames that
++ * wait get a new access. */
++void gprs_rlcmac_entity_release_tbfs(struct gprs_rlcmac_entity *gre)
++{
++	gprs_rlcmac_entity_release_dl_tbf(gre);
++	gprs_rlcmac_ul_tbf_free(gre->ul_tbf);
++}
++
+ /* TS 44.060 5.3 In packet idle mode:
+ * - no temporary block flow (TBF) exists..
+ * - the mobile station monitors the relevant paging subchannels on CCCH. In packet
+--- a/src/rlcmac/rlcmac.c
++++ b/src/rlcmac/rlcmac.c
+@@ -57,7 +57,7 @@ static struct osmo_tdef T_defs_rlcmac[] = {
+ 
+ static struct osmo_timer_list cs_release_timer;
+ 
+-static bool pending_polls(void)
++bool gprs_rlcmac_poll_pending(void)
+ {
+ 	for (unsigned int i = 0; i < ARRAY_SIZE(g_rlcmac_ctx->sched.ulc); i++) {
+ 		if (rb_first(&g_rlcmac_ctx->sched.ulc[i]->tree_root))
+@@ -113,7 +113,7 @@ bool osmo_l23_rlcmac_network_reselects(void)
+ void gprs_rlcmac_check_page_release(void);
+ void gprs_rlcmac_check_page_release(void)
+ {
+-	if (osmo_timer_pending(&cs_release_timer) && !pending_polls())
++	if (osmo_timer_pending(&cs_release_timer) && !gprs_rlcmac_poll_pending())
+ 		release_for_page(NULL);
+ }
+ 
+@@ -1108,6 +1108,84 @@ static int gprs_rlcmac_handle_pkt_polling_req(const struct gprs_rlcmac_dl_block_
+ 	return 0;
+ }
+ 
++#define TBF_RELEASE_NORMAL 0
++
++/* The network ends a TBF: TS 44.060 8.1.1.4 (uplink), 8.1.2.8 (downlink), 11.2.26. */
++static int gprs_rlcmac_handle_pkt_tbf_release(const struct gprs_rlcmac_dl_block_ind *dlbi)
++{
++	const Packet_TBF_Release_t *msg = &dlbi->dl_block.u.Packet_TBF_Release;
++	struct gprs_rlcmac_entity *gre = find_gre_by_global_tfi(&msg->Global_TFI);
++	bool ul, dl;
++
++	if (!gre)
++		return -ENOENT;
++	ul = msg->UPLINK_RELEASE && ul_assigned(gre);
++	dl = msg->DOWNLINK_RELEASE && dl_assigned(gre);
++	if (!ul && !dl)
++		return -ENOENT;
++	LOGGRE(gre, LOGL_NOTICE, "TS=%u FN=%u Rx Pkt TBF Release: UL=%u DL=%u cause=%u\n",
++	       dlbi->ts_nr, dlbi->fn, ul, dl, msg->TBF_RELEASE_CAUSE);
++	if (dlbi->dl_block.SP)
++		gprs_rlcmac_pdch_ulc_reserve(g_rlcmac_ctx->sched.ulc[dlbi->ts_nr],
++					     rrbp2fn(dlbi->fn, dlbi->dl_block.RRBP),
++					     GPRS_RLCMAC_PDCH_ULC_POLL_DL_ASS, gre);
++	/* As the EL71 (A0E0EE74): only the normal end of the uplink alone lets the LLC frame that is
++	 * being sent go out, and an uplink TBF that ends abnormally takes the other direction along. */
++	if (!ul)
++		gprs_rlcmac_entity_release_dl_tbf(gre);
++	else if (dl || msg->TBF_RELEASE_CAUSE != TBF_RELEASE_NORMAL)
++		gprs_rlcmac_entity_release_tbfs(gre);
++	else
++		gprs_rlcmac_ul_tbf_end_after_llc_frame(gre->ul_tbf);
++	return 0;
++}
++
++static bool ul_alloc_keeps_slot(const struct gprs_rlcmac_ul_tbf_allocation *alloc, uint8_t available)
++{
++	for (unsigned int tn = 0; tn < ARRAY_SIZE(alloc->ts); tn++) {
++		if (alloc->ts[tn].allocated && (available & (0x80 >> tn)))
++			return true;
++	}
++	return false;
++}
++
++static bool dl_alloc_keeps_slot(const struct gprs_rlcmac_dl_tbf_allocation *alloc, uint8_t available)
++{
++	for (unsigned int tn = 0; tn < ARRAY_SIZE(alloc->ts); tn++) {
++		if (alloc->ts[tn].allocated && (available & (0x80 >> tn)))
++			return true;
++	}
++	return false;
++}
++
++/* TS 44.060 8.3, 11.2.15: the MS leaves the timeslots that are not in the message at once, the polls
++ * on them unanswered. It has one timeslot, so all that it does ends with it. */
++static int gprs_rlcmac_handle_pkt_pdch_release(const struct gprs_rlcmac_dl_block_ind *dlbi)
++{
++	const uint8_t available = dlbi->dl_block.u.Packet_PDCH_Release.TIMESLOTS_AVAILABLE;
++	struct gprs_rlcmac_entity *gre;
++
++	if (!(available & (0x80 >> dlbi->ts_nr))) {
++		LOGRLCMAC(LOGL_NOTICE, "TS=%u FN=%u Rx Pkt PDCH Release: timeslots left 0x%02x\n",
++			  dlbi->ts_nr, dlbi->fn, available);
++		osmo_l23_rlcmac_leave_channel();
++		return 0;
++	}
++	/* Nor may an assignment that waits for its starting time lead there. */
++	llist_for_each_entry(gre, &g_rlcmac_ctx->gre_list, entry) {
++		const struct gprs_rlcmac_tbf_ul_ass_fsm_ctx *ul_ass = gre->ul_tbf ? &gre->ul_tbf->ul_ass_fsm : NULL;
++
++		if (gprs_rlcmac_tbf_start_pending(&gre->dl_tbf_dl_ass_fsm) &&
++		    !dl_alloc_keeps_slot(&gre->dl_tbf_dl_ass_fsm.alloc, available))
++			gprs_rlcmac_tbf_dl_ass_fsm_drop(&gre->dl_tbf_dl_ass_fsm);
++		if (ul_ass && ul_ass->fi->state == GPRS_RLCMAC_TBF_UL_ASS_ST_WAIT_TBF_STARTING_TIME2 &&
++		    !ul_alloc_keeps_slot(&ul_ass->phase2_alloc, available))
++			gprs_rlcmac_entity_release_tbfs(gre);
++		gprs_rlcmac_ta_index_ended(gre);
++	}
++	return 0;
++}
++
+ static int gprs_rlcmac_handle_gprs_dl_ctrl_block(const struct osmo_gprs_rlcmac_prim *rlcmac_prim)
+ {
+ 	struct bitvec *bv;
+@@ -1158,11 +1236,17 @@ static int gprs_rlcmac_handle_gprs_dl_ctrl_block(const struct osmo_gprs_rlcmac_p
+ 	case OSMO_GPRS_RLCMAC_DL_MSGT_PACKET_POLLING_REQ:
+ 		rc = gprs_rlcmac_handle_pkt_polling_req(dlbi);
+ 		break;
++	case OSMO_GPRS_RLCMAC_DL_MSGT_PACKET_TBF_RELEASE:
++		rc = gprs_rlcmac_handle_pkt_tbf_release(dlbi);
++		break;
++	case OSMO_GPRS_RLCMAC_DL_MSGT_PACKET_PDCH_RELEASE:
++		rc = gprs_rlcmac_handle_pkt_pdch_release(dlbi);
++		break;
+ 	case OSMO_GPRS_RLCMAC_DL_MSGT_PACKET_PAGING_REQUEST: {
+ 		extern bool osmo_l23_packet_page(const Packet_Paging_Request_t *) __attribute__((weak));
+ 		if (!osmo_l23_packet_page || !osmo_l23_packet_page(&dlbi->dl_block.u.Packet_Paging_Request))
+ 			break;
+-		if (!pending_polls()) {
++		if (!gprs_rlcmac_poll_pending()) {
+ 			release_for_page(NULL);
+ 		} else if (!osmo_timer_pending(&cs_release_timer)) {
+ 			/* EL71 waits up to 100 TDMA frames. Repeats do not restart it. */
+--- a/src/rlcmac/tbf_ul.c
++++ b/src/rlcmac/tbf_ul.c
+@@ -690,6 +690,24 @@ static void gprs_rlcmac_ul_tbf_countdown_proc_check_enter(struct gprs_rlcmac_ul_
+ 	}
+ }
+ 
++/* TS 44.060 8.1.1.4: the network ends the TBF normally. The countdown is entered with the LLC frame that
++ * is being sent only; the queue waits for the next TBF. */
++void gprs_rlcmac_ul_tbf_end_after_llc_frame(struct gprs_rlcmac_ul_tbf *ul_tbf)
++{
++	struct gprs_rlcmac_llc_queue *none;
++
++	if (ul_tbf->countdown_proc.active || gprs_rlcmac_tbf_ul_state(ul_tbf) == GPRS_RLCMAC_TBF_UL_ST_RELEASING)
++		return;
++	none = ul_tbf->llc_tx_msg ? gprs_rlcmac_llc_queue_alloc(ul_tbf->tbf.gre) : NULL;
++	if (!none) {
++		gprs_rlcmac_ul_tbf_free(ul_tbf);
++		return;
++	}
++	ul_tbf->countdown_proc.llc_queue = none;
++	ul_tbf->countdown_proc.cv = 15; /* to be calculated for the next new block */
++	ul_tbf->countdown_proc.active = true;
++}
++
+ /* Recalculate CV once in Countdown Procedure if conditions change (called by):
+  * - If contention resolution succeeds
+  * - If tx CS requested by network changes

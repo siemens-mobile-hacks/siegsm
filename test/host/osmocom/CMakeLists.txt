@@ -72,7 +72,9 @@ if(TARGET osmo_gprs_rlcmac)
 	target_include_directories(test_packet_order BEFORE PRIVATE ${rlcmac_inc})
 	target_link_libraries(test_packet_order PRIVATE osmo_gprs_rlcmac osmo_flags)
 	target_compile_options(test_packet_order PRIVATE -UNDEBUG)
-	foreach(mode index_downlink_ends index_uplink_ends index_new_uplink index_both_end index_downlink_again)
+	foreach(mode index_downlink_ends index_uplink_ends index_new_uplink index_both_end index_downlink_again
+			release_uplink release_uplink_polled release_poll_lost release_uplink_of_both release_downlink
+			release_downlink_alone release_uplink_normal release_uplink_at_once release_others slot_released slot_kept)
 		add_test(NAME osmocom.packet_order_${mode} COMMAND test_packet_order ${mode})
 	endforeach()
 endif()
