@@ -193,10 +193,26 @@ static void test_clearing_timers(void) {
 	assert(sent.releases == 1 && llist_empty(&phone->trans_list));
 }
 
+/* STATUS: cause, then the network's state of the call. */
+static void test_status(void) {
+	static const uint8_t active[] = {2, 0xe0, 0x80 | 97, 0xc0 | GSM_CSTATE_ACTIVE};
+	static const uint8_t none[] = {2, 0xe0, 0x80 | 97, 0xc0 | GSM_CSTATE_NULL};
+
+	start(GSM_CSTATE_ACTIVE);
+	network(GSM48_MT_CC_STATUS, active, sizeof(active));
+	network(GSM48_MT_CC_STATUS, none, 3);
+	assert(call->cc.state == GSM_CSTATE_ACTIVE && !sent.messages && !told.count);
+	network(GSM48_MT_CC_STATUS, none, sizeof(none));
+	assert(sent.messages == 1 && sent.type[0] == GSM48_MT_CC_RELEASE_COMPL && sent.cause[0] == 101);
+	assert(sent.releases == 1 && llist_empty(&phone->trans_list));
+	assert(told.count == 1 && told.type == MNCC_REL_IND);
+}
+
 int main(void) {
 	l23_ctx = talloc_named_const(NULL, 0, "test_cc");
 	msgb_talloc_ctx_init(l23_ctx, 0);
 	test_t310();
 	test_clearing_timers();
+	test_status();
 	return 0;
 }

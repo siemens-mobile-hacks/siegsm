@@ -1,0 +1,20 @@
+mobile: a STATUS without a call ends the call
+
+As in the stock, with RELEASE COMPLETE, cause 101.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_cc.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_cc.c
+@@ -506,6 +506,13 @@ static int gsm48_cc_rx_status(struct gsm_trans *trans, struct msgb *msg)
+ 
+ 	LOGP(DCC, LOGL_INFO, "received STATUS (cause %d)\n", cause.value);
+ 
++	/* the call state follows the cause; without it the network has forgotten the call */
++	if (payload_len >= gh->data[0] + 2
++	 && (gh->data[gh->data[0] + 1] & 0x3f) == GSM_CSTATE_NULL
++	 && trans->cc.state != GSM_CSTATE_NULL)
++		gsm48_cc_give_up(trans, GSM48_CC_CAUSE_MSG_INCOMP_STATE,
++				 GSM48_CC_CAUSE_MSG_INCOMP_STATE);
++
+ 	return 0;
+ }
+ 
