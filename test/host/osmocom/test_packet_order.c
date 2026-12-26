@@ -1311,6 +1311,170 @@ static void released_before_start(void) {
 	assert(releases == 1);
 }
 
+/* RAD2-6, 11.2.31: PACKET TIMESLOT RECONFIGURE, both directions at once. */
+static RlcMacDownlink_t both;
+static PTR_GPRS_t *ptr;
+static Common_Timeslot_Reconfigure_t *ptc;
+
+static void reconfiguration(uint8_t tn) {
+	Packet_Timeslot_Reconfigure_t *m = &both.u.Packet_Timeslot_Reconfigure;
+
+	memset(&both, 0, sizeof(both));
+	m->Global_TFI.UnionType = 1;
+	m->Global_TFI.u.DOWNLINK_TFI = DL_TFI;
+	ptr = &m->u.PTR_GPRS_Struct;
+	ptc = &ptr->Common_Timeslot_Reconfigure_Data;
+	ptr->CHANNEL_CODING_COMMAND = 1;
+	ptc->Exist_DOWNLINK_TFI_ASSIGNMENT = ptc->Exist_UPLINK_TFI_ASSIGNMENT = 1;
+	ptc->DOWNLINK_TFI_ASSIGNMENT = NEW_TFI + 1;
+	ptc->UPLINK_TFI_ASSIGNMENT = NEW_TFI;
+	ptc->DOWNLINK_TIMESLOT_ALLOCATION = 0x80 >> tn;
+	ptr->u.Dynamic_Allocation.u.Timeslot_Allocation[tn].Exist = 1;
+	ptr->u.Dynamic_Allocation.u.Timeslot_Allocation[tn].USF_TN = NEW_USF;
+}
+
+static void send_reconfiguration(uint32_t fn, int rrbp) {
+	both.SP = rrbp >= 0;
+	both.RRBP = (uint8_t)(rrbp < 0 ? 0 : rrbp);
+	pacch(&both, OSMO_GPRS_RLCMAC_DL_MSGT_PACKET_TIMESLOT_RECONFIGURE, fn);
+}
+
+/* To other carriers and another timeslot, at a starting time: both TBFs go on there, with their windows. */
+static void reconfigure_moves(void) {
+	uint32_t fn = both_run(3, 12), start = fn - fn % 13 + 65;
+	Global_Packet_Timing_Advance_t *ta;
+
+	reconfiguration(NEW_TS);
+	ptc->Exist_Frequency_Parameters = 1;
+	ptc->Frequency_Parameters = CARRIER;
+	ta = &ptc->Global_Packet_Timing_Advance;
+	ta->Exist_TIMING_ADVANCE_VALUE = 1;
+	ta->TIMING_ADVANCE_VALUE = 21;
+	ta->Exist_UPLINK_TIMING_ADVANCE = ta->Exist_DOWNLINK_TIMING_ADVANCE = 1;
+	ta->UPLINK_TIMING_ADVANCE_INDEX = 6;
+	ta->UPLINK_TIMING_ADVANCE_TIMESLOT_NUMBER = ta->DOWNLINK_TIMING_ADVANCE_TIMESLOT_NUMBER = NEW_TS;
+	ta->DOWNLINK_TIMING_ADVANCE_INDEX = 8;
+	ptr->u.Dynamic_Allocation.Exist_TBF_Starting_Time = 1;
+	ptr->u.Dynamic_Allocation.TBF_Starting_Time = at(start);
+	send_reconfiguration(fn, 0);
+	assert(asked.start == start && asked.moves && asked.carriers && asked.slots == 0x80 >> NEW_TS);
+	assert(ul_cfg.start == start && ul_cfg.mask == 1 << NEW_TS && ul_cfg.usf == NEW_USF);
+	assert(dl_cfg.start == start && dl_cfg.mask == 1 << NEW_TS);
+	assert(advance == 21 && advance_start == start && ta_index == 12);
+	assert(rts(fn + 13, 7) == CTRL_ACK);
+	old_sends(fn + 17, 2);
+	downlink_block(TS, start - 5, DL_TFI, 1, true);
+	assert(ta_index == 12);
+	assert(rts(start + 8, 7) == NOTHING); /* the poll of the old carrier */
+	silent(start, 5);
+	assert(ta_index == 8 && ta_index_tn == NEW_TS);
+	new_sends(NEW_TS, start + 13, 3);
+	downlink_block(NEW_TS, start + 13, NEW_TFI + 1, 2, true);
+	assert(gre()->dl_tbf->dlw->v_r == 3);
+	assert(rts_on(NEW_TS, start + 26, 7) == DL_ACK);
+	run(0.3);
+	assert(gre()->ul_tbf && gre()->dl_tbf && !releases);
+}
+
+/* On the same timeslot from the third block on, the TFIs left out; named by the uplink TFI. */
+static void reconfigure_usf(void) {
+	uint32_t fn = both_run(3, 12);
+
+	reconfiguration(TS);
+	both.u.Packet_Timeslot_Reconfigure.Global_TFI.UnionType = 0;
+	both.u.Packet_Timeslot_Reconfigure.Global_TFI.u.UPLINK_TFI = UL_TFI;
+	ptc->Exist_DOWNLINK_TFI_ASSIGNMENT = ptc->Exist_UPLINK_TFI_ASSIGNMENT = 0;
+	send_reconfiguration(fn, 1);
+	assert(asked.start == fn + 13 && ul_cfg.start == fn + 13);
+	downlink_block(TS, next_block(fn), DL_TFI, 1, false);
+	assert(rts(fn + 13, UL_USF) == NOTHING);
+	assert(rts(fn + 13, NEW_USF) == A_DATA && data_tfi() == UL_TFI && block_len > 23);
+	assert(rts(fn + 17 + (fn % 13 > 7), 7) == CTRL_ACK);
+	downlink_block(TS, fn + 13, DL_TFI, 2, true);
+	assert(gre()->dl_tbf->dlw->v_r == 3);
+	assert(rts(fn + 26, 7) == DL_ACK && ta_index == NONE);
+}
+
+/* The answer to an uplink request in the downlink TBF's acknowledgement. */
+static void reconfigure_request(void) {
+	uint32_t fn = downlink_runs();
+
+	send(0x22);
+	downlink_block(TS, fn, DL_TFI, 3, true);
+	assert(rts(fn + 13, 7) == DL_ACK && gre()->ul_tbf);
+	reconfiguration(TS);
+	send_reconfiguration(fn + 26, 0);
+	assert(rts(fn + 39, 7) == CTRL_ACK);
+	assert(rts(fn + 43, NEW_USF) == A_DATA && data_tfi() == NEW_TFI && memchr(block, 0x22, block_len));
+	downlink_block(TS, fn + 39, NEW_TFI + 1, 4, false);
+	assert(gre()->dl_tbf->dlw->v_r == 5);
+}
+
+/* A downlink TBF besides the uplink one, which goes on. */
+static void reconfigure_new_downlink(void) {
+	uint32_t fn = uplink_runs(3);
+
+	reconfiguration(TS);
+	both.u.Packet_Timeslot_Reconfigure.Global_TFI.UnionType = 0;
+	both.u.Packet_Timeslot_Reconfigure.Global_TFI.u.UPLINK_TFI = UL_TFI;
+	send_reconfiguration(fn, -1);
+	new_sends(TS, fn + 13, 2);
+	downlink_block(TS, fn + 13, NEW_TFI + 1, 0, true);
+	assert(gre()->dl_tbf->dlw->v_r == 1);
+	assert(rts(fn + 26, 7) == DL_ACK);
+}
+
+/* Nothing usable in it: both TBFs end, and it isn't acknowledged. */
+static void reconfigure_ends(unsigned what) {
+	uint32_t fn = what == 1 ? uplink_runs(3) : both_run(3, 12);
+
+	reconfiguration(TS);
+	if (what == 0) {
+		ptc->DOWNLINK_TIMESLOT_ALLOCATION = 0;
+	} else if (what == 1) {
+		both.u.Packet_Timeslot_Reconfigure.Global_TFI.UnionType = 0;
+		both.u.Packet_Timeslot_Reconfigure.Global_TFI.u.UPLINK_TFI = UL_TFI;
+		ptc->Exist_DOWNLINK_TFI_ASSIGNMENT = 0;
+	} else if (what == 2) {
+		ptr->u.Dynamic_Allocation.u.Timeslot_Allocation[TS].Exist = 0;
+	} else {
+		carriers_answer = -ENOTSUP;
+	}
+	send_reconfiguration(fn, 0);
+	assert(!gre()->ul_tbf && !gre()->dl_tbf && ta_index == NONE);
+	silent(fn + 13, 20);
+	silent_on(NEW_TS, fn + 13, 20);
+	run(0.1);
+	assert(releases == 1);
+}
+
+static void reconfigure_no_downlink_slot(void) { reconfigure_ends(0); }
+static void reconfigure_no_downlink_tfi(void) { reconfigure_ends(1); }
+static void reconfigure_no_uplink_slot(void) { reconfigure_ends(2); }
+static void reconfigure_unusable(void) { reconfigure_ends(3); }
+
+/* Another phone's, an EGPRS one, one that isn't one, and one for an MS without an uplink TBF. */
+static void reconfigure_others(void) {
+	uint32_t fn = both_run(3, 12);
+	uint8_t garbage[23];
+
+	reconfiguration(TS);
+	both.u.Packet_Timeslot_Reconfigure.Global_TFI.u.DOWNLINK_TFI = DL_TFI + 1;
+	send_reconfiguration(fn, 0);
+	reconfiguration(TS);
+	both.u.Packet_Timeslot_Reconfigure.UnionType = 1;
+	memset(&both.u.Packet_Timeslot_Reconfigure.u, 0, sizeof(both.u.Packet_Timeslot_Reconfigure.u));
+	send_reconfiguration(fn, 0);
+	memset(garbage, 0xff, sizeof(garbage));
+	garbage[0] = 0x47;
+	garbage[1] = OSMO_GPRS_RLCMAC_DL_MSGT_PACKET_TIMESLOT_RECONFIGURE << 2;
+	receive(TS, fn, garbage);
+	assert(asked.n == 1 && ta_index == 12);
+	assert(rts(fn + 13, 7) == NOTHING);
+	old_sends(fn + 17, 2);
+	assert(gre()->dl_tbf);
+}
+
 int main(int argc, char **argv) {
 	static const struct log_info_cat cats[] = {{.name = "DRLCMAC", .enabled = 1, .loglevel = LOGL_FATAL}};
 	static const struct log_info logs = {.cat = cats, .num_cat = 1};
@@ -1333,6 +1497,9 @@ int main(int argc, char **argv) {
 		T(uplink_other_slot), T(uplink_others), T(request_answered), T(request_refused),
 		T(downlink_keeps_window), T(downlink_moves), T(downlink_successor), T(downlink_refused),
 		T(downlink_without_tfi), T(index_waits), T(index_waited_for), T(released_before_start),
+		T(reconfigure_moves), T(reconfigure_usf), T(reconfigure_request), T(reconfigure_new_downlink),
+		T(reconfigure_no_downlink_slot), T(reconfigure_no_downlink_tfi), T(reconfigure_no_uplink_slot),
+		T(reconfigure_unusable), T(reconfigure_others),
 	};
 
 	assert(argc == 2);

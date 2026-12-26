@@ -109,6 +109,8 @@ libosmo-gprs, every build (src/rlcmac, src/gmm, src/llc, src/sndcp and rlcmac's 
   rlcmac-assignment-in-transfer.patch  PACKET UPLINK and DOWNLINK ASSIGNMENT change a running TBF,
                                    its timeslot and its carriers at their start, or are refused as a
                                    whole (rlcmac/)
+  rlcmac-timeslot-reconfigure.patch  PACKET TIMESLOT RECONFIGURE changes the uplink and the downlink
+                                   TBF together at their start (rlcmac/)
 port/rlcmac_size.c fails the build if the RLC/MAC entity or the block store grows back. The three
 alloc-fail patches are for memory running out (FW89's doc/gsm.md, "When memory runs out");
 test/host/osmocom/test_gprs_alloc_fail.c runs them without memory.
