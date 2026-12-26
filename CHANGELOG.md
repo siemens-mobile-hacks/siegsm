@@ -7,6 +7,9 @@ SieGSM's API (`include/siegsm/`) and port (`include/siegsm/port/`), as versioned
 
 First versioned API: SieGSM no longer depends on FW89 or NuttX.
 
+- `siegsm/l23/osmo_l23_call.h`: a second number can be dialled while the only call is held. New states
+  `L23_CALL_DIALING_HELD` and `L23_CALL_ALERTING_HELD`; `L23_CALL_HELD` carries the cause when the second
+  number wasn't reached.
 - Added `siegsm/siegsm.h`: version macros, `siegsm_version()`, `struct siegsm_config` and
   `siegsm_init()`. The radio and PIN events are callbacks of the config, replacing the
   application-defined `siegsm_port_radio()` and `siegsm_port_pin_result()` of
@@ -179,6 +182,10 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
 - The phone tells the packet network where it is: routing area and cell updates, combined attach,
   update and detach in network mode of operation I. The packet identity and key are kept on the SIM
   (EF-LOCIGPRS, EF-KcGPRS). A routing area update that fails leaves the phone registered.
+- Added `siegsm/l23/osmo_l23_apn.h`: the access point with user and password (PAP), set at run time in
+  place of the configuration's name.
+- Added `siegsm/l23/osmo_l23_network.h`: a search for networks, a choice from its list, and back to the
+  automatic choice; a search or a choice that fails goes back to the network from before.
 - A packet transfer is left for a better cell or when the serving one is lost
   (`mobile-transfer-reselection.patch`, `rlcmac-network-order.patch`): layer 1 measures the neighbours on
   the packet channel, and `GSM_L1_NEIGH_PM_IND` has the serving cell's level there too.

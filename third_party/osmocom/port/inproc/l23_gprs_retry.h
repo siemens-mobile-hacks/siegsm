@@ -24,6 +24,8 @@ void osmo_l23_gprs_detached(struct osmocom_ms *ms, bool reattach, uint8_t cause)
 /* SM's results. A cause is an SM cause (TS 24.008 10.5.6.6), 0 for the phone's own reasons. */
 void osmo_l23_gprs_pdp_active(struct osmocom_ms *ms);
 void osmo_l23_gprs_pdp_failed(struct osmocom_ms *ms, uint8_t cause);
+/* The user chose another access point: at once, whatever the network said to the last one. */
+void osmo_l23_gprs_apn_changed(struct osmocom_ms *ms);
 
 /* For l23_gprs_area.c. Packet service is neither ended for this SIM nor forbidden here. */
 bool osmo_l23_gprs_allowed(const struct osmocom_ms *ms);

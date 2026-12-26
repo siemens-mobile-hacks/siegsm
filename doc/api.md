@@ -196,6 +196,8 @@ included on their own.
 | `siegsm/l23/osmo_l23_sim.h` | PIN and PUK entry, changing them, SIM SMS records |
 | `siegsm/l23/osmo_l23_waiting.h` | what waits in the network's mailboxes, on the SIM |
 | `siegsm/l23/osmo_l23_fdn.h` | fixed dialling: whether the SIM allows a number, switching it, its list |
+| `siegsm/l23/osmo_l23_apn.h` | the access point with user and password |
+| `siegsm/l23/osmo_l23_network.h` | choosing the network by hand: search, list, choose, back to automatic |
 | `siegsm/l23/osmo_l23_time.h` | the network's time, zone and daylight saving |
 | `siegsm/l23/osmo_l23_cell.h`, `l23_rxqual.h` | serving and neighbour cells, quality |
 | `siegsm/l23/osmo_l23_pdp.h` | GPRS PDP follow-ups (DNS, SNDCP segment size) |
@@ -233,6 +235,18 @@ of the SIM's list, and `osmo_l23_fdn_count()` and `osmo_l23_fdn_get()` read the 
 off. A change takes PIN2 as the user typed it, once; the card remembers it until its next reset, so
 further changes can go without (NULL), and `SIEGSM_PIN_WRONG` then means that it wants PIN2 again.
 The end is one `code_result`. After a change without a verdict the card's files are read again.
+
+**Access point.** `osmo_l23_apn_set()` puts a name, with a user and a password for PAP, in place of the
+configuration's, before the stack starts or while it runs. A running session ends and starts again.
+SieGSM keeps nothing: the host sets it at each start. The password is not logged.
+
+**Choosing the network.** `osmo_l23_network_search()` leaves the present network and makes a list
+(`osmo_l23_network_get()`); `osmo_l23_network_choose()` tries one of it, or one the host knows;
+`osmo_l23_network_cancel()` and `osmo_l23_network_automatic()` go back. `osmo_l23_network_choice()` tells
+the state, and a callback on layer23's thread every change of it. Whatever ends without a registration
+goes back to the way and the network from before, so a host may leave at any point. The host keeps
+`manual` in the configuration (`network-selection-mode`) if the choice is to outlive a restart; the
+network itself is the SIM's last one.
 
 **Network time.** `network_time` reports the time and zone of MM INFORMATION and GMM INFORMATION.
 Most networks send them after a location update, many never do. The time is UTC and the zone
