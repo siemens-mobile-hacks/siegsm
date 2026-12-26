@@ -229,6 +229,40 @@ static void test_periodic(void) {
 	assert(requests == 2 && lupd_type == 1 && mm->lupd_attempt == 1);
 }
 
+static void refused(uint8_t cause) {
+	uint8_t reject[] = {5, GSM48_MT_MM_LOC_UPD_REJECT, cause};
+	struct msgb *msg = msgb_alloc(64, "reject");
+
+	start();
+	sim->lai.lac = 7;
+	sim->key_seq = 2;
+	event(GSM48_MM_EVENT_CELL_SELECTED);
+	assert(requests == 1);
+	gsm48_mm_est_loc_upd(phone, NULL);
+	msg->l3h = msgb_put(msg, sizeof(reject));
+	memcpy(msg->l3h, reject, sizeof(reject));
+	gsm48_mm_rx_loc_upd_rej(phone, msg);
+	msgb_free(msg);
+	gsm48_mm_rel_loc_upd_rej(phone, NULL);
+	assert(selection_event() == GSM322_EVENT_ROAMING_NA && !mm->lupd_pending);
+	assert(sim->ustate == GSM_SIM_U3_ROAMING_NA && loci_writes == 1);
+	assert(!osmo_timer_pending(&mm->t3211));
+}
+
+static void test_refused_area(void) {
+	static const uint8_t keep[] = {13, 15};
+
+	for (unsigned i = 0; i < ARRAY_SIZE(keep); i++) {
+		refused(keep[i]);
+		assert(gsm322_is_forbidden_la(phone, &cs->sel_cgi.lai));
+		assert(sim->tmsi == 0x12345678 && sim->lai.lac == 7 && sim->key_seq == 2);
+		assert(mm->substate == GSM48_MM_SST_PLMN_SEARCH);
+	}
+	refused(12);
+	assert(gsm322_is_forbidden_la(phone, &cs->sel_cgi.lai));
+	assert(sim->tmsi == GSM_RESERVED_TMSI && !sim->lai.lac && sim->key_seq == 7);
+}
+
 int main(void) {
 	osmo_init_logging2(NULL, &log_info);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
@@ -236,5 +270,6 @@ int main(void) {
 	test_after_t3212();
 	test_user_request();
 	test_periodic();
+	test_refused_area();
 	return 0;
 }

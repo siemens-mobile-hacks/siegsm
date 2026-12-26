@@ -1,0 +1,53 @@
+mobile: "no suitable cells" bars the area
+
+Reject cause 15 was taken for a passing fault, and the same area tried again. As in
+the stock it puts the area on the roaming list like cause 13, and both keep the
+TMSI, the area and the key: only the status changes.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
+@@ -1285,7 +1285,9 @@ static int gsm48_mm_return_idle(struct osmocom_ms *ms, struct msgb *msg)
+ 	}
+ 
+ 	/* return from location update with "Roaming not allowed" */
+-	if (mm->state == GSM48_MM_ST_LOC_UPD_REJ && mm->lupd_rej_cause == 13) {
++	if (mm->state == GSM48_MM_ST_LOC_UPD_REJ
++	 && (mm->lupd_rej_cause == GSM48_REJECT_ROAMING_NOT_ALLOWED
++	  || mm->lupd_rej_cause == GSM48_REJECT_NO_SUIT_CELL_IN_LA)) {
+ 		LOGP(DMM, LOGL_INFO, "Roaming not allowed as returning to "
+ 			"MM IDLE\n");
+ 		new_mm_state(mm, GSM48_MM_ST_MM_IDLE,
+@@ -2839,7 +2841,6 @@ static int gsm48_mm_rel_loc_upd_rej(struct osmocom_ms *ms, struct msgb *msg)
+ 		// fall through
+ 	case GSM48_REJECT_PLMN_NOT_ALLOWED:
+ 	case GSM48_REJECT_LOC_NOT_ALLOWED:
+-	case GSM48_REJECT_ROAMING_NOT_ALLOWED:
+ 		/* TMSI and LAI invalid */
+ 		subscr->tmsi = GSM_RESERVED_TMSI;
+ 		subscr->lai.lac = 0x0000;
+@@ -2847,6 +2848,9 @@ static int gsm48_mm_rel_loc_upd_rej(struct osmocom_ms *ms, struct msgb *msg)
+ 		/* key is invalid */
+ 		subscr->key_seq = 7;
+ 
++		// fall through
++	case GSM48_REJECT_ROAMING_NOT_ALLOWED:
++	case GSM48_REJECT_NO_SUIT_CELL_IN_LA:
+ 		/* update status */
+ 		new_sim_ustate(subscr, GSM_SIM_U3_ROAMING_NA);
+ 
+@@ -2860,6 +2864,7 @@ static int gsm48_mm_rel_loc_upd_rej(struct osmocom_ms *ms, struct msgb *msg)
+ 	/* send event to PLMN search process */
+ 	switch(mm->lupd_rej_cause) {
+ 	case GSM48_REJECT_ROAMING_NOT_ALLOWED:
++	case GSM48_REJECT_NO_SUIT_CELL_IN_LA:
+ 	case GSM48_REJECT_PLMN_NOT_ALLOWED:
+ 	case GSM48_REJECT_LOC_NOT_ALLOWED:
+ 		nmsg = gsm322_msgb_alloc(GSM322_EVENT_ROAMING_NA);
+@@ -2897,6 +2902,7 @@ static int gsm48_mm_rel_loc_upd_rej(struct osmocom_ms *ms, struct msgb *msg)
+ 		break;
+ 	case GSM48_REJECT_LOC_NOT_ALLOWED:
+ 	case GSM48_REJECT_ROAMING_NOT_ALLOWED:
++	case GSM48_REJECT_NO_SUIT_CELL_IN_LA:
+ 		gsm322_add_forbidden_la(ms, &mm->lupd_lai, mm->lupd_rej_cause);
+ 		LOGP(DSUM, LOGL_INFO, "Location update failed (LAI not "
+ 			"allowed)\n");
