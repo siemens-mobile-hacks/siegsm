@@ -31,7 +31,8 @@ enum l23_sim_code {
 	L23_SIM_PIN_OFF,      /* the PIN */
 };
 
-/* Gives the card what the user typed, once: it is never sent again by itself. Lengths and digits are
+/* Gives the card what the user typed, once: it is never sent again by itself, except for a PIN that
+ * the card accepted, after a reset of the same card with all three tries left (siegsm/sim.h). Lengths and digits are
  * checked here (a PIN 4 to 8, a PUK 8; new_code NULL for PIN_ON and PIN_OFF). The answer is the
  * code_result callback, also when the card has gone meanwhile (SIEGSM_PIN_ERROR). 0: queued;
  * -ENOTCONN: no app running; -EINVAL; -EBUSY: another code still waits. */
