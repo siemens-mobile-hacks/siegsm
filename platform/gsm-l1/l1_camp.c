@@ -172,9 +172,12 @@ static void drx_wake_up(void) {
 		l1.drx_wake = 2;
 }
 
-/* EL71 A0A6F874: BB_OFF and IDLE once a block is read, where they are safe (gsm-l1-dsp.md fact 30). */
+/* EL71 A0A6F874: BB_OFF and IDLE once a block is read, where they are safe (gsm-l1-dsp.md fact 30);
+ * no IDLE while sound runs, which it can stop for good (A0A763F4, fact 69). */
 static void drx_dsp_idle(void) {
 	if (!drx_active())
+		l1.drx_dsp = 0;
+	if (l1.drx_dsp == 2u && !l1hw_dsp_idle_ok())
 		l1.drx_dsp = 0;
 	if (!l1.drx_dsp || l1_dsp_pending())
 		return;

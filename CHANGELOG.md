@@ -127,5 +127,6 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
   all three tries, and ends with the first PIN command that is refused or not answered; added
   `sim_take_pin_lost()` and `osmo_l23_sim_pin_lost()`.
 - `l1hw.h`: added `l1hw_rf_board_power()`, the receiver's supply between two paging blocks and two
-  searches; a port that returns false keeps it on. `struct gsm_l1_sleep_info` has `rounds`, `rf_off`
+  searches; a port that returns false keeps it on. Added `l1hw_dsp_idle_ok()`: false while anyone but
+  layer 1 uses the DSP. `struct gsm_l1_sleep_info` has `rounds`, `rf_off`
   and `rf_off_frames`.

@@ -315,6 +315,8 @@ int l1hw_dsp_irq_reply(enum l1hw_dsp_pipe pipe);
 /* Keeps the DSP powered while layer 1 runs: 0, or -ENODEV before l1hw_dsp_init(). Thread. */
 int l1hw_dsp_power_hold(void);
 void l1hw_dsp_power_release(void);
+/* Nobody but layer 1 uses the DSP: an IDLE from the interrupt stops no sound. Interrupt. */
+bool l1hw_dsp_idle_ok(void);
 /* The XRAM a traffic channel borrows from the host's other DSP users. Thread and interrupt. */
 void l1hw_dsp_xram_claim(void);
 void l1hw_dsp_xram_release(void);

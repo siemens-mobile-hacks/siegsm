@@ -153,6 +153,8 @@ bool l1_dsp_pending(void) { return false; }
 void l1_dsp_rach_words(uint8_t ra, uint8_t bsic) { (void)ra; (void)bsic; }
 int l1_dsp_reply(void) { return 0; }
 static uint16_t dsp_sent[64];
+static bool sound; /* another user of the DSP */
+bool l1hw_dsp_idle_ok(void) { return !sound; }
 static unsigned dsp_sends;
 int l1_dsp_send(uint16_t id, const uint16_t *p, size_t n) {
 	(void)p;
@@ -1140,6 +1142,16 @@ static void check_rest(void) {
 	assert(dsp_sends == 20);
 	for (unsigned i = 0; i < dsp_sends; i++)
 		assert(dsp_sent[i] == (i & 1u ? L1_CMD_IDLE : L1_CMD_BB_OFF));
+	/* An IDLE stops music that plays: only BB_OFF then, and nothing of it is caught up on later. */
+	sound = true;
+	dsp_sends = 0;
+	(void)rest_frames(1020);
+	assert(dsp_sends == 10);
+	for (unsigned i = 0; i < dsp_sends; i++)
+		assert(dsp_sent[i] == L1_CMD_BB_OFF);
+	sound = false;
+	(void)rest_frames(20);
+	assert(dsp_sends == 10);
 	varying = true;
 	rounds = l1.drx_info.rounds;
 	(void)rest_frames(1020);
