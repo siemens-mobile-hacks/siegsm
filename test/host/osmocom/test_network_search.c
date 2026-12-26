@@ -212,10 +212,31 @@ static void test_pause(void) {
 	assert(left(&cs->timer) == 20);
 }
 
+static void test_refused_area(void) {
+	struct osmo_location_area_id area = {.plmn = {.mcc = 1, .mnc = 1}, .lac = 5};
+
+	start(0, 0);
+	assert(left(&forbidden_la_timer) == 12 * 3600);
+	gsm322_add_forbidden_la(phone, &area, 13);
+	area.lac = 6;
+	gsm322_add_forbidden_la(phone, &area, 12);
+	assert(gsm322_is_forbidden_la(phone, &area));
+	fire(&forbidden_la_timer);
+	assert(!gsm322_is_forbidden_la(phone, &area) && llist_empty(&plmn->forbidden_la));
+	assert(left(&forbidden_la_timer) == 12 * 3600);
+	osmo_timer_del(&forbidden_la_timer);
+	gsm322_c_sim_remove(phone, gsm322_msgb_alloc(GSM322_EVENT_SIM_REMOVE));
+	assert(left(&forbidden_la_timer) == 12 * 3600);
+	gsm322_exit(phone);
+	assert(!osmo_timer_pending(&forbidden_la_timer));
+	gsm322_init(phone);
+}
+
 int main(void) {
 	osmo_init_logging2(NULL, &log_info);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
 	test_search_again();
 	test_pause();
+	test_refused_area();
 	return 0;
 }
