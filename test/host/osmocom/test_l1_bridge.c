@@ -4,7 +4,8 @@
 
 static int refusal;
 static unsigned confirmations, requests, verified;
-static struct gsm_l1_msg last;
+static struct gsm_l1_msg last, before_last;
+static uint32_t frame;
 static unsigned replayed, status_reads;
 static uint8_t verify_sw[2] = {0x91, 10};
 static int card_tries = 3, card_puk_tries = 10, verify_len = 2;
@@ -30,6 +31,7 @@ int cbch_block(uint32_t fn, bool good, const uint8_t block[23]) {
 }
 int gsm_l1_request(const struct gsm_l1_msg *req) {
 	requests++;
+	before_last = last;
 	last = *req;
 	return refusal;
 }
@@ -379,7 +381,7 @@ static void handover(void) {
 
 /* RLC/MAC gets a block's bit error rate (TS 45.008 8.2.4 grades it) whole, however bad the block. */
 static void downlink_blocks(void) {
-	pdch_tn = 2;
+	pdch.tn = 2;
 	static const struct { uint16_t errors, ber10k; } want[] = {{0, 0}, {1, 21}, {5, 109}, {60, 1315}, {456, 10000}};
 
 	for (unsigned i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
@@ -390,7 +392,177 @@ static void downlink_blocks(void) {
 		on_ind(NULL, &ind);
 		assert(block_ber10k == want[i].ber10k);
 	}
-	pdch_tn = GSM_L1_PDCH_NONE;
+	pdch.tn = GSM_L1_PDCH_NONE;
+}
+
+static int configure(uint8_t type, uint8_t mask, uint8_t usf, uint32_t start_fn) {
+	uint8_t buf[sizeof(struct l1ctl_gprs_ul_tbf_cfg_req) + sizeof(struct osmo_l1ctl_usf)];
+	struct l1ctl_gprs_ul_tbf_cfg_req *req = (void *)buf;
+
+	memset(buf, 0xff, sizeof(buf));
+	*req = (struct l1ctl_gprs_ul_tbf_cfg_req){.tbf_ref = 1, .slotmask = mask, .start_fn = htonl(start_fn)};
+	if (mask)
+		buf[sizeof(*req) + 7] = usf;
+	return submit(type, buf, type == L1CTL_GPRS_UL_TBF_CFG_REQ ? sizeof(buf) : sizeof(*req));
+}
+#define UL L1CTL_GPRS_UL_TBF_CFG_REQ
+#define DL L1CTL_GPRS_DL_TBF_CFG_REQ
+#define TS7 0x80
+#define NOW UINT32_MAX
+
+static int extra(const void *data, size_t n) {
+	uint8_t buf[sizeof(struct l1ctl_info_ul) + sizeof(struct l1ctl_par_req) +
+	            sizeof(struct osmo_l1ctl_packet_assignment)] = {CHAN_PDCH};
+	const size_t head = sizeof(struct l1ctl_info_ul) + sizeof(struct l1ctl_par_req);
+
+	memcpy(buf + head, data, n);
+	return submit(L1CTL_PARAM_REQ, buf, head + n);
+}
+
+static int announce(struct osmo_l1ctl_packet_assignment a) { return extra(&a, sizeof(a)); }
+
+static int params_from(uint32_t start_fn) { return extra(&start_fn, sizeof(start_fn)); }
+
+static int order_index(uint8_t index) {
+	return extra(&(struct osmo_l1ctl_packet_ptcch){.index = index, .tn = 7},
+	             sizeof(struct osmo_l1ctl_packet_ptcch));
+}
+
+static void release_channel(void) {
+	uint8_t release[sizeof(struct l1ctl_info_ul)] = {CHAN_PDCH};
+
+	assert(!submit(L1CTL_DM_REL_REQ, release, sizeof(release)));
+	assert(last.pdch_req.tn == GSM_L1_PDCH_NONE && pdch.tn == GSM_L1_PDCH_NONE);
+}
+
+static void establish(uint32_t fn) {
+	uint8_t est[sizeof(struct l1ctl_info_ul) + sizeof(struct l1ctl_dm_est_req)] = {CHAN_PDCH | 7};
+	struct l1ctl_dm_est_req *req = (void *)(est + sizeof(struct l1ctl_info_ul));
+
+	req->tsc = 3;
+	req->h0.band_arfcn = htons(512);
+	release_channel();
+	assert(!submit(L1CTL_DM_EST_REQ, est, sizeof(est)));
+	frame = fn;
+}
+
+static void is_order(const struct gsm_l1_msg *m, uint16_t arfcn, int usf, uint32_t start_fn, bool changes) {
+	assert(m->type == GSM_L1_PDCH_REQ && m->pdch_req.tn == 7 && m->pdch_req.uplink);
+	assert(m->pdch_req.assignment.carrier.arfcn == arfcn);
+	assert(usf < 0 ? !m->pdch_req.usf_assigned : m->pdch_req.usf_assigned && m->pdch_req.usf == usf);
+	assert(m->pdch_req.start_fn == start_fn && m->pdch_req.changes == changes);
+}
+
+/* A new uplink allocation on another carrier: nothing changes before its frame. */
+static void change_at_start(uint32_t fn) {
+	const uint32_t start = (fn + 26) % GSM_L1_HYPERFRAME;
+
+	establish(fn);
+	assert(!configure(UL, TS7, 2, NOW));
+	is_order(&last, 512, 2, NOW, false);
+	assert(!announce((struct osmo_l1ctl_packet_assignment){.start_fn = start, .moves = 1, .has_carriers = 1,
+	                                                       .tsc = 5, .n = 1, .ma = {600}}));
+	assert(!params_from(start) && !order_index(4));
+	assert(last.pdch_param.starts && last.pdch_param.start_fn == start);
+	assert(!configure(UL, TS7, 6, start));
+	is_order(&last, 600, 6, start, false);
+	assert(last.pdch_req.tsc == 5);
+	assert(!params_from(NOW) && !order_index(5));
+	assert(!last.pdch_param.starts);
+	/* the same again when the TBF runs: nothing new */
+	unsigned before = requests;
+	assert(!configure(UL, TS7, 6, start) && requests == before);
+
+	/* A downlink TBF without a starting time in between begins on the channel as it is. */
+	frame = (fn + 20) % GSM_L1_HYPERFRAME;
+	assert(!configure(DL, TS7, 0, NOW));
+	is_order(&before_last, 512, 2, NOW, true);
+	assert(before_last.pdch_req.change_fn == start && before_last.pdch_req.tsc == 3);
+	is_order(&last, 600, 6, start, false);
+	/* and once the frame has come, everything is the new channel's */
+	frame = start;
+	assert(!configure(DL, 0, 0, NOW));
+	is_order(&last, 600, 6, NOW, false);
+	/* without a TBF it waits for a poll that is due, until the release */
+	assert(!configure(UL, 0, 0, NOW));
+	is_order(&last, 600, -1, NOW, false);
+	uint8_t poll[sizeof(struct l1ctl_gprs_ul_block_req) + 23] = {0};
+	((struct l1ctl_gprs_ul_block_req *)poll)->hdr.tn = 7;
+	assert(!submit(L1CTL_GPRS_UL_BLOCK_REQ, poll, sizeof(poll)) && last.type == GSM_L1_PDCH_UL_REQ);
+	release_channel();
+}
+
+/* The uplink TBF ends while a downlink one is to start: the channel stays for the poll. */
+static void end_before_start(void) {
+	establish(1000);
+	assert(!configure(UL, TS7, 2, NOW));
+	unsigned before = requests;
+	assert(!announce((struct osmo_l1ctl_packet_assignment){.start_fn = 1026, .has_carriers = 1, .tsc = 3,
+	                                                       .n = 1, .ma = {512}}));
+	assert(!configure(DL, TS7, 0, 1026));
+	assert(requests == before); /* layer 1 receives already */
+	assert(!configure(UL, 0, 0, NOW));
+	is_order(&before_last, 512, -1, NOW, true); /* what waits for the start still does */
+	is_order(&last, 512, -1, 1026, false);
+	/* The downlink TBF goes as well before it starts: nothing waits any more. */
+	assert(!configure(DL, 0, 0, NOW));
+	is_order(&last, 512, -1, NOW, false);
+}
+
+/* A change that is called off: the channel goes on as it is. */
+static void change_cancelled(void) {
+	establish(1000);
+	assert(!configure(DL, TS7, 0, NOW));
+	assert(!configure(UL, TS7, 2, 1026));
+	is_order(&last, 512, 2, 1026, false);
+	assert(!configure(UL, 0, 0, NOW));
+	is_order(&last, 512, -1, NOW, false);
+	assert(!pdch_changes);
+}
+
+/* Two changes: both wait for the later one's frame. */
+static void two_changes(uint32_t first, uint32_t second) {
+	establish(1000);
+	assert(!configure(UL, TS7, 2, NOW));
+	assert(!configure(UL, TS7, 6, first));
+	assert(!configure(DL, TS7, 0, second));
+	is_order(&last, 512, 6, first > second ? first : second, false);
+}
+
+/* Carriers that aren't those of the TBF that goes on, and those that can't be tuned to. */
+static void refused_carriers(void) {
+	struct osmo_l1ctl_packet_assignment a = {.start_fn = 1026, .has_carriers = 1, .tsc = 3, .n = 1, .ma = {600}};
+
+	establish(1000);
+	assert(!configure(DL, TS7, 0, NOW));
+	unsigned before = requests;
+	assert(announce(a) == -EBUSY);
+	a.ma[0] = 512;
+	a.tsc = 4;
+	assert(announce(a) == -EBUSY);
+	a.tsc = 3;
+	a.hopping = 1; /* the BCCH's ARFCN, but hopping */
+	assert(announce(a) == -EBUSY);
+	a.moves = 1;
+	a.n = 0;
+	assert(announce(a) == -EINVAL);
+	a.n = 65;
+	assert(announce(a) == -EINVAL);
+	a.n = 2;
+	a.ma[1] = 5; /* another band */
+	assert(announce(a) == -EINVAL);
+	assert(requests == before);
+	/* A refused one leaves no carriers for the next configuration. */
+	assert(!configure(UL, TS7, 2, 1026));
+	is_order(&last, 512, 2, 1026, false);
+	a = (struct osmo_l1ctl_packet_assignment){.start_fn = 1052, .moves = 1, .has_carriers = 1, .hopping = 1,
+	                                          .tsc = 1, .hsn = 9, .maio = 1, .n = 2, .ma = {600, 610}};
+	assert(!announce(a) && !configure(UL, TS7, 3, 1052));
+	assert(last.pdch_req.assignment.count == 2 && last.pdch_req.assignment.hsn == 9 &&
+	       last.pdch_req.assignment.maio == 1 && last.pdch_req.assignment.ma[1] == 610 &&
+	       last.pdch_req.tsc == 1);
+	establish(1000);
+	assert(!pdch_changes && !ordered.on);
 }
 
 int main(void) {
@@ -409,10 +581,10 @@ int main(void) {
 	req->h0.band_arfcn = htons(512);
 	refusal = -ENOBUFS;
 	assert(submit(L1CTL_DM_EST_REQ, est, sizeof(est)) == refusal);
-	assert(pdch_tn == GSM_L1_PDCH_NONE);
+	assert(pdch.tn == GSM_L1_PDCH_NONE);
 	refusal = 0;
 	assert(!submit(L1CTL_DM_EST_REQ, est, sizeof(est)));
-	assert(pdch_tn == 2 && packet_tsc == 3);
+	assert(pdch.tn == 2 && pdch.tsc == 3);
 	/* A poll at a starting time comes before any TBF: its block is asked for from here on. */
 	assert(last.type == GSM_L1_PDCH_REQ && last.pdch_req.uplink && !last.pdch_req.usf_assigned);
 	uplink_blocks();
@@ -423,20 +595,29 @@ int main(void) {
 	ul.tbf_ref = 7;
 	refusal = -ENOBUFS;
 	assert(submit(L1CTL_GPRS_UL_TBF_CFG_REQ, &ul, sizeof(ul)) == refusal);
-	assert(pdch_tn == 2 && ul_slotmask == 4 && ul_ref == 5);
+	assert(pdch.tn == 2 && pdch.ul == 4 && pdch.ref == 5);
 	assert(submit(L1CTL_DM_REL_REQ, est, sizeof(struct l1ctl_info_ul)) == refusal);
-	assert(pdch_tn == 2 && ul_slotmask == 4);
+	assert(pdch.tn == 2 && pdch.ul == 4);
 	refusal = 0;
 	unsigned before = requests;
 	struct l1ctl_gprs_dl_tbf_cfg_req dl = {.slotmask = 20};
 	assert(submit(L1CTL_GPRS_DL_TBF_CFG_REQ, &dl, sizeof(dl)) == -ENOTSUP);
 	dl.slotmask = 16;
 	assert(submit(L1CTL_GPRS_DL_TBF_CFG_REQ, &dl, sizeof(dl)) == -ENOTSUP);
-	assert(requests == before && !dl_slotmask);
+	assert(requests == before && !pdch.dl);
 	assert(!submit(L1CTL_GPRS_UL_TBF_CFG_REQ, &ul, sizeof(ul)));
-	assert(pdch_tn == 7 && last.pdch_req.tn == 7 && ul_ref == 7);
+	assert(pdch.tn == 7 && last.pdch_req.tn == 7 && pdch.ref == 7);
 	assert(!submit(L1CTL_DM_REL_REQ, est, sizeof(struct l1ctl_info_ul)));
-	assert(pdch_tn == GSM_L1_PDCH_NONE && !ul_slotmask);
+	assert(pdch.tn == GSM_L1_PDCH_NONE && !pdch.ul);
+	change_at_start(1000);
+	change_at_start(GSM_L1_HYPERFRAME - 10);
+	end_before_start();
+	change_cancelled();
+	two_changes(1026, 1039);
+	two_changes(1039, 1026);
+	refused_carriers();
+	release_channel();
+
 	uint8_t pin[13] = {0xa0, 0x20, 0, 1, 8};
 	assert(!submit(L1CTL_SIM_REQ, pin, sizeof(pin)));
 	assert(verified == 1 && confirmations == 2 && told == SIEGSM_PIN_OK && !told_tries);
@@ -459,12 +640,10 @@ bool gsm_l1_pm_channel(const struct gsm_l1_channel *c) {
 bool gsm_l1_camped(struct gsm_l1_channel *cell, uint8_t *bsic, uint32_t *fn, int16_t *freq_err) {
 	*cell = camped;
 	(void)bsic;
-	(void)fn;
 	(void)freq_err;
+	if (fn)
+		*fn = frame;
 	return true;
 }
 
-void gsm_l1_pdch_trace(struct gsm_l1_pdch_trace *out) {
-	(void)out;
-	abort();
-}
+void gsm_l1_pdch_trace(struct gsm_l1_pdch_trace *out) { memset(out, 0, sizeof(*out)); }

@@ -116,10 +116,25 @@ static uint32_t neighbours_read, neighbour_searches; /* in this call or packet t
 static uint8_t dm_chan_nr; /* the dedicated channel, for the requests that don't name it */
 /* Layer 1 left the cell the upper layers searched for, or may have: only a search tells again. */
 static bool handed_over;
-static struct gsm_l1_assignment packet_assignment;
-static uint8_t packet_tsc;
-static struct osmo_l1ctl_usf ul_usf;
-static uint8_t ul_ref, ul_slotmask, dl_slotmask, pdch_tn = GSM_L1_PDCH_NONE; /* the packet channel */
+struct packet_channel {
+	struct gsm_l1_assignment assignment;
+	uint8_t tsc, tn;
+	uint8_t ul, dl; /* the slot masks of the TBFs */
+	uint8_t ref;    /* the uplink TBF's */
+	struct osmo_l1ctl_usf usf;
+};
+/* The packet channel as it is, and as it is from pdch_start on while pdch_changes. */
+static struct packet_channel pdch = {.tn = GSM_L1_PDCH_NONE}, pdch_next;
+static bool pdch_changes;
+static uint32_t pdch_start;
+/* The packet assignment announced for the TBF configurations that follow. */
+static struct {
+	bool on, moves, carriers;
+	uint32_t start_fn;
+	struct gsm_l1_assignment assignment;
+	uint8_t tsc;
+} ordered;
+static uint32_t param_start = UINT32_MAX; /* from when the advance, index and power ordered hold */
 static uint32_t pdch_blocks, ul_blocks, ul_confs;
 /* TS 44.060 uplink control message type 5. Keep every single-block
  * resource request visible, even after the initial access failed. */
@@ -731,7 +746,7 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 	 * transfer, and a request or block of the channel it has given up draws an error line a
 	 * frame long from its radio FSM (traced: forty after a resync, and the console's time is
 	 * the stack's). */
-	if (pdch_tn == GSM_L1_PDCH_NONE &&
+	if (pdch.tn == GSM_L1_PDCH_NONE &&
 	    (ind->type == GSM_L1_PDCH_RTS_IND || ind->type == GSM_L1_PDCH_DL_IND || ind->type == GSM_L1_PDCH_UL_CONF))
 		return;
 	switch (ind->type) {
@@ -1042,6 +1057,47 @@ static bool assignment_of(uint8_t h, const struct l1ctl_h0 *fixed, const struct 
 	return true;
 }
 
+static bool same_carriers(const struct gsm_l1_assignment *a, const struct gsm_l1_assignment *b) {
+	return a->fixed == b->fixed && a->count == b->count && a->hsn == b->hsn && a->maio == b->maio &&
+	       a->carrier.band == b->carrier.band && a->carrier.arfcn == b->carrier.arfcn &&
+	       !memcmp(a->ma, b->ma, a->count * sizeof(a->ma[0]));
+}
+
+/* The same to layer 1, which has no downlink TBFs. */
+static bool same_order(const struct packet_channel *a, const struct packet_channel *b) {
+	return same_carriers(&a->assignment, &b->assignment) && a->tsc == b->tsc && a->tn == b->tn &&
+	       a->ul == b->ul && a->ref == b->ref && !memcmp(&a->usf, &b->usf, sizeof(a->usf));
+}
+
+static void packet_released(void) {
+	pdch.tn = GSM_L1_PDCH_NONE;
+	pdch.ul = pdch.dl = 0;
+	pdch_changes = false;
+	ordered.on = false;
+	param_start = UINT32_MAX;
+}
+
+/* Whether the frame is still to come (TS 44.060 12.21's starting times are less than a minute away). */
+static bool to_come(uint32_t start_fn) {
+	struct gsm_l1_channel cell;
+	uint8_t bsic;
+	uint32_t fn = 0;
+
+	if (start_fn >= GSM_L1_HYPERFRAME || !gsm_l1_camped(&cell, &bsic, &fn, NULL))
+		return false;
+	uint32_t ahead = (start_fn + GSM_L1_HYPERFRAME - fn % GSM_L1_HYPERFRAME) % GSM_L1_HYPERFRAME;
+
+	return ahead && ahead < GSM_L1_HYPERFRAME / 2u;
+}
+
+/* A change whose frame has come is the channel. */
+static void packet_change_done(void) {
+	if (pdch_changes && !to_come(pdch_start)) {
+		pdch = pdch_next;
+		pdch_changes = false;
+	}
+}
+
 static void note_unsupported(uint8_t type) {
 	if (type < 64 && (unsupported[type / 32] & (1u << (type % 32))) == 0) {
 		unsupported[type / 32] |= 1u << (type % 32);
@@ -1298,7 +1354,7 @@ static int probe_from_l23(uint16_t serving, uint16_t target, uint32_t token) {
 	m.fbsb_req.probe_token = token;
 	pthread_mutex_lock(&radio_lock);
 	int rc = -ENOTSUP;
-	if (radio_up && !reset_held && pdch_tn == GSM_L1_PDCH_NONE &&
+	if (radio_up && !reset_held && pdch.tn == GSM_L1_PDCH_NONE &&
 	    gsm_l1_camped(&cell, NULL, NULL, NULL) &&
 	    serving == band_arfcn_of(cell.band, cell.arfcn) && gsm_l1_can_probe(m.fbsb_req.cell))
 		rc = queue(&m) ? -EAGAIN : 0;
@@ -1391,6 +1447,8 @@ static int packet_ptcch(const struct osmo_l1ctl_packet_ptcch *ptcch) {
 	                                      .has_ptcch = true,
 	                                      .ptcch = {.index = ptcch->index, .tn = ptcch->tn,
 	                                                .wide = ptcch->wide}}};
+	m.pdch_param.starts = to_come(param_start);
+	m.pdch_param.start_fn = param_start;
 	int rc = queue(&m);
 
 	if (rc)
@@ -1419,6 +1477,8 @@ static int pdch_param(const struct l1ctl_par_req *req, const struct osmo_l1ctl_p
 		m.pdch_param.power.pc_meas_chan = power->pc_meas_chan;
 		m.pdch_param.power.n_avg_i = power->n_avg_i;
 	}
+	m.pdch_param.starts = to_come(param_start);
+	m.pdch_param.start_fn = param_start;
 	int rc = queue(&m);
 	if (rc)
 		return rc;
@@ -1431,6 +1491,134 @@ static int pdch_param(const struct l1ctl_par_req *req, const struct osmo_l1ctl_p
 		printf("telephony: gprs ta %d pcl %u\n", new_ta == GSM_L1_PDCH_TA_NONE ? -1 : new_ta, new_power);
 	ta = new_ta;
 	max_power = new_power;
+	return 0;
+}
+
+static int announce_assignment(const struct osmo_l1ctl_packet_assignment *a) {
+	const struct packet_channel *channel;
+
+	packet_change_done();
+	channel = pdch_changes ? &pdch_next : &pdch;
+	ordered.on = false;
+	if (channel->tn == GSM_L1_PDCH_NONE)
+		return -ENOTCONN;
+	if (a->has_carriers) {
+		struct l1ctl_h0 h0 = {.band_arfcn = htons(a->ma[0])};
+		struct l1ctl_h1 h1 = {.hsn = a->hsn, .maio = a->maio, .n = a->n};
+
+		for (unsigned int i = 0; i < a->n && i < 64; i++)
+			h1.ma[i] = htons(a->ma[i]);
+		if (!assignment_of(a->hopping, &h0, &h1, &ordered.assignment))
+			return -EINVAL;
+		if (!a->moves && (!same_carriers(&ordered.assignment, &channel->assignment) ||
+		                  (a->tsc & 7u) != channel->tsc))
+			return -EBUSY;
+	}
+	ordered.carriers = a->has_carriers;
+	ordered.tsc = a->tsc & 7u;
+	ordered.moves = a->moves;
+	ordered.start_fn = a->start_fn;
+	ordered.on = true;
+	return 0;
+}
+
+static int configured(struct packet_channel *c, bool uplink, const struct l1ctl_gprs_dl_tbf_cfg_req *req,
+                      const struct osmo_l1ctl_usf *usf) {
+	if (uplink) {
+		c->ul = req->slotmask;
+		c->ref = req->tbf_ref;
+		c->usf = *usf;
+	} else {
+		c->dl = req->slotmask;
+	}
+	uint8_t mask = c->ul | c->dl;
+
+	/* The class 1 scheduler can service only one common timeslot. */
+	if (mask & (mask - 1u))
+		return -ENOTSUP;
+	if (c->tn == GSM_L1_PDCH_NONE) {
+		memset(&c->assignment, 0, sizeof(c->assignment));
+		c->tsc = 0xFF;
+	}
+	/* Without a TBF the channel stays until its release: a poll may still be due on it. */
+	if (mask)
+		c->tn = gsm_l1_pdch_slot(mask, c->tn);
+	return 0;
+}
+
+static int order_channel(const struct packet_channel *c, uint32_t start_fn, bool changes) {
+	struct gsm_l1_msg m;
+
+	memset(&m, 0, sizeof(m));
+	m.type = GSM_L1_PDCH_REQ;
+	m.pdch_req.assignment = c->assignment;
+	m.pdch_req.tsc = c->tsc;
+	m.pdch_req.tn = c->tn;
+	/* A downlink TBF also needs uplink control acknowledgements. */
+	m.pdch_req.uplink = c->tn != GSM_L1_PDCH_NONE;
+	m.pdch_req.start_fn = start_fn;
+	m.pdch_req.changes = changes;
+	m.pdch_req.change_fn = changes ? pdch_start : UINT32_MAX;
+	if (c->tn < 8 && c->ul && c->usf.slot[c->tn] < 8) {
+		m.pdch_req.usf_assigned = true;
+		m.pdch_req.ul_ref = c->ref;
+		m.pdch_req.usf = c->usf.slot[c->tn];
+	}
+	return queue(&m);
+}
+
+/* A TBF configuration holds from its starting time on; until then the channel is as it was. */
+static int configure_tbf(bool uplink, const struct l1ctl_gprs_dl_tbf_cfg_req *req,
+                         const struct osmo_l1ctl_usf *usf) {
+	uint32_t start_fn = ntohl(req->start_fn);
+	int rc;
+
+	packet_change_done();
+
+	bool later = to_come(start_fn);
+	struct packet_channel now = pdch, next = pdch_changes ? pdch_next : pdch;
+	bool changes = later || pdch_changes;
+
+	if (ordered.on && ordered.start_fn == start_fn) {
+		struct packet_channel *c = later ? &next : &now;
+
+		if (ordered.moves)
+			c->ul = c->dl = 0;
+		if (ordered.carriers) {
+			c->assignment = ordered.assignment;
+			c->tsc = ordered.tsc;
+		}
+		if (!later)
+			next = now;
+	}
+	if (!later && (rc = configured(&now, uplink, req, usf)))
+		return rc;
+	if (changes && (rc = configured(&next, uplink, req, usf)))
+		return rc;
+	if (changes && !later && same_order(&now, &next) && now.dl == next.dl) {
+		now = next;
+		changes = false;
+	}
+	if (!later && (rc = order_channel(&now, start_fn, changes)))
+		return rc;
+	if (changes) {
+		uint32_t from = later ? start_fn : pdch_start;
+
+		/* Of two changes the later one: a grant in between would be the wrong one's. */
+		if (later && pdch_changes && (pdch_start + GSM_L1_HYPERFRAME - start_fn) % GSM_L1_HYPERFRAME <
+		                                     GSM_L1_HYPERFRAME / 2u)
+			from = pdch_start;
+		/* An order takes the first block after its start from the uplink. */
+		bool known = later && from == start_fn && same_order(&next, pdch_changes ? &pdch_next : &now) &&
+		             (!pdch_changes || from == pdch_start);
+		if (!known && (rc = order_channel(&next, from, false)))
+			return rc;
+		pdch_start = from;
+		pdch_next = next;
+	}
+	ordered.on = false;
+	pdch = now;
+	pdch_changes = changes;
 	return 0;
 }
 
@@ -1506,21 +1694,20 @@ static int request(const uint8_t *msg, size_t len) {
 			struct gsm_l1_msg rel;
 			uint32_t fn = 0;
 
-			if (pdch_tn != GSM_L1_PDCH_NONE)
+			if (pdch.tn != GSM_L1_PDCH_NONE)
 				pdch_end_report();
 			reset_held = false;
 			memset(&rel, 0, sizeof(rel));
 			rel.type = GSM_L1_PDCH_REQ;
 			rel.pdch_req.tsc = 0xFF;
 			rel.pdch_req.tn = GSM_L1_PDCH_NONE;
-			if (pdch_tn != GSM_L1_PDCH_NONE) {
+			if (pdch.tn != GSM_L1_PDCH_NONE) {
 #ifdef SIEGSM_DEBUG
 				release_mark();
 #endif
 				(void)queue(&rel);
 			}
-			pdch_tn = GSM_L1_PDCH_NONE;
-			ul_slotmask = dl_slotmask = 0;
+			packet_released();
 			struct l1ctl_reset res = {.type = reset_type};
 
 			for (unsigned int i = 0; i < held_resets; i++)
@@ -1582,9 +1769,12 @@ static int request(const uint8_t *msg, size_t len) {
 			int rc = queue(&m);
 			if (rc)
 				return rc;
-			packet_assignment = assignment;
-			packet_tsc = m.pdch_req.tsc;
-			pdch_tn = m.pdch_req.tn;
+			pdch_changes = false;
+			ordered.on = false;
+			param_start = UINT32_MAX;
+			pdch.assignment = assignment;
+			pdch.tsc = m.pdch_req.tsc;
+			pdch.tn = m.pdch_req.tn;
 			printf("telephony: gprs pdch tn %u tsc %u\n", m.pdch_req.tn, m.pdch_req.tsc);
 			return 0;
 		}
@@ -1624,8 +1814,9 @@ static int request(const uint8_t *msg, size_t len) {
 			int rc = queue(&m);
 			if (rc)
 				return rc;
-			ul_slotmask = dl_slotmask = 0;
-			pdch_tn = GSM_L1_PDCH_NONE;
+			if (pdch.tn != GSM_L1_PDCH_NONE)
+				pdch_end_report();
+			packet_released();
 			printf("telephony: gprs pdch released\n");
 #ifdef SIEGSM_DEBUG
 			release_mark();
@@ -1680,8 +1871,18 @@ static int request(const uint8_t *msg, size_t len) {
 			const struct l1ctl_par_req *order =
 			        (const struct l1ctl_par_req *)(p + sizeof(struct l1ctl_info_ul));
 			size_t extra = n - sizeof(struct l1ctl_info_ul) - sizeof(*order);
-			bool power = extra >= sizeof(struct osmo_l1ctl_packet_power);
+			bool power = extra == sizeof(struct osmo_l1ctl_packet_power);
 
+			if (extra == sizeof(struct osmo_l1ctl_packet_assignment)) {
+				struct osmo_l1ctl_packet_assignment a;
+
+				memcpy(&a, order + 1, sizeof(a));
+				return announce_assignment(&a);
+			}
+			if (extra == sizeof(param_start)) {
+				memcpy(&param_start, order + 1, sizeof(param_start));
+				return 0;
+			}
 			if (extra == sizeof(struct osmo_l1ctl_packet_ptcch))
 				return packet_ptcch((const struct osmo_l1ctl_packet_ptcch *)(order + 1));
 			return pdch_param(order, power ? (const struct osmo_l1ctl_packet_power *)(order + 1) : NULL);
@@ -1758,59 +1959,22 @@ static int request(const uint8_t *msg, size_t len) {
 		if (n < sizeof(*req))
 			return -EINVAL;
 		bool uplink = h->msg_type == L1CTL_GPRS_UL_TBF_CFG_REQ;
-		uint8_t ul = uplink ? req->slotmask : ul_slotmask;
-		uint8_t dl = uplink ? dl_slotmask : req->slotmask;
-		uint8_t mask = ul | dl;
-		/* The class 1 scheduler can service only one common timeslot. */
-		if (mask & (mask - 1u))
-			return -ENOTSUP;
-		struct osmo_l1ctl_usf usf = ul_usf;
-		uint8_t ref = uplink ? req->tbf_ref : ul_ref;
-		if (uplink) {
-			if (n == sizeof(*req) + sizeof(usf))
-				memcpy(&usf, p + sizeof(*req), sizeof(usf));
-			else if (n == sizeof(*req))
-				memset(&usf, 0xff, sizeof(usf));
-			else
-				return -EINVAL;
-		}
-		m.type = GSM_L1_PDCH_REQ;
-		m.pdch_req.tsc = 0xFF;
-		if (pdch_tn != GSM_L1_PDCH_NONE) {
-			m.pdch_req.assignment = packet_assignment;
-			m.pdch_req.tsc = packet_tsc;
-		}
-		/* A downlink TBF also needs uplink control acknowledgements. */
-		m.pdch_req.uplink = mask != 0;
-		m.pdch_req.start_fn = ntohl(req->start_fn);
-		uint8_t tn = gsm_l1_pdch_slot(mask, pdch_tn);
-		m.pdch_req.tn = tn;
-		if (tn < 8 && ul && usf.slot[tn] < 8) {
-			m.pdch_req.usf_assigned = true;
-			m.pdch_req.ul_ref = ref;
-			m.pdch_req.usf = usf.slot[tn];
-		}
-		int rc = queue(&m);
+		struct osmo_l1ctl_usf usf;
+
+		if (uplink && n == sizeof(*req) + sizeof(usf))
+			memcpy(&usf, p + sizeof(*req), sizeof(usf));
+		else if (n == sizeof(*req))
+			memset(&usf, 0xff, sizeof(usf));
+		else if (uplink)
+			return -EINVAL;
+		int rc = configure_tbf(uplink, req, &usf);
+
 		if (rc)
 			return rc;
-		if (pdch_tn == GSM_L1_PDCH_NONE) {
-			packet_assignment.fixed = false;
-			packet_tsc = 0xFF;
-		}
-		ul_slotmask = ul;
-		dl_slotmask = dl;
-		ul_usf = usf;
-		ul_ref = ref;
-		pdch_tn = tn;
-		printf("telephony: gprs %s tbf tn %u ul=%02x dl=%02x start=%u\n",
-		       h->msg_type == L1CTL_GPRS_UL_TBF_CFG_REQ ? "uplink" : "downlink",
-		       mask == 0 ? 0u : m.pdch_req.tn, ul_slotmask, dl_slotmask, (unsigned)m.pdch_req.start_fn);
-		if (mask == 0 && pdch_tn == GSM_L1_PDCH_NONE) {
-			pdch_end_report();
-#ifdef SIEGSM_DEBUG
-			release_mark();
-#endif
-		}
+		const struct packet_channel *asked = pdch_changes ? &pdch_next : &pdch;
+
+		printf("telephony: gprs %s tbf tn %u ul=%02x dl=%02x start=%u\n", uplink ? "uplink" : "downlink",
+		       asked->ul | asked->dl ? asked->tn : 0u, asked->ul, asked->dl, (unsigned)ntohl(req->start_fn));
 		return 0;
 	}
 	case L1CTL_GPRS_UL_BLOCK_REQ: {
@@ -1818,7 +1982,7 @@ static int request(const uint8_t *msg, size_t len) {
 
 		size_t len = n - sizeof(*req);
 
-		if (n <= sizeof(*req) || pdch_tn == GSM_L1_PDCH_NONE ||
+		if (n <= sizeof(*req) || pdch.tn == GSM_L1_PDCH_NONE ||
 		    (len > GSM_L1_PDCH_ACCESS_MAX && gsm_l1_pdch_coding(len) < 0))
 			return -EINVAL;
 		memset(&m, 0, sizeof(m));
@@ -1910,8 +2074,7 @@ static void radio_off(void) {
 		send_l23(L1CTL_RESET_CONF, 0, &res, sizeof(res));
 	reset_held = false;
 	held_resets = 0;
-	pdch_tn = GSM_L1_PDCH_NONE;
-	ul_slotmask = dl_slotmask = 0;
+	packet_released();
 	pthread_mutex_unlock(&radio_lock);
 	siegsm_event_radio(false);
 	printf("telephony: radio off\n");
@@ -1951,8 +2114,7 @@ static void session_forget(void) {
 	pm_parts = 0;
 	reset_held = false;
 	held_resets = 0;
-	pdch_tn = GSM_L1_PDCH_NONE;
-	ul_slotmask = dl_slotmask = 0;
+	packet_released();
 	dm_chan_nr = 0;
 	handed_over = false;
 	pthread_mutex_unlock(&radio_lock);
@@ -2173,10 +2335,10 @@ void l1_report(void) {
 	       (unsigned long)t.cell_lost, (unsigned long)t.rach_sent, (unsigned long)t.rach_on_rx,
 	       (unsigned long)t.rach_blocked);
 #endif
-	if (pdch_tn != GSM_L1_PDCH_NONE || pdch_blocks) {
+	if (pdch.tn != GSM_L1_PDCH_NONE || pdch_blocks) {
 		printf("telephony: pdch tn %u ul=%u rach_fn=%lu armed=%lu read=%lu lost=%lu tx=%lu rts=%lu ul_req=%lu blocks=%lu "
 		       "refused=%lu/%lu/%lu rejected=%lu tx_late=%lu tx_full=%lu preempted=%lu control=%lu dummy=%lu tx_busy=%lu@%lu tx_fail=%lu last fn=%lu+%lu status=%04x\n",
-		       pdch_tn, t.uplink, (unsigned long)t.rach_fn, (unsigned long)t.armed,
+		       pdch.tn, t.uplink, (unsigned long)t.rach_fn, (unsigned long)t.armed,
 		       (unsigned long)t.read, (unsigned long)t.lost, (unsigned long)t.tx, (unsigned long)t.rts,
 		       (unsigned long)t.ul_req, (unsigned long)pdch_blocks, (unsigned long)t.arm_busy,
 		       (unsigned long)t.arm_setup, (unsigned long)t.arm_refused, (unsigned long)t.rejected,

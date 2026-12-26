@@ -408,6 +408,14 @@ int osmo_l1ctl_inproc_packet_ptcch(struct osmocom_ms *ms, const struct osmo_l1ct
 	return packet_extra(ms, ptcch, sizeof(*ptcch));
 }
 
+int osmo_l1ctl_inproc_packet_param_start(struct osmocom_ms *ms, uint32_t start_fn) {
+	return packet_extra(ms, &start_fn, sizeof(start_fn));
+}
+
+int osmo_l1ctl_inproc_packet_assignment(struct osmocom_ms *ms, const struct osmo_l1ctl_packet_assignment *a) {
+	return packet_extra(ms, a, sizeof(*a));
+}
+
 void osmo_l1ctl_inproc_set_sink(osmo_l1ctl_sink_t s, void *data) {
 	sink = s;
 	sink_data = data;
