@@ -57,6 +57,8 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
 - `siegsm_sms_decode()` decodes every well-formed payload: surrogate pairs to UTF-8, unpaired
   ones to U+FFFD, unknown extension codes by the default table, 8-bit data as dots and ASCII.
   Added `siegsm_sms_coding()`. The USSD, cell broadcast and SIM Toolkit texts decode the same way.
+- Added `l1_radio_off(detach_ms)`: the radio off with less than the 5 s for the network's answer to
+  the detach, for a battery that is nearly empty. It returns within detach_ms + 2 s.
 - Added `osmo_l23_sms_memory_available()`: RP-SMMA after a message was refused for lack of memory.
 - PIN attempts come from the card (SELECT, STATUS), not from a count of three: added
   `l1_pin_tries()` and `SIEGSM_PIN_ERROR`; `pin_result` gives 0 tries when they are unknown.
