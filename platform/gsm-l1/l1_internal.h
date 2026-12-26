@@ -784,25 +784,30 @@ int32_t l1_afc_trial_get(void);
 /*
  * The AFC loop (l1_afc.c, interrupts; doc/hw/gsm-l1-rf.md fact 45): l1_afc_search_start() when a
  * search writes the start value; l1_afc_sync() with a found FCCH's frequency word (refused, or
- * accepted with its SCH); l1_afc_camp_start() when the camp starts, l1_afc_camp_block() with each
- * received block's words 0x90, 0x8A and 0x8F (the serving cell's, or the dedicated channel's),
- * l1_afc_camp_frame() every camped frame with the phase: the idle camp (0x0D), an access from its
- * first burst until a channel or DM_REL (0x0E), a dedicated channel (0x10), or held (the packet
- * channel). The stock's states, gains and 51-frame interval: gsm-l1-rf.md facts 40, 41, 46.
+ * accepted with its SCH); l1_afc_camp_start() when the camp starts, l1_afc_burst() with each
+ * received burst (l1_sync_burst()), l1_afc_camp_frame() every camped frame with the state
+ * (L1_AFC_TRACK_*): the idle camp, an access from its first burst until a channel or DM_REL, an
+ * SDCCH, a traffic or the packet channel; due: the frame of the last two's update. The stock's
+ * states, gains and intervals: gsm-l1-rf.md facts 40, 41, 46 and 55.
  * Those returning an AFCVAL return it with the output enable, 0 when there is none to write.
  */
 void l1_afc_radio_start(void);
 void l1_afc_search_start(uint8_t band);
 uint16_t l1_afc_sync(int16_t freq);
 void l1_afc_camp_start(uint8_t band, uint8_t n);
-enum l1_afc_phase {
-	L1_AFC_PHASE_IDLE,
-	L1_AFC_PHASE_ACCESS,
-	L1_AFC_PHASE_DEDICATED,
-	L1_AFC_PHASE_HELD,
+enum l1_sync_use {
+	L1_SYNC_TIMING,  /* a BCCH burst of the idle camp: not for the AFC */
+	L1_SYNC_IDLE,    /* one of the own paging block */
+	L1_SYNC_CHANNEL, /* an access, an SDCCH, a traffic channel's SACCH and SID frame */
+	L1_SYNC_TRAFFIC, /* a traffic channel's others: maybe not sent */
+	L1_SYNC_PACKET,
 };
-bool l1_afc_camp_block(uint16_t freq, uint16_t level, uint16_t quality, bool dedicated);
-uint16_t l1_afc_camp_frame(enum l1_afc_phase phase, uint8_t band, uint8_t n);
+bool l1_afc_burst(enum l1_sync_use use, uint16_t freq, uint16_t quality, uint16_t kind);
+uint8_t l1_afc_state(bool *due); /* l1_sched.c */
+uint16_t l1_afc_camp_frame(uint8_t state, uint8_t band, uint8_t n, bool due);
+/* l1_camp.c: the words 0x87, 0x8C, 0x8F and 0x90 of the burst just received, for the AFC and the
+ * timing; before the burst's level is taken. */
+void l1_sync_burst(enum l1_sync_use use);
 void l1_afc_slept(uint32_t frames); /* as l1_timing_slept() */
 void l1_afc_track_info(struct gsm_l1_afc_track_info *out);
 /*

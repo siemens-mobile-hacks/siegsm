@@ -9,6 +9,7 @@
 #include <siegsm/port/l1hw.h>
 #include <siegsm/port/os.h>
 
+#include "l1_afc.h"
 #include "l1_internal.h"
 #include "l1_level.h"
 
@@ -392,6 +393,25 @@ static void on_frame(int irq, void *arg) {
 	cpu_hold();
 }
 
+/* The AFC's state, and for 0x0F and 0x11 whether this frame is its update's (gsm-l1-rf.md fact 55):
+ * the traffic channel's positions 13 and 65 of 104, and once the first burst of the packet
+ * channel's 52-multiframe was read. */
+uint8_t l1_afc_state(bool *due) {
+	if (l1_pdch_busy()) {
+		*due = l1.fn % 52u == 1u;
+		return L1_AFC_TRACK_PACKET;
+	}
+	if (l1.dm && l1.dm_tch) {
+		unsigned int start = 13u * gsm_l1_tch_phase(l1.dm_chan_nr, l1.dm_tn);
+
+		*due = (l1.fn % 104u + 104u - start) % 52u == 13u;
+		return L1_AFC_TRACK_TRAFFIC;
+	}
+	if (l1.dm)
+		return L1_AFC_TRACK_DEDICATED;
+	return l1.afc_access ? L1_AFC_TRACK_ACCESS : L1_AFC_TRACK_IDLE;
+}
+
 /* Mid-frame (INT1): the camp's step, once the frame's bursts are decoded (l1_camp.c). */
 static void on_mid(int irq, void *arg) {
 	(void)irq;
@@ -402,10 +422,9 @@ static void on_mid(int irq, void *arg) {
 		 * a dedicated channel: after the packet channel the camp is idle again (0x0D), not 0x0E. */
 		if (l1_pdch_busy())
 			l1.afc_access = false;
-		enum l1_afc_phase phase = l1_pdch_busy() ? L1_AFC_PHASE_HELD
-		                          : l1.dm        ? L1_AFC_PHASE_DEDICATED
-		                          : l1.afc_access ? L1_AFC_PHASE_ACCESS : L1_AFC_PHASE_IDLE;
-		uint16_t afc = l1_afc_camp_frame(phase, l1.cell.band, l1.si3_period);
+		bool due = false;
+		uint8_t state = l1_afc_state(&due);
+		uint16_t afc = l1_afc_camp_frame(state, l1.cell.band, l1.si3_period, due);
 
 		if (afc) {
 			l1hw_afc_set(afc & 0x7FFFu, true);

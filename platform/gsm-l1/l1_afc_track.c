@@ -16,6 +16,17 @@
 #define CLASS_IDLE   2u
 #define CHANNEL_SHIFT 0x33 /* F's move entering (−) and leaving (+) class 1 (fact 40) */
 #define HQ_QUALITY   0x140u
+/* gsm-l1-rf.md fact 55 */
+#define GOOD_QUALITY   0x148u
+#define FAST_WORDS     10u
+#define FAST_GAIN      32
+#define PACKET_QUALITY 0x158u
+#define PACKET_GOOD    500u
+#define PACKET_OTHER   0x48Fu
+#define PACKET_KIND_OTHER 3u
+#define PACKET_COMBINED_MIN 4u /* more than */
+#define PACKET_GOOD_MIN     2u /* more than */
+#define PACKET_OTHER_RATIO  63u /* of 127, taken of all */
 
 struct gain_set {
 	uint8_t n;
@@ -49,12 +60,17 @@ static int32_t wrap(int64_t v) {
 	return (int32_t)(uint32_t)(uint64_t)v;
 }
 
-void l1_afc_track_reset(struct l1_afc_track *t, int32_t f) {
-	t->f = f;
-	t->integral = 0;
+static void clear_words(struct l1_afc_track *t) {
 	t->sum = 0;
 	t->count = 0;
 	t->hq = 0;
+	t->good = t->other = (struct l1_afc_category){0};
+}
+
+void l1_afc_track_reset(struct l1_afc_track *t, int32_t f) {
+	t->f = f;
+	t->integral = 0;
+	clear_words(t);
 }
 
 void l1_afc_track_enter(
@@ -79,12 +95,13 @@ void l1_afc_track_enter(
 		t->q = 0;
 		t->q_step = 0;
 	} else if (state == L1_AFC_TRACK_IDLE) {
-		int base = (prev == 0x0F || prev == 0x11) && t->age > 800 ? 0x0A : 0x0E;
+		int base = (prev == L1_AFC_TRACK_TRAFFIC || prev == L1_AFC_TRACK_PACKET) && t->age > 800 ? 0x0A : 0x0E;
 
 		cap = base - (n < 9 ? n : 9);
 	} else {
 		cap = state >= 0x0Fu && state <= 0x11u ? 3 : 1;
 	}
+	t->fast = state == L1_AFC_TRACK_TRAFFIC && prev != state;
 	t->cls = cls;
 	t->state = state;
 
@@ -105,18 +122,77 @@ void l1_afc_track_sync(struct l1_afc_track *t, int16_t word) {
 	t->count++;
 }
 
-void l1_afc_track_block(struct l1_afc_track *t, int16_t word, uint16_t quality) {
-	int32_t w = word;
+static int32_t clamped(int16_t word) {
+	if (word > L1_AFC_TRACK_BLOCK_CLAMP)
+		return L1_AFC_TRACK_BLOCK_CLAMP;
+	return word < -L1_AFC_TRACK_BLOCK_CLAMP ? -L1_AFC_TRACK_BLOCK_CLAMP : word;
+}
 
+static void add(struct l1_afc_track *t, int16_t word) {
+	t->sum = wrap((int64_t)t->sum + clamped(word));
+	t->count++;
+}
+
+void l1_afc_track_burst(struct l1_afc_track *t, int16_t word, uint16_t quality) {
 	if (quality >= HQ_QUALITY)
 		t->hq++;
+	add(t, word);
+}
 
-	if (w > L1_AFC_TRACK_BLOCK_CLAMP)
-		w = L1_AFC_TRACK_BLOCK_CLAMP;
-	else if (w < -L1_AFC_TRACK_BLOCK_CLAMP)
-		w = -L1_AFC_TRACK_BLOCK_CLAMP;
-	t->sum = wrap((int64_t)t->sum + w);
-	t->count++;
+void l1_afc_track_burst_if_good(struct l1_afc_track *t, int16_t word, uint16_t quality) {
+	if (quality >= HQ_QUALITY)
+		t->hq++;
+	if (quality >= GOOD_QUALITY)
+		add(t, word);
+}
+
+static void add_category(struct l1_afc_category *c, int16_t word, bool take) {
+	if (!take) {
+		c->refused++;
+		return;
+	}
+	c->sum = wrap((int64_t)c->sum + clamped(word));
+	c->count++;
+}
+
+void l1_afc_track_packet(struct l1_afc_track *t, int16_t word, uint16_t quality, uint16_t kind) {
+	if (kind == PACKET_KIND_OTHER) {
+		add_category(&t->other, word, quality > PACKET_OTHER);
+	} else if (quality >= PACKET_GOOD) {
+		add_category(&t->good, word, quality > PACKET_GOOD);
+	} else if (quality > PACKET_QUALITY) {
+		t->hq++;
+		add(t, word);
+	}
+}
+
+static int32_t mean(int32_t sum, unsigned int count) {
+	return count ? sum / (int32_t)count : 0;
+}
+
+int32_t l1_afc_track_mean(const struct l1_afc_track *t) {
+	return mean(wrap((int64_t)t->sum + t->good.sum), t->count + t->good.count);
+}
+
+bool l1_afc_track_fast(struct l1_afc_track *t) {
+	if (!t->fast || t->count != FAST_WORDS)
+		return false;
+	t->f = wrap((int64_t)t->f + mean(t->sum, t->count) * 64 * FAST_GAIN / t->div);
+	clear_words(t);
+	return true;
+}
+
+/* Callback 2 (A0BB3E52), state 0x11: the category that gives the measurement; false without one. */
+static bool packet_word(const struct l1_afc_track *t, int32_t *x) {
+	if (t->count + t->good.count > PACKET_COMBINED_MIN)
+		*x = l1_afc_track_mean(t);
+	else if (t->good.count > PACKET_GOOD_MIN)
+		*x = mean(t->good.sum, t->good.count);
+	else if (t->other.count * 127u >= PACKET_OTHER_RATIO * (t->other.count + t->other.refused))
+		*x = mean(t->other.sum, t->other.count);
+	else
+		return false;
+	return true;
 }
 
 /* The drift predictor's table (A0CB13DC, fact 51): {age, divisor, coefficient} and the factor by
@@ -150,15 +226,26 @@ static void predict(struct l1_afc_track *t, bool measured) {
 
 int32_t l1_afc_track_update(struct l1_afc_track *t, int16_t k, int16_t k_prev) {
 	const struct gain_set *s = &SETS[t->set];
-	int32_t x = t->count ? t->sum / t->count : t->sum;
+	int32_t x = l1_afc_track_mean(t);
 	int32_t divisor = k_prev;
 	bool reload = false, measured = true;
 	uint16_t hq = t->hq;
+	int idx = t->index;
 
-	t->samples = t->count;
-	t->sum = 0;
-	t->count = 0;
-	t->hq = 0;
+	if (t->state == L1_AFC_TRACK_PACKET && !packet_word(t, &x)) {
+		measured = false;
+		x = 0;
+		if (idx > 3) {
+			idx = 3;
+			reload = true;
+		}
+	}
+	t->samples = (uint16_t)(t->count + t->good.count);
+	clear_words(t);
+	if (t->fast) {
+		t->fast = false;
+		t->integral = 0;
+	}
 	if (t->age < AGE_MAX)
 		t->age++;
 	t->k = k;
@@ -166,14 +253,15 @@ int32_t l1_afc_track_update(struct l1_afc_track *t, int16_t k, int16_t k_prev) {
 		divisor = 1;
 		t->rest = 0;
 	}
-	int idx = t->index;
 
-	/* Callback 1 (A0BB3EFE), states 0x0F and 0x10: no block of high quality, no measurement. */
-	if ((t->state == 0x0Fu || t->state == L1_AFC_TRACK_DEDICATED) && hq == 0) {
+	/* Callback 1 (A0BB3EFE), states 0x0F and 0x10: no word of high quality, no measurement. */
+	if ((t->state == L1_AFC_TRACK_TRAFFIC || t->state == L1_AFC_TRACK_DEDICATED) && hq == 0) {
 		measured = false;
 		x = 0;
-		if (idx > 2)
+		if (idx > 2) {
 			idx = 2;
+			reload = true;
+		}
 	}
 	if (t->left <= 0 && s->next[idx] != idx) {
 		idx = s->next[idx];
@@ -193,7 +281,7 @@ int32_t l1_afc_track_update(struct l1_afc_track *t, int16_t k, int16_t k_prev) {
 			idx = 3;
 			reload = true;
 		}
-	} else if (t->state == 0x0Fu || t->state == 0x11u) {
+	} else if (t->state == L1_AFC_TRACK_TRAFFIC || t->state == L1_AFC_TRACK_PACKET) {
 		int32_t step = x - t->x2; /* x₋₁, already shifted */
 
 		if (step < 0)
@@ -203,7 +291,7 @@ int32_t l1_afc_track_update(struct l1_afc_track *t, int16_t k, int16_t k_prev) {
 			reload = true;
 		}
 	}
-	if (t->state == L1_AFC_TRACK_IDLE || t->state == 0x0Fu || t->state == 0x11u)
+	if (t->state == L1_AFC_TRACK_IDLE || t->state == L1_AFC_TRACK_TRAFFIC || t->state == L1_AFC_TRACK_PACKET)
 		predict(t, measured);
 	if (reload)
 		t->left = s->dur[idx];
@@ -212,9 +300,8 @@ int32_t l1_afc_track_update(struct l1_afc_track *t, int16_t k, int16_t k_prev) {
 	int32_t g1 = s->g1[idx], g2 = s->g2[idx], r;
 
 	if (!measured) {
-		/* The drift predictor's q stands in for I. */
-		t->integral = t->q;
-		r = wrap((int64_t)t->rest + t->q);
+		t->integral = wrap((int64_t)t->q * t->k) / 128 / divisor;
+		r = wrap((int64_t)t->rest + t->integral);
 	} else if (t->age > AGE_INTEGRAL) {
 		t->integral = wrap((int64_t)t->integral + wrap((int64_t)x * 64 * t->k) / divisor);
 		r = wrap((int64_t)t->rest + (int64_t)t->integral * g2 / 16);

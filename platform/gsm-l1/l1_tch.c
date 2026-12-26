@@ -195,7 +195,7 @@ static bool subset_burst(uint32_t fn) {
  * full set counts, for the level and the gain, only when it was received well (0x17C). */
 #define SENT_QUALITY 0x17Cu
 
-static void measure_level(uint32_t fn) {
+static void measure_burst(uint32_t fn) {
 	struct l1_burst b;
 	bool idle = !gsm_l1_half_rate(l1.dm_chan_nr) && l1_sacch_age(fn, traffic_phase()) % MF == 13u;
 
@@ -216,6 +216,7 @@ static void measure_level(uint32_t fn) {
 	bool sent = sub || (l1.tch_rx.arfcn == l1.cell.arfcn && l1.tch_rx.band == l1.cell.band) ||
 	            l1_timing_quality(l1hw_dsp_shared_get(0x8Fu)) >= SENT_QUALITY;
 
+	l1_sync_burst(sub ? L1_SYNC_CHANNEL : L1_SYNC_TRAFFIC);
 	if (!l1_call_burst(&b, sent))
 		return;
 	l1.rxlev = l1_agc_rxlev(b.power);
@@ -416,7 +417,7 @@ bool l1_tch_frame_step(unsigned int bank) {
 	struct l1_win *w = l1_win_begin();
 
 	if (on) {
-		measure_level(l1.fn);
+		measure_burst(l1.fn);
 		l1_tch_downlink();
 	}
 	(void)l1_cipher_poll();

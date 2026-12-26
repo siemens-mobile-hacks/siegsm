@@ -12,6 +12,7 @@
 #define l1_txpwr_ramp recorded_ramp
 #include "l1_txpower.c"
 #include <errno.h>
+#include "l1_afc.h"
 #include "fake_agc.h"
 
 static struct {
@@ -57,8 +58,14 @@ bool l1_dsp_dl_block(uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int *status, ui
 }
 
 volatile bool l1_tx_allowed = true;
+static unsigned sync_uses[L1_SYNC_PACKET + 1];
 void l1_afc_tx_level(uint8_t pcl) { (void)pcl; }
-bool l1_afc_camp_block(uint16_t f, uint16_t l, uint16_t q, bool d) { (void)f; (void)l; (void)q; (void)d; return false; }
+bool l1_afc_burst(enum l1_sync_use u, uint16_t f, uint16_t q, uint16_t k) {
+	assert(f == 0 && q == (30000u * 0x7777u) >> 16 && k == 0);
+	sync_uses[u]++;
+	return true;
+}
+bool l1_afc_word_fresh(uint16_t freq, uint16_t level) { return freq == 0 && level < 0x8000u; }
 void l1_afc_search_start(uint8_t band) { (void)band; }
 static uint16_t learnt_level;
 void l1_afc_serving_level(uint16_t eighths) { learnt_level = eighths; }
@@ -723,7 +730,7 @@ static void check_cbch_correction(void) {
 	l1.rx_carrier = l1.cell;
 	l1.rx_chan_nr = GSM_L1_CHAN_CCCH;
 	l1.rx_bursts = 4;
-	l1.rx_fn = l1.fn - 4;
+	l1.rx_fn = l1.fn - 3;
 	l1_sched_camp_frame(0);
 	block_there = false;
 	for (unsigned i = 0; i < 101; i++)
@@ -853,6 +860,102 @@ static void check_camp_gain(void) {
 	radio.on = block_there = false;
 }
 
+static void sync_frames(unsigned n) {
+	memset(sync_uses, 0, sizeof(sync_uses));
+	for (unsigned i = 0; i < n; i++) {
+		struct gsm_l1_msg ind;
+
+		l1.fn++;
+		l1.frames++;
+		if (l1.dm)
+			l1_select_dedicated(&l1, l1.fn + 1);
+		l1_tch_frame_start();
+		level_word = 0x100;
+		block_there = l1.rx_bursts && l1.fn >= l1.rx_fn + 3;
+		if (l1.dm_tch)
+			(void)l1_tch_frame_step(0);
+		else
+			l1_sched_camp_frame(0);
+		while (l1_ring_get(&l1.ind, &ind))
+			;
+	}
+	block_there = false;
+}
+
+static unsigned dues(unsigned n, uint8_t state) {
+	unsigned count = 0;
+
+	for (unsigned i = 0; i < n; i++) {
+		bool due = false;
+
+		l1.fn++;
+		assert(l1_afc_state(&due) == state);
+		count += due;
+	}
+	return count;
+}
+
+/* Which bursts the AFC gets, and as what (gsm-l1-rf.md fact 55). */
+static void check_sync_uses(void) {
+	bool due;
+
+	camp(GSM_L1_BAND_GSM900, 30);
+	l1.dsp_ready = true;
+	l1.ccch_mode = GSM_L1_CCCH_NON_COMBINED;
+	l1.cbch_period = l1.si3_period = 2;
+	l1.paging_block = 5;
+	l1.page_mode = L1_PAGE_REORG; /* every block read */
+	l1.fn = 1019;
+	sync_frames(1020); /* the first block is armed in the first frame's step */
+	assert(sync_uses[L1_SYNC_IDLE] == 10 * 4 && l1_afc_state(&due) == L1_AFC_TRACK_IDLE);
+	l1.si3_period = 0; /* no plan yet */
+	l1.fn = 1019;
+	sync_frames(1020);
+	assert(sync_uses[L1_SYNC_IDLE] == 20 * 9 * 4 && !sync_uses[L1_SYNC_CHANNEL]);
+	l1.afc_access = true;
+	l1.fn = 1019;
+	sync_frames(1020);
+	assert(sync_uses[L1_SYNC_CHANNEL] == 20 * 10 * 4 && !sync_uses[L1_SYNC_IDLE]);
+	assert(l1_afc_state(&due) == L1_AFC_TRACK_ACCESS);
+
+	static const struct {
+		uint8_t nr, mode, state;
+		unsigned always, if_good; /* in 1040 or 1020 frames */
+	} CHANNEL[] = {
+		{GSM_L1_CHAN_SDCCH4(1), 0, L1_AFC_TRACK_DEDICATED, 10 * 12, 0},
+		{GSM_L1_CHAN_SDCCH8(3) | 1, 0, L1_AFC_TRACK_DEDICATED, 10 * 12, 0},
+		/* 100 bursts of 104 frames: the SACCH's 4 and the SID frame's 8 */
+		{GSM_L1_CHAN_TCHF | 2, 1, L1_AFC_TRACK_TRAFFIC, 10 * 12, 10 * 88},
+	};
+	for (unsigned i = 0; i < sizeof(CHANNEL) / sizeof(CHANNEL[0]); i++) {
+		struct gsm_l1_msg est = {.type = GSM_L1_DM_EST_REQ,
+		                         .dm_est = {.chan_nr = CHANNEL[i].nr, .tsc = 3, .tch_mode = CHANNEL[i].mode,
+		                                    .assignment = {.fixed = true, .carrier = {GSM_L1_BAND_GSM900, 62}}}};
+		struct gsm_l1_msg end = {.type = GSM_L1_DM_REL_REQ};
+		bool traffic = CHANNEL[i].state == L1_AFC_TRACK_TRAFFIC;
+
+		camp(GSM_L1_BAND_GSM900, 30);
+		l1.dsp_ready = true;
+		l1.fn = 1040;
+		l1_sched_apply(&est);
+		sync_frames(208);
+		sync_frames(traffic ? 1040 : 1020);
+		assert(sync_uses[L1_SYNC_CHANNEL] == CHANNEL[i].always);
+		assert(sync_uses[L1_SYNC_TRAFFIC] == CHANNEL[i].if_good);
+		assert(!sync_uses[L1_SYNC_IDLE] && !sync_uses[L1_SYNC_PACKET]);
+		assert(dues(1040, CHANNEL[i].state) == (traffic ? 20u : 0u));
+		l1_sched_apply(&end);
+	}
+
+	packet_channel();
+	memset(sync_uses, 0, sizeof(sync_uses));
+	level_word = 0xFFD5; /* the packet channel's words don't ask for a level */
+	l1_pdch_window(0);
+	assert(sync_uses[L1_SYNC_PACKET] == 1);
+	assert(dues(1040, L1_AFC_TRACK_PACKET) == 20);
+	l1_pdch_reset();
+}
+
 int main(void) {
 	fake_agc_on = true;
 	check_orders();
@@ -876,5 +979,6 @@ int main(void) {
 	check_serving_monitors(GSM_L1_CHAN_TCHF | 2, 1, 0, 0);
 	check_cbch_correction();
 	check_camp_gain();
+	check_sync_uses();
 	return 0;
 }

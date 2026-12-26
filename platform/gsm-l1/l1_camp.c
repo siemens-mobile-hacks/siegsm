@@ -210,6 +210,7 @@ void l1_camp(void) {
 
 #define W_TIMING  0x8Cu /* channel 0's timing word */
 #define W_QUALITY 0x8Fu
+#define W_KIND    0x87u
 
 static struct l1_timing_track timing;
 static uint32_t timing_frames;
@@ -227,16 +228,18 @@ void l1_timing_camp_start(void) {
 	timing_pending = 0;
 }
 
-/* A serving-cell block of the idle camp: its timing word with its quality and level checks. */
-static void timing_block_word(void) {
-	uint16_t level = l1_level_word();
+/* EL71 A0A6F42E, A0BAE330, A0BAE12E and A0BAFE66 (gsm-l1-rf.md fact 55). */
+void l1_sync_burst(enum l1_sync_use use) {
+	uint16_t freq = l1hw_dsp_shared_get(L1_W_BLOCK_FREQ);
+	uint16_t level = use == L1_SYNC_PACKET ? 0 : l1hw_dsp_shared_get(L1_W_BURST_LEVEL);
+	uint16_t quality = l1_timing_quality(l1hw_dsp_shared_get(W_QUALITY));
 
-	if (l1.dm || l1.rx_carrier.arfcn != l1.cell.arfcn || l1.rx_carrier.band != l1.cell.band)
+	if (!l1_afc_word_fresh(use == L1_SYNC_TIMING ? 0 : freq, level))
 		return;
-	if (level == 0xFFFFu || (level > 0x96Au && level != 0xFF80u))
-		return;
-	(void)l1_timing_sample(&timing, l1_timing_quality(l1hw_dsp_shared_get(W_QUALITY)),
-	                       (int16_t)l1hw_dsp_shared_get(W_TIMING));
+	if (use == L1_SYNC_TIMING || use == L1_SYNC_IDLE)
+		(void)l1_timing_sample(&timing, quality, (int16_t)l1hw_dsp_shared_get(W_TIMING));
+	if (use != L1_SYNC_TIMING && l1_afc_burst(use, freq, quality, l1hw_dsp_shared_get(W_KIND)))
+		l1hw_dsp_shared_set(L1_W_BLOCK_FREQ, l1_afc_word_taken(freq));
 }
 
 /*
@@ -289,15 +292,22 @@ void l1_read_burst_level(void) {
 		l1.rxlev = l1_rxlev_of(level);
 }
 
-/* The block's frequency estimate (word 0x90, gsm-l1-rf.md facts 36-37) for the AFC loop: the
- * serving cell's blocks in the idle camp, taken as the stock takes them and marked taken. */
-static void afc_block_word(void) {
-	uint16_t freq = l1hw_dsp_shared_get(L1_W_BLOCK_FREQ);
-
-	if (!l1.dm && (l1.rx_carrier.arfcn != l1.cell.arfcn || l1.rx_carrier.band != l1.cell.band))
+/* The camp's burst. Without a paging plan the own block isn't known: every CCCH block counts. */
+static void camp_sync_burst(void) {
+	if (!l1.rx_bursts || l1.fn - l1.rx_fn >= BLOCK)
 		return;
-	if (l1_afc_camp_block(freq, l1_level_word(), l1hw_dsp_shared_get(0x8Fu), l1.dm))
-		l1hw_dsp_shared_set(L1_W_BLOCK_FREQ, l1_afc_word_taken(freq));
+	if (l1.dm) {
+		l1_sync_burst(L1_SYNC_CHANNEL);
+		return;
+	}
+	if (l1.rx_carrier.arfcn != l1.cell.arfcn || l1.rx_carrier.band != l1.cell.band)
+		return;
+	if (l1.afc_access)
+		l1_sync_burst(L1_SYNC_CHANNEL);
+	else if (l1.rx_chan_nr == GSM_L1_CHAN_BCCH)
+		l1_sync_burst(L1_SYNC_TIMING);
+	else if (l1.rx_chan_nr == GSM_L1_CHAN_CCCH && (!drx_plan() || paging_start(l1.rx_fn, false)))
+		l1_sync_burst(L1_SYNC_IDLE);
 }
 
 /* The downlink block, read at the mid-frame interrupt of its fourth burst's frame (the DSP
@@ -392,8 +402,6 @@ static void poll_dl_block(bool early) {
 		if (l1.dm)
 			dedicated_rxlev();
 		camp_block_gain();
-		afc_block_word();
-		timing_block_word();
 		ind.data_ind.rx_level = l1.rxlev;
 		ind.data_ind.fire_crc = status & 0x02u ? GSM_L1_CRC_BAD : GSM_L1_CRC_OK; /* bit 1: the block's CRC */
 		const uint8_t *b = ind.data_ind.block;
@@ -888,6 +896,7 @@ void l1_sched_camp_frame(unsigned int bank) {
 		return;
 	}
 	bool drx = drx_active();
+	camp_sync_burst();
 	if (!l1.dm)
 		camp_burst_level();
 	/* Decide before the first burst of the overlapping CCCH block.

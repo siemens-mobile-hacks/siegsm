@@ -536,6 +536,7 @@ void l1_pdch_window(unsigned int bank) {
 	(void)l1_cipher_poll();
 	l1_read_monitors(hist);
 	memset(hist, 0, sizeof(*hist));
+	l1_sync_burst(L1_SYNC_PACKET);
 	burst_level();
 	if (l1_pdch_block_start(next))
 		l1_call_gain_move();

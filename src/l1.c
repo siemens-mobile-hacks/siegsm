@@ -31,9 +31,9 @@
  *              EEFULL 5437's output mode (0, 1 the curve; 2, 3 its fixed value); " trial=<n>"
  *              while a hardware test's offset is added to the correction (gsm_l1_afc_trial())
  *   (debug) telephony: fbsb <arfcn> afc start=... the same, before a search's try lines
- *   telephony: l1 afc track <camp|access|dedicated|large|watch|now> state=<0b|0d|0e|10> afc=<hex>
+ *   telephony: l1 afc track <camp|access|traffic|dedicated|packet|large|watch|now> state=<0b|0d|0e|0f|10|11> afc=<hex>
  *              base=<n> correction=<n>
- *              moved=<n> word=<Hz> samples=<n> gain=<n> period=<n> <tracking|held> updates=<n>
+ *              moved=<n> word=<Hz> samples=<n> gain=<n> period=<n> updates=<n>
  *              large=<n> timing=<ticks>/<n> frame_moves=<n> frame_moved=<ticks> start=<n>
  *              start_moves=<n> learn=<samples>/<count>/<fits> learn_cond=<hex>
  *              level_var=<n>: the AFC loop
@@ -302,13 +302,28 @@ static void print_subrange(const char *why) {
 
 static void print_track(const char *why, const struct gsm_l1_afc_track_info *t) {
 	printf("telephony: l1 afc track %s state=%02x afc=%04x base=%ld correction=%ld moved=%ld word=%d "
-	       "samples=%u gain=%u period=%u %s updates=%lu large=%lu timing=%d/%u frame_moves=%lu "
+	       "samples=%u gain=%u period=%u updates=%lu large=%lu timing=%d/%u frame_moves=%lu "
 	       "frame_moved=%ld start=%ld start_moves=%lu learn=%lu/%u/%u learn_cond=%03x level_var=%u\n", why, t->state, t->afc, (long)t->base, (long)t->correction,
 	       (long)(t->correction - t->base), t->x, t->samples, t->index, t->n,
-	       t->held ? "held" : "tracking", (unsigned long)t->updates, (unsigned long)t->large,
+	       (unsigned long)t->updates, (unsigned long)t->large,
 	       t->timing, t->timing_samples, (unsigned long)t->timing_moves, (long)t->timing_moved,
 	       (long)t->start, (unsigned long)t->start_moves, (unsigned long)t->learn_samples,
 	       t->learn_count, t->learn_fits, t->learn_cond, t->learn_var);
+}
+
+static const char *track_channel(uint8_t state) {
+	switch (state) {
+		case GSM_L1_AFC_TRACK_ACCESS:
+			return "access";
+		case GSM_L1_AFC_TRACK_TRAFFIC:
+			return "traffic";
+		case GSM_L1_AFC_TRACK_DEDICATED:
+			return "dedicated";
+		case GSM_L1_AFC_TRACK_PACKET:
+			return "packet";
+		default:
+			return NULL;
+	}
 }
 
 static void afc_track_watch(void) {
@@ -321,6 +336,7 @@ static void afc_track_watch(void) {
 
 	gsm_l1_afc_track(&t);
 	bool camped = t.state == GSM_L1_AFC_TRACK_IDLE;
+	const char *channel = track_channel(t.state);
 
 	if (t.learn_saves != learn_saves) {
 		learn_saves = t.learn_saves;
@@ -336,9 +352,8 @@ static void afc_track_watch(void) {
 	if (camped && state != t.state) {
 		last = now;
 		print_track("camp", &t);
-	} else if (state != t.state &&
-	           (t.state == GSM_L1_AFC_TRACK_ACCESS || t.state == GSM_L1_AFC_TRACK_DEDICATED)) {
-		print_track(t.state == GSM_L1_AFC_TRACK_ACCESS ? "access" : "dedicated", &t);
+	} else if (state != t.state && channel) {
+		print_track(channel, &t);
 	} else if (t.large != large && now - last_large >= AFC_TRACK_LARGE_S) {
 		large = t.large;
 		last_large = now;
