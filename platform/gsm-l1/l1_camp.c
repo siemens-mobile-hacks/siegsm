@@ -388,7 +388,7 @@ static void dedicated_level(void) {
 		return;
 	if (l1.fn == l1.rx_fn)
 		memset(&block_level, 0, sizeof(block_level));
-	if (!l1_call_burst(&b, true))
+	if (!l1_call_burst(&b, true) || !l1_level_counts(b.c))
 		return;
 	block_level.sum += b.power;
 	block_level.n++;
@@ -445,14 +445,17 @@ static void poll_dl_block(bool early) {
 		ind.data_ind.fire_crc = status & 0x02u ? GSM_L1_CRC_BAD : GSM_L1_CRC_OK; /* bit 1: the block's CRC */
 		const uint8_t *b = ind.data_ind.block;
 		if (l1.dm && l1.rx_chan_nr == l1.dm_chan_nr && (l1.rx_link_id & GSM_L1_LINK_SACCH) &&
-		    ind.data_ind.fire_crc == GSM_L1_CRC_OK)
+		    ind.data_ind.fire_crc == GSM_L1_CRC_OK) {
 			l1_tx_param(b[0], b[1]);
+			l1_sacch_options(b);
+		}
 		if (l1.rx_chan_nr == GSM_L1_CHAN_BCCH && ind.data_ind.fire_crc == GSM_L1_CRC_OK &&
 		    b[1] == 6 && b[2] == 0x1b) {
 			bool valid = (b[0] & 3u) == 1 && (b[0] >> 2) >= 12 && (b[10] & 7u) <= 1;
 			l1.cbch_reserved = valid && (b[10] & 0x38u) != 0;
 			l1.si3_period = valid ? (b[11] & 7u) + 2 : 0;
 			l1.si3_combined = b[10] & 1u;
+			l1_cell_options(b[13]);
 		}
 		if (l1.rx_chan_nr == GSM_L1_CHAN_CCCH && drx_plan() && paging_start(l1.rx_fn, false)) {
 			if (ind.data_ind.fire_crc == GSM_L1_CRC_OK) {

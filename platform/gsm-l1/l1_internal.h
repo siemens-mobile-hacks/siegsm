@@ -466,6 +466,7 @@ struct l1_sched_state {
 	uint8_t cbch_tsc, cbch_tn, cbch_skip_pages;
 	bool cbch_reserved, cbch_selected;
 	uint8_t cbch_period, cbch_combined, si3_period, si3_combined;
+	bool pwrc; /* the cell lowers the power of its channels off the BCCH carrier (SI3, SI6) */
 	uint16_t cbch_protected_mf;
 	/* DRX (D86, l1_camp.c): with the paging plan (cbch_period, cbch_combined, paging_block and
 	 * paging_extended) only the own paging block is read, and the platform's SCCU sleep runs
@@ -598,6 +599,23 @@ static inline void l1_select_dedicated(struct l1_sched_state *s, uint32_t air) {
 }
 
 extern struct l1_sched_state l1;
+
+/* The cell options of an SI3 or, on a channel, an SI6 (TS 44.018 10.5.2.3). */
+static inline void l1_cell_options(uint8_t octet) {
+	l1.pwrc = (octet & 0x40u) != 0;
+}
+
+/* A SACCH block: its L1 header, a UI frame of SAPI 0, the message. */
+static inline void l1_sacch_options(const uint8_t block[GSM_L1_BLOCK_BYTES]) {
+	if ((block[2] & 0x1Cu) == 0 && block[3] == 3 && block[5] == 6 && block[6] == 0x1E)
+		l1_cell_options(block[14]);
+}
+
+/* EL71 A0BAE12E: with PWRC the BCCH carrier's bursts of a hopping channel are stronger than the
+ * channel's others, so that the reported level leaves them out. */
+static inline bool l1_level_counts(struct gsm_l1_channel c) {
+	return !l1.pwrc || l1.dedicated.count < 2 || c.arfcn != l1.cell.arfcn || c.band != l1.cell.band;
+}
 
 /* Another length for this frame, to move the frame start to or from a timeslot. CORRECTION holds
  * one value a frame, so the timing tracking leaves such a frame alone. */

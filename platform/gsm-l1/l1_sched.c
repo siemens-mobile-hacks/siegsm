@@ -108,6 +108,7 @@ static void to_idle(void) {
 	l1_pdch_reset();
 	l1.cbch_enabled = l1.cbch_reserved = l1.cbch_selected = false;
 	l1.cbch_period = l1.si3_period = 0;
+	l1.pwrc = false;
 	l1.page_mode = L1_PAGE_NORMAL;
 	l1.drx_wake = l1.drx_monitors = 0;
 	l1.grant_wait = 0;

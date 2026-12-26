@@ -217,7 +217,7 @@ static void measure_burst(uint32_t fn) {
 	            l1_timing_quality(l1hw_dsp_shared_get(0x8Fu)) >= SENT_QUALITY;
 
 	l1_sync_burst(sub ? L1_SYNC_CHANNEL : L1_SYNC_TRAFFIC);
-	if (!l1_call_burst(&b, sent))
+	if (!l1_call_burst(&b, sent) || !l1_level_counts(b.c))
 		return;
 	l1.rxlev = l1_agc_rxlev(b.power);
 	levels.full += b.power;
@@ -287,6 +287,7 @@ void l1_tch_downlink(void) {
 			dl_ind(GSM_L1_LINK_SACCH, l1.fn, errors, result > 0 ? block : NULL);
 			if (result > 0) {
 				l1_tx_param(block[0], block[1]);
+				l1_sacch_options(block);
 				l1.tch_stat.sacch_rx++;
 			}
 			sacch = errors;

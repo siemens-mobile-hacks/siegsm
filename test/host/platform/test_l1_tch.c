@@ -250,6 +250,43 @@ static void check_levels(uint8_t nr, uint16_t arfcn, int want) {
 	fake_agc_on = false;
 }
 
+/* A channel on two carriers, the cell's at -50 dBm and the other lowered to -80: with PWRC only the
+ * other is reported, but the gain follows both. */
+static int hopping_level(bool pwrc, unsigned count) {
+	l1 = (struct l1_sched_state){.mode = L1_MODE_CAMP, .have_fn = true, .dsp_ready = true, .dm = true,
+	                             .dm_tch = true, .dm_chan_nr = GSM_L1_CHAN_TCHF, .tch_phase = 2,
+	                             .cell = {GSM_L1_BAND_GSM900, 30},
+	                             .dedicated = {.count = count, .ma = {30, 62}, .carrier = {GSM_L1_BAND_GSM900, 0}}};
+	uint8_t si6[GSM_L1_BLOCK_BYTES] = {0, 0, 3, 3, 0x2D, 6, 0x1E, [14] = pwrc ? 0x40 : 0};
+
+	l1_sacch_options(si6);
+	assert(l1.pwrc == pwrc);
+	si6[14] ^= 0x40;
+	si6[6] = 0x1D; /* an SI5 has no cell options */
+	l1_sacch_options(si6);
+	assert(l1.pwrc == pwrc);
+
+	fake_agc_on = true;
+	burst_quality = 30000;
+	l1_call_gain_start(l1.cell);
+	fake_measured.n = 0;
+	for (l1.fn = 2080; l1.fn <= 2288; l1.fn++, l1.frames++) {
+		l1.dm_carrier = l1_assigned_carrier(&l1.dedicated, l1.cell, l1.fn);
+		level_word = (uint16_t)(fake_level(l1.dm_carrier.arfcn == 30 ? 400 : 640, l1_call_gain(l1.dm_carrier)) * 4);
+		l1.dm_carrier = l1_assigned_carrier(&l1.dedicated, l1.cell, l1.fn + 1u);
+		(void)l1_tch_frame_step(0);
+	}
+	fake_agc_on = false;
+	assert(fake_measured.n && fake_measured.c.arfcn == 30);
+	return gsm_l1_tch_rxlev();
+}
+
+static void check_pwrc(void) {
+	assert(hopping_level(true, 2) == (30 | 30 << 8));
+	assert((hopping_level(false, 2) & 63) == 45 && gsm_l1_tch_rxlev() >> 8 > 40);
+	assert(hopping_level(true, 1) == (60 | 60 << 8)); /* one carrier: nothing to leave out */
+}
+
 static void check_reassignment(void) {
 	struct gsm_l1_msg param = {.type = GSM_L1_PARAM_REQ, .param.timing_advance = 17};
 	struct gsm_l1_msg channel = {.type = GSM_L1_DM_EST_REQ, .dm_est.tsc = 3,
@@ -302,6 +339,7 @@ int main(void) {
 		check_levels(GSM_L1_CHAN_TCHH(0) | tn, 62, 33 | 43 << 8);
 		check_levels(GSM_L1_CHAN_TCHH(1) | tn, 62, 33 | 43 << 8);
 	}
+	check_pwrc();
 	l1 = (struct l1_sched_state){0};
 	static const unsigned int last[] = {90, 103, 12, 25, 38, 51, 64, 77};
 	static const unsigned int first[] = {12, 25, 38, 51, 64, 77, 90, 103};
