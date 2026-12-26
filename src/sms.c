@@ -79,11 +79,15 @@ int siegsm_sms_length(const char *text, unsigned *used, unsigned *limit) {
 	return *used > *limit ? -E2BIG : 0;
 }
 
-static void put(struct siegsm_sms_data *out, unsigned code) {
-	unsigned bit = 7u * out->udl++, off = bit / 8, shift = bit % 8;
-	out->data[off] |= (uint8_t)(code << shift);
+static void pack(uint8_t *data, unsigned index, unsigned code) {
+	unsigned bit = 7u * index, off = bit / 8, shift = bit % 8;
+	data[off] |= (uint8_t)(code << shift);
 	if (shift > 1)
-		out->data[off + 1] = (uint8_t)(code >> (8 - shift));
+		data[off + 1] = (uint8_t)(code >> (8 - shift));
+}
+
+static void put(struct siegsm_sms_data *out, unsigned code) {
+	pack(out->data, out->udl++, code);
 }
 
 int siegsm_sms_encode(const char *text, struct siegsm_sms_data *out) {
@@ -268,6 +272,31 @@ int siegsm_cbs_coding(uint8_t dcs) {
 	if (dcs <= 0x10 || (dcs >> 4) == 2 || (dcs & 0xfc) == 0xf0 || (dcs & 0xec) == 0x40)
 		return 0;
 	return -ENOTSUP;
+}
+
+/* The seven bits left over at the end are a CR, not an @ (TS 23.038 section 6.1.2.3.1). */
+int siegsm_ussd_encode(const char *text, uint8_t data[SIEGSM_USSD_OCTETS], size_t *bytes) {
+	if (!text || !data || !bytes)
+		return -EINVAL;
+	const unsigned char *p = (const unsigned char *)text;
+	unsigned n = 0;
+	memset(data, 0, SIEGSM_USSD_OCTETS);
+	while (*p) {
+		int c = next(&p), code = c < 0 ? c : symbol((uint16_t)c);
+		if (code < 0)
+			return -EILSEQ;
+		if (n + 1 + (code >= 128) > SIEGSM_USSD_SEPTETS)
+			return -E2BIG;
+		if (code >= 128)
+			pack(data, n++, 27);
+		pack(data, n++, (unsigned)code & 127);
+	}
+	if (!n)
+		return -EINVAL;
+	if (n % 8 == 7)
+		pack(data, n++, 13);
+	*bytes = (n * 7 + 7) / 8;
+	return 0;
 }
 
 int siegsm_ussd_decode(uint8_t dcs, const uint8_t *data, size_t bytes,

@@ -144,3 +144,6 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
 - Added `siegsm/l23/osmo_l23_waiting.h`: the SIM's mailbox indications (EF-MWIS, CPHS), read with the
   card and kept there.
 - A HOLD, RETRIEVE or key tone without an answer is given up after 10 s, a join after 7 s.
+- USSD that the network starts: notifications are confirmed, requests answered (`L23_USSD_NETWORK` in
+  the session's ID), anything else refused as TS 24.080 asks. Replies take any text of the GSM
+  alphabet: `siegsm_ussd_encode()`.

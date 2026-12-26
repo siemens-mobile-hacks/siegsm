@@ -1,16 +1,17 @@
 mobile: bind phone USSD sessions to their own SS transaction and expose raw DCS
 
-Against osmocom-bb 168b8c5. Leave other transactions and VTY routing alone.
+Against osmocom-bb 168b8c5. What the network invokes itself is taken and answered in l23_ussd.c. The
+text of a cause IE of three octets is no longer read past its end.
 
 --- a/osmocom-bb/src/host/layer23/src/mobile/gsm480_ss.c
 +++ b/osmocom-bb/src/host/layer23/src/mobile/gsm480_ss.c
-@@ -37,4 +37,6 @@
- #include <osmocom/bb/mobile/gsm44068_gcc_bcc.h>
+@@ -38,4 +38,6 @@
  #include <osmocom/bb/mobile/vty.h>
-+
-+#include <siegsm/l23/l23_ussd_hooks.h>
  
++#include <siegsm/l23/l23_ussd_hooks.h>
++
  static uint32_t new_callref = 0x80000001;
+ 
 @@ -260,4 +262,5 @@
  void _gsm480_ss_trans_free(struct gsm_trans *trans)
  {
@@ -32,23 +33,21 @@ Against osmocom-bb 168b8c5. Leave other transactions and VTY routing alone.
 +	if (!session && !strcmp(code, "*#06#")) {
  		return return_imei(ms);
  	}
-@@ -639,4 +643,11 @@
- 	/* FIXME: generate invoke ID */
+@@ -640,4 +644,11 @@
  	trans->ss.invoke_id = 5;
-+
+ 
 +	/* The phone requested USSD explicitly. Do not reinterpret the code
 +	 * as a local MMI operation such as forwarding or barring. */
 +	if (session) {
 +		*session = trans;
 +		return gsm480_tx_ussd(trans, GSM0480_MTYPE_REGISTER, code);
 +	}
- 
- 	/* interrogate */
-@@ -696,4 +707,23 @@
- 	/* other codes */
- 	return gsm480_tx_ussd(trans, GSM0480_MTYPE_REGISTER, code);
-+}
 +
+ 	/* interrogate */
+ 	if (code[0] == '*' && code[1] == '#' && code[strlen(code) - 1] == '#') {
+@@ -698,4 +709,54 @@
+ }
+ 
 +int ss_send(struct osmocom_ms *ms, const char *code, int new_trans)
 +{
 +	return ss_send_impl(ms, code, new_trans, NULL);
@@ -59,26 +58,55 @@ Against osmocom-bb 168b8c5. Leave other transactions and VTY routing alone.
 +	return ss_send_impl(ms, code, 1, session);
 +}
 +
-+int l23_ussd_continue(struct gsm_trans *trans, const char *reply)
++static struct msgb *ss_message(struct gsm_trans *trans, uint8_t msg_type)
 +{
-+	if (reply)
-+		return gsm480_tx_ussd(trans, GSM0480_MTYPE_FACILITY, reply);
-+	if (!trans->ss.msg)
-+		gsm480_tx_release_compl(trans, 0);
++	struct msgb *msg = gsm480_msgb_alloc();
++	struct gsm48_hdr *gh;
++
++	if (!msg)
++		return NULL;
++	gh = (struct gsm48_hdr *) msgb_put(msg, sizeof(*gh));
++	gh->proto_discr = GSM48_PDISC_NC_SS | (trans->transaction_id << 4);
++	gh->msg_type = msg_type;
++	return msg;
++}
++
++int l23_ussd_component(struct gsm_trans *trans, const uint8_t *component, size_t bytes)
++{
++	struct msgb *msg = ss_message(trans, GSM0480_MTYPE_FACILITY);
++
++	if (!msg)
++		return -ENOMEM;
++	msgb_lv_put(msg, bytes, component);
++	return gsm480_to_mm(msg, trans, GSM48_MMSS_DATA_REQ);
++}
++
++int l23_ussd_release(struct gsm_trans *trans, uint8_t cause, const uint8_t *component,
++	size_t bytes)
++{
++	struct msgb *msg;
++
++	if (component) {
++		msg = ss_message(trans, GSM0480_MTYPE_RELEASE_COMPLETE);
++		if (msg) {
++			msgb_tlv_put(msg, GSM0480_IE_FACILITY, bytes, component);
++			gsm480_to_mm(msg, trans, GSM48_MMSS_DATA_REQ);
++		}
++	} else if (!trans->ss.msg) {
++		gsm480_tx_release_compl(trans, cause);
++	}
 +	return gsm480_trans_free(trans);
- }
- 
-@@ -732,6 +762,7 @@
- 
- static int gsm480_rx_ussd(struct gsm_trans *trans, const uint8_t *data,
--	int len)
--{
-+	int len, bool prompt)
-+{
++}
++
+ /*
+  * decoding
+@@ -734,4 +795,5 @@
+ 	int len)
+ {
 +	uint8_t dcs;
  	int num_chars;
  	char text[256];
-@@ -761,8 +792,5 @@
+@@ -761,8 +823,5 @@
  		return -EINVAL;
  	}
 -	if (tag_data[0] != 0x0f) {
@@ -88,23 +116,73 @@ Against osmocom-bb 168b8c5. Leave other transactions and VTY routing alone.
 +	dcs = tag_data[0];
  	len -= tag_data - data + tag_len;
  	data = tag_data + tag_len;
-@@ -775,4 +803,10 @@
- 	if (data[0] != ASN1_OCTET_STRING_TAG) {
- 		LOGP(DSS, LOGL_NOTICE, "Expecting text tag\n");
-+		return -EINVAL;
-+	}
-+	if (l23_ussd_received(trans, dcs, tag_data, tag_len, prompt))
+@@ -777,4 +836,10 @@
+ 		return -EINVAL;
+ 	}
++	if (l23_ussd_received(trans, dcs, tag_data, tag_len))
 +		return 0;
 +	if (dcs != 0x0f) {
 +		LOGP(DSS, LOGL_NOTICE, "DSC not 0x0f\n");
- 		return -EINVAL;
++		return -EINVAL;
++	}
+ 	num_chars = tag_len * 8 / 7;
+ 	gsm_7bit_decode_n_ussd(text, sizeof(text), tag_data, num_chars);
+@@ -1050,5 +1115,5 @@
  	}
-@@ -986,5 +1020,7 @@
- 	case GSM0480_OP_CODE_PROCESS_USS_REQ:
- 	case GSM0480_OP_CODE_USS_REQUEST:
--		rc = gsm480_rx_ussd(trans, data, len);
-+		rc = gsm480_rx_ussd(trans, data, len,
-+			msg_type == GSM0480_CTYPE_INVOKE &&
-+			tag_data[0] == GSM0480_OP_CODE_USS_REQUEST);
- 		break;
- 	case GSM0480_OP_CODE_INTERROGATE_SS:
+ 	if (!(data[1] & 0x80)) {
+-		if (len < 3) {
++		if (len < 4) {
+ 			LOGP(DSS, LOGL_NOTICE, "Cause too short\n");
+ 			return -EINVAL;
+@@ -1084,4 +1149,5 @@
+ 		/* facility optional */
+ 		LOGP(DSS, LOGL_INFO, "No facility IE received\n");
++		l23_ussd_released(trans);
+ 		if (TLVP_PRESENT(&tp, GSM48_IE_CAUSE)) {
+ 			rc = gsm480_rx_cause_ie(trans,
+@@ -1119,4 +1185,8 @@
+ 	gsm480_trans_state_chg(trans, GSM480_SS_ST_ACTIVE);
+ 
++	if (l23_ussd_invoked(trans, TLVP_VAL(&tp, GSM48_IE_FACILITY),
++			     TLVP_LEN(&tp, GSM48_IE_FACILITY), false))
++		return 0;
++
+ 	if (TLVP_PRESENT(&tp, GSM48_IE_FACILITY)) {
+ 		rc = gsm480_rx_fac_ie(trans, TLVP_VAL(&tp, GSM48_IE_FACILITY),
+@@ -1144,32 +1214,15 @@
+ 	unsigned int payload_len = msgb_l3len(msg) - sizeof(*gh);
+ 	struct tlv_parsed tp;
+-	int rc = 0;
+ 
+ 	if (tlv_parse(&tp, &gsm48_att_tlvdef, gh->data, payload_len, 0, 0) < 0) {
+ 		LOGP(DSS, LOGL_ERROR, "%s(): tlv_parse() failed\n", __func__);
+-		/* XXX: indicate an error somehow */
+-		return -EINVAL;
++		return l23_ussd_release(trans, 96, NULL, 0);
+ 	}
+ 
+ 	gsm480_trans_state_chg(trans, GSM480_SS_ST_ACTIVE);
+ 
+-	if (TLVP_PRESENT(&tp, GSM48_IE_FACILITY)) {
+-		rc = gsm480_rx_fac_ie(trans, TLVP_VAL(&tp, GSM48_IE_FACILITY),
+-			*(TLVP_VAL(&tp, GSM48_IE_FACILITY)-1));
+-	} else {
+-		/* facility optional */
+-		LOGP(DSS, LOGL_INFO, "No facility IE received\n");
+-		/* release 3.7.5 */
+-		gsm480_tx_release_compl(trans, 96);
+-		/* local releases */
+-		gsm480_trans_free(trans);
+-	}
+-
+-	if (rc < 0)
+-		gsm480_ss_result(trans->ms, NULL, 0);
+-	if (rc > 0)
+-		gsm480_ss_result(trans->ms, NULL, rc);
+-
+-	return rc;
++	l23_ussd_invoked(trans, TLVP_VAL(&tp, GSM48_IE_FACILITY),
++			 TLVP_LEN(&tp, GSM48_IE_FACILITY), true);
++	return 0;
+ }
+ 
