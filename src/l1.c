@@ -2043,6 +2043,7 @@ static volatile bool stopping; /* l1_stop() seen by the worker */
 static bool worker_runs;       /* from l1_start() to the worker's end (lock) */
 
 #define DETACH_MS 5000u /* as T3220 (TS 24.008) and the EL71 stock (A0DA6E00) */
+static atomic_uint detach_ms = DETACH_MS;
 
 static uint32_t radio_ms(void) {
 	struct timespec now;
@@ -2057,7 +2058,7 @@ static void radio_off(void) {
 	 * Never wait indefinitely for a network that has disappeared. */
 	uint32_t start = radio_ms();
 	osmo_l23_sim_suspend();
-	while (!stopping && osmo_l23_sim_detaching() && radio_ms() - start < DETACH_MS)
+	while (!stopping && osmo_l23_sim_detaching() && radio_ms() - start < detach_ms)
 		gsm_l1_work(50);
 	if (osmo_l23_sim_detaching())
 		printf("telephony: detach deadline reached\n");
@@ -2190,15 +2191,26 @@ int l1_radio_set(bool on) {
 	return 0;
 }
 
-int l1_radio(bool on) {
+static int radio_switch(bool on, uint32_t limit_ms) {
 	int ret = l1_radio_set(on);
 
 	if (ret != 0)
 		return ret;
-	/* The worker sees it within a work turn (WORK_MS). */
-	for (unsigned int i = 0; i < (3u * WORK_MS + (on ? 0u : DETACH_MS)) / 50u && radio_up != on; i++)
+	for (unsigned int i = 0; i < limit_ms / 50u && radio_up != on; i++)
 		usleep(50 * 1000);
 	return radio_up == on ? 0 : -EIO;
+}
+
+int l1_radio(bool on) {
+	detach_ms = DETACH_MS;
+	/* The worker sees it within a work turn (WORK_MS). */
+	return radio_switch(on, 3u * WORK_MS + (on ? 0u : DETACH_MS));
+}
+
+int l1_radio_off(uint32_t detach) {
+	detach_ms = detach < DETACH_MS ? detach : DETACH_MS;
+	/* A turn until the worker sees it, and one for the layer to stop. */
+	return radio_switch(false, 2u * WORK_MS + detach_ms);
 }
 
 bool l1_radio_on(void) {

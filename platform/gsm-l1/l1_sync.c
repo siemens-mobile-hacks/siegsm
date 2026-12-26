@@ -448,11 +448,14 @@ void l1_sched_fbsb_frame(unsigned int bank) {
 		case L1_FBSB_SCH_RX:
 			/* The SCH burst's frame: once the DSP's job is over, it ends at the stock's boundary
 			 * and the next frame is the one after the SCH. Until then the frames run on. */
-			if (l1_dsp_sch_busy() || cut_frame(L1_SCH_BOUNDARY)) {
+			if (l1_dsp_sch_busy()) {
 				l1_publish_idle(bank);
 				l1.count++;
 				return;
 			}
+			/* After a late cut the frame ends at that boundary of the next one. */
+			if (cut_frame(L1_SCH_BOUNDARY))
+				l1.count++;
 			l1_publish_idle(bank);
 			l1.fbsb = L1_FBSB_SCH_READ;
 			return;
@@ -492,9 +495,9 @@ void l1_sched_fbsb_frame(unsigned int bank) {
 			if (good) {
 				l1.sch_tries++;
 				l1.bsic = s.bsic;
-				/* The frame that starts now is the SCH's (count + 1)th successor; the block
-				 * schedule counts from here. */
-				l1.fn = s.fn + l1.count + 1u;
+				/* The first read is in the (count + 1)th frame after the SCH's, each further one
+				 * a frame later; the block schedule counts from here. */
+				l1.fn = s.fn + l1.count + l1.sch_reads;
 				l1.have_fn = true;
 				l1.ccch_mode = l1.fbsb_ccch_mode;
 				l1.rx_bursts = 0;

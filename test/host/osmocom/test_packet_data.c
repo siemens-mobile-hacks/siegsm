@@ -37,6 +37,9 @@
 #include <osmocom/gprs/rlcmac/rlcmac_prim.h>
 #include <osmocom/gprs/sm/sm_private.h>
 
+#include <errno.h>
+#include <siegsm/l23/osmo_l23_apn.h>
+
 #include "l23_gprs_area.h"
 #include "l23_gprs_retry.h"
 #include "l23_gprs_sim.h"
@@ -1447,6 +1450,118 @@ static void t_modify_early(void) {
 	assert(up && ip() == 1 && (last_frame[0] & 15) == 3);
 }
 
+/* The IE id of the activation request; its length octet follows. */
+static const uint8_t *request_ie(uint8_t id) {
+	static const uint8_t *const m = last[PDP_REQ];
+	unsigned i = 4 + 1 + m[4] /* QoS */;
+
+	i += 1 + m[i]; /* the address */
+	while (i + 1 < last_len[PDP_REQ] && m[i] != id)
+		i += 2 + m[i + 1];
+	return i + 1 < last_len[PDP_REQ] ? m + i + 1 : NULL;
+}
+
+static const uint8_t dns_question[] = {
+        0x80, 0x21, 16, 1, 1, 0, 16, 129, 6, 0, 0, 0, 0, 131, 6, 0, 0, 0, 0};
+
+static void t_apn_default(void) {
+	const uint8_t *ie;
+
+	attach();
+	ATTACH_ACCEPT();
+	ie = request_ie(0x28);
+	assert(ie && ie[0] == ie[1] + 1 && ie[1] == strlen(apn->cfg.name) &&
+	       !memcmp(ie + 2, apn->cfg.name, ie[1]));
+	ie = request_ie(0x27);
+	assert(ie && ie[0] == 1 + sizeof(dns_question) && ie[1] == 0x80 &&
+	       !memcmp(ie + 2, dns_question, sizeof(dns_question)));
+}
+
+static const struct l23_apn mts = {"internet.mts.ru", "mts", "secret"};
+
+static void own_name(void) {
+	static const uint8_t labels[] = "\010internet\003mts\002ru";
+	static const uint8_t pap[] = "\xc0\x23\017\001\001\000\017\003mts\006secret";
+	const uint8_t *ie = request_ie(0x28);
+
+	assert(ie && ie[0] == sizeof(labels) - 1 && !memcmp(ie + 1, labels, ie[0]));
+	ie = request_ie(0x27);
+	assert(ie && ie[0] == 1 + sizeof(pap) - 1 + sizeof(dns_question) && ie[1] == 0x80);
+	assert(!memcmp(ie + 2, pap, sizeof(pap) - 1));
+	assert(!memcmp(ie + 2 + sizeof(pap) - 1, dns_question, sizeof(dns_question)));
+}
+
+static void t_apn_own(void) {
+	assert(osmo_l23_apn_set(&mts) == 0); /* before the stack runs */
+	attach();
+	ATTACH_ACCEPT();
+	own_name();
+	PDP_ACCEPT(3);
+	assert(up);
+}
+
+/* In a running session: it ends, and the next one waits until the network knows. */
+static void t_apn_change(void) {
+	online();
+	unsigned asked = sent[PDP_REQ], configured = (unsigned)strlen(apn->cfg.name);
+
+	assert(osmo_l23_apn_set(&mts) == 0);
+	osmo_l23_gprs_apn_changed(ms);
+	assert(!up && sent[DEACT_REQ] == 1 && last[DEACT_REQ][2] == 36);
+	wait_s(5);
+	assert(sent[PDP_REQ] == asked);
+	GMM(0x8a, 0x47);
+	wait_s(1);
+	assert(sent[PDP_REQ] == asked + 1);
+	own_name();
+	/* Another change before the network answers, back to the configuration's */
+	assert(osmo_l23_apn_set(NULL) == 0);
+	osmo_l23_gprs_apn_changed(ms);
+	assert(sent[DEACT_REQ] == 2);
+	wait_s(41); /* never answered */
+	assert(sent[DEACT_REQ] == 6 && sent[PDP_REQ] == asked + 2);
+	assert(request_ie(0x28)[1] == configured && request_ie(0x27)[0] == 1 + sizeof(dns_question));
+	PDP_ACCEPT(3);
+	assert(up && ip());
+	wait_s(3600);
+	assert(up && sent[PDP_REQ] == asked + 2);
+}
+
+/* The network refused the last access point for good; another one is asked for at once. */
+static void t_apn_unblocks(void) {
+	attach();
+	ATTACH_ACCEPT();
+	GMM(0x8a, 0x43, 27);
+	wait_s(7200);
+	assert(sent[PDP_REQ] == 1);
+	assert(osmo_l23_apn_set(&mts) == 0);
+	osmo_l23_gprs_apn_changed(ms);
+	assert(sent[PDP_REQ] == 2 && sent[DEACT_REQ] == 0);
+	own_name();
+	PDP_ACCEPT(3);
+	assert(up);
+}
+
+static void t_apn_names(void) {
+	static const char *const wrong[] = {"", ".", "a..b", ".a", "a.", "a b", "a_b", "\xd0\xb0",
+	        "0123456789012345678901234567890123456789012345678901234567890123"};
+
+	for (unsigned i = 0; i < ARRAY_SIZE(wrong); i++) {
+		struct l23_apn a = {.user = ""};
+
+		memcpy(a.name, wrong[i], strnlen(wrong[i], sizeof(a.name)));
+		assert(osmo_l23_apn_set(&a) == -EINVAL);
+	}
+	struct l23_apn longest;
+
+	memset(&longest, 'a', sizeof(longest));
+	longest.name[63] = longest.user[47] = longest.password[47] = '\0';
+	assert(osmo_l23_apn_set(&longest) == 0);
+	attach();
+	ATTACH_ACCEPT();
+	assert(request_ie(0x28)[0] == 64 && request_ie(0x27)[0] == 1 + 3 + 6 + 94 + 19);
+}
+
 static void t_sm_messages(void) {
 	online();
 	GMM(0x0a, 0x44, 4, 0x2b, 6, 1, 0x21, 10, 0, 0, 6); /* a context from the network */
@@ -1485,7 +1600,9 @@ static const struct {
 	{"pdp_address", t_pdp_address}, {"deactivate_repeated", t_deactivate_repeated},
 	{"deactivate_answered", t_deactivate_answered}, {"deactivate_status", t_deactivate_status},
 	{"deactivate_unknown", t_deactivate_unknown}, {"deactivate_both", t_deactivate_both},
-	{"deactivate_detached", t_deactivate_detached}, {"modify", t_modify},
+	{"deactivate_detached", t_deactivate_detached}, {"apn_default", t_apn_default},
+	{"apn_own", t_apn_own}, {"apn_change", t_apn_change}, {"apn_unblocks", t_apn_unblocks},
+	{"apn_names", t_apn_names}, {"modify", t_modify},
 	{"modify_address", t_modify_address}, {"modify_wrong", t_modify_wrong},
 	{"modify_early", t_modify_early},
 	{"sm_messages", t_sm_messages},

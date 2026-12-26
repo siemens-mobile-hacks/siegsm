@@ -41,6 +41,8 @@
 #include <siegsm/l23/osmo_l23_ussd.h>
 #include <siegsm/l23/osmo_l23_sim.h>
 
+#include "l23_network.h"
+
 #define RING_SIZE 4096
 #define MSG_MAX 256
 #define HEADROOM 32
@@ -308,6 +310,7 @@ int layer2_open(struct osmocom_ms *ms, const char *socket_path) {
 	osmo_l23_sim_init();
 	l23_files_init();
 	osmo_l23_call_init();
+	osmo_l23_network_init();
 	osmo_l23_sms_init();
 	osmo_l23_ussd_init();
 	return 0;

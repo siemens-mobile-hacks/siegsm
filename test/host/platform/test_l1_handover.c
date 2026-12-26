@@ -145,6 +145,21 @@ static void check_synchronised(bool to_tch, uint8_t tn) {
 	assert(!sent.access && sent.normal && sent.blocks && sent.ta == 21);
 }
 
+/* The frame number and the frames' start are right however late the SCH's result is, and when the
+ * interrupt comes too late to end the SCH's frame. */
+static void check_slow_dsp(void) {
+	for (unsigned int i = 0; i < 2 * 3 * 4; i++) {
+		sch.unread = i % 4;
+		sch.busy = i / 4 % 3;
+		sch.late = i / 12;
+		cells(4000, 777);
+		on_channel(false, 0, 3);
+		search(b.bsic);
+		check_found(4000, 777);
+	}
+	memset(&sch, 0, sizeof(sch));
+}
+
 static void check_ways_back(void) {
 	static const struct { bool tch; uint8_t tn, sub; } from[] = {{true, 0, 0}, {true, 6, 0}, {false, 0, 0}, {false, 0, 7}};
 
@@ -265,6 +280,7 @@ static void check_ends(void) {
 }
 
 int main(void) {
+	check_slow_dsp();
 	check_every_phase();
 	for (unsigned int tn = 0; tn < 8; tn++)
 		check_physical_information(tn & 1u, true, (uint8_t)tn, 1249 * tn, 40000 * tn + 3);

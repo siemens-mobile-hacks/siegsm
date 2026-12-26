@@ -7,6 +7,9 @@ SieGSM's API (`include/siegsm/`) and port (`include/siegsm/port/`), as versioned
 
 First versioned API: SieGSM no longer depends on FW89 or NuttX.
 
+- `siegsm/l23/osmo_l23_call.h`: a second number can be dialled while the only call is held. New states
+  `L23_CALL_DIALING_HELD` and `L23_CALL_ALERTING_HELD`; `L23_CALL_HELD` carries the cause when the second
+  number wasn't reached.
 - Added `siegsm/siegsm.h`: version macros, `siegsm_version()`, `struct siegsm_config` and
   `siegsm_init()`. The radio and PIN events are callbacks of the config, replacing the
   application-defined `siegsm_port_radio()` and `siegsm_port_pin_result()` of
@@ -57,6 +60,8 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
 - `siegsm_sms_decode()` decodes every well-formed payload: surrogate pairs to UTF-8, unpaired
   ones to U+FFFD, unknown extension codes by the default table, 8-bit data as dots and ASCII.
   Added `siegsm_sms_coding()`. The USSD, cell broadcast and SIM Toolkit texts decode the same way.
+- Added `l1_radio_off(detach_ms)`: the radio off with less than the 5 s for the network's answer to
+  the detach, for a battery that is nearly empty. It returns within detach_ms + 2 s.
 - Added `osmo_l23_sms_memory_available()`: RP-SMMA after a message was refused for lack of memory.
 - PIN attempts come from the card (SELECT, STATUS), not from a count of three: added
   `l1_pin_tries()` and `SIEGSM_PIN_ERROR`; `pin_result` gives 0 tries when they are unknown.
@@ -179,6 +184,10 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
 - The phone tells the packet network where it is: routing area and cell updates, combined attach,
   update and detach in network mode of operation I. The packet identity and key are kept on the SIM
   (EF-LOCIGPRS, EF-KcGPRS). A routing area update that fails leaves the phone registered.
+- Added `siegsm/l23/osmo_l23_apn.h`: the access point with user and password (PAP), set at run time in
+  place of the configuration's name.
+- Added `siegsm/l23/osmo_l23_network.h`: a search for networks, a choice from its list, and back to the
+  automatic choice; a search or a choice that fails goes back to the network from before.
 - A packet transfer is left for a better cell or when the serving one is lost
   (`mobile-transfer-reselection.patch`, `rlcmac-network-order.patch`): layer 1 measures the neighbours on
   the packet channel, and `GSM_L1_NEIGH_PM_IND` has the serving cell's level there too.
@@ -201,3 +210,6 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
 - `l23/osmo_l1ctl_inproc.h`: added `osmo_l1ctl_inproc_packet_param_start()` and
   `osmo_l1ctl_inproc_packet_assignment()`, the starting frame, the carriers and the timeslots of an assignment
   during a packet transfer.
+- GSM off in a connection on a cell without IMSI attachment ends the connection and the SIM's session at once
+  (`mobile-detach-connection.patch`).
+- The way back from a search or a choice of a network, and to the automatic choice, waits for the end of a call.

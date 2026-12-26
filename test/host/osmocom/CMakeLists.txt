@@ -366,7 +366,8 @@ if(TARGET l23_mobile)
 	get_target_property(gprs_inc osmo_gprs_gmm INCLUDE_DIRECTORIES)
 	set(patches "${sms_root}/third_party/osmocom/patches")
 	add_executable(test_packet_data test_packet_data.c "${inproc}/l23_gprs_retry.c"
-		"${inproc}/l23_gprs_area.c" "${inproc}/l23_gprs_sim.c")
+		"${inproc}/l23_gprs_area.c" "${inproc}/l23_gprs_sim.c"
+		"${inproc}/l23_apn.c")
 	osmo_l23_patch(test_packet_data modem packet-attach app_modem.c)
 	osmo_l23_patch(test_packet_data modem gmm-results gmm.c "${patches}/modem-registration.patch")
 	osmo_l23_patch(test_packet_data modem pdp-results sm.c "${patches}/modem-pdp-modify.patch")
@@ -393,7 +394,7 @@ if(TARGET l23_mobile)
 			sim_identity sim_key sim_without auth_reject pdp_request pdp_unanswered pdp_refused
 			suspended pdp_deactivated pdp_sapi pdp_address sm_messages deactivate_repeated
 			deactivate_answered deactivate_status deactivate_unknown deactivate_both
-			deactivate_detached modify modify_address modify_wrong modify_early)
+			deactivate_detached apn_default apn_own apn_change apn_unblocks apn_names modify modify_address modify_wrong modify_early)
 		add_test(NAME osmocom.packet_data_${mode} COMMAND test_packet_data ${mode})
 	endforeach()
 
@@ -464,11 +465,12 @@ if(TARGET l23_mobile)
 	target_link_libraries(test_mm PRIVATE l23_mobile osmo_flags pthread m)
 	add_test(NAME osmocom.mm COMMAND test_mm)
 
-	add_executable(test_network_search test_network_search.c)
+	add_executable(test_network_search test_network_search.c "${inproc}/l23_network.c"
+		"${inproc}/l23_names.c" "${plmn_src}/networks.c")
 	add_custom_target(test_network_search_source DEPENDS "${cs_dir}/gsm322.c")
 	add_dependencies(test_network_search test_network_search_source)
 	add_dependencies(test_network_search_source test_cs_leave_idle)
-	target_include_directories(test_network_search PRIVATE "${cs_dir}" "${l23}/include" "${siegsm_inc}")
+	target_include_directories(test_network_search PRIVATE "${cs_dir}" "${l23}/include" "${siegsm_inc}" "${inproc}")
 	target_compile_options(test_network_search PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
 	target_link_options(test_network_search PRIVATE -Wl,--gc-sections)
 	target_link_libraries(test_network_search PRIVATE l23_mobile osmo_flags pthread m)

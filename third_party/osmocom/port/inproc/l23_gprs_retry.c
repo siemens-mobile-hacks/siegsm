@@ -39,6 +39,7 @@
 #include <osmocom/gsm/gsm23003.h>
 #include <osmocom/gsm/protocol/gsm_04_08_gprs.h>
 
+#include "l23_apn.h"
 #include "l23_gprs_area.h"
 #include "l23_gprs_retry.h"
 #include "l23_gprs_sim.h"
@@ -267,9 +268,15 @@ static void pdp_activate(void *data) {
 	if (r.pdp_held)
 		return;
 	r.pdp_blocked = false;
+	if (osmo_l23_apn_ending()) {
+		osmo_timer_setup(&r.pdp, pdp_activate, ms);
+		osmo_timer_schedule(&r.pdp, 1, 0);
+		return;
+	}
 	llist_for_each_entry(apn, &ms->gprs.apn_list, list) {
 		if (apn->fsm.fi->state != APN_ST_INACTIVE)
 			continue;
+		osmo_l23_apn_apply(apn);
 		osmo_fsm_inst_dispatch(apn->fsm.fi, APN_EV_GMM_ATTACHED, NULL);
 		if (modem_sm_smreg_pdp_act_req(ms, apn) < 0 && apn->fsm.fi->state == APN_ST_ACTIVATING) {
 			osmo_fsm_inst_dispatch(apn->fsm.fi, APN_EV_RX_SM_ACT_PDP_CTX_REJ, NULL);
@@ -326,6 +333,14 @@ void osmo_l23_gprs_pdp_failed(struct osmocom_ms *ms, uint8_t cause) {
 	osmo_timer_setup(&r.pdp, pdp_activate, ms);
 	osmo_timer_schedule(&r.pdp, wait, 0);
 	LOGP(DSM, LOGL_NOTICE, "Next PDP context activation in %lu s\n", wait);
+}
+
+void osmo_l23_gprs_apn_changed(struct osmocom_ms *ms) {
+	osmo_l23_apn_end_contexts();
+	osmo_timer_del(&r.pdp);
+	r.pdp_blocked = false;
+	r.pdp_failures = 0;
+	pdp_activate(ms);
 }
 
 /* ---- GMM's results ---- */
