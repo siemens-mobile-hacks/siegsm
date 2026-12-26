@@ -112,8 +112,12 @@ static unsigned downs, received;
 static uint8_t packet[2000];
 static size_t packet_len;
 static int addr_result;
+static unsigned addresses;
+static struct osmo_sockaddr address;
 
 int __wrap_osmo_netdev_add_addr(struct osmo_netdev *n, const struct osmo_sockaddr *a, uint8_t p) {
+	addresses++;
+	address = *a;
 	return addr_result;
 }
 
@@ -234,7 +238,8 @@ static void ui(unsigned sapi, const uint8_t *d, unsigned len) {
 	GMM(0x8a, 0x42, sapi, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0x2b, 6, 1, 0x21, 10, 0, 0, 5)
 
 enum { ATT_REQ = 1, ATT_COMPL = 3, DET_REQ = 5, DET_ACC = 6, RAU_REQ = 8, RAU_COMPL = 10, AUTH_RESP = 0x13,
-       PDP_REQ = 0x41, DEACT_REQ = 0x46, DEACT_ACC = 0x47, REQ_PDP_REJ = 0x45, SM_STATUS = 0x55 };
+       PDP_REQ = 0x41, DEACT_REQ = 0x46, DEACT_ACC = 0x47,
+       MOD_ACC = 0x49, REQ_PDP_REJ = 0x45, SM_STATUS = 0x55 };
 
 static struct gprs_gmm_entity *gmme(void) {
 	return llist_first_entry(&g_gmm_ctx->gmme_list, struct gprs_gmm_entity, list);
@@ -1339,6 +1344,57 @@ static void t_deactivate_detached(void) {
 	assert(sent[DEACT_REQ] == 1);
 }
 
+/* MODIFY PDP CONTEXT REQUEST: radio priority 2, the SAPI, a quality of 3 octets */
+#define PDP_MODIFY(sapi, ...) GMM(0x8a, 0x48, 2, sapi, 3, 0x0b, 0x92, 0x1f, ##__VA_ARGS__)
+
+static void t_modify(void) {
+	online();
+	PDP_MODIFY(5);
+	assert(sent[MOD_ACC] == 1 && last_len[MOD_ACC] == 2 && last[MOD_ACC][0] == 0x0a);
+	assert(up && ip() == 1 && (last_frame[0] & 15) == 5);
+	const uint8_t d[] = {0x66, 0, 0, 1, 0x45, 1, 2, 3};
+	ui(5, d, sizeof(d));
+	assert(received == 1 && packet_len == 4);
+	PDP_MODIFY(5); /* repeated */
+	assert(sent[MOD_ACC] == 2 && up && ip() == 1);
+	GMM(0x8a, 0x46, 36);
+	assert(!up && sent[DEACT_ACC] == 1);
+}
+
+static void t_modify_address(void) {
+	online();
+	unsigned before = addresses;
+	PDP_MODIFY(3, 0x2b, 6, 1, 0x21, 10, 0, 0, 5); /* the same */
+	assert(addresses == before);
+	PDP_MODIFY(3, 0x2b, 6, 1, 0x21, 10, 0, 0, 9);
+	assert(sent[MOD_ACC] == 2 && up && addresses == before + 1);
+	assert(address.u.sin.sin_addr.s_addr == htonl(0x0a000009));
+}
+
+static void t_modify_wrong(void) {
+	online();
+	GMM(0x8a, 0x48);
+	GMM(0x8a, 0x48, 2, 5, 3, 0x0b);
+	GMM(0x8a, 0x48, 2, 5, 3, 0x0b, 0x92, 0x1f, 0x2b, 6, 1);
+	assert(sent[SM_STATUS] == 3 && last[SM_STATUS][2] == 96 && !sent[MOD_ACC]);
+	assert(up && ip() == 1 && (last_frame[0] & 15) == 3);
+	PDP_MODIFY(7); /* SMS's */
+	assert(!sent[MOD_ACC] && !up && sent[DEACT_REQ] == 1 && last[DEACT_REQ][2] == 37);
+	PDP_MODIFY(5); /* the end goes on */
+	assert(!sent[MOD_ACC] && sent[SM_STATUS] == 3);
+	wait_s(8);
+	assert(sent[DEACT_REQ] == 2);
+}
+
+static void t_modify_early(void) {
+	attach();
+	ATTACH_ACCEPT();
+	PDP_MODIFY(5);
+	assert(sent[SM_STATUS] == 1 && last[SM_STATUS][2] == 98 && !sent[MOD_ACC]);
+	PDP_ACCEPT(3);
+	assert(up && ip() == 1 && (last_frame[0] & 15) == 3);
+}
+
 static void t_sm_messages(void) {
 	online();
 	GMM(0x0a, 0x44, 4, 0x2b, 6, 1, 0x21, 10, 0, 0, 6); /* a context from the network */
@@ -1376,7 +1432,10 @@ static const struct {
 	{"pdp_address", t_pdp_address}, {"deactivate_repeated", t_deactivate_repeated},
 	{"deactivate_answered", t_deactivate_answered}, {"deactivate_status", t_deactivate_status},
 	{"deactivate_unknown", t_deactivate_unknown}, {"deactivate_both", t_deactivate_both},
-	{"deactivate_detached", t_deactivate_detached}, {"sm_messages", t_sm_messages},
+	{"deactivate_detached", t_deactivate_detached}, {"modify", t_modify},
+	{"modify_address", t_modify_address}, {"modify_wrong", t_modify_wrong},
+	{"modify_early", t_modify_early},
+	{"sm_messages", t_sm_messages},
 };
 
 int main(int argc, char **argv) {

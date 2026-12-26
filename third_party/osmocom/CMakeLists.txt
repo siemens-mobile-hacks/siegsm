@@ -307,7 +307,7 @@ endforeach()
 set(upper_fetched_hdrs)
 set(upper_patched_hdrs)
 foreach(h llc/llc_private.h gmm/gmm_ms_fsm.h gmm/gmm_pdu.h gmm/gmm_prim.h gmm/gmm_private.h
-		sm/sm_prim.h sm/sm_private.h)
+		sm/sm_prim.h sm/sm_private.h sndcp/sndcp_prim.h sndcp/sndcp_private.h)
 	list(APPEND upper_fetched_hdrs "${gprs}/include/osmocom/gprs/${h}")
 	list(APPEND upper_patched_hdrs "${rlcmac_patched}/include/osmocom/gprs/${h}")
 	list(APPEND upper_copy_cmds
@@ -321,7 +321,7 @@ foreach(p rlcmac-n3104-freed-tbf rlcmac-t3168-single-block rlcmac-starting-time 
 		rlcmac-packet-access rlcmac-alloc-fail llc-alloc-fail sndcp-alloc-fail rlcmac-packet-timing
 		rlcmac-control-ack rlcmac-power-control rlcmac-access-retry rlcmac-invalid-messages
 		rlcmac-llc-queue llc-peer-frames sndcp-peer-frames gmm-procedures sm-procedures gmm-time
-		gmm-mobility sm-deactivate)
+		gmm-mobility sm-deactivate sm-modify)
 	set(patch "${CMAKE_CURRENT_LIST_DIR}/patches/${p}.patch")
 	list(APPEND rlcmac_patches "${patch}")
 	list(APPEND rlcmac_patch_cmds
@@ -568,7 +568,8 @@ if(OSMO_PORT STREQUAL "inproc")
 	osmo_l23_patch(l23_gprs modem packet-attach app_modem.c)
 	osmo_l23_patch(l23_gprs modem gmm-results gmm.c
 		"${CMAKE_CURRENT_LIST_DIR}/patches/modem-registration.patch")
-	osmo_l23_patch(l23_gprs modem pdp-results sm.c)
+	osmo_l23_patch(l23_gprs modem pdp-results sm.c
+		"${CMAKE_CURRENT_LIST_DIR}/patches/modem-pdp-modify.patch")
 	osmo_l23_patch(l23_gprs modem llc-unexpected llc.c)
 	# patches/modem-tun-alloc.patch: a packet for the TUN without a msgb is dropped.
 	osmo_l23_patch(l23_gprs modem tun-alloc sndcp.c

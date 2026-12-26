@@ -93,6 +93,7 @@ libosmo-gprs, every build (src/rlcmac, src/gmm, src/llc, src/sndcp and rlcmac's 
   gmm-mobility.patch               another cell or routing area, updates that fail or wait, combined
                                    procedures, the requests' elements (gmm/)
   sm-deactivate.patch              the end of a PDP context repeated until the answer (T3390, sm/)
+  sm-modify.patch                  the network changes a running PDP context (sm/, sndcp/)
 port/rlcmac_size.c fails the build if the RLC/MAC entity or the block store grows back. The three
 alloc-fail patches are for memory running out (FW89's doc/gsm.md, "When memory runs out");
 test/host/osmocom/test_gprs_alloc_fail.c runs them without memory.

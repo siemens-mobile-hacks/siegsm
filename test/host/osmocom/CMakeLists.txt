@@ -350,7 +350,7 @@ if(TARGET l23_mobile)
 		"${inproc}/l23_gprs_area.c" "${inproc}/l23_gprs_sim.c")
 	osmo_l23_patch(test_packet_data modem packet-attach app_modem.c)
 	osmo_l23_patch(test_packet_data modem gmm-results gmm.c "${patches}/modem-registration.patch")
-	osmo_l23_patch(test_packet_data modem pdp-results sm.c)
+	osmo_l23_patch(test_packet_data modem pdp-results sm.c "${patches}/modem-pdp-modify.patch")
 	osmo_l23_patch(test_packet_data modem llc-unexpected llc.c)
 	osmo_l23_patch(test_packet_data modem tun-alloc sndcp.c "${patches}/modem-xid-answer.patch")
 	set_source_files_properties(
@@ -374,7 +374,7 @@ if(TARGET l23_mobile)
 			sim_identity sim_key sim_without auth_reject pdp_request pdp_unanswered pdp_refused
 			pdp_deactivated pdp_sapi pdp_address sm_messages deactivate_repeated
 			deactivate_answered deactivate_status deactivate_unknown deactivate_both
-			deactivate_detached)
+			deactivate_detached modify modify_address modify_wrong modify_early)
 		add_test(NAME osmocom.packet_data_${mode} COMMAND test_packet_data ${mode})
 	endforeach()
 
