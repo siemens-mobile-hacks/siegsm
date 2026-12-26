@@ -67,13 +67,17 @@ static void set(int now) {
 }
 
 bool l23_fdn_wanted(void) {
-	if (l23_sim_service(3))
-		return true;
+	bool has = l23_sim_service(3);
+
 	pthread_mutex_lock(&lock);
-	state = OFF;
-	listed = -ENOTSUP;
+	if (!has) {
+		state = OFF;
+		listed = -ENOTSUP;
+	} else if (listed == -ENOTSUP) { /* the table of services was read late */
+		listed = -EAGAIN;
+	}
 	pthread_mutex_unlock(&lock);
-	return false;
+	return has;
 }
 
 /* While it is off the list is only there to be shown and edited: it is read after everything else. */

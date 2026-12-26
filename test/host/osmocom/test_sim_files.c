@@ -501,6 +501,17 @@ static void edits(void) {
 	assert(osmo_l23_fdn_state() == 1 && osmo_l23_fdn_check("5551234") == -EACCES &&
 	       !osmo_l23_fdn_check("030555"));
 
+	/* The table of services comes late: the list can be edited all the same. */
+	card_file(0x6f3a)->invalid = false;
+	take_out();
+	card.unreachable = 0x6f38;
+	gsm_subscr_insert(ms);
+	run(-1u);
+	assert(osmo_l23_fdn_count() == -ENOTSUP && !osmo_l23_fdn_check("5551234"));
+	card.unreachable = 0;
+	later();
+	assert(!osmo_l23_fdn_state() && osmo_l23_fdn_count() == 8);
+
 	/* A SIM without the service. */
 	card_file(0x6f3a)->invalid = false;
 	card_put(0x7f20, 0x6f38, 0, sst_plain, sizeof(sst_plain));
