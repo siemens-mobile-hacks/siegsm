@@ -156,10 +156,10 @@ def ours(pid):
 	"""Whether PID is still a program spawn() started: each has a path under RUN in its arguments.
 	The numbers are reused, after a restart of the container above all."""
 	try:
-		# Empty for a moment after the start, and for good once the program has ended.
-		for _ in range(100):
+		# Empty for a moment after the start, longer on a busy host, and for good in a zombie.
+		for _ in range(1000):
 			args = Path(f'/proc/{pid}/cmdline').read_bytes()
-			if args:
+			if args or Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] == 'Z':
 				break
 			time.sleep(0.01)
 		return os.fsencode(RUN) + b'/' in args
