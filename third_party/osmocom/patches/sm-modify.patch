@@ -1,0 +1,299 @@
+sm, sndcp: the network may change a running PDP context
+
+TS 24.008 6.1.3.3: MODIFY PDP CONTEXT REQUEST is answered with an accept, and the LLC SAPI, quality,
+radio priority and address of the context change. It was refused with SM STATUS 97. A SAPI that does not
+carry SNDCP ends the context with cause 37.
+
+Against libosmo-gprs 0.2.1.
+
+--- a/include/osmocom/gprs/sm/sm_prim.h
++++ b/include/osmocom/gprs/sm/sm_prim.h
+@@ -159,6 +159,11 @@ struct osmo_gprs_sm_smreg_prim {
+ 			uint8_t nsapi;
+ 			uint8_t pco[OSMO_GPRS_SM_PCO_MAXLEN];
+ 			uint8_t pco_len;
++			enum osmo_gprs_sm_llc_sapi llc_sapi; /* it may have changed */
++			bool pdp_addr_present; /* a new address: */
++			enum osmo_gprs_sm_pdp_addr_ietf_type pdp_addr_ietf_type;
++			struct osmo_sockaddr pdp_addr_v4;
++			struct osmo_sockaddr pdp_addr_v6;
+ 		} pdp_mod_ind;
+ 
+ 		/* OSMO_GPRS_SM_SMREG_PDP_MODIFY | Req 6.5.1.18 */
+--- a/include/osmocom/gprs/sm/sm_private.h
++++ b/include/osmocom/gprs/sm/sm_private.h
+@@ -161,6 +161,7 @@ int gprs_sm_prim_call_sndcp_up_cb(struct osmo_gprs_sndcp_prim *sndcp_prim);
+ struct osmo_gprs_sm_prim *gprs_sm_prim_alloc_smreg_pdp_act_cnf(void);
+ struct osmo_gprs_sm_prim *gprs_sm_prim_alloc_smreg_pdp_act_ind(void);
+ struct osmo_gprs_sm_prim *gprs_sm_prim_alloc_smreg_pdp_deact_ind(void);
++struct osmo_gprs_sm_prim *gprs_sm_prim_alloc_smreg_pdp_mod_ind(void);
+ 
+ /* sm.c: */
+ struct gprs_sm_ms *gprs_sm_ms_alloc(uint32_t ms_id);
+--- a/include/osmocom/gprs/sndcp/sndcp_prim.h
++++ b/include/osmocom/gprs/sndcp/sndcp_prim.h
+@@ -213,3 +213,4 @@ struct osmo_gprs_sndcp_prim *osmo_gprs_sndcp_prim_alloc_sn_xid_rsp(uint32_t tlli
+ /* Alloc primitive for SNSM SAP: */
+ struct osmo_gprs_sndcp_prim *osmo_gprs_sndcp_prim_alloc_snsm_activate_ind(uint32_t tlli, uint8_t nsapi, uint8_t sapi);
+ struct osmo_gprs_sndcp_prim *osmo_gprs_sndcp_prim_alloc_snsm_deactivate_ind(uint32_t tlli, uint8_t nsapi);
++struct osmo_gprs_sndcp_prim *osmo_gprs_sndcp_prim_alloc_snsm_modify_ind(uint32_t tlli, uint8_t nsapi, uint8_t sapi);
+--- a/include/osmocom/gprs/sndcp/sndcp_private.h
++++ b/include/osmocom/gprs/sndcp/sndcp_private.h
+@@ -216,6 +216,7 @@ int gprs_sndcp_prim_call_snsm_cb(struct osmo_gprs_sndcp_prim *sndcp_prim);
+ /* sndcp.c: */
+ struct gprs_sndcp_mgmt_entity *gprs_sndcp_snme_alloc(uint32_t tlli);
+ struct gprs_sndcp_mgmt_entity *gprs_sndcp_snme_find_by_tlli(uint32_t tlli);
++void gprs_sndcp_sne_set_sapi(struct gprs_sndcp_entity *sne, uint8_t llc_sapi);
+ struct gprs_sndcp_entity *gprs_sndcp_sne_alloc(struct gprs_sndcp_mgmt_entity *snme, uint8_t llc_sapi, uint8_t nsapi);
+ void gprs_sndcp_sne_free(struct gprs_sndcp_entity *sne);
+ struct gprs_sndcp_entity *gprs_sndcp_sne_by_dlci(uint32_t tlli, uint8_t llc_sapi);
+--- a/src/sm/sm.c
++++ b/src/sm/sm.c
+@@ -332,6 +332,12 @@ static int gprs_sm_act_failed(struct gprs_sm_entity *sme, enum gsm48_gsm_cause c
+ 	return osmo_fsm_inst_dispatch(sme->ms_fsm.fi, GPRS_SM_MS_EV_TX_DEACT_PDP_CTX_REQ, &cause);
+ }
+ 
++static bool gprs_sm_is_sndcp_sapi(uint8_t sapi)
++{
++	return sapi == OSMO_GPRS_SM_LLC_SAPI_SAPI3 || sapi == OSMO_GPRS_SM_LLC_SAPI_SAPI5 ||
++	       sapi == OSMO_GPRS_SM_LLC_SAPI_SAPI9 || sapi == OSMO_GPRS_SM_LLC_SAPI_SAPI11;
++}
++
+ /* 3GPP TS 24.008 § 9.5.2: Activate PDP Context Accept */
+ static int gprs_sm_rx_act_pdp_ack(struct gprs_sm_entity *sme,
+ 				    struct gsm48_hdr *gh,
+@@ -354,14 +360,9 @@ static int gprs_sm_rx_act_pdp_ack(struct gprs_sm_entity *sme,
+ 	if (len < (ofs + 2) - (uint8_t *)gh)
+ 		goto tooshort;
+ 	/* 10.5.6.9 LLC service access point identifier */
+-	switch (*ofs & 0x0f) {
+-	case OSMO_GPRS_SM_LLC_SAPI_SAPI3:
+-	case OSMO_GPRS_SM_LLC_SAPI_SAPI5:
+-	case OSMO_GPRS_SM_LLC_SAPI_SAPI9:
+-	case OSMO_GPRS_SM_LLC_SAPI_SAPI11:
++	if (gprs_sm_is_sndcp_sapi(*ofs & 0x0f)) {
+ 		sme->llc_sapi = *ofs & 0x0f;
+-		break;
+-	default:
++	} else {
+ 		LOGSME(sme, LOGL_ERROR, "Rx SM Activate PDP Context Accept: wrong LLC SAPI %u\n", *ofs & 0x0f);
+ 		goto rejected;
+ 	}
+@@ -490,6 +491,89 @@ static int gprs_sm_rx_deact_pdp_req(struct gprs_sm_entity *sme, struct gsm48_hdr
+ 	return osmo_fsm_inst_dispatch(sme->ms_fsm.fi, GPRS_SM_MS_EV_RX_DEACT_PDP_CTX_REQ, &cause);
+ }
+ 
++/* 3GPP TS 24.008 § 9.5.9: Modify PDP Context Request (network to MS). libosmocore has no names for the
++ * modify messages: 0x48 and, for the accept (9.5.10), 0x49. */
++#define MT_MOD_PDP_REQ 0x48
++#define MT_MOD_PDP_ACK 0x49
++static int gprs_sm_rx_mod_pdp_req(struct gprs_sm_entity *sme, struct gsm48_hdr *gh, unsigned int len)
++{
++	enum gsm48_gsm_cause cause = GSM_CAUSE_QOS_NOT_ACCEPTED;
++	const uint8_t *data = gh->data;
++	struct osmo_gprs_sndcp_prim *sndcp_prim_tx;
++	struct osmo_gprs_sm_prim *sm_prim_tx;
++	enum osmo_gprs_sm_pdp_addr_ietf_type addr_type = 0;
++	struct osmo_sockaddr addr_v4, addr_v6;
++	struct tlv_parsed tp = {};
++	uint8_t radio_prio, sapi, qos_len;
++	bool addr;
++
++	LOGSME(sme, LOGL_INFO, "Rx SM Modify PDP Context Request\n");
++
++	if (sme->ms_fsm.fi->state != GPRS_SM_MS_ST_PDP_ACTIVE) {
++		/* 6.1.3.4.3 c): the MS goes on ending the context */
++		if (sme->ms_fsm.fi->state != GPRS_SM_MS_ST_PDP_INACTIVE_PENDING)
++			gprs_sm_tx_msg(sme, sme->ti, GSM48_MT_GSM_STATUS, GSM_CAUSE_MSGT_INCOMP_P_STATE);
++		return 0;
++	}
++
++	/* radio priority, LLC SAPI, length of the QoS, QoS */
++	len -= sizeof(*gh);
++	if (len < 3 || len < 3 + data[2] || data[2] > sizeof(sme->qos))
++		goto invalid;
++	radio_prio = data[0] & 0x07;
++	sapi = data[1] & 0x0f;
++	qos_len = data[2];
++	data += 3;
++	if (len > 3 + qos_len && gprs_sm_tlv_parse(&tp, data + qos_len, len - 3 - qos_len) < 0)
++		goto invalid;
++	addr = TLVP_PRESENT(&tp, GSM48_IE_GSM_PDP_ADDR);
++	if (addr && gprs_sm_pdp_addr_dec((const struct gprs_sm_pdp_addr *)TLVP_VAL(&tp, GSM48_IE_GSM_PDP_ADDR),
++					 TLVP_LEN(&tp, GSM48_IE_GSM_PDP_ADDR), &addr_type, &addr_v4, &addr_v6) < 0)
++		goto invalid;
++
++	/* 6.1.3.3.3 b): the MS has asked for no particular quality, so it takes any. Not every SAPI */
++	if (!gprs_sm_is_sndcp_sapi(sapi)) {
++		LOGSME(sme, LOGL_ERROR, "Rx SM Modify PDP Context Request: wrong LLC SAPI %u\n", sapi);
++		return osmo_fsm_inst_dispatch(sme->ms_fsm.fi, GPRS_SM_MS_EV_TX_DEACT_PDP_CTX_REQ, &cause);
++	}
++	gprs_sm_tx_msg(sme, sme->ti, MT_MOD_PDP_ACK, 0);
++
++	sme->radio_prio = radio_prio;
++	sme->llc_sapi = sapi;
++	memcpy(sme->qos, data, qos_len);
++	sme->qos_len = qos_len;
++	if (addr) {
++		sme->pdp_addr_ietf_type = addr_type;
++		sme->pdp_addr_v4 = addr_v4;
++		sme->pdp_addr_v6 = addr_v6;
++	}
++
++	sndcp_prim_tx = osmo_gprs_sndcp_prim_alloc_snsm_modify_ind(sme->ms->gmm.tlli, sme->nsapi, sapi);
++	if (sndcp_prim_tx) {
++		sndcp_prim_tx->snsm.modify_ind.radio_prio = radio_prio;
++		sndcp_prim_tx->snsm.modify_ind.qos_profile_len = qos_len;
++		memcpy(sndcp_prim_tx->snsm.modify_ind.qos_profile, sme->qos, qos_len);
++		gprs_sm_prim_call_sndcp_up_cb(sndcp_prim_tx);
++	}
++
++	sm_prim_tx = gprs_sm_prim_alloc_smreg_pdp_mod_ind();
++	sm_prim_tx->smreg.ms_id = sme->ms->ms_id;
++	sm_prim_tx->smreg.pdp_mod_ind.nsapi = sme->nsapi;
++	sm_prim_tx->smreg.pdp_mod_ind.llc_sapi = sapi;
++	sm_prim_tx->smreg.pdp_mod_ind.qos_len = qos_len;
++	memcpy(sm_prim_tx->smreg.pdp_mod_ind.qos, sme->qos, qos_len);
++	sm_prim_tx->smreg.pdp_mod_ind.pdp_addr_present = addr;
++	sm_prim_tx->smreg.pdp_mod_ind.pdp_addr_ietf_type = sme->pdp_addr_ietf_type;
++	sm_prim_tx->smreg.pdp_mod_ind.pdp_addr_v4 = sme->pdp_addr_v4;
++	sm_prim_tx->smreg.pdp_mod_ind.pdp_addr_v6 = sme->pdp_addr_v6;
++	return gprs_sm_prim_call_up_cb(sm_prim_tx);
++
++invalid:
++	LOGSME(sme, LOGL_ERROR, "Rx SM Modify PDP Context Request: wrong contents\n");
++	gprs_sm_tx_msg(sme, sme->ti, GSM48_MT_GSM_STATUS, GSM_CAUSE_INV_MAND_INFO);
++	return -EINVAL;
++}
++
+ /* 3GPP TS 24.008 § 9.5.21: SM Status */
+ static int gprs_sm_rx_status(struct gprs_sm_entity *sme, struct gsm48_hdr *gh, unsigned int len)
+ {
+@@ -542,6 +626,9 @@ int gprs_sm_rx(struct gprs_sm_entity *sme, struct gsm48_hdr *gh, unsigned int le
+ 		if (sme->ms_fsm.fi->state == GPRS_SM_MS_ST_PDP_INACTIVE_PENDING)
+ 			rc = osmo_fsm_inst_dispatch(sme->ms_fsm.fi, GPRS_SM_MS_EV_RX_DEACT_PDP_CTX_ACC, NULL);
+ 		break;
++	case MT_MOD_PDP_REQ:
++		rc = gprs_sm_rx_mod_pdp_req(sme, gh, len);
++		break;
+ 	case GSM48_MT_GSM_STATUS:
+ 		rc = gprs_sm_rx_status(sme, gh, len);
+ 		break;
+--- a/src/sm/sm_prim.c
++++ b/src/sm/sm_prim.c
+@@ -195,6 +195,12 @@ struct osmo_gprs_sm_prim *gprs_sm_prim_alloc_smreg_pdp_deact_ind(void)
+ 	return sm_prim;
+ }
+ 
++/* TS 24.007 6.5.1.8 SMREG-PDP-MODIFY-IND */
++struct osmo_gprs_sm_prim *gprs_sm_prim_alloc_smreg_pdp_mod_ind(void)
++{
++	return sm_prim_smreg_alloc(OSMO_GPRS_SM_SMREG_PDP_MODIFY, PRIM_OP_INDICATION, 0);
++}
++
+ static int gprs_sm_prim_handle_unsupported(struct osmo_gprs_sm_prim *sm_prim)
+ {
+ 	LOGSM(LOGL_ERROR, "Unsupported sm_prim! %s\n", osmo_gprs_sm_prim_name(sm_prim));
+@@ -391,6 +397,9 @@ static int gprs_sm_prim_handle_sndcp_snsm(struct osmo_gprs_sndcp_prim *sndcp_pri
+ 		rc = 0;
+ 		break;
+ 	case OSMO_PRIM(OSMO_GPRS_SNDCP_SNSM_MODIFY, PRIM_OP_RESPONSE):
++		/* The network has its answer already */
++		rc = 0;
++		break;
+ 	case OSMO_PRIM(OSMO_GPRS_SNDCP_SNSM_STATUS, PRIM_OP_REQUEST):
+ 	case OSMO_PRIM(OSMO_GPRS_SNDCP_SNSM_SEQUENCE, PRIM_OP_RESPONSE):
+ 	case OSMO_PRIM(OSMO_GPRS_SNDCP_SNSM_STOP_ASSIGN, PRIM_OP_RESPONSE):
+--- a/src/sndcp/sndcp.c
++++ b/src/sndcp/sndcp.c
+@@ -125,6 +125,13 @@ static bool gprs_sndcp_snme_detach_sne(struct gprs_sndcp_mgmt_entity *snme, stru
+ 	return true;
+ }
+ 
++void gprs_sndcp_sne_set_sapi(struct gprs_sndcp_entity *sne, uint8_t llc_sapi)
++{
++	sne->llc_sapi = llc_sapi;
++	sne->n201_u = llc_default_params[llc_sapi].n201_u;
++	sne->n201_i = llc_default_params[llc_sapi].n201_i;
++}
++
+ struct gprs_sndcp_entity *gprs_sndcp_sne_alloc(struct gprs_sndcp_mgmt_entity *snme, uint8_t llc_sapi, uint8_t nsapi)
+ {
+ 	struct gprs_sndcp_entity *sne;
+@@ -136,15 +143,13 @@ struct gprs_sndcp_entity *gprs_sndcp_sne_alloc(struct gprs_sndcp_mgmt_entity *sn
+ 	if (!sne)
+ 		return NULL;
+ 
+-	sne->llc_sapi = llc_sapi;
+ 	sne->nsapi = nsapi;
+ 	sne->defrag.timer.data = sne;
+ 	//sne->fqueue.timer.cb = FIXME;
+ 	sne->rx_state = GPRS_SNDCP_RX_S_FIRST;
+ 	INIT_LLIST_HEAD(&sne->defrag.frag_list);
+ 
+-	sne->n201_u = llc_default_params[llc_sapi].n201_u;
+-	sne->n201_i = llc_default_params[llc_sapi].n201_i;
++	gprs_sndcp_sne_set_sapi(sne, llc_sapi);
+ 
+ 	sne->snme = snme;
+ 	gprs_sndcp_snme_attach_sne(snme, sne);
+--- a/src/sndcp/sndcp_prim.c
++++ b/src/sndcp/sndcp_prim.c
+@@ -304,6 +304,19 @@ struct osmo_gprs_sndcp_prim *osmo_gprs_sndcp_prim_alloc_snsm_deactivate_ind(uint
+ 	return sndcp_prim;
+ }
+ 
++/* 5.1.2.23 SNSM-MODIFY.indication */
++struct osmo_gprs_sndcp_prim *osmo_gprs_sndcp_prim_alloc_snsm_modify_ind(uint32_t tlli, uint8_t nsapi, uint8_t sapi)
++{
++	struct osmo_gprs_sndcp_prim *sndcp_prim;
++	sndcp_prim = sndcp_prim_snsm_alloc(OSMO_GPRS_SNDCP_SNSM_MODIFY, PRIM_OP_INDICATION, 0);
++	if (!sndcp_prim)
++		return NULL;
++	sndcp_prim->snsm.tlli = tlli;
++	sndcp_prim->snsm.modify_ind.nsapi = nsapi;
++	sndcp_prim->snsm.modify_ind.sapi = sapi;
++	return sndcp_prim;
++}
++
+ /* 5.1.2.22 SNSM-DEACTIVATE.response */
+ struct osmo_gprs_sndcp_prim *gprs_sndcp_prim_alloc_snsm_deactivate_rsp(uint32_t tlli, uint8_t nsapi)
+ {
+@@ -781,8 +794,35 @@ static int gprs_sndcp_prim_handle_sndcp_snsm_deactivate_ind(struct osmo_gprs_snd
+ /* 5.1.2.23 SNSM-MODIFY.indication: */
+ static int gprs_sndcp_prim_handle_sndcp_snsm_modify_ind(struct osmo_gprs_sndcp_prim *sndcp_prim)
+ {
+-	gprs_sndcp_prim_handle_unsupported(sndcp_prim);
+-	return 1; /* freed there */
++	struct gprs_sndcp_mgmt_entity *snme = gprs_sndcp_snme_find_by_tlli(sndcp_prim->snsm.tlli);
++	struct gprs_sndcp_entity *sne;
++	struct osmo_gprs_sm_qos_profile_decoded decoded = {};
++	struct osmo_gprs_sndcp_prim *sndcp_prim_tx;
++	uint8_t nsapi = sndcp_prim->snsm.modify_ind.nsapi;
++
++	sne = snme ? gprs_sndcp_snme_get_sne(snme, nsapi) : NULL;
++	if (!sne) {
++		LOGSNDCP(LOGL_ERROR, "SNSM-MODIFY.ind: Message for non-existing SNDCP Entity "
++			 "(TLLI=0x%08x, NSAPI=%u)\n", sndcp_prim->snsm.tlli, nsapi);
++		return -EIO;
++	}
++	/* The network's XID limits of the old SAPI do not count on the new one */
++	if (sne->llc_sapi != sndcp_prim->snsm.modify_ind.sapi)
++		gprs_sndcp_sne_set_sapi(sne, sndcp_prim->snsm.modify_ind.sapi);
++	if (gprs_qos_parse_qos_profile(&decoded, sndcp_prim->snsm.modify_ind.qos_profile,
++				       sndcp_prim->snsm.modify_ind.qos_profile_len) >= 0) {
++		sne->peak_throughput = decoded.qos_profile.data.peak_throughput;
++		sne->reliability_class = decoded.qos_profile.data.reliability_class;
++	}
++	sne->radio_prio = sndcp_prim->snsm.modify_ind.radio_prio;
++
++	/* 5.1.2.24 SNSM-MODIFY.response */
++	sndcp_prim_tx = sndcp_prim_snsm_alloc(OSMO_GPRS_SNDCP_SNSM_MODIFY, PRIM_OP_RESPONSE, 0);
++	if (!sndcp_prim_tx)
++		return -ENOMEM;
++	sndcp_prim_tx->snsm.tlli = sndcp_prim->snsm.tlli;
++	sndcp_prim_tx->snsm.modify_rsp.nsapi = nsapi;
++	return gprs_sndcp_prim_call_snsm_cb(sndcp_prim_tx);
+ }
+ 
+ /* 5.1.2.26 SNSM-SEQUENCE.indication: */

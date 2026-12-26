@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: MIT
 # The patches after the first (osmo_l23_patch's name), in order. The host tests build the same files.
 set(siegsm_patches "${CMAKE_CURRENT_LIST_DIR}/patches")
-set(SIEGSM_RR_PATCHES packet-page initial-report tch-period idle-meas ass-ho-failure starting-time assigned-cipher classmark3-bit facch-repeat access-failed
-	t3126 first-burst t3122-cell visited-classes-rr handover reestablish-rr)
+set(SIEGSM_RR_PATCHES packet-page initial-report tch-period idle-meas ass-ho-failure
+	starting-time assigned-cipher classmark3-bit facch-repeat access-failed
+	t3126 first-burst t3122-cell visited-classes-rr packet-suspend handover reestablish-rr)
 set(SIEGSM_MM_PATCHES mm-time lupd-attempts no-suitable-cell t3212-change equivalent-list
-	visited-classes-mm reestablish-mm)
+	visited-classes-mm combined-update reestablish-mm)
 set(SIEGSM_CS_PATCHES leave-idle-neighbour reselection idle-probe search-again search-pause
 	forbidden-la-time better-network limited-home equivalent-select
-	deaf-cell visited-classes call-neighbour reestablish-cs)
+	deaf-cell visited-classes deaf-packet-cell transfer-reselection call-neighbour reestablish-cs)
 set(SIEGSM_CC_PATCHES call-timers status-null reestablish-cc)
 set(SIEGSM_MNCC_PATCHES emergency-bearer refuse-data-calls)
 set(SIEGSM_SMS_PATCHES sms-send sms-download)

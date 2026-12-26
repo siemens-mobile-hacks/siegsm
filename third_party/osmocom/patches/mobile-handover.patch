@@ -29,9 +29,9 @@ the new cell is a record of its own.
  static int gsm48_rcv_rsl(struct osmocom_ms *ms, struct msgb *msg);
  static int gsm48_rr_dl_est(struct osmocom_ms *ms);
  static int gsm48_rr_tx_meas_rep(struct osmocom_ms *ms);
-@@ -463,6 +468,31 @@ const char *gsm48_rr_state_names[] = {
- /* A CIPHERING MODE COMMAND was carried out in this connection. */
- static bool cipher_started;
+@@ -471,6 +476,31 @@ bool osmo_l23_gprs_suspend(struct osmocom_ms *ms, uint8_t request[11]);
+ void osmo_l23_gprs_circuit_over(struct osmocom_ms *ms, bool resumed);
+ static bool gprs_resumed; /* by the network, in the CHANNEL RELEASE */
  
 +/* The handover under way (TS 44.018, 3.4.4), from the link's suspension to its
 + * resumption on one of the two channels. */
@@ -61,7 +61,7 @@ the new cell is a record of its own.
  static void new_rr_state(struct gsm48_rrlayer *rr, int state)
  {
  	struct osmocom_ms *ms = rr->ms;
-@@ -489,6 +519,7 @@ static void new_rr_state(struct gsm48_rrlayer *rr, int state)
+@@ -497,6 +527,7 @@ static void new_rr_state(struct gsm48_rrlayer *rr, int state)
  		stop_rr_t_starting(rr);
  		/* stop handover timer */
  		stop_rr_t3124(rr);
@@ -69,7 +69,7 @@ the new cell is a record of its own.
  	}
  
  	rr->state = state;
-@@ -533,10 +564,11 @@ static void new_rr_state(struct gsm48_rrlayer *rr, int state)
+@@ -541,11 +572,12 @@ static void new_rr_state(struct gsm48_rrlayer *rr, int state)
  		if (!nmsg)
  			return;
  		/* return to same cell after LOC.UPD. */
@@ -78,11 +78,12 @@ the new cell is a record of its own.
  			em = (struct gsm322_msg *) nmsg->data;
  			em->same_cell = 1;
  		}
+ 		osmo_l23_gprs_circuit_over(rr->ms, gprs_resumed);
 +		ho_moved = false;
  		gsm322_c_event(rr->ms, nmsg);
  		msgb_free(nmsg);
  		/* reset any BA range */
-@@ -890,6 +922,11 @@ static void timeout_rr_t_starting(void *arg)
+@@ -899,6 +931,11 @@ static void timeout_rr_t_starting(void *arg)
  		return;
  	}
  
@@ -94,7 +95,7 @@ the new cell is a record of its own.
  	/* start suspension of current link */
  	LOGP(DRR, LOGL_INFO, "request suspension of data link\n");
  	nmsg = gsm48_l3_msgb_alloc();
-@@ -5230,7 +5267,14 @@ static int gsm48_rr_tx_hando_cpl(struct osmocom_ms *ms, uint8_t cause)
+@@ -5265,7 +5302,14 @@ static int gsm48_rr_tx_hando_cpl(struct osmocom_ms *ms, uint8_t cause)
  	/* RR_CAUSE */
  	hc->rr_cause = cause;
  
@@ -110,7 +111,7 @@ the new cell is a record of its own.
  
  	return gsm48_send_rsl(ms, RSL_MT_RES_REQ, nmsg, 0);
  }
-@@ -5260,6 +5304,59 @@ static int gsm48_rr_tx_hando_fail(struct osmocom_ms *ms, uint8_t cause,
+@@ -5295,6 +5339,59 @@ static int gsm48_rr_tx_hando_fail(struct osmocom_ms *ms, uint8_t cause,
  	return gsm48_send_rsl(ms, rsl_prim, nmsg, 0);
  }
  
@@ -170,7 +171,7 @@ the new cell is a record of its own.
  /* receiving HANDOVER COMMAND message (9.1.15) */
  static int gsm48_rr_rx_hando_cmd(struct osmocom_ms *ms, struct msgb *msg)
  {
-@@ -5267,8 +5364,8 @@ static int gsm48_rr_rx_hando_cmd(struct osmocom_ms *ms, struct msgb *msg)
+@@ -5302,8 +5399,8 @@ static int gsm48_rr_rx_hando_cmd(struct osmocom_ms *ms, struct msgb *msg)
  	struct gsm322_cellsel *cs = &ms->cellsel;
  	struct gsm48_sysinfo *s = cs->si;
  	struct gsm48_hdr *gh = msgb_l3(msg);
@@ -181,7 +182,7 @@ the new cell is a record of its own.
  	struct tlv_parsed tp;
  	struct gsm48_rr_cd *cda = &rr->cd_after;
  	struct gsm48_rr_cd *cdb = &rr->cd_before;
-@@ -5276,9 +5373,12 @@ static int gsm48_rr_rx_hando_cmd(struct osmocom_ms *ms, struct msgb *msg)
+@@ -5311,9 +5408,12 @@ static int gsm48_rr_rx_hando_cmd(struct osmocom_ms *ms, struct msgb *msg)
  	uint8_t bcc, ncc;
  	uint8_t ch_type, ch_subch, ch_ts;
  	uint8_t before_time = 0;
@@ -197,7 +198,7 @@ the new cell is a record of its own.
  	uint8_t cause, cipher_cause;
  	struct msgb *nmsg;
  
-@@ -5293,22 +5393,22 @@ static int gsm48_rr_rx_hando_cmd(struct osmocom_ms *ms, struct msgb *msg)
+@@ -5328,22 +5428,22 @@ static int gsm48_rr_rx_hando_cmd(struct osmocom_ms *ms, struct msgb *msg)
  		LOGP(DRR, LOGL_NOTICE, "Short read of HANDOVER COMMAND message\n");
  		return gsm48_rr_tx_rr_status(ms, GSM48_RR_CAUSE_PROT_ERROR_UNSPC);
  	}
@@ -230,7 +231,7 @@ the new cell is a record of its own.
  		LOGP(DRR, LOGL_INFO, " (sync_ind=%d rot=%d nci=%d)\n",
  			rr->hando_sync_ind, rr->hando_rot, rr->hando_nci);
  	}
-@@ -5334,7 +5434,7 @@ static int gsm48_rr_rx_hando_cmd(struct osmocom_ms *ms, struct msgb *msg)
+@@ -5369,7 +5469,7 @@ static int gsm48_rr_rx_hando_cmd(struct osmocom_ms *ms, struct msgb *msg)
  		} else {
  			cdb->h = 0;
  			gsm48_decode_chan_h0(ccd, &cdb->tsc, &cdb->arfcn);
@@ -239,7 +240,7 @@ the new cell is a record of its own.
  			LOGP(DRR, LOGL_INFO, " before: (chan_nr 0x%02x "
  				"ARFCN %s TS %u SS %u TSC %u)\n", ccd->chan_nr,
  				gsm_print_arfcn(cdb->arfcn),
-@@ -5344,35 +5444,30 @@ static int gsm48_rr_rx_hando_cmd(struct osmocom_ms *ms, struct msgb *msg)
+@@ -5379,35 +5479,30 @@ static int gsm48_rr_rx_hando_cmd(struct osmocom_ms *ms, struct msgb *msg)
  	}
  
  	/* decode channel description (after time) */
@@ -282,7 +283,7 @@ the new cell is a record of its own.
  	if (TLVP_PRESENT(&tp, GSM48_IE_START_TIME)) {
  		gsm48_decode_start_time(cda, (struct gsm48_start_time *)
  			TLVP_VAL(&tp, GSM48_IE_START_TIME));
-@@ -5391,96 +5486,16 @@ static int gsm48_rr_rx_hando_cmd(struct osmocom_ms *ms, struct msgb *msg)
+@@ -5426,96 +5521,16 @@ static int gsm48_rr_rx_hando_cmd(struct osmocom_ms *ms, struct msgb *msg)
  				"time, but no starting time, ignoring!\n");
  		}
  	}
@@ -388,7 +389,7 @@ the new cell is a record of its own.
  	}
  
  	/* cell channel description */
-@@ -5520,81 +5535,53 @@ static int gsm48_rr_rx_hando_cmd(struct osmocom_ms *ms, struct msgb *msg)
+@@ -5555,81 +5570,53 @@ static int gsm48_rr_rx_hando_cmd(struct osmocom_ms *ms, struct msgb *msg)
  
  	/* power command and TA (before and after time) */
  	gsm48_decode_power_cmd_acc(
@@ -505,7 +506,7 @@ the new cell is a record of its own.
  	gsm48_send_rsl(ms, RSL_MT_SUSP_REQ, nmsg, 0);
  
  	/* release SAPI 3 link, if exits
-@@ -5614,6 +5601,266 @@ static int gsm48_rr_tx_rand_acc_dedicated(struct osmocom_ms *ms, uint8_t ref, ui
+@@ -5649,6 +5636,266 @@ static int gsm48_rr_tx_rand_acc_dedicated(struct osmocom_ms *ms, uint8_t ref, ui
  	return l1ctl_tx_rach_req(ms, rr->cd_now.chan_nr, 0x00, ref, 0, offset, uic);
  }
  
@@ -772,7 +773,7 @@ the new cell is a record of its own.
  /* send all queued messages down to layer 2 */
  static int gsm48_rr_dequeue_down(struct osmocom_ms *ms)
  {
-@@ -5652,6 +5899,16 @@ static int gsm48_rr_estab_cnf_dedicated(struct osmocom_ms *ms, struct msgb *msg)
+@@ -5687,6 +5934,16 @@ static int gsm48_rr_estab_cnf_dedicated(struct osmocom_ms *ms, struct msgb *msg)
  	} else {
  		LOGP(DRR, LOGL_INFO, "data link is resumed\n");
  
@@ -789,7 +790,7 @@ the new cell is a record of its own.
  		/* transmit queued frames during ho / ass transition */
  		gsm48_rr_dequeue_down(ms);
  
-@@ -5666,6 +5923,9 @@ static int gsm48_rr_susp_cnf_dedicated(struct osmocom_ms *ms, struct msgb *msg)
+@@ -5701,6 +5958,9 @@ static int gsm48_rr_susp_cnf_dedicated(struct osmocom_ms *ms, struct msgb *msg)
  {
  	struct gsm48_rrlayer *rr = &ms->rrlayer;
  
@@ -799,7 +800,7 @@ the new cell is a record of its own.
  	if (rr->modify_state) {
  		uint16_t ma[64];
  		uint8_t ma_len;
-@@ -5710,22 +5970,7 @@ static int gsm48_rr_susp_cnf_dedicated(struct osmocom_ms *ms, struct msgb *msg)
+@@ -5745,22 +6005,7 @@ static int gsm48_rr_susp_cnf_dedicated(struct osmocom_ms *ms, struct msgb *msg)
  
  		/* send DL-RESUME REQUEST */
  		LOGP(DRR, LOGL_INFO, "request resume of data link\n");
@@ -823,7 +824,7 @@ the new cell is a record of its own.
  	}
  	return 0;
  }
-@@ -6402,6 +6647,8 @@ static int gsm48_rr_rx_acch(struct osmocom_ms *ms, struct msgb *msg)
+@@ -6437,6 +6682,8 @@ static int gsm48_rr_rx_acch(struct osmocom_ms *ms, struct msgb *msg)
  		return gsm48_rr_rx_uplink_busy(ms, msg);
  	case GSM48_MT_RR_CHAN_REL:
  		return gsm48_rr_rx_chan_rel_ui(ms, msg);
@@ -832,7 +833,7 @@ the new cell is a record of its own.
  	default:
  		LOGP(DRR, LOGL_NOTICE, "ACCH message type 0x%02x unknown.\n", gh->msg_type);
  		return -EINVAL;
-@@ -6525,6 +6772,8 @@ static int gsm48_rr_abort_req(struct osmocom_ms *ms, struct msgb *msg)
+@@ -6560,6 +6807,8 @@ static int gsm48_rr_abort_req(struct osmocom_ms *ms, struct msgb *msg)
  		LOGP(DRR, LOGL_INFO, "Abort in dedicated state, send release "
  			"to layer 2.\n");
  
@@ -841,7 +842,7 @@ the new cell is a record of its own.
  		new_rr_state(rr, GSM48_RR_ST_REL_PEND);
  
  		/* release message */
-@@ -6533,7 +6782,8 @@ static int gsm48_rr_abort_req(struct osmocom_ms *ms, struct msgb *msg)
+@@ -6568,7 +6817,8 @@ static int gsm48_rr_abort_req(struct osmocom_ms *ms, struct msgb *msg)
  			return -ENOMEM;
  		mode = msgb_put(nmsg, 2);
  		mode[0] = RSL_IE_RELEASE_MODE;
@@ -851,7 +852,7 @@ the new cell is a record of its own.
  		gsm48_send_rsl_nol3(ms, RSL_MT_REL_REQ, nmsg, 0);
  
  		/* release SAPI 3 link, if exits */
-@@ -6567,8 +6817,15 @@ static int gsm48_rr_rel_cnf(struct osmocom_ms *ms, struct msgb *msg)
+@@ -6602,8 +6852,15 @@ static int gsm48_rr_rel_cnf(struct osmocom_ms *ms, struct msgb *msg)
  
  	/* switch back to old channel, if modify/ho failed */
  	switch (rr->modify_state) {
@@ -868,7 +869,7 @@ the new cell is a record of its own.
  		/* deactivate channel */
  		l1ctl_tx_dm_rel_req(ms);
  		ms->meas.rl_fail = 0;
-@@ -6587,17 +6844,10 @@ static int gsm48_rr_rel_cnf(struct osmocom_ms *ms, struct msgb *msg)
+@@ -6622,17 +6879,10 @@ static int gsm48_rr_rel_cnf(struct osmocom_ms *ms, struct msgb *msg)
  		nmsg = gsm48_l3_msgb_alloc();
  		if (!nmsg)
  			return -ENOMEM;
@@ -890,7 +891,7 @@ the new cell is a record of its own.
  		/* returns above */
  	case GSM48_RR_MOD_ASSIGN_RESUME:
  	case GSM48_RR_MOD_HANDO_RESUME:
-@@ -7252,40 +7502,6 @@ int gsm48_rr_exit(struct osmocom_ms *ms)
+@@ -7287,40 +7537,6 @@ int gsm48_rr_exit(struct osmocom_ms *ms)
  todo rr_sync_ind when receiving ciph, re ass, channel mode modify
  
  

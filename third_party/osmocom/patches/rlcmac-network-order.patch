@@ -1,0 +1,23 @@
+rlcmac: whether the network moves the MS
+
+osmo_l23_rlcmac_network_reselects() for the cell reselection during a packet transfer: NC2 leaves it to the
+network (TS 44.060 5.6.1).
+
+--- a/src/rlcmac/rlcmac.c
++++ b/src/rlcmac/rlcmac.c
+@@ -101,6 +101,15 @@ void osmo_l23_rlcmac_leave_channel(void)
+ 	gprs_rlcmac_submit_l1ctl_pdch_rel_req();
+ }
+ 
++/* The cell's NETWORK_CONTROL_ORDER is NC2: the network moves the MS (TS 44.060 5.6.1), which still
++ * leaves a cell it hardly receives. */
++bool osmo_l23_rlcmac_network_reselects(void);
++bool osmo_l23_rlcmac_network_reselects(void)
++{
++	return g_rlcmac_ctx && g_rlcmac_ctx->si13_available && g_rlcmac_ctx->si13ro.UnionType == 0 &&
++	       g_rlcmac_ctx->si13ro.u.PBCCH_Not_present.NETWORK_CONTROL_ORDER == 2;
++}
++
+ void gprs_rlcmac_check_page_release(void);
+ void gprs_rlcmac_check_page_release(void)
+ {

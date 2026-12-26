@@ -8,7 +8,7 @@ re-established on any cell.
 
 --- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
 +++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
-@@ -493,6 +493,13 @@ static struct {
+@@ -501,6 +501,13 @@ static struct {
  /* This connection is on another cell than the one it was set up on. */
  static bool ho_moved;
  
@@ -22,7 +22,7 @@ re-established on any cell.
  static void new_rr_state(struct gsm48_rrlayer *rr, int state)
  {
  	struct osmocom_ms *ms = rr->ms;
-@@ -547,6 +554,7 @@ static void new_rr_state(struct gsm48_rrlayer *rr, int state)
+@@ -555,6 +562,7 @@ static void new_rr_state(struct gsm48_rrlayer *rr, int state)
  		/* free all pending messages */
  		while((msg = msgb_dequeue(&rr->downqueue)))
  			msgb_free(msg);
@@ -30,7 +30,7 @@ re-established on any cell.
  		/* clear all descriptions of last channel */
  		memset(&rr->cd_now, 0, sizeof(rr->cd_now));
  		/* reset ciphering */
-@@ -564,11 +572,14 @@ static void new_rr_state(struct gsm48_rrlayer *rr, int state)
+@@ -572,12 +580,15 @@ static void new_rr_state(struct gsm48_rrlayer *rr, int state)
  		if (!nmsg)
  			return;
  		/* return to same cell after LOC.UPD. */
@@ -39,6 +39,7 @@ re-established on any cell.
  			em = (struct gsm322_msg *) nmsg->data;
  			em->same_cell = 1;
  		}
+ 		osmo_l23_gprs_circuit_over(rr->ms, gprs_resumed);
  		ho_moved = false;
 +		if (link_lost)
 +			gsm322_link_lost(rr->ms);
@@ -46,7 +47,7 @@ re-established on any cell.
  		gsm322_c_event(rr->ms, nmsg);
  		msgb_free(nmsg);
  		/* reset any BA range */
-@@ -4070,6 +4081,7 @@ int gsm48_rr_los(struct osmocom_ms *ms)
+@@ -4101,6 +4112,7 @@ int gsm48_rr_los(struct osmocom_ms *ms)
  		LOGP(DRR, LOGL_INFO, "LOS during dedicated mode, release "
  			"locally\n");
  
@@ -54,7 +55,7 @@ re-established on any cell.
  		new_rr_state(rr, GSM48_RR_ST_REL_PEND);
  
  		/* release message */
-@@ -4548,8 +4560,9 @@ static int gsm48_rr_rel_ind(struct osmocom_ms *ms, struct msgb *msg)
+@@ -4580,8 +4592,9 @@ static int gsm48_rr_rel_ind(struct osmocom_ms *ms, struct msgb *msg)
  		return gsm48_rr_rel_cnf(ms, msg);
  	case GSM48_RR_MOD_ASSIGN_RESUME:
  	case GSM48_RR_MOD_HANDO_RESUME:
@@ -66,7 +67,7 @@ re-established on any cell.
  	}
  
  	LOGP(DSUM, LOGL_INFO, "Radio link is released\n");
-@@ -5992,6 +6005,9 @@ static int gsm48_rr_est_req(struct osmocom_ms *ms, struct msgb *msg)
+@@ -6027,6 +6040,9 @@ static int gsm48_rr_est_req(struct osmocom_ms *ms, struct msgb *msg)
  	struct msgb *nmsg;
  	struct gsm48_rr_hdr *nrrh;
  	uint16_t acc_class;
@@ -76,7 +77,7 @@ re-established on any cell.
  
  	/* Reject during group call. */
  	if (rr->vgcs.group_state != GSM48_RR_GST_OFF) {
-@@ -6036,8 +6052,7 @@ static int gsm48_rr_est_req(struct osmocom_ms *ms, struct msgb *msg)
+@@ -6071,8 +6087,7 @@ static int gsm48_rr_est_req(struct osmocom_ms *ms, struct msgb *msg)
  	}
  
  	/* check if camping */
@@ -86,7 +87,7 @@ re-established on any cell.
  		LOGP(DRR, LOGL_INFO, "Not camping normally, rejecting! "
  			"(cs->state = %d)\n", cs->state);
  		cause = RR_REL_CAUSE_EMERGENCY_ONLY;
-@@ -6066,7 +6081,7 @@ static int gsm48_rr_est_req(struct osmocom_ms *ms, struct msgb *msg)
+@@ -6101,7 +6116,7 @@ static int gsm48_rr_est_req(struct osmocom_ms *ms, struct msgb *msg)
  	}
  	acc_class = siegsm_access_classes(subscr, &cs->sel_cgi.lai.plmn) & 0xfbff;
  	/* bit 10 speaks for classes 0 to 9 */
@@ -95,7 +96,7 @@ re-established on any cell.
  		acc_class = (acc_class & 0xf800) | 0x0400;
  	if (!subscr->acc_barr && !(acc_class & (s->class_barr ^ 0xffff))) {
  		LOGP(DRR, LOGL_INFO, "Cell barred for our access class (access "
-@@ -6075,6 +6090,9 @@ static int gsm48_rr_est_req(struct osmocom_ms *ms, struct msgb *msg)
+@@ -6110,6 +6125,9 @@ static int gsm48_rr_est_req(struct osmocom_ms *ms, struct msgb *msg)
  		goto reject;
  	}
  
@@ -105,7 +106,7 @@ re-established on any cell.
  	/* requested by RR */
  	rr->rr_est_req = 1;
  
-@@ -6856,6 +6874,11 @@ static int gsm48_rr_rel_cnf(struct osmocom_ms *ms, struct msgb *msg)
+@@ -6891,6 +6909,11 @@ static int gsm48_rr_rel_cnf(struct osmocom_ms *ms, struct msgb *msg)
  		break;
  	}
  
@@ -117,7 +118,7 @@ re-established on any cell.
  	LOGP(DSUM, LOGL_INFO, "Requested channel aborted\n");
  
  	/* stop T3211 if running */
-@@ -6931,6 +6954,7 @@ static int gsm48_rr_mdl_error_ind(struct osmocom_ms *ms, struct msgb *msg)
+@@ -6966,6 +6989,7 @@ static int gsm48_rr_mdl_error_ind(struct osmocom_ms *ms, struct msgb *msg)
  
  	/* only for main signalling link */
  	if ((link_id & 7) == 0) {

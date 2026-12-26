@@ -321,6 +321,10 @@ void l1_dsp_mon_index(unsigned int index) {
 	l1hw_dsp_shared_set(L1_W_MON_INDEX, (uint16_t)index);
 }
 
+unsigned int l1_dsp_mon_next(void) {
+	return l1hw_dsp_shared_get(L1_W_MON_INDEX);
+}
+
 /* Serving and neighbour results share the idle handshake (gsm-l1-dsp.md fact 14).
  * The scan below has its own signed samples and empty marker. */
 int16_t l1_dsp_camp_level(unsigned int region) {
@@ -355,6 +359,14 @@ void l1_dsp_rach_words(uint8_t ra, uint8_t bsic) {
 	l1hw_dsp_shared_set(L1_W_RACH + 1, 0);
 	l1hw_dsp_shared_set(L1_W_RACH + 2, 0);
 	l1hw_dsp_shared_set(L1_W_RACH, 1);
+}
+
+void l1_dsp_ptcch_burst(uint8_t bsic, bool wide) {
+	l1hw_dsp_shared_set(L1_W_RACH + 3, wide ? 0x7FFu : 0x7Fu);
+	l1hw_dsp_shared_set(L1_W_RACH + 4, bsic);
+	l1hw_dsp_shared_set(L1_W_RACH + 1, 0);
+	l1hw_dsp_shared_set(L1_W_RACH + 2, 0);
+	l1hw_dsp_shared_set(L1_W_RACH, wide ? 2u : 1u);
 }
 
 /* The stock copies the block in from the last word to the first (A062C6AC, T-EL71-IDLE 8.3998 s):
@@ -517,13 +529,26 @@ int l1_dsp_tch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], bool facch, uint16_t *error
 #define W_PDCH_BUFFERS 0x42Au /* eight buffer offsets, 0xD0 words apart */
 #define W_PDCH_247     0x247u
 #define W_PDCH_RX      0x243u /* per channel: its timeslot of the assignment, 0xFFFF unused */
+#define W_PTCCH        0x24Du /* 0 and 1: the PTCCH's block is good; then its octets */
 #define W_PDCH_UL      0x26Au /* per channel, 0x52 words apart: the type, then the block */
 #define W_PDCH_UL_ON   0x56Au /* per channel: the channel's number when its uplink record is set */
-#define W_PDCH_DL      0x3B2u /* per channel, 0x1E words apart: ?, status, coding, the block */
+#define W_PDCH_DL      0x3B2u /* per channel, 0x1E words apart: bit errors, status, coding, the block */
 #define PDCH_CHANNELS  4u
+#define CS4_ERRORS     60u /* A0B20204: CS-4 has no code to count them by */
 #define UL_CONTROL     6u
 #define UL_ACCESS_8    4u /* A0B2002E, A0B20056: four access bursts of 8 or 11 bits */
 #define UL_ACCESS_11   5u
+
+void l1_dsp_ptcch_clear(void) {
+	l1hw_dsp_shared_set(W_PTCCH, 0xFFFFu);
+}
+
+bool l1_dsp_ptcch_octet(unsigned int index, uint8_t *octet) {
+	if (l1hw_dsp_shared_get(W_PTCCH) > 1u)
+		return false;
+	*octet = (uint8_t)(l1hw_dsp_shared_get(W_PTCCH + 1u + index / 2u) >> (8u * (index & 1u)));
+	return true;
+}
 
 /* As the stock's dsp_start_pdch (A0B1FDEA) for one timeslot of GPRS: the frame of the first block
  * in words 2-4 (FN mod 104, T3, T1), the buffer offsets, then TSC, mode 0 (GPRS), 0, the four
@@ -577,7 +602,8 @@ void l1_dsp_pdch_ul(const uint8_t *block, uint8_t len, bool control) {
 
 /* The status word: bit 15 the ARM's "taken"; for CS-1 0 and 1 are a good block (A0B2023A); the
  * coding word: bits 1:0 the coding scheme, bit 4 a block the DSP made up itself. */
-bool l1_dsp_pdch_dl(uint8_t block[GSM_L1_PDCH_MAX], uint8_t *len, bool *good, bool *data) {
+bool l1_dsp_pdch_dl(uint8_t block[GSM_L1_PDCH_MAX], uint8_t *len, bool *good, bool *data,
+                    uint16_t *errors) {
 	uint16_t status = l1hw_dsp_shared_get(W_PDCH_DL + 1u);
 	uint16_t coding;
 
@@ -588,6 +614,7 @@ bool l1_dsp_pdch_dl(uint8_t block[GSM_L1_PDCH_MAX], uint8_t *len, bool *good, bo
 	*good = status == 0 || (coding == 0 && status == 1) || (coding == 3 && status == 2);
 	*len = gsm_l1_pdch_bytes(coding & 3u);
 	*data = (coding & 0x10u) == 0;
+	*errors = (coding & 0x1Fu) == 3u ? CS4_ERRORS : l1hw_dsp_shared_get(W_PDCH_DL) & 0x1FFu; /* A0B201EE */
 	uint16_t words[GSM_L1_PDCH_MAX / 2];
 	l1hw_dsp_shared_read(W_PDCH_DL + 3u, words, (*len + 1u) / 2u);
 	for (unsigned int i = 0; i < *len; i++)

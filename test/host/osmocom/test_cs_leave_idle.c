@@ -34,6 +34,9 @@ void mobile_exit(struct osmocom_ms *ms, int force) { assert(0); }
 struct msgb *gsm48_mmevent_msgb_alloc(int msg_type) { assert(0); }
 int gsm48_mmevent_msg(struct osmocom_ms *ms, struct msgb *msg) { assert(0); }
 int gsm_l1_tch_quality(void) { return 0x32; }
+void osmo_l23_gprs_circuit_access(struct osmocom_ms *m) {}
+bool osmo_l23_gprs_suspend(struct osmocom_ms *m, uint8_t request[11]) { return false; }
+void osmo_l23_gprs_circuit_over(struct osmocom_ms *m, bool resumed) {}
 static int tch_rxlev = -1;
 int gsm_l1_tch_rxlev(void) { return tch_rxlev; }
 

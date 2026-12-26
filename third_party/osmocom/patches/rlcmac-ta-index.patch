@@ -1,0 +1,131 @@
+rlcmac: the timing advance index reaches layer 1
+
+The network may keep the timing advance up to date on the PTCCH (TS 45.010 6.5.2): the assignments, PACKET
+UPLINK ACK/NACK and PACKET POWER CONTROL/TIMING ADVANCE carry an index and its timeslot. One index is in
+use, the downlink TBF's before the uplink's; an assignment without one ends the procedure. It goes to
+osmo_l23_packet_ta_index() (weak: port/inproc/l23_gprs.c) with the cell's access burst type.
+
+--- a/src/rlcmac/rlcmac.c
++++ b/src/rlcmac/rlcmac.c
+@@ -310,6 +310,38 @@ static void update_cell_power(uint8_t alpha, uint8_t t_avg_w, uint8_t t_avg_t, u
+ /* No valid timing advance in the assignment: the MS sends no normal burst until one comes. */
+ #define PDCH_TA_NONE 0xff
+ 
++enum { TAI_UL, TAI_DL };
++#define TAI_NONE 0xff
++static struct { uint8_t index, tn; } ta_index[2];
++
++static void set_ta_index(unsigned int direction, bool exists, uint8_t index, uint8_t tn)
++{
++	ta_index[direction].index = exists ? index : TAI_NONE;
++	ta_index[direction].tn = exists ? tn : 0;
++}
++
++/* One index counts: the downlink TBF's when it has one, else the uplink's (EL71 A0D915C4, A0E11B98).
++ * ul, dl: the directions in use, the one just assigned among them. */
++static void use_ta_index(bool ul, bool dl)
++{
++	extern void osmo_l23_packet_ta_index(uint8_t index, uint8_t tn, bool wide) __attribute__((weak));
++	unsigned int i = dl && ta_index[TAI_DL].index != TAI_NONE ? TAI_DL : TAI_UL;
++	bool wide = g_rlcmac_ctx->si13_available &&
++		    g_rlcmac_ctx->si13ro.u.PBCCH_Not_present.GPRS_Cell_Options.ACCESS_BURST_TYPE;
++
++	if (osmo_l23_packet_ta_index)
++		osmo_l23_packet_ta_index(i == TAI_UL && !ul ? TAI_NONE : ta_index[i].index,
++					 ta_index[i].tn, wide);
++}
++
++/* The index of an IMMEDIATE ASSIGNMENT: no other TBF runs. */
++static void first_ta_index(unsigned int direction, bool exists, uint8_t index, uint8_t tn)
++{
++	set_ta_index(!direction, false, 0, 0);
++	set_ta_index(direction, exists, index, tn);
++	use_ta_index(direction == TAI_UL, direction == TAI_DL);
++}
++
+ static int establish_pdch(uint8_t ch_ts, const struct gsm48_imm_ass *ia, uint8_t ta)
+ {
+ 	struct osmo_gprs_rlcmac_prim *prim;
+@@ -388,6 +420,11 @@ static int gprs_rlcmac_handle_ccch_imm_ass_ul_tbf(uint8_t ts_nr, uint32_t fn, co
+ 				update_power_slot(ts_nr, ul->Access.DynamicOrFixedAllocation.Exist_ALPHA,
+ 						  ul->Access.DynamicOrFixedAllocation.ALPHA,
+ 						  ul->Access.DynamicOrFixedAllocation.GAMMA);
++			first_ta_index(TAI_UL, ul->UnionType != 0 &&
++					       ul->Access.DynamicOrFixedAllocation.Exist_TIMING_ADVANCE_INDEX,
++				       ul->Access.DynamicOrFixedAllocation.TIMING_ADVANCE_INDEX, ts_nr);
++		} else {
++			first_ta_index(TAI_UL, false, 0, 0);
+ 		}
+ 		rc = osmo_fsm_inst_dispatch(ul_tbf->ul_ass_fsm.fi,
+ 					    GPRS_RLCMAC_TBF_UL_ASS_EV_RX_CCCH_IMM_ASS,
+@@ -422,6 +459,8 @@ static int gprs_rlcmac_handle_ccch_imm_ass_dl_tbf(uint8_t ts_nr, uint32_t fn, co
+ 		return rc;
+ 	if (pkdlass->Exist_TFI_to_TA_VALID)
+ 		update_power_slot(ts_nr, pkdlass->Exist_ALPHA, pkdlass->ALPHA, pkdlass->GAMMA);
++	first_ta_index(TAI_DL, pkdlass->Exist_TFI_to_TA_VALID && pkdlass->Exist_TIMING_ADVANCE_INDEX,
++		       pkdlass->TIMING_ADVANCE_INDEX, ts_nr);
+ 
+ 	ev_data = (struct tbf_start_ev_rx_ccch_imm_ass_ctx) {
+ 		.ts_nr = ts_nr,
+@@ -815,8 +854,9 @@ static int gprs_rlcmac_handle_pkt_pwr_ctrl_ta(const struct gprs_rlcmac_dl_block_
+ 	const Packet_Power_Control_Timing_Advance_t *msg = &dlbi->dl_block.u.Packet_Power_Control_Timing_Advance;
+ 	const Global_Packet_Timing_Advance_t *gta = NULL;
+ 	const Power_Control_Parameters_t *power = NULL;
++	const struct gprs_rlcmac_entity *gre;
+ 
+-	if (msg->ID.UnionType != 0 || !find_tbf_by_global_tfi(&msg->ID.u.Global_TFI))
++	if (msg->ID.UnionType != 0 || !(gre = find_gre_by_global_tfi(&msg->ID.u.Global_TFI)))
+ 		return -ENOENT;
+ 	if (msg->Exist_Global_Power_Control_Parameters) {
+ 		const Global_Power_Control_Parameters_t *p = &msg->Global_Power_Control_Parameters;
+@@ -831,8 +871,14 @@ static int gprs_rlcmac_handle_pkt_pwr_ctrl_ta(const struct gprs_rlcmac_dl_block_
+ 	} else {
+ 		power = &msg->u.GlobalTimingOrPower.u.Power_Control_Parameters;
+ 	}
+-	if (gta)
++	if (gta) {
+ 		update_ta(gta->Exist_TIMING_ADVANCE_VALUE, gta->TIMING_ADVANCE_VALUE);
++		set_ta_index(TAI_UL, gta->Exist_UPLINK_TIMING_ADVANCE, gta->UPLINK_TIMING_ADVANCE_INDEX,
++			     gta->UPLINK_TIMING_ADVANCE_TIMESLOT_NUMBER);
++		set_ta_index(TAI_DL, gta->Exist_DOWNLINK_TIMING_ADVANCE, gta->DOWNLINK_TIMING_ADVANCE_INDEX,
++			     gta->DOWNLINK_TIMING_ADVANCE_TIMESLOT_NUMBER);
++		use_ta_index(gre->ul_tbf, gre->dl_tbf);
++	}
+ 	if (power)
+ 		update_power_slots(power);
+ 	return 0;
+@@ -869,6 +915,10 @@ static int gprs_rlcmac_handle_pkt_dl_ass(const struct gprs_rlcmac_dl_block_ind *
+ 
+ 	update_ta(dlass->Packet_Timing_Advance.Exist_TIMING_ADVANCE_VALUE,
+ 		  dlass->Packet_Timing_Advance.TIMING_ADVANCE_VALUE);
++	set_ta_index(TAI_DL, dlass->Packet_Timing_Advance.Exist_IndexAndtimeSlot,
++		     dlass->Packet_Timing_Advance.TIMING_ADVANCE_INDEX,
++		     dlass->Packet_Timing_Advance.TIMING_ADVANCE_TIMESLOT_NUMBER);
++	use_ta_index(gre->ul_tbf, true);
+ 	if (dlass->Exist_Power_Control_Parameters)
+ 		update_power_slots(&dlass->Power_Control_Parameters);
+ 
+@@ -929,6 +979,12 @@ static int gprs_rlcmac_handle_pkt_ul_ack_nack(const struct gprs_rlcmac_dl_block_
+ 		update_ta(common->Exist_Packet_Timing_Advance &&
+ 			  common->Packet_Timing_Advance.Exist_TIMING_ADVANCE_VALUE,
+ 			  common->Packet_Timing_Advance.TIMING_ADVANCE_VALUE);
++		if (common->Exist_Packet_Timing_Advance) {
++			set_ta_index(TAI_UL, common->Packet_Timing_Advance.Exist_IndexAndtimeSlot,
++				     common->Packet_Timing_Advance.TIMING_ADVANCE_INDEX,
++				     common->Packet_Timing_Advance.TIMING_ADVANCE_TIMESLOT_NUMBER);
++			use_ta_index(true, ul_tbf->tbf.gre->dl_tbf);
++		}
+ 		if (common->Exist_Power_Control_Parameters)
+ 			update_power_slots(&common->Power_Control_Parameters);
+ 	}
+@@ -973,6 +1029,10 @@ static int gprs_rlcmac_handle_pkt_ul_ass(const struct gprs_rlcmac_dl_block_ind *
+ 
+ 		update_ta(gprs->Packet_Timing_Advance.Exist_TIMING_ADVANCE_VALUE,
+ 			  gprs->Packet_Timing_Advance.TIMING_ADVANCE_VALUE);
++		set_ta_index(TAI_UL, gprs->Packet_Timing_Advance.Exist_IndexAndtimeSlot,
++			     gprs->Packet_Timing_Advance.TIMING_ADVANCE_INDEX,
++			     gprs->Packet_Timing_Advance.TIMING_ADVANCE_TIMESLOT_NUMBER);
++		use_ta_index(true, gre->dl_tbf);
+ 		if (gprs->UnionType == 1 && gprs->u.Dynamic_Allocation.UnionType == 1) {
+ 			const Timeslot_Allocation_Power_Ctrl_Param_t *slots =
+ 				&gprs->u.Dynamic_Allocation.u.Timeslot_Allocation_Power_Ctrl_Param;

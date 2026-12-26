@@ -5,7 +5,7 @@ CONTROL/TIMING ADVANCE were decoded and dropped. They go to osmo_l23_packet_powe
 ALPHA, averaging periods, Pb and PC_MEAS_CHAN (SI13, or PACKET POWER CONTROL/TIMING ADVANCE's global
 parameters) to osmo_l23_packet_cell_power() (both weak: port/inproc/l23_gprs.c).
 
-Not used: P0 and PR_MODE (the network's downlink power control) and N_AVG_I.
+Not used: P0 and PR_MODE (the network's downlink power control).
 
 --- a/src/rlcmac/rlcmac.c
 +++ b/src/rlcmac/rlcmac.c

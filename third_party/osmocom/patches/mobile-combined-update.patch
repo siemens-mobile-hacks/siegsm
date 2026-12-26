@@ -1,0 +1,148 @@
+mm: location updating and IMSI detach left to GMM in network mode I
+
+TS 24.008 4.7.3.2, 4.7.4.1, 4.7.5.2. Before each of its own procedures MM asks SieGSM's
+port/inproc/l23_gprs_area.c, which reports how GMM's combined one ended.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
+@@ -2050,7 +2050,12 @@ static int gsm48_mm_tx_imsi_detach(struct osmocom_ms *ms, int rr_prim)
+ 
+ #ifdef SIEGSM_INPROC
+ #include <siegsm/l23/osmo_l23_sim.h>
++/* The port's (l23_gprs_area.c): in network mode I GMM's combined procedures register, update and
++ * detach the MS for MM as well (TS 24.008 4.7.3.2, 4.7.5.2, 4.7.4.1). */
++extern bool osmo_l23_gprs_updates_mm(struct osmocom_ms *ms, bool periodic);
++extern bool osmo_l23_gprs_detaches_mm(struct osmocom_ms *ms);
+ #endif
++
+ /* detach has ended */
+ static int gsm48_mm_imsi_detach_end(struct osmocom_ms *ms, struct msgb *msg)
+ {
+@@ -2117,6 +2122,15 @@ static int gsm48_mm_imsi_detach_start(struct osmocom_ms *ms, struct msgb *msg)
+ 	struct gsm48_mmlayer *mm = &ms->mmlayer;
+ 	struct gsm48_sysinfo *s = &ms->cellsel.sel_si;
+ 
++#ifdef SIEGSM_INPROC
++	if (osmo_l23_gprs_detaches_mm(ms)) {
++		LOGP(DMM, LOGL_INFO, "IMSI detach by GMM\n");
++		start_mm_t3220(mm);
++		new_mm_state(mm, GSM48_MM_ST_IMSI_DETACH_INIT, 0);
++		return 0;
++	}
++#endif
++
+ 	/* we may silently finish IMSI detach */
+ 	if (!s->att_allowed || !subscr->imsi_attached) {
+ 		LOGP(DMM, LOGL_INFO, "IMSI detach not required.\n");
+@@ -2452,6 +2466,20 @@ static int gsm48_mm_loc_upd(struct osmocom_ms *ms, struct msgb *msg)
+ 
+ 	memcpy(&mm->lupd_lai, &cs->sel_cgi.lai, sizeof(mm->lupd_lai));
+ 
++#ifdef SIEGSM_INPROC
++	if (osmo_l23_gprs_updates_mm(ms, mm->lupd_type == 1)) {
++		LOGP(DMM, LOGL_INFO, "Loc. upd. left to GMM.\n");
++		mm->lupd_pending = 0;
++		if (mm->lupd_type == 1) {
++			mm->t3212_value = s->t3212;
++			start_mm_t3212(mm, mm->t3212_value);
++		}
++		new_mm_state(mm, GSM48_MM_ST_MM_IDLE,
++			     mm->lupd_type == 1 ? GSM48_MM_SST_NORMAL_SERVICE : GSM48_MM_SST_ATTEMPT_UPDATE);
++		return 0;
++	}
++#endif
++
+ 	LOGP(DSUM, LOGL_INFO, "Perform location update (LAI=%s)\n", osmo_lai_name(&mm->lupd_lai));
+ 
+ 	return gsm48_mm_tx_loc_upd_req(ms);
+@@ -2935,6 +2963,90 @@ static int gsm48_mm_rel_loc_upd_rej(struct osmocom_ms *ms, struct msgb *msg)
+ 	return gsm48_mm_return_idle(ms, NULL);
+ }
+ 
++#ifdef SIEGSM_INPROC
++/* TS 24.008 4.7.3.2.3, 4.7.5.2.3: GMM's combined procedure registered the MS for MM. mi: a new TMSI, an
++ * IMSI that deletes the old one, or NULL. */
++void siegsm_mm_gprs_updated(struct osmocom_ms *ms, const struct osmo_location_area_id *lai,
++			    const struct osmo_mobile_identity *mi)
++{
++	struct gsm48_mmlayer *mm = &ms->mmlayer;
++	struct gsm_subscriber *subscr = &ms->subscr;
++	struct msgb *nmsg;
++
++	stop_mm_t3211(mm);
++	stop_mm_t3213(mm);
++	stop_mm_t3212(mm);
++	mm->start_t3211 = 0;
++	mm->lupd_pending = 0;
++	mm->lupd_retry = 0;
++	mm->lupd_periodic = 0;
++	mm->lupd_ra_failure = 0;
++	mm->lupd_attempt = 0;
++
++	subscr->lai = *lai;
++	subscr->imsi_attached = true;
++	new_sim_ustate(subscr, GSM_SIM_U1_UPDATED);
++	if (lai->lac > 0x0000 && lai->lac < 0xfffe) {
++		subscr->plmn_valid = 1;
++		subscr->plmn = lai->plmn;
++	}
++	if (mi)
++		subscr->tmsi = mi->type == GSM_MI_TYPE_TMSI ? mi->tmsi : GSM_RESERVED_TMSI;
++	LOGP(DSUM, LOGL_INFO, "Location updated by GMM (LAI=%s)\n", osmo_lai_name(lai));
++	gsm_subscr_write_loci(ms);
++
++	nmsg = gsm322_msgb_alloc(GSM322_EVENT_REG_SUCCESS);
++	if (nmsg)
++		gsm322_plmn_sendmsg(ms, nmsg);
++	if (mm->state == GSM48_MM_ST_MM_IDLE)
++		gsm48_mm_return_idle(ms, NULL);
++}
++
++/* The combined procedure was refused for MM as well: as LOCATION UPDATING REJECT with this cause. */
++void siegsm_mm_gprs_refused(struct osmocom_ms *ms, uint8_t cause)
++{
++	struct gsm48_mmlayer *mm = &ms->mmlayer;
++
++	if (mm->state != GSM48_MM_ST_MM_IDLE)
++		return;
++	stop_mm_t3211(mm);
++	stop_mm_t3212(mm);
++	mm->lupd_lai = ms->cellsel.sel_cgi.lai;
++	mm->lupd_rej_cause = cause;
++	new_mm_state(mm, GSM48_MM_ST_LOC_UPD_REJ, 0);
++	gsm48_mm_rel_loc_upd_rej(ms, NULL);
++}
++
++/* GMM does not register the MS for MM, or no longer (lost): MM updates its location itself if it has
++ * to. Asks osmo_l23_gprs_updates_mm() again. */
++void siegsm_mm_gprs_update_due(struct osmocom_ms *ms, bool lost)
++{
++	struct gsm48_mmlayer *mm = &ms->mmlayer;
++
++	if (!ms->subscr.sim_valid)
++		return;
++	if (lost && ms->subscr.ustate == GSM_SIM_U1_UPDATED)
++		new_sim_ustate(&ms->subscr, GSM_SIM_U2_NOT_UPDATED);
++	if (mm->state != GSM48_MM_ST_MM_IDLE) {
++		if (mm->lupd_pending)
++			return;
++		mm->lupd_type = 0;
++		mm->lupd_attempt = 0;
++		mm->lupd_pending = 1;
++		mm->lupd_retry = 1;
++		return;
++	}
++	gsm48_mm_loc_upd_normal(ms, NULL);
++}
++
++/* GMM's combined detach was sent. */
++void siegsm_mm_gprs_detached(struct osmocom_ms *ms)
++{
++	if (ms->mmlayer.state == GSM48_MM_ST_IMSI_DETACH_INIT)
++		gsm48_mm_imsi_detach_end(ms, NULL);
++}
++#endif
++
+ /* 4.2.2 delay a location update */
+ static int gsm48_mm_loc_upd_delay_per(struct osmocom_ms *ms, struct msgb *msg)
+ {

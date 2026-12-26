@@ -1,0 +1,47 @@
+modem: the type of an attach and a detach, and an authentication with the packet service's own key
+
+They are SieGSM's port/inproc/l23_gprs_area.c and l23_gprs_sim.c.
+
+--- a/osmocom-bb/src/host/layer23/src/modem/gmm.c
++++ b/osmocom-bb/src/host/layer23/src/modem/gmm.c
+@@ -48,7 +48,9 @@
+ #include <osmocom/bb/modem/sm.h>
+ #include <osmocom/bb/modem/modem.h>
+ 
++#include "l23_gprs_area.h"
+ #include "l23_gprs_retry.h"
++#include "l23_gprs_sim.h"
+ 
+ static int modem_gmm_prim_up_cb(struct osmo_gprs_gmm_prim *gmm_prim, void *user_data)
+ {
+@@ -85,9 +87,9 @@ static int modem_gmm_prim_up_cb(struct osmo_gprs_gmm_prim *gmm_prim, void *user_
+ 			ms->gmmlayer.key_seq = gmm_prim->gmmreg.sim_auth_ind.key_seq;
+ 			memcpy(ms->gmmlayer.rand, gmm_prim->gmmreg.sim_auth_ind.rand,
+ 			       sizeof(ms->gmmlayer.rand));
+-			/* Request SIM to authenticate. Wait for signal S_L23_SUBSCR_SIM_AUTH_RESP. */
+-			rc = gsm_subscr_generate_kc(ms, gmm_prim->gmmreg.sim_auth_ind.key_seq,
+-						    gmm_prim->gmmreg.sim_auth_ind.rand, false);
++			/* Answered by modem_gmm_gmmreg_sim_auth_rsp() */
++			rc = osmo_l23_gprs_sim_authenticate(ms, gmm_prim->gmmreg.sim_auth_ind.key_seq,
++							    gmm_prim->gmmreg.sim_auth_ind.rand);
+ 			break;
+ 		case OSMO_PRIM(OSMO_GPRS_GMM_GMMREG_DETACH, PRIM_OP_CONFIRM):
+ 			/* osmo_l23_gprs_sim_removed(), which asked for it, does the rest */
+@@ -221,7 +223,7 @@ int modem_gmm_gmmreg_attach_req(const struct osmocom_ms *ms)
+ 	int rc;
+ 
+ 	gmm_prim = osmo_gprs_gmm_prim_alloc_gmmreg_attach_req();
+-	gmm_prim->gmmreg.attach_req.attach_type = OSMO_GPRS_GMM_ATTACH_TYPE_GPRS;
++	gmm_prim->gmmreg.attach_req.attach_type = osmo_l23_gprs_attach_type(ms);
+ 	gmm_prim->gmmreg.attach_req.ptmsi = subscr->gprs.ptmsi;
+ 	gmm_prim->gmmreg.attach_req.ptmsi_sig = subscr->gprs.ptmsi_sig;
+ 	gmm_prim->gmmreg.attach_req.attach_with_imsi = (subscr->gprs.ptmsi == GSM_RESERVED_TMSI);
+@@ -243,7 +245,7 @@ int modem_gmm_gmmreg_detach_req(const struct osmocom_ms *ms)
+ 
+ 	gmm_prim = osmo_gprs_gmm_prim_alloc_gmmreg_detach_req();
+ 	gmm_prim->gmmreg.detach_req.ptmsi = subscr->gprs.ptmsi;
+-	gmm_prim->gmmreg.detach_req.detach_type = OSMO_GPRS_GMM_DETACH_MS_TYPE_GPRS;
++	gmm_prim->gmmreg.detach_req.detach_type = osmo_l23_gprs_detach_type();
+ 	/* The SIM is gone or GSM is being switched off: nobody waits for an answer */
+ 	gmm_prim->gmmreg.detach_req.poweroff_type = OSMO_GPRS_GMM_DETACH_POWEROFF_TYPE_POWEROFF;
+ 	rc = osmo_gprs_gmm_prim_upper_down(gmm_prim);

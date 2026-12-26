@@ -40,6 +40,10 @@ char *config_dir;
 int (*l23_app_start)(void), (*l23_app_work)(void), (*l23_app_exit)(void);
 int quit;
 
+void osmo_l23_gprs_circuit_access(struct osmocom_ms *m) { (void)m; }
+bool osmo_l23_gprs_suspend(struct osmocom_ms *m, uint8_t request[11]) { (void)m; (void)request; return false; }
+void osmo_l23_gprs_circuit_over(struct osmocom_ms *m, bool resumed) { (void)m; (void)resumed; }
+
 int gsm_l1_tch_quality(void) {
 	return -1;
 }

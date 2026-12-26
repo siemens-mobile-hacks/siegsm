@@ -1,0 +1,164 @@
+gsm322: another cell during a packet transfer
+
+The neighbours measured on the packet channel are compared every second, those whose system information
+was read before. After 5 s of a better cell (TS 45.008 6.6.2, with CELL_RESELECT_HYSTERESIS for all cells
+while GMM is READY), or of C1 below zero, the MS leaves the packet channel and selects another cell. With
+NC2 only the second counts. The serving cell's level comes from the packet channel's measurements.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
+@@ -3254,8 +3254,13 @@ int gsm322_l1_signal(unsigned int subsys, unsigned int signal,
+ 		/* in camping mode */
+ 		if ((ms->cellsel.state == GSM322_C3_CAMPED_NORMALLY
+ 		  || ms->cellsel.state == GSM322_C7_CAMPED_ANY_CELL)
+-		 && !ms->cellsel.neighbour)
+-			gsm322_nb_meas_ind(ms, ni->band_arfcn, ni->rx_lev);
++		 && !ms->cellsel.neighbour) {
++			/* the serving cell's comes from the packet channel, which reads no BCCH */
++			if (ni->band_arfcn == ms->cellsel.sel_arfcn)
++				gsm322_meas(ms, ni->rx_lev);
++			else
++				gsm322_nb_meas_ind(ms, ni->band_arfcn, ni->rx_lev);
++		}
+ 		break;
+ 	}
+ 
+@@ -4349,6 +4354,22 @@ struct tracked_neighbour {
+ 	uint8_t wins;
+ };
+ 
++/* The packet side (port/inproc): GMM is READY, the network leaves cell reselection to the MS, and the
++ * packet channel ends at once for another cell. */
++extern bool osmo_l23_gprs_ready(const struct osmocom_ms *) __attribute__((weak));
++extern bool osmo_l23_gprs_cell_change_allowed(void) __attribute__((weak));
++extern void osmo_l23_gprs_leave_cell(struct osmocom_ms *) __attribute__((weak));
++
++static bool packet_transfer(const struct osmocom_ms *ms)
++{
++	return ms->grr_fi && ms->grr_fi->state == GRR_ST_PACKET_TRANSFER;
++}
++
++/* A transfer's measurements are complete about every second: 5 s of a better or a lost cell
++ * (TS 45.008, 6.6.2). */
++#define TRANSFER_WINS	5
++static uint8_t transfer_lost;
++
+ static unsigned int reselection_wins(unsigned int periods)
+ {
+ 	if (periods < 2 || periods > 9)
+@@ -4408,7 +4429,9 @@ static int gsm322_nb_check(struct osmocom_ms *ms, int any)
+ 	struct gsm_settings *set = &ms->settings;
+ 	struct gsm48_sysinfo *s;
+ 	int i = 0, reselect = 0;
+-	unsigned int needed = reselection_wins(cs->sel_si.pag_mf_periods);
++	unsigned int needed = packet_transfer(ms) ? TRANSFER_WINS :
++			      reselection_wins(cs->sel_si.pag_mf_periods);
++	bool ready = osmo_l23_gprs_ready && osmo_l23_gprs_ready(ms);
+ 	uint16_t acc_class;
+ 	int class;
+ 	enum gsm_band band;
+@@ -4500,7 +4523,11 @@ static int gsm322_nb_check(struct osmocom_ms *ms, int any)
+ 		nb->c12_valid = 1;
+ 
+ 		/* calculate CRH depending on LAI */
+-		if (osmo_lai_cmp(&cs->sel_cgi.lai, &s->lai) == 0) {
++		if (ready && !any) {
++			nb->crh = cs->sel_si.cell_resel_hyst_db;
++			LOGP(DNB, LOGL_INFO, "-> The packet service is READY, "
++				"so CRH = %d\n", nb->crh);
++		} else if (osmo_lai_cmp(&cs->sel_cgi.lai, &s->lai) == 0) {
+ 			LOGP(DNB, LOGL_INFO, "-> Cell of is in the same LA, "
+ 				"so CRH = 0\n");
+ 			nb->crh = 0;
+@@ -4849,6 +4876,48 @@ static int gsm322_nb_start(struct osmocom_ms *ms, int synced)
+ extern int osmo_l1ctl_idle_probe(uint16_t, uint16_t, uint32_t) __attribute__((weak));
+ static uint32_t probe_seq;
+ 
++static int gsm322_nb_reselect(struct gsm322_cellsel *cs)
++{
++	struct msgb *nmsg;
++
++	time(&cs->resel_when);
++
++	/* unset selected cell */
++	gsm322_unselect_cell(cs);
++
++	nmsg = gsm322_msgb_alloc(GSM322_EVENT_CELL_RESEL);
++	if (!nmsg)
++		return -ENOMEM;
++	gsm322_c_event(cs->ms, nmsg);
++	msgb_free(nmsg);
++	return 0;
++}
++
++/* The packet channel keeps the receiver: neighbours are not read, only the levels of those read before
++ * are compared. The phone leaves the transfer for a better cell, and for any other when C1 stays below
++ * zero (EL71 A0E0D5D4). */
++static int gsm322_nb_transfer(struct gsm322_cellsel *cs)
++{
++	struct osmocom_ms *ms = cs->ms;
++	bool allowed = !osmo_l23_gprs_cell_change_allowed || osmo_l23_gprs_cell_change_allowed();
++	bool better = gsm322_nb_check(ms, (cs->state == GSM322_C7_CAMPED_ANY_CELL)) > 0;
++	bool lost = false;
++
++	if (!cs->c12_valid || cs->c1 >= 0) {
++		transfer_lost = 0;
++	} else if (++transfer_lost > (allowed ? TRANSFER_WINS : 2 * TRANSFER_WINS)) {
++		transfer_lost = 0;
++		lost = !ms->settings.stick;
++	}
++	if (!lost && !(better && allowed))
++		return 0;
++	LOGP(DNB, LOGL_NOTICE, "Leaving ARFCN %s during a packet transfer: %s.\n",
++		gsm_print_arfcn(cs->sel_arfcn), better ? "better cell" : "signal too weak");
++	if (osmo_l23_gprs_leave_cell)
++		osmo_l23_gprs_leave_cell(ms);
++	return gsm322_nb_reselect(cs);
++}
++
+ static int gsm322_nb_trigger_event(struct gsm322_cellsel *cs, int detected)
+ {
+ 	struct osmocom_ms *ms = cs->ms;
+@@ -4857,10 +4926,11 @@ static int gsm322_nb_trigger_event(struct gsm322_cellsel *cs, int detected)
+ 	time_t now;
+ 
+ 	/* Packet RR shares the serving cell with us. Retry on the next measurement set. */
+-	if (!cs->neighbour && ms->grr_fi &&
+-	    (ms->grr_fi->state == GRR_ST_PACKET_ACCESS ||
+-	     ms->grr_fi->state == GRR_ST_PACKET_TRANSFER))
++	if (!cs->neighbour && ms->grr_fi && ms->grr_fi->state == GRR_ST_PACKET_ACCESS)
+ 		return 0;
++	if (!cs->neighbour && packet_transfer(ms))
++		return gsm322_nb_transfer(cs);
++	transfer_lost = 0;
+ 	time(&now);
+ 
+ 	if (gsm322_leave_deaf_cell(cs)) {
+@@ -4957,8 +5027,6 @@ printf("%d time to sync again: %u\n", nb->arfcn, now + GSM58_READ_AGAIN - nb->wh
+ 	}
+ 
+ 	if (gsm322_nb_check(ms, (cs->state == GSM322_C7_CAMPED_ANY_CELL)) > 0) {
+-		struct msgb *nmsg;
+-
+ 		LOGP(DNB, LOGL_INFO, "Better neighbour cell triggers cell "
+ 			"reselection.\n");
+ 
+@@ -4966,17 +5034,7 @@ printf("%d time to sync again: %u\n", nb->arfcn, now + GSM58_READ_AGAIN - nb->wh
+ 			l23_vty_ms_notify(ms, "MON: trigger cell re-selection: "
+ 				"better cell\n");
+ 
+-		cs->resel_when = now;
+-
+-		/* unset selected cell */
+-		gsm322_unselect_cell(cs);
+-
+-		nmsg = gsm322_msgb_alloc(GSM322_EVENT_CELL_RESEL);
+-		if (!nmsg)
+-			return -ENOMEM;
+-		gsm322_c_event(ms, nmsg);
+-		msgb_free(nmsg);
+-		return 0;
++		return gsm322_nb_reselect(cs);
+ 	}
+ 
+ 	if (cs->neighbour) {

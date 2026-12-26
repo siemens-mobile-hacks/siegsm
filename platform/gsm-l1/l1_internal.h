@@ -16,6 +16,7 @@
 #include <siegsm/gsm_l1.h>
 
 #include "l1_fcch.h"
+#include "l1_ptcch.h"
 
 #define L1_FBSB_TRIES   16u /* FCCH searches one FBSB may take: more don't fit in L1_FCCH_TICKS */
 
@@ -122,6 +123,7 @@ bool l1_dsp_sch_done(uint16_t out[4], int16_t *position);
 /* The monitor results: the DSP writes them from word L1_W_MON_VALUES + index, one per MONON of
  * the window. */
 void l1_dsp_mon_index(unsigned int index);
+unsigned int l1_dsp_mon_next(void); /* where the next one goes */
 void l1_dsp_frame_ack(void);
 /* The monitor's result at word L1_W_MON_VALUES + m: the level in quarter dB, or < 0 when none;
  * the slot is reset for the next window. */
@@ -130,6 +132,12 @@ int16_t l1_dsp_camp_level(unsigned int region);
 
 /* Access burst: eight-bit RA, selector zero, serving BSIC (gsm-l1-dsp.md fact 17). */
 void l1_dsp_rach_words(uint8_t ra, uint8_t bsic);
+/* The PTCCH's access burst with its ones, 8 or 11 bits of them, in the same record. */
+void l1_dsp_ptcch_burst(uint8_t bsic, bool wide);
+/* The PTCCH's block, which the packet mode decodes by itself: its octet for a timing advance index;
+ * false when it is bad or none came since l1_dsp_ptcch_clear(). */
+void l1_dsp_ptcch_clear(void);
+bool l1_dsp_ptcch_octet(unsigned int index, uint8_t *octet);
 /* The next uplink block, in little-endian words. */
 void l1_dsp_ul_block(const uint8_t block[GSM_L1_BLOCK_BYTES]);
 /* The downlink block when a new one arrived; marks it taken. */
@@ -171,8 +179,9 @@ int l1_dsp_pdch(unsigned int tsc, unsigned int usf, uint32_t fn);
 bool l1_dsp_pdch_ul_selected(void);
 void l1_dsp_pdch_ul(const uint8_t *block, uint8_t len, bool control);
 /* The downlink block the DSP decoded last, once: true when there was a new one; *good: its CRC
- * held; *data: a block of the channel's (not the DSP's own filler). */
-bool l1_dsp_pdch_dl(uint8_t block[GSM_L1_PDCH_MAX], uint8_t *len, bool *good, bool *data);
+ * held; *data: a block of the channel's (not the DSP's own filler); *errors: of its 456 bits. */
+bool l1_dsp_pdch_dl(uint8_t block[GSM_L1_PDCH_MAX], uint8_t *len, bool *good, bool *data,
+                    uint16_t *errors);
 
 /* ---- the TPU windows (l1_windows.c) ---- */
 
@@ -230,6 +239,9 @@ void l1_win_close(struct l1_win *w);
 void l1_win_rx(struct l1_win *w);
 /* The serving cell's monitor at 0x1C52 (MONON at 0x1EBE). */
 void l1_win_monitor(struct l1_win *w);
+/* Four monitors one timeslot apart from the frame's first on, all of l1_slots_monitor_at()'s carrier
+ * and gain: in place of the receive and the monitor. */
+void l1_win_interference(struct l1_win *w);
 /* Neighbour monitor k of the frame at the stock's bases 0x0A10, 0x1000, 0x15F0 (the second and
  * third overlap an uplink burst: no neighbours in a frame that transmits). */
 void l1_win_neighbour(struct l1_win *w, unsigned int k);
@@ -563,6 +575,7 @@ struct l1_sched_state {
 	uint8_t pdch_rxlev;      /* its level, RXLEV */
 	uint8_t pdch_ta;         /* the packet channel's own timing advance, when pdch_ta_valid */
 	bool pdch_ta_valid;
+	struct l1_ptcch ptcch;   /* the continuous timing advance */
 	uint8_t pdch_power;      /* MS_TXPWR_MAX_CCH's level: its most, and its access's */
 	uint8_t pdch_tx_pcl;     /* the level of the block going out */
 	uint8_t pdch_release_frames; /* the release asked for: frames since (0: none; thirty end it whatever came) */
@@ -779,6 +792,9 @@ bool l1_rach_frame_ok(uint32_t fn);
 void l1_cancel_rach(void);
 void l1_tx_conf(uint8_t link_id);
 void l1_read_burst_level(void);
+/* The monitor of a packet channel's frame: its slots, for the next carrier of the round. */
+void l1_packet_slots(unsigned int bank);
+void l1_packet_monitor_start(void);
 /* The monitor of a dedicated channel's frame: its slots, for l1_dedicated_monitor()'s channel. */
 void l1_dedicated_slots(unsigned int bank, bool transmitting);
 void l1_clear_neighbours(void);
@@ -895,6 +911,8 @@ uint8_t l1_tx_pdch_pcl(uint8_t band, uint8_t tn);
 struct l1_burst;
 void l1_tx_pdch_idle_level(uint16_t power_x8, uint8_t paging_period);
 void l1_tx_pdch_block_level(const struct l1_burst *bursts); /* its four */
+uint8_t l1_tx_pdch_c(void); /* the filtered level C as RXLEV, 0xFF without one */
+uint8_t l1_tx_pdch_n_avg_i(void); /* the cell's N_AVG_I */
 void l1_tx_sacch_header(uint8_t block[GSM_L1_BLOCK_BYTES]);
 void l1_tx_dm_start(void);
 void l1_tx_frame(uint32_t fn);

@@ -1,0 +1,43 @@
+rlcmac: the cell's N_AVG_I reaches layer 1
+
+The averaging period of the interference measurements (TS 45.008 10.3), with the cell's other power
+control parameters to osmo_l23_packet_cell_power().
+
+--- a/src/rlcmac/rlcmac.c
++++ b/src/rlcmac/rlcmac.c
+@@ -288,13 +288,14 @@ static void update_power_slots(const Power_Control_Parameters_t *p)
+ 	update_power(p->ALPHA, gammas);
+ }
+ 
+-static void update_cell_power(uint8_t alpha, uint8_t t_avg_w, uint8_t t_avg_t, uint8_t pb, uint8_t pc_meas_chan)
++static void update_cell_power(uint8_t alpha, uint8_t t_avg_w, uint8_t t_avg_t, uint8_t pb, uint8_t pc_meas_chan,
++			      uint8_t n_avg_i)
+ {
+ 	extern void osmo_l23_packet_cell_power(uint8_t alpha, uint8_t t_avg_w, uint8_t t_avg_t, uint8_t pb,
+-					       uint8_t pc_meas_chan) __attribute__((weak));
++					       uint8_t pc_meas_chan, uint8_t n_avg_i) __attribute__((weak));
+ 
+ 	if (osmo_l23_packet_cell_power)
+-		osmo_l23_packet_cell_power(OSMO_MIN(alpha, 10), t_avg_w, t_avg_t, pb, pc_meas_chan);
++		osmo_l23_packet_cell_power(OSMO_MIN(alpha, 10), t_avg_w, t_avg_t, pb, pc_meas_chan, n_avg_i);
+ }
+ 
+ /* No valid timing advance in the assignment: the MS sends no normal burst until one comes. */
+@@ -754,7 +755,7 @@ int gprs_rlcmac_handle_bcch_si13(const struct gsm48_system_information_type_13 *
+ 		const GPRS_Power_Control_Parameters_t *p =
+ 			&g_rlcmac_ctx->si13ro.u.PBCCH_Not_present.GPRS_Power_Control_Parameters;
+ 
+-		update_cell_power(p->ALPHA, p->T_AVG_W, p->T_AVG_T, 0, p->PC_MEAS_CHAN);
++		update_cell_power(p->ALPHA, p->T_AVG_W, p->T_AVG_T, 0, p->PC_MEAS_CHAN, p->N_AVG_I);
+ 	}
+ 	return rc;
+ }
+@@ -811,7 +812,7 @@ static int gprs_rlcmac_handle_pkt_pwr_ctrl_ta(const struct gprs_rlcmac_dl_block_
+ 	if (msg->Exist_Global_Power_Control_Parameters) {
+ 		const Global_Power_Control_Parameters_t *p = &msg->Global_Power_Control_Parameters;
+ 
+-		update_cell_power(p->ALPHA, p->T_AVG_W, p->T_AVG_T, p->Pb, p->PC_MEAS_CHAN);
++		update_cell_power(p->ALPHA, p->T_AVG_W, p->T_AVG_T, p->Pb, p->PC_MEAS_CHAN, p->N_AVG_I);
+ 	}
+ 	if (msg->UnionType == 0) {
+ 		gta = &msg->u.GlobalTimingAndPower.Global_Packet_Timing_Advance;
