@@ -1269,6 +1269,76 @@ static void t_pdp_address(void) {
 	assert(up && ip() == 1);
 }
 
+/* A context whose address the interface does not take: the phone ends it. */
+static void deactivating(void) {
+	addr_result = -1;
+	attach();
+	ATTACH_ACCEPT();
+	PDP_ACCEPT(3);
+	addr_result = 0;
+	assert(!up && sent[DEACT_REQ] == 1 && last[DEACT_REQ][0] == 0x0a);
+}
+
+static void t_deactivate_repeated(void) {
+	deactivating();
+	for (unsigned i = 1; i < 5; i++) {
+		assert(sent[DEACT_REQ] == i);
+		wait_s(7);
+		assert(sent[DEACT_REQ] == i);
+		wait_s(1);
+	}
+	assert(sent[DEACT_REQ] == 5);
+	wait_s(29);
+	assert(sent[DEACT_REQ] == 5 && sent[PDP_REQ] == 2);
+	PDP_ACCEPT(3);
+	assert(up && ip() == 1);
+}
+
+static void t_deactivate_answered(void) {
+	deactivating();
+	wait_s(8);
+	assert(sent[DEACT_REQ] == 2);
+	GMM(0x8a, 0x55, 97); /* no answer to it */
+	GMM(0x8a, 0x47);
+	GMM(0x8a, 0x47);
+	wait_s(50);
+	assert(sent[DEACT_REQ] == 2 && !up);
+	wait_s(10);
+	PDP_ACCEPT(3);
+	assert(up);
+	GMM(0x8a, 0x47); /* nothing was asked */
+	assert(up && ip() == 1);
+}
+
+static void t_deactivate_status(void) {
+	deactivating();
+	GMM(0x8a, 0x55, 98); /* not in the network's state */
+	wait_s(50);
+	assert(sent[DEACT_REQ] == 1);
+}
+
+static void t_deactivate_unknown(void) {
+	deactivating();
+	GMM(0x8a, 0x55, 81);
+	wait_s(50);
+	assert(sent[DEACT_REQ] == 1);
+}
+
+static void t_deactivate_both(void) {
+	deactivating();
+	GMM(0x8a, 0x46, 36);
+	assert(sent[DEACT_ACC] == 1);
+	wait_s(50);
+	assert(sent[DEACT_REQ] == 1);
+}
+
+static void t_deactivate_detached(void) {
+	deactivating();
+	GMM(8, 5, 0x02, 0x25, 10); /* detach, attach again not required, implicitly detached */
+	wait_s(50);
+	assert(sent[DEACT_REQ] == 1);
+}
+
 static void t_sm_messages(void) {
 	online();
 	GMM(0x0a, 0x44, 4, 0x2b, 6, 1, 0x21, 10, 0, 0, 6); /* a context from the network */
@@ -1303,7 +1373,10 @@ static const struct {
 	{"auth_reject", t_auth_reject}, {"pdp_request", t_pdp_request},
 	{"pdp_unanswered", t_pdp_unanswered}, {"pdp_refused", t_pdp_refused},
 	{"pdp_deactivated", t_pdp_deactivated}, {"pdp_sapi", t_pdp_sapi},
-	{"pdp_address", t_pdp_address}, {"sm_messages", t_sm_messages},
+	{"pdp_address", t_pdp_address}, {"deactivate_repeated", t_deactivate_repeated},
+	{"deactivate_answered", t_deactivate_answered}, {"deactivate_status", t_deactivate_status},
+	{"deactivate_unknown", t_deactivate_unknown}, {"deactivate_both", t_deactivate_both},
+	{"deactivate_detached", t_deactivate_detached}, {"sm_messages", t_sm_messages},
 };
 
 int main(int argc, char **argv) {

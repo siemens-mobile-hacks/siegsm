@@ -1,0 +1,202 @@
+sm: the end of a PDP context is asked for until the network answers
+
+TS 24.008 6.1.3.4: DEACTIVATE PDP CONTEXT REQUEST goes out up to five times, T3390 apart. It went out
+once and the context was forgotten at once, so that the network could keep it. The upper layers hear of
+the end at once, as before; another context with this NSAPI waits for the answer.
+
+Against libosmo-gprs 0.2.1.
+
+--- a/include/osmocom/gprs/sm/sm_private.h
++++ b/include/osmocom/gprs/sm/sm_private.h
+@@ -114,6 +114,10 @@ struct gprs_sm_entity {
+ 
+ 	uint8_t ti; /* transaction identifier, 0..6. The MS starts it, so that its messages have the TI flag 0 */
+ 
++	/* 6.1.3.4.1: the DEACTIVATE PDP CONTEXT REQUEST and how often it was sent (T3390) */
++	uint8_t deact_cause;
++	uint8_t deact_attempts;
++
+ 	struct gprs_sm_ms_fsm_ctx ms_fsm;
+ };
+ 
+--- a/src/sm/sm.c
++++ b/src/sm/sm.c
+@@ -41,6 +41,7 @@ struct gprs_sm_ctx *g_sm_ctx;
+ /* TS 24.008 */
+ static struct osmo_tdef T_defs_sm[] = {
+ 	{ .T=3380, .default_val=30, .desc = "" },
++	{ .T=3390, .default_val=8, .desc = "DEACTIVATE PDP CONTEXT REQUEST" },
+ 	{ 0 } /* empty item at the end */
+ };
+ 
+@@ -328,8 +329,7 @@ int gprs_sm_tx_msg(struct gprs_sm_entity *sme, uint8_t transaction_id, uint8_t m
+ /* The network made a PDP context that the MS cannot use: end it on both sides. */
+ static int gprs_sm_act_failed(struct gprs_sm_entity *sme, enum gsm48_gsm_cause cause)
+ {
+-	gprs_sm_tx_msg(sme, sme->ti, GSM48_MT_GSM_DEACT_PDP_REQ, cause);
+-	return osmo_fsm_inst_dispatch(sme->ms_fsm.fi, GPRS_SM_MS_EV_RX_ACT_PDP_CTX_REJ, &cause);
++	return osmo_fsm_inst_dispatch(sme->ms_fsm.fi, GPRS_SM_MS_EV_TX_DEACT_PDP_CTX_REQ, &cause);
+ }
+ 
+ /* 3GPP TS 24.008 § 9.5.2: Activate PDP Context Accept */
+@@ -498,8 +498,10 @@ static int gprs_sm_rx_status(struct gprs_sm_entity *sme, struct gsm48_hdr *gh, u
+ 	LOGSME(sme, LOGL_NOTICE, "Rx SM Status cause='%s' (%u)\n",
+ 	       get_value_string(gsm48_gsm_cause_names, cause), cause);
+ 
+-	/* 6.1.3.7: the network does not know the PDP context */
+-	if (cause == GSM_CAUSE_INVALID_TRANS_ID)
++	/* 6.1.3.7: the network does not know the PDP context. While the MS ends it, 98 says so too */
++	if (cause == GSM_CAUSE_INVALID_TRANS_ID ||
++	    (cause == GSM_CAUSE_MSGT_INCOMP_P_STATE &&
++	     sme->ms_fsm.fi->state == GPRS_SM_MS_ST_PDP_INACTIVE_PENDING))
+ 		return osmo_fsm_inst_dispatch(sme->ms_fsm.fi, GPRS_SM_MS_EV_RX_DEACT_PDP_CTX_REQ, &cause);
+ 	return 0;
+ }
+@@ -537,7 +539,8 @@ int gprs_sm_rx(struct gprs_sm_entity *sme, struct gsm48_hdr *gh, unsigned int le
+ 		rc = gprs_sm_rx_deact_pdp_req(sme, gh, len);
+ 		break;
+ 	case GSM48_MT_GSM_DEACT_PDP_ACK:
+-		/* To gprs_sm_act_failed(), which does not wait for it */
++		if (sme->ms_fsm.fi->state == GPRS_SM_MS_ST_PDP_INACTIVE_PENDING)
++			rc = osmo_fsm_inst_dispatch(sme->ms_fsm.fi, GPRS_SM_MS_EV_RX_DEACT_PDP_CTX_ACC, NULL);
+ 		break;
+ 	case GSM48_MT_GSM_STATUS:
+ 		rc = gprs_sm_rx_status(sme, gh, len);
+--- a/src/sm/sm_ms_fsm.c
++++ b/src/sm/sm_ms_fsm.c
+@@ -37,7 +37,7 @@ static const struct osmo_tdef_state_timeout sm_ms_fsm_timeouts[32] = {
+ 	[GPRS_SM_MS_ST_PDP_ACTIVE_PENDING] = { .T = 3380 },
+ 	[GPRS_SM_MS_ST_PDP_ACTIVE] = {},
+ 	[GPRS_SM_MS_ST_PDP_MODIFY_PENDING] = {},
+-	[GPRS_SM_MS_ST_PDP_INACTIVE_PENDING] = {},
++	[GPRS_SM_MS_ST_PDP_INACTIVE_PENDING] = { .T = 3390 },
+ };
+ 
+ #define sm_ms_fsm_state_chg(fi, NEXT_STATE) \
+@@ -62,6 +62,16 @@ static void pdp_deactivated(struct osmo_fsm_inst *fi, enum gsm48_gsm_cause cause
+ 	gprs_sm_submit_smreg_pdp_deact_ind(ctx->sme, cause);
+ }
+ 
++/* 6.1.3.4.1: the MS ends the PDP context, and the network answers. */
++static void pdp_deactivate(struct osmo_fsm_inst *fi, enum gsm48_gsm_cause cause)
++{
++	struct gprs_sm_ms_fsm_ctx *ctx = (struct gprs_sm_ms_fsm_ctx *)fi->priv;
++
++	ctx->sme->deact_cause = cause;
++	ctx->sme->deact_attempts = 0;
++	sm_ms_fsm_state_chg(fi, GPRS_SM_MS_ST_PDP_INACTIVE_PENDING);
++}
++
+ static void st_sm_ms_pdp_inactive_on_enter(struct osmo_fsm_inst *fi, uint32_t prev_state)
+ {
+ 	/* PDP became inactive, there's no use in keeping it.
+@@ -113,18 +123,22 @@ static void st_sm_ms_pdp_active_pending(struct osmo_fsm_inst *fi, uint32_t event
+ 		 * before this returns, see TS 24.007 C.6. */
+ 		gprs_sm_submit_snsm_act_ind(ctx->sme);
+ 		if (fi->state != GPRS_SM_MS_ST_PDP_ACTIVE) {
+-			gprs_sm_tx_msg(ctx->sme, ctx->sme->ti, GSM48_MT_GSM_DEACT_PDP_REQ, GSM_CAUSE_LLC_SNDCP_FAIL);
+-			pdp_act_failed(fi, GSM_CAUSE_LLC_SNDCP_FAIL);
++			pdp_deactivate(fi, GSM_CAUSE_LLC_SNDCP_FAIL);
++			gprs_sm_submit_smreg_pdp_act_cnf(ctx->sme, GSM_CAUSE_LLC_SNDCP_FAIL);
+ 			break;
+ 		}
+ 		rc = gprs_sm_submit_smreg_pdp_act_cnf(ctx->sme, (enum gsm48_gsm_cause)0);
+ 		if (rc < 0 && fi->state == GPRS_SM_MS_ST_PDP_ACTIVE) {
+ 			/* The upper layers can't use it, e.g. for its type of address */
+-			gprs_sm_tx_msg(ctx->sme, ctx->sme->ti, GSM48_MT_GSM_DEACT_PDP_REQ, GSM_CAUSE_DEACT_REGULAR);
+-			sm_ms_fsm_state_chg(fi, GPRS_SM_MS_ST_PDP_INACTIVE);
++			pdp_deactivate(fi, GSM_CAUSE_DEACT_REGULAR);
+ 			gprs_sm_submit_snsm_deact_ind(ctx->sme);
+ 		}
+ 		break;
++	case GPRS_SM_MS_EV_TX_DEACT_PDP_CTX_REQ:
++		/* The network has a context that the MS cannot use */
++		pdp_deactivate(fi, *((enum gsm48_gsm_cause *)data));
++		gprs_sm_submit_smreg_pdp_act_cnf(ctx->sme, *((enum gsm48_gsm_cause *)data));
++		break;
+ 	case GPRS_SM_MS_EV_NSAPI_ACTIVATED:
+ 		sm_ms_fsm_state_chg(fi, GPRS_SM_MS_ST_PDP_ACTIVE);
+ 		break;
+@@ -135,12 +149,16 @@ static void st_sm_ms_pdp_active_pending(struct osmo_fsm_inst *fi, uint32_t event
+ 
+ static void st_sm_ms_pdp_active(struct osmo_fsm_inst *fi, uint32_t event, void *data)
+ {
++	struct gprs_sm_ms_fsm_ctx *ctx = (struct gprs_sm_ms_fsm_ctx *)fi->priv;
++
+ 	switch (event) {
+ 	case GPRS_SM_MS_EV_RX_DEACT_PDP_CTX_REQ:
+ 		pdp_deactivated(fi, *((enum gsm48_gsm_cause *)data));
+ 		break;
+ 	case GPRS_SM_MS_EV_TX_DEACT_PDP_CTX_REQ:
+-		sm_ms_fsm_state_chg(fi, GPRS_SM_MS_ST_PDP_INACTIVE_PENDING);
++		pdp_deactivate(fi, *((enum gsm48_gsm_cause *)data));
++		gprs_sm_submit_snsm_deact_ind(ctx->sme);
++		gprs_sm_submit_smreg_pdp_deact_ind(ctx->sme, *((enum gsm48_gsm_cause *)data));
+ 		break;
+ 	case GPRS_SM_MS_EV_TX_MOD_PDP_CTX_REQ:
+ 		sm_ms_fsm_state_chg(fi, GPRS_SM_MS_ST_PDP_MODIFY_PENDING);
+@@ -173,14 +191,22 @@ static void st_sm_ms_pdp_modify_pending(struct osmo_fsm_inst *fi, uint32_t event
+ 	}
+ }
+ 
++static void st_sm_ms_pdp_inactive_pending_on_enter(struct osmo_fsm_inst *fi, uint32_t prev_state)
++{
++	struct gprs_sm_entity *sme = ((struct gprs_sm_ms_fsm_ctx *)fi->priv)->sme;
++
++	sme->deact_attempts++;
++	gprs_sm_tx_msg(sme, sme->ti, GSM48_MT_GSM_DEACT_PDP_REQ, sme->deact_cause);
++}
++
++/* SNDCP and the upper layers know already that the context is gone. */
+ static void st_sm_ms_pdp_inactive_pending(struct osmo_fsm_inst *fi, uint32_t event, void *data)
+ {
+ 	switch (event) {
+ 	case GPRS_SM_MS_EV_RX_DEACT_PDP_CTX_ACC:
+-		sm_ms_fsm_state_chg(fi, GPRS_SM_MS_ST_PDP_INACTIVE);
+-		break;
++	case GPRS_SM_MS_EV_RX_DEACT_PDP_CTX_REQ: /* 6.1.3.4.3 b): both sides at once */
+ 	case GPRS_SM_MS_EV_GMM_RELEASE_IND:
+-		pdp_deactivated(fi, GSM_CAUSE_NET_FAIL);
++		sm_ms_fsm_state_chg(fi, GPRS_SM_MS_ST_PDP_INACTIVE);
+ 		break;
+ 	default:
+ 		OSMO_ASSERT(0);
+@@ -216,6 +242,11 @@ static int sm_ms_fsm_timer_cb(struct osmo_fsm_inst *fi)
+ 		/* reinit tx of Act Pdp Ctx Req and rearm timer by re-entering state: */
+ 		sm_ms_fsm_state_chg(ctx->fi, GPRS_SM_MS_ST_PDP_ACTIVE_PENDING);
+ 		break;
++	case 3390:
++		/* 6.1.3.4.3 a): on the fifth expiry the context is erased without an answer */
++		sm_ms_fsm_state_chg(ctx->fi, ctx->sme->deact_attempts < 5 ?
++				    GPRS_SM_MS_ST_PDP_INACTIVE_PENDING : GPRS_SM_MS_ST_PDP_INACTIVE);
++		break;
+ 	default:
+ 		OSMO_ASSERT(0);
+ 	}
+@@ -240,9 +271,11 @@ static struct osmo_fsm_state sm_ms_fsm_states[] = {
+ 			X(GPRS_SM_MS_EV_RX_ACT_PDP_CTX_ACC) |
+ 			X(GPRS_SM_MS_EV_NSAPI_ACTIVATED) |
+ 			X(GPRS_SM_MS_EV_RX_DEACT_PDP_CTX_REQ) |
++			X(GPRS_SM_MS_EV_TX_DEACT_PDP_CTX_REQ) |
+ 			X(GPRS_SM_MS_EV_GMM_RELEASE_IND),
+ 		.out_state_mask =
+ 			X(GPRS_SM_MS_ST_PDP_INACTIVE) |
++			X(GPRS_SM_MS_ST_PDP_INACTIVE_PENDING) |
+ 			X(GPRS_SM_MS_ST_PDP_ACTIVE_PENDING) |
+ 			X(GPRS_SM_MS_ST_PDP_ACTIVE),
+ 		.name = "PDP_ACTIVE_PENDING",
+@@ -278,10 +311,13 @@ static struct osmo_fsm_state sm_ms_fsm_states[] = {
+ 	[GPRS_SM_MS_ST_PDP_INACTIVE_PENDING] = {
+ 		.in_event_mask =
+ 			X(GPRS_SM_MS_EV_RX_DEACT_PDP_CTX_ACC) |
++			X(GPRS_SM_MS_EV_RX_DEACT_PDP_CTX_REQ) |
+ 			X(GPRS_SM_MS_EV_GMM_RELEASE_IND),
+ 		.out_state_mask =
+-			X(GPRS_SM_MS_ST_PDP_INACTIVE),
++			X(GPRS_SM_MS_ST_PDP_INACTIVE) |
++			X(GPRS_SM_MS_ST_PDP_INACTIVE_PENDING),
+ 		.name = "PDP_INACTIVE_PENDING",
++		.onenter = st_sm_ms_pdp_inactive_pending_on_enter,
+ 		.action = st_sm_ms_pdp_inactive_pending,
+ 	},
+ };

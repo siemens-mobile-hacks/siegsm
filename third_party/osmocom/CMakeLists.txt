@@ -321,7 +321,7 @@ foreach(p rlcmac-n3104-freed-tbf rlcmac-t3168-single-block rlcmac-starting-time 
 		rlcmac-packet-access rlcmac-alloc-fail llc-alloc-fail sndcp-alloc-fail rlcmac-packet-timing
 		rlcmac-control-ack rlcmac-power-control rlcmac-access-retry rlcmac-invalid-messages
 		rlcmac-llc-queue llc-peer-frames sndcp-peer-frames gmm-procedures sm-procedures gmm-time
-		gmm-mobility)
+		gmm-mobility sm-deactivate)
 	set(patch "${CMAKE_CURRENT_LIST_DIR}/patches/${p}.patch")
 	list(APPEND rlcmac_patches "${patch}")
 	list(APPEND rlcmac_patch_cmds

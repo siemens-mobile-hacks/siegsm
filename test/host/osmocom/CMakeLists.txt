@@ -372,7 +372,9 @@ if(TARGET l23_mobile)
 			periodic new_cell_retry combined combined_moved combined_partial combined_refused
 			combined_unanswered combined_lost combined_detach si13_late mode_change request_ies equivalent
 			sim_identity sim_key sim_without auth_reject pdp_request pdp_unanswered pdp_refused
-			pdp_deactivated pdp_sapi pdp_address sm_messages)
+			pdp_deactivated pdp_sapi pdp_address sm_messages deactivate_repeated
+			deactivate_answered deactivate_status deactivate_unknown deactivate_both
+			deactivate_detached)
 		add_test(NAME osmocom.packet_data_${mode} COMMAND test_packet_data ${mode})
 	endforeach()
 
