@@ -743,6 +743,111 @@ static void test_choice_not_now(void) {
 	gone();
 }
 
+/* A call keeps its cell, and the one that waits for its re-establishment keeps the search for one. */
+static void test_choice_in_call(void) {
+	enum { AUTOMATIC, FORGOTTEN, CANCELLED, SILENT, WAYS };
+
+	for (unsigned i = 0; i < 4 * WAYS; i++) {
+		const unsigned way = i % WAYS;
+		const bool lost = i / WAYS & 1, stuck = i / WAYS & 2;
+		struct gsm48_mm_conn conn = {.protocol = GSM48_PDISC_CC};
+
+		at_home();
+		if (way == SILENT) {
+			assert(osmo_l23_network_choose(262, 2, false) == 0);
+			loop(1000);
+			assert(told.state == L23_NETWORK_TRYING && on(262, 2));
+		} else {
+			search();
+		}
+		if (way == AUTOMATIC) {
+			assert(osmo_l23_network_choose(262, 3, false) == 0);
+			loop(1000);
+			event(GSM322_EVENT_REG_SUCCESS);
+			loop(1000);
+			assert(told.state == L23_NETWORK_CHOSEN && on(262, 3));
+		}
+
+		llist_add(&conn.list, &phone->mmlayer.mm_conn);
+		gsm322(GSM322_EVENT_LEAVE_IDLE, false);
+		phone->rrlayer.state = GSM48_RR_ST_DEDICATED;
+		phone->mmlayer.state = GSM48_MM_ST_MM_CONN_ACTIVE;
+		if (lost) { /* and the search for a cell has begun */
+			phone->rrlayer.state = GSM48_RR_ST_IDLE;
+			phone->mmlayer.state = GSM48_MM_ST_WAIT_REEST;
+			gsm322_link_lost(phone);
+			cs->state = cs->state == GSM322_CONNECTED_MODE_1 ? GSM322_C5_CHOOSE_CELL : GSM322_C9_CHOOSE_ANY_CELL;
+		}
+		const int state = cs->state;
+		const unsigned scanned = scans;
+
+		if (way == AUTOMATIC)
+			assert(osmo_l23_network_automatic() == 0);
+		if (way == CANCELLED)
+			assert(osmo_l23_network_cancel() == 0);
+		loop(200000);
+		assert(cs->state == state && scans == scanned);
+		assert(!told.manual && told.state == (way == SILENT ? L23_NETWORK_NOT_FOUND : L23_NETWORK_IDLE));
+		assert(osmo_l23_network_search() == 0);
+		loop(500);
+		assert(told.state == L23_NETWORK_BUSY && !told.manual && cs->state == state && scans == scanned);
+
+		/* The call is over. Its channel may still be there, for a while at most. */
+		llist_del(&conn.list);
+		phone->mmlayer.state = GSM48_MM_ST_WAIT_NETWORK_CMD;
+		loop(4000);
+		assert(cs->state == state && scans == scanned);
+		if (stuck) {
+			loop(12000);
+		} else {
+			phone->rrlayer.state = GSM48_RR_ST_IDLE;
+			phone->mmlayer.state = GSM48_MM_ST_MM_IDLE;
+			if (!lost)
+				gsm322(GSM322_EVENT_RET_IDLE, false);
+			loop(500);
+		}
+		/* The automatic choice starts with the last network the phone was registered on. */
+		assert(automatic() && scans > scanned && (way == AUTOMATIC ? on(262, 3) : on(1, 1)));
+		phone->rrlayer.state = GSM48_RR_ST_IDLE;
+		phone->mmlayer.state = GSM48_MM_ST_MM_IDLE;
+		event(GSM322_EVENT_REG_SUCCESS);
+		assert(plmn->state == GSM322_A2_ON_PLMN);
+		/* Nothing blocks the next search. */
+		search();
+		assert(osmo_l23_network_cancel() == 0);
+		loop(1000);
+		assert(automatic() && cs->state == GSM322_C3_CAMPED_NORMALLY);
+		gone();
+	}
+}
+
+/* A search asked for during the wait for the end of a call keeps the way back. */
+static void test_choice_after_call(void) {
+	struct gsm48_mm_conn conn = {.protocol = GSM48_PDISC_CC};
+
+	at_home();
+	search();
+	assert(osmo_l23_network_choose(262, 3, false) == 0);
+	loop(1000);
+	event(GSM322_EVENT_REG_SUCCESS);
+	loop(1000);
+	llist_add(&conn.list, &phone->mmlayer.mm_conn);
+	phone->rrlayer.state = GSM48_RR_ST_DEDICATED;
+	assert(osmo_l23_network_automatic() == 0);
+	loop(1000);
+	llist_del(&conn.list);
+	assert(osmo_l23_network_search() == 0);
+	loop(1000);
+	assert(told.state == L23_NETWORK_SEARCHING && !told.manual);
+	phone->rrlayer.state = GSM48_RR_ST_IDLE;
+	loop(1000);
+	assert(told.state == L23_NETWORK_LIST && !told.manual);
+	assert(osmo_l23_network_cancel() == 0);
+	loop(1000);
+	assert(automatic() && on(262, 3));
+	gone();
+}
+
 /* A start with a chosen network that refuses the phone, or a SIM without a last network. */
 static void test_choice_start(void) {
 	for (unsigned fresh = 0; fresh < 2; fresh++) {
@@ -957,6 +1062,8 @@ int main(void) {
 	test_choice();
 	test_choice_fails();
 	test_choice_not_now();
+	test_choice_in_call();
+	test_choice_after_call();
 	test_choice_start();
 	return 0;
 }

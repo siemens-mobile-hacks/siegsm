@@ -64,6 +64,11 @@ static struct {
 static struct osmo_plmn_id trying;
 static uint8_t later; /* OP_SEARCH or OP_CHOOSE until the channel is released */
 static struct osmo_plmn_id later_plmn;
+/* The way back to the choice from before, which a call holds up */
+static struct {
+	bool due, manual;
+	unsigned wait; /* ticks for the call's channel */
+} way_back;
 
 static struct osmocom_ms *first_ms(void) {
 	if (!ms_list.next || llist_empty(&ms_list))
@@ -147,29 +152,56 @@ static void automatic_mode(struct osmocom_ms *ms) {
 	ms->plmn.state = GSM322_M3_NOT_ON_PLMN;
 }
 
+static bool chosen(const struct osmocom_ms *ms) {
+	return way_back.due ? way_back.manual : ms->settings.plmn_mode == PLMN_MODE_MANUAL;
+}
+
+/* gsm322.c looks for a new network's cell at once, whatever the phone does. A call would lose its cell
+ * with that, and one that waits for its re-establishment the search for one; its connection stays in
+ * MM's list all the time. */
+static bool keeps_cell(const struct osmocom_ms *ms) {
+	if (in_call(ms)) {
+		way_back.wait = WAIT_S * 1000 / TICK_MS;
+		return true;
+	}
+	if (idle(ms) || !way_back.wait)
+		return false;
+	way_back.wait--;
+	return true;
+}
+
 static void go(uint8_t next) {
 	phase = next;
 	ticks = 0;
-	if (next == L23_NETWORK_IDLE)
+	if (next == L23_NETWORK_IDLE && !way_back.due)
 		osmo_timer_del(&timer);
 	else
 		osmo_timer_schedule(&timer, 0, TICK_MS * 1000);
 }
 
-/* Ends a search, a list or a try without a registration. */
-static void back(struct osmocom_ms *ms, uint8_t state) {
-	bool manual = before.manual && before.plmn.mcc && (phase != L23_NETWORK_TRYING ||
-	                                                   osmo_plmn_cmp(&before.plmn, &trying) != 0);
-
+static void go_back(struct osmocom_ms *ms) {
+	way_back.due = false;
 	go(L23_NETWORK_IDLE);
-	if (manual && ms->subscr.sim_valid) {
+	if (way_back.manual && ms->subscr.sim_valid) {
 		manual_mode(ms);
 		send(ms, GSM322_EVENT_CHOOSE_PLMN, &before.plmn);
 	} else {
 		automatic_mode(ms);
 	}
-	LOGP(DPLMN, LOGL_NOTICE, "Back to the %s choice of the network\n", manual ? "last" : "automatic");
-	tell(state, manual);
+	LOGP(DPLMN, LOGL_NOTICE, "Back to the %s choice of the network\n", way_back.manual ? "last" : "automatic");
+}
+
+/* Ends a search, a list or a try without a registration. */
+static void back(struct osmocom_ms *ms, uint8_t state) {
+	way_back.manual = before.manual && before.plmn.mcc && (phase != L23_NETWORK_TRYING ||
+	                                                       osmo_plmn_cmp(&before.plmn, &trying) != 0);
+	way_back.due = true;
+	way_back.wait = 0;
+	if (keeps_cell(ms))
+		go(L23_NETWORK_IDLE);
+	else
+		go_back(ms);
+	tell(state, way_back.manual);
 }
 
 /* The network said no to this SIM, for itself or for the area here. */
@@ -242,12 +274,16 @@ static void tick(void *data) {
 	osmo_timer_schedule(&timer, 0, TICK_MS * 1000);
 	if (!ms || !ms->subscr.sim_valid) {
 		later = OP_NONE;
+		way_back.due = false;
 		go(L23_NETWORK_IDLE);
 		if (ms)
 			automatic_mode(ms);
 		tell(L23_NETWORK_NO_SIM, false);
 	} else if (later) {
 		run(later, &later_plmn);
+	} else if (phase == L23_NETWORK_IDLE) {
+		if (!keeps_cell(ms))
+			go_back(ms);
 	} else if (phase == L23_NETWORK_SEARCHING) {
 		searching(ms);
 	} else if (phase == L23_NETWORK_TRYING) {
@@ -272,8 +308,10 @@ static void forget_list(struct osmocom_ms *ms) {
 static void remember(const struct osmocom_ms *ms) {
 	if (phase != L23_NETWORK_IDLE)
 		return;
-	before.manual = ms->settings.plmn_mode == PLMN_MODE_MANUAL;
-	before.plmn = ms->plmn.plmn;
+	before.manual = chosen(ms);
+	if (!way_back.due)
+		before.plmn = ms->plmn.plmn;
+	way_back.due = false;
 }
 
 static void run(uint8_t op, const struct osmo_plmn_id *plmn) {
@@ -291,7 +329,7 @@ static void run(uint8_t op, const struct osmo_plmn_id *plmn) {
 		if (phase != L23_NETWORK_IDLE)
 			back(ms, L23_NETWORK_IDLE);
 		else if (choice.state == L23_NETWORK_SEARCHING) /* before the search was taken up */
-			tell(L23_NETWORK_IDLE, ms->settings.plmn_mode == PLMN_MODE_MANUAL);
+			tell(L23_NETWORK_IDLE, chosen(ms));
 		return;
 	}
 	if (op == OP_AUTOMATIC) {
@@ -300,7 +338,7 @@ static void run(uint8_t op, const struct osmo_plmn_id *plmn) {
 		return;
 	}
 	if (!ms->subscr.sim_valid) {
-		tell(L23_NETWORK_NO_SIM, ms->settings.plmn_mode == PLMN_MODE_MANUAL);
+		tell(L23_NETWORK_NO_SIM, chosen(ms));
 		return;
 	}
 	if (!idle(ms) && !in_call(ms) && (later != op || ticks <= WAIT_S * 1000 / TICK_MS)) {
@@ -312,14 +350,13 @@ static void run(uint8_t op, const struct osmo_plmn_id *plmn) {
 		ticks = 0;
 		if (op == OP_CHOOSE)
 			trying = *plmn;
-		tell(op == OP_CHOOSE ? L23_NETWORK_TRYING : L23_NETWORK_SEARCHING,
-		     ms->settings.plmn_mode == PLMN_MODE_MANUAL);
+		tell(op == OP_CHOOSE ? L23_NETWORK_TRYING : L23_NETWORK_SEARCHING, chosen(ms));
 		return;
 	}
 	later = OP_NONE;
 	if (!idle(ms)) {
 		go(phase);
-		tell(L23_NETWORK_BUSY, ms->settings.plmn_mode == PLMN_MODE_MANUAL);
+		tell(L23_NETWORK_BUSY, chosen(ms));
 		return;
 	}
 	remember(ms);
@@ -343,7 +380,7 @@ static void run(uint8_t op, const struct osmo_plmn_id *plmn) {
 void osmo_l23_network_update(void) {
 	struct osmocom_ms *ms = first_ms();
 
-	if (!ms || later || phase != L23_NETWORK_IDLE || !settled(ms))
+	if (!ms || later || way_back.due || phase != L23_NETWORK_IDLE || !settled(ms))
 		return;
 	/* As the configuration has it, at the start */
 	if (choice.manual != (ms->settings.plmn_mode == PLMN_MODE_MANUAL))

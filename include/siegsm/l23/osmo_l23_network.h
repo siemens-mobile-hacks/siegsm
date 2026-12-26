@@ -13,7 +13,9 @@ extern "C" {
  * keeps the phone on that network. Whatever doesn't lead to a registration leads back to the way the
  * network was chosen before: a search that found nothing, was cancelled or whose list nobody used, and a
  * network that isn't there or refuses the phone. A chosen network that refuses the phone later, or a
- * SIM without a last network at the start, leads to the automatic choice.
+ * SIM without a last network at the start, leads to the automatic choice. During a call, also one that
+ * waits for its re-establishment, a search and a choice are L23_NETWORK_BUSY, and every way back is
+ * told at once and taken after the call.
  */
 enum l23_network_state {
 	L23_NETWORK_IDLE = 0,

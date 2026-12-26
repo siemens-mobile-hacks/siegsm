@@ -203,3 +203,4 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
   `telephony: call lost its radio link` and `telephony: call re-established`.
 - GSM off in a connection on a cell without IMSI attachment ends the connection and the SIM's session at once
   (`mobile-detach-connection.patch`).
+- The way back from a search or a choice of a network, and to the automatic choice, waits for the end of a call.
