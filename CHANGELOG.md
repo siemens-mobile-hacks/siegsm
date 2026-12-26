@@ -204,3 +204,14 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
 - GSM off in a connection on a cell without IMSI attachment ends the connection and the SIM's session at once
   (`mobile-detach-connection.patch`).
 - The way back from a search or a choice of a network, and to the automatic choice, waits for the end of a call.
+- Added `siegsm/l23/osmo_l23_channels.h`: the channels of the networks used last, for the application to
+  save. Layer23 reads them at the start from its `.ba` file.
+- Added `osmo_l23_sim_refresh()`; SIM Toolkit's REFRESH of kinds 0 to 3 reads the card again.
+- A call that was hung up is `L23_CALL_ENDED` at once, and the next number can be dialled while the network
+  clears the old one. Requests during a location update wait for its end. MODIFY is refused with a
+  message, so that the call can still be held.
+- `osmo_l23_sms_callbacks`: only `-ENOSPC` is answered as a full memory (22), any other error with 111.
+- USSD: 60 s for every answer. A network of phase 1 gets the request in its own form.
+- Areas that refused packet data are tried again after 12 hours, networks after 24.
+- The SIM's list of forbidden networks is not written when it could not be read. An IMSI shorter than its
+  file is accepted. The key and its number change together, after the card's answer.

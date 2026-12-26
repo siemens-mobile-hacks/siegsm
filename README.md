@@ -71,8 +71,9 @@ SieGSM advertises GPRS class 1, because its scheduler runs one timeslot.
 A submit goes out through layer23's event loop, with the service centre of the SIM's SMSP record or
 a configured one. Its success means RP-ACK from the service centre; whether the recipient got the
 message comes in a separate status report. A received message goes to the application's callback,
-which stores it before the RP-ACK is sent; a storage failure is answered with a memory-capacity
-error. Permission, registration, the message store and the UI are the application's.
+which stores it before the RP-ACK is sent. Only a full store (`-ENOSPC`) is answered with "memory
+capacity exceeded", which makes the network wait for `osmo_l23_sms_memory_available()`; any other failure
+is a protocol error, and the network sends the message again. Permission, registration, the message store and the UI are the application's.
 
 The codec in `include/siegsm/sms.h` packs UTF-8 into the GSM default and extension alphabets (160
 septets) or UCS-2 big endian (70 BMP characters) in one TPDU. `siegsm_sms_split()` builds

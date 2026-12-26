@@ -198,6 +198,7 @@ included on their own.
 | `siegsm/l23/osmo_l23_fdn.h` | fixed dialling: whether the SIM allows a number, switching it, its list |
 | `siegsm/l23/osmo_l23_apn.h` | the access point with user and password |
 | `siegsm/l23/osmo_l23_network.h` | choosing the network by hand: search, list, choose, back to automatic |
+| `siegsm/l23/osmo_l23_channels.h` | the channels of the networks used last, for the next start |
 | `siegsm/l23/osmo_l23_time.h` | the network's time, zone and daylight saving |
 | `siegsm/l23/osmo_l23_cell.h`, `l23_rxqual.h` | serving and neighbour cells, quality |
 | `siegsm/l23/osmo_l23_pdp.h` | GPRS PDP follow-ups (DNS, SNDCP segment size) |
@@ -247,6 +248,20 @@ the state, and a callback on layer23's thread every change of it. Whatever ends 
 goes back to the way and the network from before, so a host may leave at any point. The host keeps
 `manual` in the configuration (`network-selection-mode`) if the choice is to outlive a restart; the
 network itself is the SIM's last one.
+
+**Known channels.** A start looks first on the channels where it last found its network, from the file
+`<name>.ba` beside the VTY configuration, named after its `ms` entry (`1.ba`). SieGSM reads that file and
+writes it only when the stack ends. `osmo_l23_channels()` gives its contents for up to four networks, the
+newest first, or 0 if nothing has changed since the start. They change with almost every cell, so save
+them when the radio goes off, not while it is on. `osmo_l23_channels_valid()` tells a cut file.
+
+**A changed card.** When the SIM reports changed files (SIM Toolkit's REFRESH, kinds 0 to 3), the phone leaves
+the network, reads the whole card again and registers. The card is not reset, so no PIN is needed. A
+REFRESH during a call is refused, and so is one that asks for a reset.
+
+**Calls.** `osmo_l23_call_hangup()` frees the phone at once: the state is `L23_CALL_ENDED` and another number,
+also an emergency number, can be dialled while the network still clears the old call. A request during a
+location update waits for its end instead of being refused.
 
 **Network time.** `network_time` reports the time and zone of MM INFORMATION and GMM INFORMATION.
 Most networks send them after a location update, many never do. The time is UTC and the zone
