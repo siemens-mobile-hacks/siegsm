@@ -195,7 +195,7 @@ included on their own.
 | `siegsm/l23/osmo_l23_ussd.h`, `siegsm/ussd.h` | USSD requests and replies |
 | `siegsm/l23/osmo_l23_sim.h` | PIN and PUK entry, changing them, SIM SMS records |
 | `siegsm/l23/osmo_l23_waiting.h` | what waits in the network's mailboxes, on the SIM |
-| `siegsm/l23/osmo_l23_fdn.h` | fixed dialling: whether the SIM allows a number |
+| `siegsm/l23/osmo_l23_fdn.h` | fixed dialling: whether the SIM allows a number, switching it, its list |
 | `siegsm/l23/osmo_l23_time.h` | the network's time, zone and daylight saving |
 | `siegsm/l23/osmo_l23_cell.h`, `l23_rxqual.h` | serving and neighbour cells, quality |
 | `siegsm/l23/osmo_l23_pdp.h` | GPRS PDP follow-ups (DNS, SNDCP segment size) |
@@ -227,6 +227,12 @@ before anything is queued, takes one at a time, and reaches only a card that is 
 PIN. Each accepted one ends in one `code_result`; nothing is repeated here either. A wrong old PIN
 costs a try of that PIN: when it was the PIN's last one, the SIM asks for its PUK as after a start.
 `l1_pin2_tries()`, `l1_puk2_tries()` and `l1_pin_on()` tell what the card last said.
+
+**Fixed dialling.** `osmo_l23_fdn_switch()` turns it on and off, `osmo_l23_fdn_write()` changes a place
+of the SIM's list, and `osmo_l23_fdn_count()` and `osmo_l23_fdn_get()` read the list, also while it is
+off. A change takes PIN2 as the user typed it, once; the card remembers it until its next reset, so
+further changes can go without (NULL), and `SIEGSM_PIN_WRONG` then means that it wants PIN2 again.
+The end is one `code_result`. After a change without a verdict the card's files are read again.
 
 **Network time.** `network_time` reports the time and zone of MM INFORMATION and GMM INFORMATION.
 Most networks send them after a location update, many never do. The time is UTC and the zone

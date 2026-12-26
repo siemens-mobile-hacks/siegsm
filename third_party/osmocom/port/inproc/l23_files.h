@@ -40,8 +40,12 @@ void l23_waiting_status(unsigned record, unsigned count, const uint8_t *data, si
 void l23_waiting_cphs(unsigned record, unsigned count, const uint8_t *data, size_t n);
 void l23_waiting_end(int result, bool valid);
 
+/* Reads the state and the list of fixed dialling once more. */
+void l23_files_again_fdn(void);
+
 /* l23_fdn.c */
 bool l23_fdn_wanted(void);
+bool l23_fdn_wanted_off(void);
 bool l23_fdn_on(void);
 void l23_fdn_forget(void);
 void l23_fdn_phonebook(int result, bool valid);
@@ -50,3 +54,20 @@ void l23_fdn_records_end(int result, bool valid);
 bool l23_fdn_extended(void);
 void l23_fdn_extension(unsigned record, unsigned count, const uint8_t *data, size_t n);
 void l23_fdn_extensions_end(int result, bool valid);
+/* The record of EF-FDN with this name and number, n its length (at most 255): 0, -EINVAL, -EILSEQ (the
+ * name is no UTF-8), -E2BIG (the number) or -ENAMETOOLONG. */
+int l23_fdn_encode(const char *name, const char *number, uint8_t *out, size_t *n);
+/* The card took a record. The EXT2 record that nothing refers to any more, or 0. */
+unsigned l23_fdn_written(unsigned record, const uint8_t *data, size_t n);
+void l23_fdn_switched(bool on);
+void l23_fdn_unsure(void);
+
+/* l23_fdn_edit.c. A job's end is told on layer23's thread. */
+struct osmocom_ms;
+struct l23_fdn_change;
+void l23_fdn_change_run(struct osmocom_ms *ms, struct l23_fdn_change *change);
+void l23_fdn_change_forget(void);
+
+/* l23_sim.c: hands it to layer23's thread, which gives it to l23_fdn_change_run(). -ENOTCONN: no app
+ * running; -EBUSY: another code or change waits. */
+int l23_sim_change_queue(struct l23_fdn_change *change);

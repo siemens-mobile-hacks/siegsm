@@ -24,6 +24,7 @@
 #include <siegsm/l23/osmo_l23_sim.h>
 
 #include "../../../../src/events.h"
+#include "l23_files.h"
 
 #define PIN_MAX 8
 #define PUK_LEN 8
@@ -38,6 +39,7 @@ static struct sim_code {
 	enum l23_sim_code code;
 	char now[PIN_MAX + 1], next[PIN_MAX + 1];
 } code_pending;
+static struct l23_fdn_change *change_pending;
 static bool insert_pending;
 static bool pin_lost;
 static bool suspended, detaching;
@@ -366,6 +368,8 @@ static int wake_read(struct osmo_fd *ofd, unsigned int what) {
 	memset(puk_pending, 0, sizeof(puk_pending));
 	code = code_pending;
 	memset(&code_pending, 0, sizeof(code_pending));
+	struct l23_fdn_change *change = change_pending;
+	change_pending = NULL;
 	bool off = suspended, lost = pin_lost;
 	pin_lost = false;
 	insert = insert_pending;
@@ -378,6 +382,9 @@ static int wake_read(struct osmo_fd *ofd, unsigned int what) {
 		        llist_first_entry(&ms_list, struct osmocom_ms, entity), &code);
 		memset(&code, 0, sizeof(code));
 	}
+	if (change)
+		l23_fdn_change_run(off || llist_empty(&ms_list) ? NULL :
+		        llist_first_entry(&ms_list, struct osmocom_ms, entity), change);
 	if (llist_empty(&ms_list)) {
 		pthread_mutex_lock(&pin_mutex);
 		detaching = false;
@@ -473,7 +480,7 @@ int osmo_l23_sim_code(enum l23_sim_code code, const char *now, const char *new_c
 	    (sets && !digits(new_code, 4, PIN_MAX)))
 		return -EINVAL;
 	pthread_mutex_lock(&pin_mutex);
-	if (code_pending.due) {
+	if (code_pending.due || change_pending) {
 		ret = -EBUSY;
 	} else {
 		code_pending.due = true;
@@ -484,6 +491,25 @@ int osmo_l23_sim_code(enum l23_sim_code code, const char *now, const char *new_c
 		if (eventfd_write(wake_fd, 1) != 0) {
 			ret = -EIO;
 			memset(&code_pending, 0, sizeof(code_pending));
+		}
+	}
+	pthread_mutex_unlock(&pin_mutex);
+	return ret;
+}
+
+int l23_sim_change_queue(struct l23_fdn_change *change) {
+	int ret = 0;
+
+	if (wake_fd < 0)
+		return -ENOTCONN;
+	pthread_mutex_lock(&pin_mutex);
+	if (code_pending.due || change_pending) {
+		ret = -EBUSY;
+	} else {
+		change_pending = change;
+		if (eventfd_write(wake_fd, 1) != 0) {
+			change_pending = NULL;
+			ret = -EIO;
 		}
 	}
 	pthread_mutex_unlock(&pin_mutex);

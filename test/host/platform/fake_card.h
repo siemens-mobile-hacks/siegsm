@@ -27,6 +27,8 @@ static struct {
 	uint8_t odd_sw1;     /* the PIN commands' status word instead of a verdict */
 	unsigned verifies, unblocks, starts;
 	unsigned codes;      /* CHANGE, DISABLE, ENABLE CHV, and UNBLOCK CHV2 */
+	unsigned verifies2;  /* CHV2 */
+	bool open2, adn_invalid;
 	bool open;           /* CHV1 passed since the reset */
 	uint16_t file, dir;
 	uint8_t in[5 + 255], out[260];
@@ -80,7 +82,7 @@ static void card_run(void) {
 		uint16_t id = (uint16_t)(c[5] << 8 | c[6]);
 		bool dir = c[5] == 0x3f || c[5] == 0x7f;
 
-		if (!dir && id != 0x2fe2 && id != 0x6f07 && id != 0x6f7e) {
+		if (!dir && id != 0x2fe2 && id != 0x6f07 && id != 0x6f7e && id != 0x6f3a) {
 			card_say("", 0, 0x94, 0x04);
 			return;
 		}
@@ -92,6 +94,10 @@ static void card_run(void) {
 		response[4] = c[5];
 		response[5] = c[6];
 		response[6] = c[5] == 0x3f ? 1 : dir ? 2 : 4;
+		if (!dir) {
+			response[11] = !card.adn_invalid;
+			response[12] = 2;
+		}
 		card_counters(response);
 		card_say("", 0, 0x9f, dir ? 22 : 15);
 	} else if (c[1] == 0xf2) {
@@ -109,6 +115,14 @@ static void card_run(void) {
 		else
 			card_say(card.file == 0x2fe2 ? card.iccid : card.file == 0x6f07 ? imsi : blank, c[4],
 			         0x90, 0);
+	} else if (c[1] == 0x20 && chv2) {
+		card.verifies2++;
+		card.open2 = card_judge(c + 5, card.pin2, &card.tries2, 3);
+	} else if (c[1] == 0x04 || c[1] == 0x44) {
+		assert(card.file == 0x6f3a);
+		card_say("", 0, card.open2 ? 0x90 : 0x98, card.open2 ? 0 : 0x04);
+		if (card.open2)
+			card.adn_invalid = c[1] == 0x04;
 	} else if (c[1] == 0x20) {
 		card.verifies++;
 		card.open = card_judge(c + 5, card.pin, &card.tries, 3);
@@ -162,6 +176,7 @@ int simhw_activate(void) {
 
 	card.starts++;
 	card.open = card.pin_off;
+	card.open2 = false;
 	card.dir = 0x3f00;
 	card.file = 0;
 	card.in_len = card.out_pos = card.out_len = 0;

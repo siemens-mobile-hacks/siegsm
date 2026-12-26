@@ -20,6 +20,9 @@ void siegsm_event_code_result(enum l23_sim_code code, enum siegsm_pin_result res
 	(void)result;
 	(void)tries;
 }
+struct l23_fdn_change;
+void l23_fdn_change_run(struct osmocom_ms *ms, struct l23_fdn_change *c) { (void)ms; (void)c; abort(); }
+
 static struct osmocom_ms phone;
 static struct osmo_fd *wake;
 static int removes, inserts;

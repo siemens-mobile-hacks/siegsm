@@ -21,6 +21,11 @@
 #include <siegsm/l23/osmo_l23_sms.h>
 #include <siegsm/l23/osmo_l23_waiting.h>
 
+#include <siegsm/l1.h>
+#include <siegsm/siegsm.h>
+
+#include "../../../src/events.h"
+#include "../../../src/text.h"
 #include "l23_files.h"
 #include "l23_names.h"
 
@@ -35,6 +40,26 @@ int sap_close(struct osmocom_ms *ms) { (void)ms; abort(); }
 int sap_send_apdu(struct osmocom_ms *ms, uint8_t *a, uint16_t n) { (void)ms; (void)a; (void)n; abort(); }
 void osmo_l23_sim_sms_size(uint32_t h, unsigned b, unsigned s) { (void)h; (void)b; (void)s; }
 int osmo_l23_sim_sms_updating(uint32_t h, unsigned r) { (void)h; (void)r; return 0; }
+
+static struct l23_fdn_change *change_queued;
+int l23_sim_change_queue(struct l23_fdn_change *c) {
+	assert(!change_queued);
+	change_queued = c;
+	return 0;
+}
+/* l1.c's part: what the card said to VERIFY CHV2. */
+int l1_pin2_tries(void) { return (int)card.pin2_tries; }
+enum siegsm_pin_result l1_pin2_verdict(uint8_t *tries) {
+	*tries = card.pin2_open ? 0 : (uint8_t)card.pin2_tries;
+	return card.pin2_open ? SIEGSM_PIN_OK : card.pin2_tries ? SIEGSM_PIN_WRONG : SIEGSM_PIN_BLOCKED;
+}
+static struct { int events, code, result, tries; } verdict;
+void siegsm_event_code_result(enum l23_sim_code code, enum siegsm_pin_result result, uint8_t tries) {
+	verdict.events++;
+	verdict.code = (int)code;
+	verdict.result = (int)result;
+	verdict.tries = tries;
+}
 
 static struct osmocom_ms *ms;
 static uint8_t queued[300];
@@ -112,7 +137,10 @@ static void insert(unsigned commands) {
 }
 
 static void begin(void) {
+	for (unsigned i = 0; i < card.n; i++)
+		free(card.files[i].own);
 	memset(&card, 0, sizeof(card));
+	card.pin2_tries = 3;
 	card_put(0x7f20, 0x6f07, 0, imsi, sizeof(imsi));
 	card_put(0x7f20, 0x6f7e, 0, loci, sizeof(loci));
 	card_put(0x7f20, 0x6fae, 0, &phase2, 1);
@@ -313,6 +341,176 @@ static void unreadable(void) {
 	osmo_gettimeofday_override = false;
 }
 
+/* The change that was asked for: its one result, and how often PIN2 went to the card. */
+static void result(int asked, int code, int result, int tries, unsigned verifies) {
+	int events = verdict.events;
+	unsigned before = card.pin2_verifies;
+
+	assert(!asked && change_queued);
+	struct l23_fdn_change *c = change_queued;
+	change_queued = NULL;
+	l23_fdn_change_run(ms, c);
+	run(-1u);
+	assert(verdict.events == events + 1 && verdict.code == code && verdict.result == result &&
+	       verdict.tries == tries && card.pin2_verifies == before + verifies);
+}
+
+static const uint8_t *record(unsigned n) { return card_file(0x6f3b)->data + (n - 1) * 16; }
+
+/* Names as the card keeps them, and back. */
+static void names_coded(void) {
+	static const struct { const char *text; int n; uint8_t first; } cases[] = {
+	        {"", 0, 0}, {"Ab", 2, 'A'}, {"@[", 3, 0}, /* an escape in front of the bracket */
+	        {"\u0410\u043d\u043d\u0430 M", 9, 0x81}, /* one half page and GSM characters */
+	        {"\u4e2d\u0416", 5, 0x80}, {"\u00e7", 3, 0x80}, {"\u20ac", 2, 27}};
+	uint8_t data[40];
+	char text[64];
+
+	for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+		int n = cases[i].n;
+		memset(data, 0xff, sizeof(data));
+		assert(stk_alpha_encode(cases[i].text, data, sizeof(data)) == n);
+		assert(!n || data[0] == cases[i].first);
+		assert(!stk_alpha(data, 14, text, sizeof(text)));
+		assert(!strcmp(text, cases[i].text));
+		assert(!n || stk_alpha_encode(cases[i].text, data, (size_t)n - 1) == -E2BIG);
+	}
+	assert(stk_alpha_encode("\xf0\x9f\x98\x80", data, sizeof(data)) == -EILSEQ);
+	assert(stk_alpha_encode("a\xd0", data, sizeof(data)) == -EILSEQ);
+}
+
+/* Switching fixed dialling and writing its list (stock-sim.md 2.8). */
+static void edits(void) {
+	struct l23_fdn_entry e;
+
+	osmo_gettimeofday_override = true;
+	begin();
+	the_list();
+	memset(ext2, 0xff, sizeof(ext2));
+	memcpy(ext2[1], (uint8_t[]){2, 2, 0x66, 0xf7}, 4);
+	card_put(0x7f10, 0x6f4b, 13, ext2, sizeof(ext2));
+	card_file(0x6f3a)->pin2 = card_file(0x6f3b)->pin2 = card_file(0x6f4b)->pin2 = true;
+	assert(osmo_l23_fdn_switch(true, "2222") == -EAGAIN || !ms->subscr.sim_valid);
+	insert(-1u);
+
+	/* The list can be seen while it is off. */
+	assert(!osmo_l23_fdn_state() && osmo_l23_fdn_count() == 8);
+	assert(!osmo_l23_fdn_get(1, &e) && !strcmp(e.number, "+49301234") && !strcmp(e.name, "Ab") && !e.cut);
+	assert(!osmo_l23_fdn_get(3, &e) && !strcmp(e.number, "*100#"));
+	assert(!osmo_l23_fdn_get(4, &e) && !strcmp(e.number, "0800??77"));
+	assert(!osmo_l23_fdn_get(5, &e) && !strcmp(e.number, "11112222333344445555667"));
+	assert(!osmo_l23_fdn_get(6, &e) && !e.number[0] && !e.name[0]);
+	assert(osmo_l23_fdn_get(0, &e) == -EINVAL && osmo_l23_fdn_get(9, &e) == -EINVAL);
+
+	/* What the phone can judge doesn't reach the card. */
+	static const char *const bad[] = {"", "222", "222222222", "22a2", "2 22"};
+	for (unsigned i = 0; i < sizeof(bad) / sizeof(*bad); i++) {
+		assert(osmo_l23_fdn_switch(true, bad[i]) == -EINVAL);
+		assert(osmo_l23_fdn_write(6, "", "112", bad[i]) == -EINVAL);
+	}
+	assert(osmo_l23_fdn_switch(false, "2222") == -EPERM);
+	assert(osmo_l23_fdn_write(9, "", "112", "2222") == -EINVAL);
+	assert(osmo_l23_fdn_write(6, "", "123456789012345678901", "2222") == -E2BIG);
+	assert(osmo_l23_fdn_write(6, "Abc", "112", "2222") == -ENAMETOOLONG);
+	assert(osmo_l23_fdn_write(6, "\xff", "112", "2222") == -EILSEQ);
+	assert(osmo_l23_fdn_write(6, "", "1x2", "2222") == -EINVAL);
+	assert(osmo_l23_fdn_write(6, "", "+", "2222") == -EINVAL && !change_queued);
+
+	/* Nothing typed: the card asks for PIN2, and no try is gone. Then a wrong one, once. */
+	result(osmo_l23_fdn_switch(true, NULL), L23_SIM_FDN_ON, SIEGSM_PIN_WRONG, 3, 0);
+	result(osmo_l23_fdn_switch(true, "9999"), L23_SIM_FDN_ON, SIEGSM_PIN_WRONG, 2, 1);
+	assert(!osmo_l23_fdn_state() && !card_file(0x6f3a)->invalid);
+	/* On at once, with the list that is known. */
+	result(osmo_l23_fdn_switch(true, "2222"), L23_SIM_FDN_ON, SIEGSM_PIN_OK, 0, 1);
+	assert(card_file(0x6f3a)->invalid && osmo_l23_fdn_state() == 1);
+	assert(!osmo_l23_fdn_check("030555") && osmo_l23_fdn_check("5551234") == -EACCES);
+	assert(osmo_l23_fdn_switch(true, "2222") == -EPERM);
+
+	/* The list changes with the card. One at a time. */
+	int asked = osmo_l23_fdn_write(6, "Z", "+555?234", NULL);
+	assert(osmo_l23_fdn_write(7, "", "112", NULL) == -EBUSY);
+	result(asked, L23_SIM_FDN_WRITE, SIEGSM_PIN_OK, 0, 0);
+	static const uint8_t written[16] = {'Z',  0xff, 5,    0x91, 0x55, 0xd5, 0x32, 0xf4,
+	                                    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+	assert(!memcmp(record(6), written, 16));
+	assert(!osmo_l23_fdn_check("+5551234") && osmo_l23_fdn_check("5551234") == -EACCES);
+	assert(!osmo_l23_fdn_get(6, &e) && !strcmp(e.number, "+555?234") && !strcmp(e.name, "Z"));
+	/* Twenty digits just fit; an emptied place allows nothing, and frees its long number's end. */
+	result(osmo_l23_fdn_write(7, "", "12345678901234567890", NULL), L23_SIM_FDN_WRITE, SIEGSM_PIN_OK, 0, 0);
+	assert(!osmo_l23_fdn_check("123456789012345678905"));
+	result(osmo_l23_fdn_write(5, "x", "", NULL), L23_SIM_FDN_WRITE, SIEGSM_PIN_OK, 0, 0);
+	for (unsigned i = 0; i < 16; i++)
+		assert(record(5)[i] == 0xff);
+	assert(card_file(0x6f4b)->data[13] == 0xff && card_file(0x6f4b)->data[14] == 0xff);
+	assert(osmo_l23_fdn_check("11112222333344445555667") == -EACCES);
+
+	/* The same after the card was read again: PIN2 is asked for again. */
+	card.pin2_open = false;
+	insert(-1u);
+	assert(osmo_l23_fdn_state() == 1 && !osmo_l23_fdn_check("+5551234"));
+	result(osmo_l23_fdn_write(1, "", "", NULL), L23_SIM_FDN_WRITE, SIEGSM_PIN_WRONG, 3, 0);
+	assert(!osmo_l23_fdn_check("+49301234"));
+
+	/* A command that was carried out without an answer: not repeated, and the files tell. */
+	card.lost = 0x44;
+	result(osmo_l23_fdn_switch(false, "2222"), L23_SIM_FDN_OFF, SIEGSM_PIN_ERROR, 0, 1);
+	assert(!card_file(0x6f3a)->invalid && !osmo_l23_fdn_state() && osmo_l23_fdn_count() == 8);
+	card.lost = 0x04;
+	result(osmo_l23_fdn_switch(true, NULL), L23_SIM_FDN_ON, SIEGSM_PIN_ERROR, 0, 0);
+	assert(osmo_l23_fdn_state() == 1 && osmo_l23_fdn_check("5551234") == -EACCES);
+	card.lost = 0xdc;
+	result(osmo_l23_fdn_write(7, "", "99", NULL), L23_SIM_FDN_WRITE, SIEGSM_PIN_ERROR, 0, 0);
+	assert(!osmo_l23_fdn_check("991") && osmo_l23_fdn_count() == 8);
+	result(osmo_l23_fdn_switch(false, NULL), L23_SIM_FDN_OFF, SIEGSM_PIN_OK, 0, 0);
+	assert(!osmo_l23_fdn_state() && !osmo_l23_fdn_check("5551234"));
+
+	/* The last tries. */
+	card.pin2_open = false;
+	card.pin2_tries = 1;
+	result(osmo_l23_fdn_switch(true, "9999"), L23_SIM_FDN_ON, SIEGSM_PIN_BLOCKED, 0, 1);
+	result(osmo_l23_fdn_switch(true, NULL), L23_SIM_FDN_ON, SIEGSM_PIN_BLOCKED, 0, 0);
+
+	/* The card goes between PIN2 and the command; or before. */
+	card.pin2_tries = 3;
+	assert(!osmo_l23_fdn_switch(true, "2222"));
+	int events = verdict.events;
+	l23_fdn_change_run(ms, change_queued);
+	change_queued = NULL;
+	run(1);
+	take_out();
+	assert(verdict.events == events + 1 && verdict.result == SIEGSM_PIN_ERROR && !card_file(0x6f3a)->invalid);
+	insert(-1u);
+	assert(verdict.events == events + 1);
+	assert(!osmo_l23_fdn_switch(true, "2222"));
+	take_out();
+	unsigned verifies = card.pin2_verifies;
+	l23_fdn_change_run(ms, change_queued);
+	change_queued = NULL;
+	assert(verdict.events == events + 2 && verdict.result == SIEGSM_PIN_ERROR &&
+	       card.pin2_verifies == verifies);
+
+	/* Switched on while the list is still being read: refused until it is there. */
+	card.unreachable = 0x6f3b;
+	gsm_subscr_insert(ms);
+	run(-1u);
+	assert(!osmo_l23_fdn_state() && osmo_l23_fdn_count() == -EAGAIN && !osmo_l23_fdn_check("5551234"));
+	assert(osmo_l23_fdn_write(1, "", "", "2222") == -EAGAIN);
+	card.unreachable = 0;
+	result(osmo_l23_fdn_switch(true, "2222"), L23_SIM_FDN_ON, SIEGSM_PIN_OK, 0, 1);
+	assert(osmo_l23_fdn_state() == 1 && osmo_l23_fdn_check("5551234") == -EACCES &&
+	       !osmo_l23_fdn_check("030555"));
+
+	/* A SIM without the service. */
+	card_file(0x6f3a)->invalid = false;
+	card_put(0x7f20, 0x6f38, 0, sst_plain, sizeof(sst_plain));
+	insert(-1u);
+	assert(osmo_l23_fdn_count() == -ENOTSUP && osmo_l23_fdn_get(1, &e) == -ENOTSUP);
+	assert(osmo_l23_fdn_switch(true, "2222") == -ENOTSUP);
+	assert(osmo_l23_fdn_write(1, "", "1", "2222") == -ENOTSUP);
+	take_out();
+	osmo_gettimeofday_override = false;
+}
+
 /* EF-SMSS keeps the reference, EF-SMSP the validity period. */
 static void messages(void) {
 	static const uint8_t sst[] = {0xff, 0x3f, 0xff, 0x0f}, sst_none[] = {0x3f, 0x3f};
@@ -379,6 +577,7 @@ static void waiting(void) {
 	run(-1u);
 	assert(card.updates == 1 && card.updated == 0x6f11 && !memcmp(card.written, "\x55\x55", 2));
 
+	card_put(0x7f20, 0x6f11, 0, flags, sizeof(flags));
 	card_put(0x7f20, 0x6fca, 5, mwis, sizeof(mwis));
 	insert(-1u);
 	assert(told == 2 && !memcmp(told_count, "\3\0\xff\0", 4));
@@ -532,6 +731,8 @@ int main(void) {
 	calls();
 	unknown();
 	unreadable();
+	names_coded();
+	edits();
 	messages();
 	waiting();
 	names();

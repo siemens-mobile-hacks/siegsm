@@ -14,7 +14,9 @@
 
 #include <siegsm/l1.h>
 #include <siegsm/siegsm.h>
+#include <siegsm/l23/osmo_l23_fdn.h>
 #include <siegsm/l23/osmo_l23_sim.h>
+#include "l23_files.h"
 
 LLIST_HEAD(ms_list);
 struct l23_global_config l23_cfg;
@@ -348,6 +350,68 @@ static void codes(void) {
 	code(L23_SIM_CHANGE_PIN, "1234", "5678", SIEGSM_PIN_ERROR, 0);
 }
 
+/* The files that l23_files.c would read. */
+bool l23_sim_service(unsigned service) { return service == 3; }
+void l23_sim_update(uint16_t dir, uint16_t file, uint8_t record, const uint8_t *data, size_t n) {
+	(void)dir; (void)file; (void)record; (void)data; (void)n;
+	abort();
+}
+static int reread;
+void l23_files_again_fdn(void) { reread++; }
+
+/* Fixed dialling switched: PIN2 once on the line, and one event. The PIN goes in only after a reset. */
+static void switched(bool on, const char *pin2, int result, int tries) {
+	unsigned verifies = card.verifies, sent = card.verifies2, starts = card.starts;
+	int events = other.events;
+
+	assert(!osmo_l23_fdn_switch(on, pin2));
+	run();
+	assert(card.verifies2 == sent + (pin2 && !card.gone) &&
+	       card.verifies == verifies + (card.starts != starts && !card.gone));
+	assert(other.events == events + 1 && other.code == (on ? L23_SIM_FDN_ON : L23_SIM_FDN_OFF) &&
+	       other.result == result && other.tries == tries);
+}
+
+static void fixed_dialling(void) {
+	insert(3, 10);
+	type("1234", SIEGSM_PIN_OK, 0);
+	l23_fdn_phonebook(0, true);
+	l23_fdn_records_end(-ENOENT, true);
+	switched(true, NULL, SIEGSM_PIN_WRONG, 3);
+	switched(true, "9999", SIEGSM_PIN_WRONG, 2);
+	assert(l1_pin2_tries() == 2 && l1_pin_tries() == 3 && !card.adn_invalid);
+	switched(true, "2222", SIEGSM_PIN_OK, 0);
+	assert(l1_pin2_tries() == 3 && card.adn_invalid && osmo_l23_fdn_state() == 1);
+	switched(false, NULL, SIEGSM_PIN_OK, 0);
+	assert(!card.adn_invalid && !osmo_l23_fdn_state());
+	/* After a reset the card has forgotten PIN2, and only the PIN goes in again by itself. */
+	unsigned sent = card.verifies2;
+	lose(0xa4, 1);
+	write_loci();
+	assert(card.verifies == 2 && card.verifies2 == sent);
+	switched(true, NULL, SIEGSM_PIN_WRONG, 3);
+	/* No answer to PIN2, which the card has counted: not repeated, and nothing follows it. */
+	lose(0x20, 1);
+	switched(true, "9999", SIEGSM_PIN_ERROR, 2);
+	assert(!card.adn_invalid && !reread);
+	/* No answer to the command itself. */
+	lose(0x04, 1);
+	switched(true, "2222", SIEGSM_PIN_ERROR, 0);
+	assert(reread == 1);
+	/* The last tries. */
+	card.tries2 = 1;
+	switched(true, "9999", SIEGSM_PIN_BLOCKED, 0);
+	switched(true, "2222", SIEGSM_PIN_BLOCKED, 0);
+	assert(!asked() && l1_pin_tries() == 3);
+	card.gone = true;
+	switched(true, "2222", SIEGSM_PIN_ERROR, 0);
+	/* A code and a change don't pass each other. */
+	card.gone = false;
+	assert(!osmo_l23_fdn_switch(true, "2222"));
+	assert(osmo_l23_sim_code(L23_SIM_CHANGE_PIN2, "2222", "3333") == -EBUSY);
+	run();
+}
+
 int main(void) {
 	ms = talloc_zero(NULL, struct osmocom_ms);
 	ms->started = true;
@@ -361,5 +425,6 @@ int main(void) {
 	puks();
 	lost();
 	codes();
+	fixed_dialling();
 	return 0;
 }

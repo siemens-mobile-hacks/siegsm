@@ -13,34 +13,50 @@
 
 #include <siegsm/l23/osmo_l23_fdn.h>
 
+#include "../../../../src/text.h"
 #include "l23_files.h"
 
 #define NO_EXT     0xff
 #define TON_INTERNATIONAL 1
 #define TON_NATIONAL      2
 #define ANY_DIGIT         0xd
+#define NUMBER_BYTES      14 /* of a record; its name is before them */
+#define NAME_OCTETS       ((L23_FDN_NAME - 1) / 3 - 1) /* that surely fit */
+
+/* A BCD digit's character. */
+static const char symbols[] = "0123456789*#a?c";
 
 struct entry {
 	uint8_t ton, n, ext; /* ext: the EXT2 record that must still come, NO_EXT: none; n 0: empty */
 	uint8_t digits[20];  /* BCD, the first in the low nibble */
+	uint8_t extension;   /* its EXT2 record, also once that is read; NO_EXT: none */
+	bool read;
 };
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static enum { UNKNOWN, OFF, LOADING, ON } state;
 static struct entry *list;
 static unsigned list_n;
+static uint8_t *names; /* list_n alpha identifiers of name_n octets */
+static size_t name_n;
+/* 0: the list is as complete as it gets; -EAGAIN: not yet; -ENOTSUP: the card has no such service. */
+static int listed = -EAGAIN;
 
 /* Called under the lock. */
 static void drop(void) {
 	free(list);
+	free(names);
 	list = NULL;
+	names = NULL;
 	list_n = 0;
+	name_n = 0;
 }
 
 void l23_fdn_forget(void) {
 	pthread_mutex_lock(&lock);
 	drop();
 	state = UNKNOWN;
+	listed = -EAGAIN;
 	pthread_mutex_unlock(&lock);
 }
 
@@ -53,8 +69,19 @@ static void set(int now) {
 bool l23_fdn_wanted(void) {
 	if (l23_sim_service(3))
 		return true;
-	set(OFF);
+	pthread_mutex_lock(&lock);
+	state = OFF;
+	listed = -ENOTSUP;
+	pthread_mutex_unlock(&lock);
 	return false;
+}
+
+/* While it is off the list is only there to be shown and edited: it is read after everything else. */
+bool l23_fdn_wanted_off(void) {
+	pthread_mutex_lock(&lock);
+	bool yes = state == OFF && listed == -EAGAIN;
+	pthread_mutex_unlock(&lock);
+	return yes;
 }
 
 /* EF-ADN's end. Its records can't be read while it is invalidated: only its status counts. */
@@ -95,20 +122,26 @@ static void append(struct entry *e, const uint8_t *bcd, size_t n) {
  * digits, two of configuration and the extension. */
 void l23_fdn_record(unsigned record, unsigned count, const uint8_t *data, size_t n) {
 	pthread_mutex_lock(&lock);
-	if (count != list_n) {
+	if (n >= NUMBER_BYTES && (count != list_n || n - NUMBER_BYTES != name_n)) {
 		drop();
+		name_n = n - NUMBER_BYTES;
 		list = calloc(count, sizeof(*list));
-		list_n = list ? count : 0;
+		names = calloc(count, name_n + 1);
+		if (list && names)
+			list_n = count;
+		else
+			drop();
 	}
-	if (record && record <= list_n && n >= 14) {
+	if (record && record <= list_n && n == name_n + NUMBER_BYTES) {
 		struct entry *e = &list[record - 1];
-		const uint8_t *number = data + n - 14;
-		*e = (struct entry){.ext = NO_EXT};
+		const uint8_t *number = data + name_n;
+		*e = (struct entry){.ext = NO_EXT, .extension = NO_EXT, .read = true};
+		memcpy(names + (record - 1) * name_n, data, name_n);
 		if (number[0] > 1 && number[0] <= 11) {
 			e->ton = number[1] >> 4 & 7;
 			append(e, number + 2, number[0] - 1u);
 			if (e->n)
-				e->ext = number[13];
+				e->ext = e->extension = number[13];
 		}
 	}
 	pthread_mutex_unlock(&lock);
@@ -120,11 +153,12 @@ void l23_fdn_records_end(int result, bool valid) {
 	unsigned numbers = 0;
 	for (unsigned i = 0; i < list_n; i++)
 		numbers += list[i].n > 0;
-	bool wait = result == -EAGAIN && !numbers;
-	if (!wait)
+	bool ready = state == LOADING && (result != -EAGAIN || numbers);
+	if (ready)
 		state = ON;
+	listed = result == -EAGAIN ? -EAGAIN : 0;
 	pthread_mutex_unlock(&lock);
-	if (!wait)
+	if (ready)
 		printf("telephony: fixed dialling: %u numbers\n", numbers);
 }
 
@@ -166,8 +200,6 @@ static uint8_t kind(uint8_t ton) {
 }
 
 static bool begins(const char *dialled, uint8_t ton, const struct entry *e) {
-	static const char symbols[] = "0123456789*#abc";
-
 	if (!e->n || e->ext != NO_EXT || kind(e->ton) != ton)
 		return false;
 	for (unsigned i = 0; i < e->n; i++) {
@@ -212,4 +244,96 @@ int osmo_l23_fdn_state(void) {
 	int ret = state == UNKNOWN ? -1 : state != OFF;
 	pthread_mutex_unlock(&lock);
 	return ret;
+}
+
+int osmo_l23_fdn_count(void) {
+	pthread_mutex_lock(&lock);
+	int ret = listed ? listed : (int)list_n;
+	pthread_mutex_unlock(&lock);
+	return ret;
+}
+
+int osmo_l23_fdn_get(unsigned record, struct l23_fdn_entry *out) {
+	pthread_mutex_lock(&lock);
+	int ret = listed ? listed : !record || record > list_n ? -EINVAL : !list[record - 1].read ? -EIO : 0;
+	if (!ret) {
+		const struct entry *e = &list[record - 1];
+		char *p = out->number;
+		size_t n = name_n < NAME_OCTETS ? name_n : NAME_OCTETS;
+		*out = (struct l23_fdn_entry){0};
+		(void)stk_alpha(names + (record - 1) * name_n, n, out->name, sizeof(out->name));
+		if (e->n && e->ton == TON_INTERNATIONAL)
+			*p++ = '+';
+		for (unsigned i = 0; i < e->n; i++)
+			if ((*p = symbols[e->digits[i / 2] >> (i % 2 * 4) & 15]) != 0)
+				p++;
+		out->cut = e->n && e->ext != NO_EXT;
+	}
+	pthread_mutex_unlock(&lock);
+	return ret;
+}
+
+int l23_fdn_encode(const char *name, const char *number, uint8_t *out, size_t *n) {
+	bool international = *number == '+';
+	size_t digits = strlen(number += international);
+
+	pthread_mutex_lock(&lock);
+	size_t name_max = name_n;
+	pthread_mutex_unlock(&lock);
+	*n = name_max + NUMBER_BYTES;
+	memset(out, 0xff, *n);
+	if (!digits) /* no number: the record is empty, whatever the name (stock-sim.md 2.13) */
+		return international ? -EINVAL : 0;
+	if (digits > 20)
+		return -E2BIG;
+	int len = stk_alpha_encode(name, out, name_max);
+	if (len < 0)
+		return len == -E2BIG ? -ENAMETOOLONG : len;
+	uint8_t *p = out + name_max;
+	p[0] = (uint8_t)(1 + (digits + 1) / 2);
+	p[1] = international ? 0x91 : 0x81;
+	for (size_t i = 0; i < digits; i++) {
+		const char *symbol = strchr(symbols, number[i]);
+		if (!symbol)
+			return -EINVAL;
+		uint8_t code = (uint8_t)(symbol - symbols);
+		p[2 + i / 2] = i % 2 ? (uint8_t)(code << 4 | (p[2 + i / 2] & 15)) : (uint8_t)(0xf0 | code);
+	}
+	return 0;
+}
+
+unsigned l23_fdn_written(unsigned record, const uint8_t *data, size_t n) {
+	unsigned free_record = 0;
+
+	pthread_mutex_lock(&lock);
+	unsigned count = list_n;
+	if (record <= count && list[record - 1].extension != NO_EXT) {
+		free_record = list[record - 1].extension;
+		for (unsigned i = 0; i < count; i++)
+			if (i != record - 1 && list[i].extension == free_record)
+				free_record = 0;
+	}
+	pthread_mutex_unlock(&lock);
+	if (record <= count)
+		l23_fdn_record(record, count, data, n);
+	return free_record;
+}
+
+void l23_fdn_switched(bool on) {
+	pthread_mutex_lock(&lock);
+	bool unread = listed == -EAGAIN;
+	state = !on ? OFF : unread ? LOADING : ON;
+	pthread_mutex_unlock(&lock);
+	if (unread)
+		l23_files_again_fdn();
+	printf("telephony: fixed dialling %s\n", on ? "on" : "off");
+}
+
+/* What the card has is not certain: its files are read again. */
+void l23_fdn_unsure(void) {
+	pthread_mutex_lock(&lock);
+	if (listed != -ENOTSUP)
+		listed = -EAGAIN;
+	pthread_mutex_unlock(&lock);
+	l23_files_again_fdn();
 }

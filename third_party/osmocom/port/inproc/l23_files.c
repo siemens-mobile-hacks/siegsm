@@ -171,6 +171,8 @@ static const struct l23_file files[] = {
 	{DF_GSM, 0x6fc6, true, 64, l23_names_wanted_opl, l23_names_opl, NULL},
 	{DF_GSM, 0x6f14, false, 0, NULL, l23_names_cphs, NULL},
 	{DF_GSM, 0x6f18, false, 0, NULL, l23_names_cphs_short, NULL},
+	{DF_TELECOM, 0x6f3b, true, 0, l23_fdn_wanted_off, l23_fdn_record, l23_fdn_records_end},
+	{DF_TELECOM, 0x6f4b, true, 0, l23_fdn_extended, l23_fdn_extension, l23_fdn_extensions_end},
 };
 #define FILES (sizeof(files) / sizeof(files[0]))
 _Static_assert(FILES <= 32, "at.done");
@@ -181,6 +183,16 @@ static void again(void *unused) {
 	(void)unused;
 	at.index = at.record = at.unread = 0;
 	next();
+}
+
+void l23_files_again_fdn(void) {
+	for (unsigned i = 0; i < FILES; i++)
+		if (files[i].end == l23_fdn_phonebook || files[i].data == l23_fdn_record)
+			at.done &= ~(1u << i);
+	at.retries = 0;
+	at.unread++;
+	if (!at.handle && at.ms)
+		osmo_timer_schedule(&at.timer, 0, 0);
 }
 
 /* After the last file of a round. */
@@ -326,6 +338,7 @@ static void forget(void) {
 	smss_n = 0;
 	sms_reference = -1;
 	sms_validity = 0xff;
+	l23_fdn_change_forget();
 	l23_fdn_forget();
 	l23_waiting_forget();
 	l23_names_forget();

@@ -29,6 +29,10 @@ enum l23_sim_code {
 	L23_SIM_UNBLOCK_PIN2, /* PUK2, the new PIN2 */
 	L23_SIM_PIN_ON,       /* ask for the PIN at the card's start: the PIN */
 	L23_SIM_PIN_OFF,      /* the PIN */
+	/* Only in code_result: what osmo_l23_fdn_switch() and osmo_l23_fdn_write() did. */
+	L23_SIM_FDN_ON,
+	L23_SIM_FDN_OFF,
+	L23_SIM_FDN_WRITE,
 };
 
 /* Gives the card what the user typed, once: it is never sent again by itself, except for a PIN that

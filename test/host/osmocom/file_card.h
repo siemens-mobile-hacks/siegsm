@@ -14,7 +14,9 @@ struct card_file {
 	uint8_t record; /* its length, 0: transparent */
 	unsigned size;
 	const uint8_t *data;
+	uint8_t *own; /* data after an UPDATE */
 	bool invalid;
+	bool pin2;    /* CHV2 to change it */
 };
 
 #define CARD_FILES 32
@@ -33,6 +35,9 @@ static struct {
 	uint16_t unreachable; /* SELECT of this file ends in 92 40 */
 	uint8_t bad_record;   /* of the silent file: only this one */
 	bool no_rehabilitation;
+	unsigned pin2_verifies, pin2_tries;
+	bool pin2_open; /* CHV2 passed */
+	uint8_t lost;   /* this command works, but its answer is lost */
 } card;
 
 static struct card_file *card_file(uint16_t id) {
@@ -49,6 +54,7 @@ static void card_put(uint16_t dir, uint16_t id, uint8_t record, const void *data
 		assert(card.n < CARD_FILES);
 		f = &card.files[card.n++];
 	}
+	free(f->own);
 	*f = (struct card_file){.dir = dir, .id = id, .record = record, .size = size, .data = data};
 }
 
@@ -102,9 +108,33 @@ static size_t card_answer(const uint8_t *c, size_t n, uint8_t *out) {
 		assert(len <= sizeof(card.response));
 		memcpy(out, card.response, len);
 		break;
+	case 0x20:
+		assert(c[3] == 2 && n == 13);
+		card.pin2_verifies++;
+		card.pin2_open = card.pin2_tries && !memcmp(c + 5, "2222\xff\xff\xff\xff", 8);
+		if (card.pin2_open)
+			card.pin2_tries = 3;
+		else if (card.pin2_tries)
+			card.pin2_tries--;
+		if (!card.pin2_open) {
+			sw1 = 0x98;
+			sw2 = card.pin2_tries ? 0x04 : 0x40;
+		}
+		break;
+	case 0x04:
+		assert(card.ef);
+		if (card.ef->pin2 && !card.pin2_open) {
+			sw1 = 0x98;
+			sw2 = 0x04;
+		} else if (card.ef->invalid) {
+			sw1 = 0x98;
+			sw2 = 0x10;
+		}
+		card.ef->invalid |= sw1 == 0x90;
+		break;
 	case 0x44:
 		assert(card.ef);
-		if (card.no_rehabilitation) {
+		if (card.no_rehabilitation || (card.ef->pin2 && !card.pin2_open)) {
 			sw1 = 0x98;
 			sw2 = 0x04;
 			break;
@@ -137,7 +167,19 @@ static size_t card_answer(const uint8_t *c, size_t n, uint8_t *out) {
 			sw2 = 0x10;
 			break;
 		}
+		if (card.ef->pin2 && !card.pin2_open) {
+			sw1 = 0x98;
+			sw2 = 0x04;
+			break;
+		}
 		assert(n == 5u + c[4]);
+		if (!card.ef->own) {
+			card.ef->own = malloc(card.ef->size);
+			memcpy(card.ef->own, card.ef->data, card.ef->size);
+			card.ef->data = card.ef->own;
+		}
+		assert((c[1] == 0xdc ? c[2] * card.ef->record : c[4]) <= card.ef->size);
+		memcpy(card.ef->own + (c[1] == 0xdc ? (c[2] - 1) * card.ef->record : 0), c + 5, c[4]);
 		card.updated = card.ef->id;
 		card.updated_record = c[1] == 0xdc ? c[2] : 0;
 		card.written_n = c[4];
@@ -146,6 +188,12 @@ static size_t card_answer(const uint8_t *c, size_t n, uint8_t *out) {
 		break;
 	default:
 		sw1 = 0x6d;
+	}
+	if (card.lost == c[1]) {
+		card.lost = 0;
+		len = 0;
+		sw1 = 0x6f;
+		sw2 = 0;
 	}
 	out[len++] = sw1;
 	out[len++] = sw2;

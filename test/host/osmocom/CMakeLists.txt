@@ -141,11 +141,12 @@ if(TARGET l23_common)
 	set(sim_platform "${CMAKE_CURRENT_LIST_DIR}/../../../platform")
 	get_target_property(plmn_src l23_common PLMN_SRC)
 	add_executable(test_sim_pin test_sim_pin.c test_sim_pin_l1.c "${inproc}/l23_sim.c"
+		"${inproc}/l23_fdn.c" "${inproc}/l23_fdn_edit.c" "${CMAKE_CURRENT_LIST_DIR}/../../../src/sms.c"
 		"${plmn_src}/networks.c" "${sim_platform}/gsm-l1/gsm_l1.c" "${sim_platform}/sim/card.c"
 		"${sim_platform}/sim/pps.c")
 	add_dependencies(test_sim_pin l23_common)
 	set_source_files_properties("${plmn_src}/networks.c" PROPERTIES GENERATED TRUE)
-	target_include_directories(test_sim_pin PRIVATE "${siegsm_inc}" "${sim_platform}/gsm-l1"
+	target_include_directories(test_sim_pin PRIVATE "${siegsm_inc}" "${inproc}" "${sim_platform}/gsm-l1"
 		"${sim_platform}/sim" "${plmn_src}" "${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/src/common"
 		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include" "${FW89_OSMOCOM_SRC}/osmocom-bb/include")
 	target_compile_options(test_sim_pin PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
@@ -166,8 +167,8 @@ if(TARGET l23_common)
 			git -C "${files_dir}" apply -p2 ${files_patches}
 		DEPENDS "${FW89_OSMOCOM_SRC}/osmocom-bb/${files_src}/sim.c" ${files_patches} VERBATIM)
 	add_executable(test_sim_files test_sim_files.c "${files_dir}/${files_src}/sim.c"
-		"${inproc}/l23_files.c" "${inproc}/l23_fdn.c" "${inproc}/l23_waiting.c"
-		"${inproc}/l23_names.c" "${CMAKE_CURRENT_LIST_DIR}/../../../src/sms.c" "${plmn_src}/networks.c")
+		"${inproc}/l23_files.c" "${inproc}/l23_fdn.c" "${inproc}/l23_fdn_edit.c"
+		"${inproc}/l23_waiting.c" "${inproc}/l23_names.c" "${CMAKE_CURRENT_LIST_DIR}/../../../src/sms.c" "${plmn_src}/networks.c")
 	add_dependencies(test_sim_files l23_common)
 	target_include_directories(test_sim_files PRIVATE "${siegsm_inc}" "${inproc}" "${plmn_src}"
 		"${FW89_OSMOCOM_SRC}/osmocom-bb/${files_src}"

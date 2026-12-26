@@ -1170,6 +1170,15 @@ static uint8_t tries_told(enum siegsm_pin_result result, int left) {
 	return result != SIEGSM_PIN_OK && left > 0 ? (uint8_t)left : 0;
 }
 
+static atomic_int pin2_verdict = SIEGSM_PIN_ERROR;
+
+enum siegsm_pin_result l1_pin2_verdict(uint8_t *tries) {
+	enum siegsm_pin_result result = (enum siegsm_pin_result)pin2_verdict;
+
+	*tries = tries_told(result, pin2_tries);
+	return result;
+}
+
 /* What a PIN command did, for the application. */
 static void chv_result(const uint8_t *cmd, size_t n, uint8_t sw1, uint8_t sw2) {
 	enum siegsm_pin_result result;
@@ -1200,6 +1209,12 @@ static void chv_result(const uint8_t *cmd, size_t n, uint8_t sw1, uint8_t sw2) {
 			puk2_tries = 10;
 		}
 		siegsm_event_code_result(L23_SIM_UNBLOCK_PIN2, result, tries_told(result, puk2_tries));
+		return;
+	case 0x2002: /* VERIFY CHV2 */
+		result = chv_answer(&pin2_tries, sw1, sw2);
+		if (result == SIEGSM_PIN_OK)
+			pin2_tries = 3;
+		pin2_verdict = result;
 		return;
 	case 0x2402: /* CHANGE CHV2 */
 		result = chv_answer(&pin2_tries, sw1, sw2);

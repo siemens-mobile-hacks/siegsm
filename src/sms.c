@@ -371,8 +371,12 @@ int stk_alpha(const uint8_t *data, size_t n, char *text, size_t space) {
 	uint32_t base = 0;
 	char *p = text;
 
-	if (kind == 0x80)
-		return stk_string(8, data + 1, (n - 1) & ~(size_t)1, text, space);
+	if (kind == 0x80) {
+		size_t end = 1;
+		while (end + 1 < n && (data[end] != 0xff || data[end + 1] != 0xff)) /* the padding */
+			end += 2;
+		return stk_string(8, data + 1, end - 1, text, space);
+	}
 	if (!space)
 		return -E2BIG;
 	if (kind) {
@@ -404,4 +408,52 @@ int stk_alpha(const uint8_t *data, size_t n, char *text, size_t space) {
 	}
 	*p = 0;
 	return 0;
+}
+
+int stk_alpha_encode(const char *text, uint8_t *data, size_t space) {
+	const unsigned char *p = (const unsigned char *)text;
+	bool gsm = true, page = true;
+	size_t chars = 0, octets = 0, n = 0;
+	unsigned base = 0;
+
+	/* One of the characters outside the GSM alphabet, U+0000 to U+7FFF, names the half page. */
+	while (*p) {
+		int c = next(&p);
+		if (c < 0)
+			return c;
+		int code = symbol((uint16_t)c);
+		chars++;
+		octets += code >= 128 ? 2 : 1;
+		if (code >= 0)
+			continue;
+		page &= c < 0x8000 && (gsm || base == (unsigned)c >> 7);
+		gsm = false;
+		base = (unsigned)c >> 7;
+	}
+	page &= !gsm && octets < 256 && octets + 3 < 2 * chars + 1;
+	size_t need = gsm ? octets : page ? octets + 3 : 2 * chars + 1;
+	if (need > space)
+		return -E2BIG;
+	if (!gsm)
+		data[n++] = page ? 0x81 : 0x80;
+	if (page) {
+		data[n++] = (uint8_t)octets;
+		data[n++] = (uint8_t)base;
+	}
+	p = (const unsigned char *)text;
+	while (*p) {
+		unsigned c = (unsigned)next(&p);
+		int code = symbol((uint16_t)c);
+		if (!gsm && !page) {
+			data[n++] = (uint8_t)(c >> 8);
+			data[n++] = (uint8_t)c;
+		} else if (code < 0) {
+			data[n++] = (uint8_t)(128 | (c & 127));
+		} else {
+			if (code >= 128)
+				data[n++] = 27;
+			data[n++] = (uint8_t)(code & 127);
+		}
+	}
+	return (int)n;
 }
