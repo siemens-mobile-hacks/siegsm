@@ -29,11 +29,14 @@ static struct {
 	/* This idle frame's window: the frame before was cut, and its result is to be read. */
 	bool cut, result;
 	uint32_t result_frame;
+	uint32_t quiet; /* the last frame whose window was left without a monitor */
+	bool held;      /* an idle frame went by unused: the windows no longer follow each other */
 } search;
 
 void l1_neighbour_reset(void) {
 	search.phase = SEARCH_OFF;
 	search.cut = search.result = false;
+	search.quiet = 0;
 	search.turn = 0;
 	for (unsigned int i = 0; i < L1_NB_MAX; i++) {
 		search.searched[i] = 0;
@@ -90,7 +93,12 @@ static bool wanted(void) {
 }
 
 bool l1_neighbour_quiet(uint32_t next) {
-	return search.cut || (to_idle(next) == 1u && wanted());
+	if (search.cut)
+		return true;
+	if (to_idle(next) != 1u || !wanted())
+		return false;
+	search.quiet = l1.frames + 1u;
+	return true;
 }
 
 bool l1_neighbour_waits(void) {
@@ -155,8 +163,17 @@ void l1_neighbour_frame(void) {
 	}
 	if (search.result && l1.frames == search.result_frame)
 		read_result();
-	if (to_idle(l1.fn) != 1u || !wanted() || l1.shift_frame == l1.frames || l1_dsp_pending())
+	if (to_idle(l1.fn) != 1u)
 		return;
+	if (search.quiet != l1.frames || !wanted() || l1.shift_frame == l1.frames || l1_dsp_pending()) {
+		search.held = true;
+		return;
+	}
+	if (search.held && search.phase != SEARCH_OFF) {
+		search.phase = SEARCH_FCCH;
+		search.windows = WINDOWS;
+	}
+	search.held = false;
 	if (search.phase == SEARCH_OFF && !choose())
 		return;
 	if (search.phase == SEARCH_SCH) {
@@ -170,8 +187,10 @@ void l1_neighbour_frame(void) {
 		search.windows--;
 		l1_dsp_fcch_arm();
 		l1hw_dsp_flags_set(0x80);
-		if (l1_dsp_send(L1_CMD_FC_INIT, init, 3) != 0)
+		if (l1_dsp_send(L1_CMD_FC_INIT, init, 3) != 0) {
+			search.held = true;
 			return;
+		}
 	}
 	search.cut = search.result = true;
 	search.result_frame = l1.frames + 3u;

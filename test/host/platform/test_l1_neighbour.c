@@ -172,11 +172,33 @@ static void check_ends(void) {
 	}
 }
 
+/* A frequency change holds the search back until its frame: a frame whose window was made before that
+ * has a monitor and isn't cut. */
+static void check_frequency_change(void) {
+	static const uint16_t list[] = {62};
+
+	for (unsigned int at = 0; at < 26; at++) {
+		cells(2500, 17);
+		call(2);
+		neighbours(list, 1);
+		frames(200);
+		put((struct gsm_l1_msg){.type = GSM_L1_DM_FREQ_REQ, .dm_freq = {.assignment = {.fixed = true, .carrier.arfcn = a.arfcn},
+		        .tsc = 3, .fn = (uint16_t)((l1.fn + 40 + at) % 42432u)}});
+		frames(38 + at);
+		assert(l1.freq_pending);
+		while (l1.fn % 26 != 1)
+			frame();
+		check_channel(2, 12);
+		assert(!l1.freq_pending && seen.found && !seen.missed);
+	}
+}
+
 int main(void) {
 	check_every_phase();
 	check_order();
 	check_half_rate();
 	check_silent_cell();
 	check_ends();
+	check_frequency_change();
 	return 0;
 }
