@@ -388,7 +388,7 @@ struct l1_sched_state {
 	volatile uint32_t fn;     /* the frame that just started, once have_fn */
 	volatile bool have_fn;
 	volatile uint8_t reset_wait; /* RESET_REQ pending: 1 until a block is read, 2 until its BB_OFF is taken */
-	uint8_t reset_frames;    /* the frames the reset waited for a block (thirty at most) */
+	uint8_t reset_frames;    /* the frames the reset waited for a block */
 	bool reset_conf;         /* its confirmation follows the BB_OFF */
 	volatile bool block_read; /* a downlink block was read at the mid-frame step (the reset stops the DSP after it) */
 	unsigned int bank;
@@ -743,6 +743,11 @@ static inline bool l1_cbch_can_preempt(const struct l1_sched_state *s, uint32_t 
 }
 
 void l1_sched_camp_frame(unsigned int bank);
+/* Frames a RESET_REQ waits for a block: a multiframe and the block when camped, and in any case. */
+#define L1_RESET_CAMP 60u
+#define L1_RESET_IDLE 30u
+#define L1_RESET_MAX  70u
+bool l1_reset_due(void); /* it ends the channel at the next frame start: nothing may begin */
 
 /* Applies a request from the thread side (scheduler context). */
 void l1_sched_apply(struct gsm_l1_msg *m);

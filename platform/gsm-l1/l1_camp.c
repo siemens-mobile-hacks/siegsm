@@ -871,7 +871,7 @@ void l1_camp_frame_tx(void) {
 		write_control_block(ahead);
 		ahead->written = true;
 	}
-	if (!slot || !slot->pending)
+	if (!slot || !slot->pending || l1.reset_wait)
 		return;
 	if (!slot->written)
 		write_control_block(slot);
@@ -941,7 +941,7 @@ void l1_camp_frame_start(void) {
 		return;
 	if (slot->active) {
 		l1.tx_kind = L1_TX_BLOCK; /* a later burst of the block */
-	} else if (slot->pending && (t3 == ul || c102 == sacch)) {
+	} else if (slot->pending && !l1.reset_wait && (t3 == ul || c102 == sacch)) {
 		/* Only at a block's first frame: the DSP sends four bursts from here on. */
 		write_control_block(slot);
 		if (l1_dsp_cch_tx(l1.dm_tsc, next) != 0)
@@ -1155,7 +1155,7 @@ void l1_sched_camp_frame(unsigned int bank) {
 		l1_dsp_mon_index((l1.dm || pdch) ? UINT16_MAX : L1_MON_REGION);
 
 	/* ---- the DSP's receive, before the block's first burst ---- */
-	if (rx && pos == 0 && l1.rx_bursts == 0 && l1.dsp_ready) {
+	if (rx && pos == 0 && l1.rx_bursts == 0 && l1.dsp_ready && !l1_reset_due()) {
 		/* The DSP takes a new receive only once the block before is read: a block that
 		 * follows another back to back is left to the air when the DSP is late. */
 		if (l1_dsp_cch_rx(tsc, cls, next) != 0) {

@@ -117,6 +117,21 @@ static void to_idle(void) {
 	l1.mode = L1_MODE_IDLE;
 }
 
+/* A block has been read: until the BB_OFF goes out no other may start, which would crash the DSP
+ * (gsm-l1-dsp.md fact 30). Without one the channel ends once none can come any more (the BCCH's
+ * comes every 51 frames), but never within one. */
+bool l1_reset_due(void) {
+	bool camp = l1.mode == L1_MODE_CAMP;
+
+	if (l1.reset_wait != 1u)
+		return false;
+	if (l1.reset_frames >= L1_RESET_MAX)
+		return true;
+	if (l1.block_read)
+		return !l1_dsp_pending();
+	return l1.reset_frames >= (camp ? L1_RESET_CAMP : L1_RESET_IDLE) && !(camp && l1.rx_bursts);
+}
+
 void l1_sched_apply(struct gsm_l1_msg *m) {
 	struct gsm_l1_msg conf;
 
@@ -563,10 +578,11 @@ void l1_sched_frame(void) {
 			break;
 	}
 	/* A pending reset ends the channel right after a block is read (the mid-frame step's, the
-	 * step before this interrupt), with BB_OFF, taken at the next frame task; without a block
-	 * for thirty frames the channel ends anyway. The confirmation follows the BB_OFF. */
+	 * step before this interrupt), with BB_OFF, taken at the next frame task. The confirmation
+	 * follows the BB_OFF. */
 	if (l1.reset_wait == 1u && l1.mode != L1_MODE_OFF) {
-		if (l1.block_read || ++l1.reset_frames >= 30u) {
+		l1.reset_frames++;
+		if (l1_reset_due()) {
 			bool mid = l1.mode == L1_MODE_CAMP && l1.probe.phase <= PROBE_QUEUED;
 
 			to_idle();

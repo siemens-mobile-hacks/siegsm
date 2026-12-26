@@ -104,7 +104,8 @@ int16_t l1_dsp_camp_level(unsigned int region) {
 	w->arfcn[k] = 0; /* marked taken */
 	return arfcn ? radio_level(arfcn, w->gain[k]) : L1_LEVEL_NONE;
 }
-int l1_dsp_cch_rx(unsigned int tsc, enum l1_blk_class cls, uint32_t fn) { (void)tsc; (void)cls; (void)fn; return 0; }
+static unsigned int receives;
+int l1_dsp_cch_rx(unsigned int tsc, enum l1_blk_class cls, uint32_t fn) { (void)tsc; (void)cls; (void)fn; receives++; return 0; }
 /* The command pipe: with pipe_one a command fills it until the test empties it. */
 static bool pipe_one, pipe_full;
 static int pipe_send(void) {
@@ -601,11 +602,33 @@ static void check_reset_window(void) {
 	idles = 0;
 	l1_sched_frame();
 	assert(l1.mode == L1_MODE_CAMP && !idles);
+	/* The block after the one read isn't ordered, or the BB_OFF would crash the DSP (gsm-l1-dsp.md
+	 * fact 30). */
+	l1.dsp_ready = true;
+	l1.fn = 51u * 100u + 1u; /* the BCCH next */
+	l1.rx_bursts = 0;
+	receives = 0;
+	l1_sched_camp_frame(0);
+	assert(receives == 1);
+	l1.rx_bursts = 0;
 	l1.block_read = true;
+	l1_sched_camp_frame(0);
+	assert(receives == 1);
+	idles = 0;
 	l1_sched_frame();
 	assert(l1.mode == L1_MODE_IDLE && idles == 1 && idle_bank == 0);
 	l1_sched_frame();
 	assert(idles == 2 && idle_bank == 1);
+
+	/* The wait for a block doesn't run out within one, however late it came. */
+	camp(GSM_L1_BAND_GSM900, 30);
+	l1_sched_apply(&reset);
+	for (unsigned int i = 0; i < 70; i++) {
+		l1.rx_bursts = i >= 47 && i < 65 ? 4 : 0;
+		l1.block_read = false;
+		l1_sched_frame();
+		assert((l1.mode == L1_MODE_CAMP) == (i < 65));
+	}
 }
 
 /* The phone's power classes bound the cell's level as in calls (class 4 low band, 1 high band). */
@@ -926,7 +949,7 @@ static void sync_frames(unsigned n) {
 		if (l1.dm)
 			l1_select_dedicated(&l1, l1.fn + 1);
 		l1_tch_frame_start();
-		level_word = 0x100;
+		level_word = (uint16_t)(fake_level(480, receive_gain) * 4);
 		block_there = l1.rx_bursts && l1.fn >= l1.rx_fn + 3;
 		if (l1.dm_tch)
 			(void)l1_tch_frame_step(0);

@@ -84,6 +84,6 @@ int main(void) {
 	assert(!fake.reset && !fake.us);
 	/* Frames that no longer run don't hold the stop up. */
 	stop(L1_MODE_CAMP, 0);
-	assert(fake.us >= 200000u && fake.us <= 300000u);
+	assert(fake.us >= 330000u && fake.us <= 500000u);
 	return 0;
 }

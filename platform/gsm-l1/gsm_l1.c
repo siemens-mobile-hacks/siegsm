@@ -19,7 +19,7 @@
 #define BATTERY_US   10000000u /* the transmit power's battery reading, every 10 s */
 /* The board temperature, every 30 s: the stock's AMC cycle (doc/hw/battery.md fact 31). */
 #define TEMPERATURE_US 30000000u
-#define CHANNEL_END_US 250000u /* thirty frames and the DSP's answer */
+#define CHANNEL_END_US 400000u /* L1_RESET_MAX frames and the DSP's answer */
 
 static struct {
 	bool up;
@@ -76,7 +76,8 @@ fail:
 }
 
 /* Ends the running channel as a RESET_REQ does, after a block: BB_OFF during one crashes the DSP
- * (gsm-l1-dsp.md fact 30), which then takes no command. The reset needs at most thirty frames. */
+ * (gsm-l1-dsp.md fact 30), which then takes no command. The reset needs at most L1_RESET_MAX
+ * frames. */
 static void end_channel(void) {
 	const struct gsm_l1_msg reset = {.type = GSM_L1_RESET_REQ};
 	uint64_t deadline = siegsm_time_us() + CHANNEL_END_US;
