@@ -129,6 +129,8 @@ static unsigned int pm_parts; /* power scan parts in flight: layer23 is told "do
 static uint32_t reqs[11], inds[7], sims;
 static atomic_int pin_tries = -1; /* CHV1 attempts left as the card last said, -1 unknown */
 static atomic_int puk_tries = -1; /* the same for UNBLOCK CHV1 */
+static atomic_int pin2_tries = -1, puk2_tries = -1; /* and for CHV2 */
+static atomic_int pin_on = -1; /* the card asks for CHV1 at its start: 0, 1, -1 unknown */
 static uint8_t reset_type; /* the reset type layer23 last asked for, echoed in the confirmation */
 static uint32_t sched_resets; /* scheduler resets, confirmed without touching the layer */
 /* A full reset while camped, held for the FBSB_REQ that follows (the cell the layer is on). */
@@ -1110,7 +1112,20 @@ int l1_puk_tries(void) {
 	return puk_tries;
 }
 
-/* The counters of CHV1 and of its UNBLOCK in the answer to a SELECT of the MF or a DF, or to STATUS (TS 11.11 9.2.1). */
+int l1_pin2_tries(void) {
+	return pin2_tries;
+}
+
+int l1_puk2_tries(void) {
+	return puk2_tries;
+}
+
+int l1_pin_on(void) {
+	return pin_on;
+}
+
+/* The counters of CHV1, CHV2 and their UNBLOCKs, and whether CHV1 is on, in the answer to a SELECT
+ * of the MF or a DF, or to STATUS (TS 11.11 9.2.1). */
 static void note_pin_tries(const uint8_t *cmd, size_t n, const uint8_t *resp, int r) {
 	static uint8_t before;
 	bool directory = n == 5 && cmd[0] == 0xa0 &&
@@ -1120,6 +1135,9 @@ static void note_pin_tries(const uint8_t *cmd, size_t n, const uint8_t *resp, in
 	    (resp[6] == 1 || resp[6] == 2)) {
 		pin_tries = resp[18] & 0x0f;
 		puk_tries = resp[19] & 0x0f;
+		pin2_tries = resp[20] & 0x0f;
+		puk2_tries = resp[21] & 0x0f;
+		pin_on = !(resp[13] & 0x80);
 	}
 	before = n >= 2 ? cmd[1] : 0;
 }
@@ -1128,39 +1146,87 @@ static void ask_tries(void) {
 	static const uint8_t status[] = {0xa0, 0xf2, 0x00, 0x00, 22};
 	uint8_t resp[22 + 2];
 
-	pin_tries = puk_tries = -1;
+	pin_tries = puk_tries = pin2_tries = puk2_tries = pin_on = -1;
 	note_pin_tries(status, sizeof(status), resp,
 	               gsm_l1_sim(status, sizeof(status), resp, sizeof(resp)));
 }
 
-/* After any answer but success the card's own counters tell what is left: one that is no verdict,
- * or none at all, may have cost a try too. */
-static enum siegsm_pin_result pin_answer(uint8_t sw1, uint8_t sw2) {
+/* The answer to a command that gave the card a PIN or a PUK, whose tries are left (TS 11.11 9.4):
+ * 98 04 leaves tries, 98 40 none. After any answer but success the card's own counters tell: one
+ * that is no verdict, or none at all, may have cost a try too. */
+static enum siegsm_pin_result chv_answer(atomic_int *left, uint8_t sw1, uint8_t sw2) {
 	bool judged = sw1 == 0x98 && (sw2 == 0x04 || sw2 == 0x40);
 
-	if (sw1 == 0x90 || sw1 == 0x91) {
-		pin_tries = 3;
+	if (sw1 == 0x90 || sw1 == 0x91)
 		return SIEGSM_PIN_OK;
-	}
 	ask_tries();
 	if (judged && sw2 == 0x40)
-		pin_tries = 0;
-	return pin_tries == 0 ? SIEGSM_PIN_BLOCKED : judged ? SIEGSM_PIN_WRONG : SIEGSM_PIN_ERROR;
+		*left = 0;
+	return *left == 0 ? SIEGSM_PIN_BLOCKED : judged ? SIEGSM_PIN_WRONG : SIEGSM_PIN_ERROR;
 }
 
-/* The answer to UNBLOCK CHV1 (TS 11.11 9.4): 98 04 leaves tries, 98 40 none for good. */
-static enum siegsm_pin_result puk_answer(uint8_t sw1, uint8_t sw2) {
-	bool judged = sw1 == 0x98 && (sw2 == 0x04 || sw2 == 0x40);
+static uint8_t tries_told(enum siegsm_pin_result result, int left) {
+	return result != SIEGSM_PIN_OK && left > 0 ? (uint8_t)left : 0;
+}
 
-	if (sw1 == 0x90 || sw1 == 0x91) {
-		pin_tries = 3;
-		puk_tries = 10;
-		return SIEGSM_PIN_OK;
+/* What a PIN command did, for the application. */
+static void chv_result(const uint8_t *cmd, size_t n, uint8_t sw1, uint8_t sw2) {
+	enum siegsm_pin_result result;
+	enum l23_sim_code code;
+
+	if (n < 5 || cmd[0] != 0xa0 || cmd[2])
+		return;
+	switch (cmd[1] << 8 | cmd[3]) {
+	case 0x2001: /* VERIFY CHV1 */
+		result = chv_answer(&pin_tries, sw1, sw2);
+		if (result == SIEGSM_PIN_OK)
+			pin_tries = 3;
+		siegsm_event_pin_result(result, tries_told(result, pin_tries));
+		return;
+	case 0x2c00: /* UNBLOCK CHV1, which P2 names 0 */
+		result = chv_answer(&puk_tries, sw1, sw2);
+		if (result == SIEGSM_PIN_OK) {
+			pin_tries = 3;
+			puk_tries = 10;
+			pin_on = 1; /* TS 11.11 8.13 */
+		}
+		siegsm_event_puk_result(result, tries_told(result, puk_tries));
+		return;
+	case 0x2c02: /* UNBLOCK CHV2 */
+		result = chv_answer(&puk2_tries, sw1, sw2);
+		if (result == SIEGSM_PIN_OK) {
+			pin2_tries = 3;
+			puk2_tries = 10;
+		}
+		siegsm_event_code_result(L23_SIM_UNBLOCK_PIN2, result, tries_told(result, puk2_tries));
+		return;
+	case 0x2402: /* CHANGE CHV2 */
+		result = chv_answer(&pin2_tries, sw1, sw2);
+		if (result == SIEGSM_PIN_OK)
+			pin2_tries = 3;
+		siegsm_event_code_result(L23_SIM_CHANGE_PIN2, result, tries_told(result, pin2_tries));
+		return;
+	case 0x2401: /* CHANGE CHV1 */
+		code = L23_SIM_CHANGE_PIN;
+		break;
+	case 0x2601: /* DISABLE CHV1 */
+		code = L23_SIM_PIN_OFF;
+		break;
+	case 0x2801: /* ENABLE CHV1 */
+		code = L23_SIM_PIN_ON;
+		break;
+	default:
+		return;
 	}
-	ask_tries();
-	if (judged && sw2 == 0x40)
-		puk_tries = 0;
-	return puk_tries == 0 ? SIEGSM_PIN_BLOCKED : judged ? SIEGSM_PIN_WRONG : SIEGSM_PIN_ERROR;
+	result = chv_answer(&pin_tries, sw1, sw2);
+	if (result == SIEGSM_PIN_OK) {
+		pin_tries = 3;
+		pin_on = code != L23_SIM_PIN_OFF;
+	}
+	siegsm_event_code_result(code, result, tries_told(result, pin_tries));
+	/* Blocked here and not at the start: the user is asked for the PUK all the same. */
+	if (result == SIEGSM_PIN_BLOCKED)
+		osmo_l23_sim_pin_lost();
 }
 
 static int probe_from_l23(uint16_t serving, uint16_t target, uint32_t token) {
@@ -1570,20 +1636,7 @@ static int request(const uint8_t *msg, size_t len) {
 			r = 2;
 		}
 		note_pin_tries(p, n, resp, r);
-		/* The answer to VERIFY CHV1. */
-		if (n >= 5 && p[0] == 0xA0 && p[1] == 0x20 && p[2] == 0x00 && p[3] == 0x01) {
-			enum siegsm_pin_result result = pin_answer(resp[r - 2], resp[r - 1]);
-			int tries = pin_tries;
-
-			siegsm_event_pin_result(result, result != SIEGSM_PIN_OK && tries > 0 ? tries : 0);
-		}
-		/* The answer to UNBLOCK CHV1, which P2 names 0. */
-		if (n >= 5 && p[0] == 0xA0 && p[1] == 0x2C && p[2] == 0x00 && p[3] == 0x00) {
-			enum siegsm_pin_result result = puk_answer(resp[r - 2], resp[r - 1]);
-			int tries = puk_tries;
-
-			siegsm_event_puk_result(result, result != SIEGSM_PIN_OK && tries > 0 ? tries : 0);
-		}
+		chv_result(p, n, resp[r - 2], resp[r - 1]);
 		/* A command now would drop the response layer23 has yet to fetch. */
 		if (resp[r - 2] != 0x9f && sim_take_pin_lost()) {
 			ask_tries();

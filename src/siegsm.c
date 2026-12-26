@@ -34,6 +34,11 @@ void siegsm_event_puk_result(enum siegsm_pin_result result, uint8_t tries) {
 		config.puk_result(config.ctx, result, tries);
 }
 
+void siegsm_event_code_result(enum l23_sim_code code, enum siegsm_pin_result result, uint8_t tries) {
+	if (config.code_result)
+		config.code_result(config.ctx, code, result, tries);
+}
+
 void siegsm_event_network_time(const struct siegsm_network_time *t) {
 	if (config.network_time)
 		config.network_time(config.ctx, t);

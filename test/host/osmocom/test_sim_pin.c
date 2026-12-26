@@ -45,7 +45,14 @@ int osmo_l1ctl_inproc_rx(const uint8_t *msg, size_t len) {
 	return 0;
 }
 
-static struct { int events, result, tries; } pin, puk;
+static struct { int events, result, tries, code; } pin, puk, other;
+
+void siegsm_event_code_result(enum l23_sim_code code, enum siegsm_pin_result result, uint8_t tries) {
+	other.events++;
+	other.code = code;
+	other.result = result;
+	other.tries = tries;
+}
 
 void siegsm_event_pin_result(enum siegsm_pin_result result, uint8_t tries) {
 	pin.events++;
@@ -243,6 +250,102 @@ static void lost(void) {
 	assert(card.verifies == 3);
 }
 
+/* One of the other commands: once on the line, one event, no VERIFY and no UNBLOCK of CHV1. */
+static void code(enum l23_sim_code c, const char *now, const char *next, int result, int tries) {
+	unsigned verifies = card.verifies, unblocks = card.unblocks, codes = card.codes;
+	int events = other.events;
+
+	assert(!osmo_l23_sim_code(c, now, next));
+	run();
+	assert(card.codes == codes + !card.gone && card.verifies == verifies && card.unblocks == unblocks);
+	assert(other.events == events + 1 && other.code == (int)c && other.result == result &&
+	       other.tries == tries);
+}
+
+static void codes(void) {
+	insert(3, 10);
+	assert(l1_pin_on() == 1 && l1_pin2_tries() == 3 && l1_puk2_tries() == 10);
+	/* Nothing reaches a card that still asks for its PIN. */
+	int events = other.events;
+	assert(!osmo_l23_sim_code(L23_SIM_CHANGE_PIN, "1234", "5678"));
+	run();
+	assert(!card.codes && other.events == events + 1 && other.result == SIEGSM_PIN_ERROR);
+	type("1234", SIEGSM_PIN_OK, 0);
+	read_on();
+
+	/* Bad lengths and digits end before the card. */
+	static const char *const bad[] = {"", "123", "123456789", "12a4", "12 4", "*123"};
+	for (unsigned i = 0; i < sizeof(bad) / sizeof(*bad); i++) {
+		assert(osmo_l23_sim_code(L23_SIM_CHANGE_PIN, bad[i], "5678") == -EINVAL);
+		assert(osmo_l23_sim_code(L23_SIM_CHANGE_PIN, "1234", bad[i]) == -EINVAL);
+		assert(osmo_l23_sim_code(L23_SIM_CHANGE_PIN2, "2222", bad[i]) == -EINVAL);
+		assert(osmo_l23_sim_code(L23_SIM_UNBLOCK_PIN2, bad[i], "2222") == -EINVAL);
+		assert(osmo_l23_sim_code(L23_SIM_PIN_OFF, bad[i], NULL) == -EINVAL);
+	}
+	assert(osmo_l23_sim_code(L23_SIM_UNBLOCK_PIN2, "1234567", "2222") == -EINVAL);
+	assert(osmo_l23_sim_code(L23_SIM_CHANGE_PIN, "1234", NULL) == -EINVAL);
+	assert(osmo_l23_sim_code(L23_SIM_PIN_ON, "1234", "1234") == -EINVAL);
+	run();
+	assert(!card.codes && other.events == events + 1);
+	/* One at a time. */
+	assert(!osmo_l23_sim_code(L23_SIM_CHANGE_PIN, "9999", "5678"));
+	assert(osmo_l23_sim_code(L23_SIM_CHANGE_PIN, "9999", "5678") == -EBUSY);
+	run();
+	assert(card.codes == 1 && other.result == SIEGSM_PIN_WRONG && other.tries == 2);
+
+	/* Change it; the card is reset, and the new one goes in by itself. */
+	code(L23_SIM_CHANGE_PIN, "1234", "5678", SIEGSM_PIN_OK, 0);
+	assert(!memcmp(card.pin, "5678\xff\xff\xff\xff", 8) && l1_pin_tries() == 3);
+	lose(0xa4, 1);
+	write_loci();
+	assert(card.verifies == 2 && card.open && !asked());
+	/* An answer that got lost: the card has the new one or not, the user finds out. */
+	lose(0x24, 1);
+	code(L23_SIM_CHANGE_PIN, "9999", "1234", SIEGSM_PIN_ERROR, 2);
+
+	/* The question at the start, off and on. */
+	insert(3, 10);
+	type("1234", SIEGSM_PIN_OK, 0);
+	code(L23_SIM_PIN_ON, "1234", NULL, SIEGSM_PIN_ERROR, 3);
+	assert(!asked());
+	code(L23_SIM_PIN_OFF, "9999", NULL, SIEGSM_PIN_WRONG, 2);
+	assert(l1_pin_on() == 1);
+	code(L23_SIM_PIN_OFF, "1234", NULL, SIEGSM_PIN_OK, 0);
+	assert(card.pin_off && !l1_pin_on() && l1_pin_tries() == 3);
+	code(L23_SIM_CHANGE_PIN, "1234", "5678", SIEGSM_PIN_ERROR, 3);
+	lose(0xa4, 1);
+	write_loci();
+	assert(card.verifies == 1 && !asked());
+	code(L23_SIM_PIN_ON, "9999", NULL, SIEGSM_PIN_WRONG, 2);
+	code(L23_SIM_PIN_ON, "1234", NULL, SIEGSM_PIN_OK, 0);
+	assert(!card.pin_off && l1_pin_on() == 1);
+
+	/* PIN2, blocked and unblocked: the PIN stays as it is. */
+	code(L23_SIM_CHANGE_PIN2, "2222", "3333", SIEGSM_PIN_OK, 0);
+	code(L23_SIM_CHANGE_PIN2, "2222", "3333", SIEGSM_PIN_WRONG, 2);
+	code(L23_SIM_CHANGE_PIN2, "2222", "3333", SIEGSM_PIN_WRONG, 1);
+	code(L23_SIM_CHANGE_PIN2, "2222", "3333", SIEGSM_PIN_BLOCKED, 0);
+	code(L23_SIM_CHANGE_PIN2, "3333", "2222", SIEGSM_PIN_BLOCKED, 0);
+	assert(!asked() && l1_pin_tries() == 3 && !l1_pin2_tries());
+	code(L23_SIM_UNBLOCK_PIN2, "12345678", "4444", SIEGSM_PIN_WRONG, 9);
+	code(L23_SIM_UNBLOCK_PIN2, "87654321", "4444", SIEGSM_PIN_OK, 0);
+	assert(l1_pin2_tries() == 3 && l1_puk2_tries() == 10 && l1_pin_tries() == 3);
+	card.puk2_tries = 1;
+	card.tries2 = 0;
+	code(L23_SIM_UNBLOCK_PIN2, "12345678", "4444", SIEGSM_PIN_BLOCKED, 0);
+
+	/* The last try of the PIN spent here: the PUK is asked for, as at a start. */
+	code(L23_SIM_CHANGE_PIN, "9999", "5678", SIEGSM_PIN_WRONG, 2);
+	code(L23_SIM_PIN_OFF, "9999", NULL, SIEGSM_PIN_WRONG, 1);
+	code(L23_SIM_CHANGE_PIN, "9999", "5678", SIEGSM_PIN_BLOCKED, 0);
+	assert(asked() && !l1_pin_tries() && l1_puk_tries() == 10);
+	type_puk("12345678", "5678", SIEGSM_PIN_OK, 0);
+	assert(!asked());
+	code(L23_SIM_CHANGE_PIN, "5678", "1234", SIEGSM_PIN_OK, 0);
+	card.gone = true;
+	code(L23_SIM_CHANGE_PIN, "1234", "5678", SIEGSM_PIN_ERROR, 0);
+}
+
 int main(void) {
 	ms = talloc_zero(NULL, struct osmocom_ms);
 	ms->started = true;
@@ -255,5 +358,6 @@ int main(void) {
 	pins();
 	puks();
 	lost();
+	codes();
 	return 0;
 }

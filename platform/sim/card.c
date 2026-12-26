@@ -593,7 +593,9 @@ out:
  *
  * The PIN is verified again only on the card that accepted it (its ICCID) and with all three
  * tries left. It is forgotten when the card was gone, and at the first PIN command that was
- * refused or not answered, this one included: then the user is asked (sim_take_pin_lost()). */
+ * refused or not answered, this one included: then the user is asked (sim_take_pin_lost()).
+ * CHANGE, DISABLE or ENABLE CHV refused (98 04, 98 08) say nothing against the accepted PIN, which
+ * stays: with a try gone it isn't sent by itself. */
 
 #define RECOVER_TRIES 2u
 #define CHV_LEN       8u
@@ -644,6 +646,11 @@ static bool chv1_command(const uint8_t *apdu) {
 	       (ins == 0x20 || ins == 0x24 || ins == 0x26 || ins == 0x28) && apdu[3] == 1;
 }
 
+/* CHANGE, DISABLE or ENABLE CHV1 refused: the PIN that opened the card is still the right one. */
+static bool chv1_stands(uint8_t ins, const uint8_t *resp, int n) {
+	return (ins == 0x24 || ins == 0x26 || ins == 0x28) && n == 2 && resp[0] == 0x98 && resp[1] != 0x40;
+}
+
 /* What a successful exchange changed in the card's state. */
 static void note(const uint8_t *apdu, size_t len, const uint8_t *resp, int n) {
 	uint8_t ins = apdu[1];
@@ -670,12 +677,17 @@ static void note(const uint8_t *apdu, size_t len, const uint8_t *resp, int n) {
 		for (unsigned int i = 0; i < CHV_LEN; i++)
 			chv1[i] = apdu[5 + i];
 		chv1_known = true;
-	} else if (ins == 0x2C && apdu[3] == 0x00 && len == 5u + 2u * CHV_LEN) {
-		/* UNBLOCK CHV1 set the PIN after the PUK. */
+	} else if (chv1_command(apdu) && len == 5u + 2u * CHV_LEN) {
+		/* CHANGE CHV1 and UNBLOCK CHV1 set the PIN after the old one or the PUK. */
 		for (unsigned int i = 0; i < CHV_LEN; i++)
 			chv1[i] = apdu[5 + CHV_LEN + i];
 		chv1_known = true;
-	} else if (ins == 0x24 || ins == 0x26 || ins == 0x28 || ins == 0x2C) {
+	} else if (ins == 0x28 && len == 5u + CHV_LEN) {
+		/* ENABLE CHV1: from the next reset on the card asks for this PIN. */
+		for (unsigned int i = 0; i < CHV_LEN; i++)
+			chv1[i] = apdu[5 + i];
+		chv1_known = true;
+	} else if (ins == 0x26) {
 		chv1_known = false;
 	} else if (ins == 0xB0 && sel_ef == EF_ICCID && apdu[2] == 0 && apdu[3] == 0 &&
 	           n == (int)ICCID_LEN + 2) {
@@ -842,7 +854,7 @@ int sim_apdu(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max) {
 	ret = transfer(apdu, len, resp, max);
 	if (!resetting && (ret == -ETIMEDOUT || ret == -EIO))
 		ret = recover(apdu, len, resp, max, ret);
-	if (chv1_command(apdu) && (ret < 2 || !status_ok(resp[ret - 2])))
+	if (chv1_command(apdu) && (ret < 2 || !status_ok(resp[ret - 2])) && !chv1_stands(apdu[1], resp, ret))
 		chv1_forget();
 	if (ret >= 2)
 		note(apdu, len, resp, ret);

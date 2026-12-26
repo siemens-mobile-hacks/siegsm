@@ -126,3 +126,6 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
   `SIEGSM_PIN_BLOCKED`. The replay of an accepted PIN after a card reset needs the same EF-ICCID and
   all three tries, and ends with the first PIN command that is refused or not answered; added
   `sim_take_pin_lost()` and `osmo_l23_sim_pin_lost()`.
+- Added `osmo_l23_sim_code()` with the `code_result` callback (change the PIN, ask for it at the start
+  or not, change PIN2, unblock PIN2), `l1_pin2_tries()`, `l1_puk2_tries()` and `l1_pin_on()`. After a
+  reset of the card the PIN sent again is the changed one.

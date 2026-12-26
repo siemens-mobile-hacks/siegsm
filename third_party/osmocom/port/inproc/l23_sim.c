@@ -23,6 +23,8 @@
 
 #include <siegsm/l23/osmo_l23_sim.h>
 
+#include "../../../../src/events.h"
+
 #define PIN_MAX 8
 #define PUK_LEN 8
 
@@ -31,6 +33,11 @@ static struct osmo_fd wake_oftd;
 static pthread_mutex_t pin_mutex = PTHREAD_MUTEX_INITIALIZER;
 static char pin_pending[PIN_MAX + 1];
 static char puk_pending[PUK_LEN + 1]; /* with it pin_pending is the new PIN */
+static struct sim_code {
+	bool due;
+	enum l23_sim_code code;
+	char now[PIN_MAX + 1], next[PIN_MAX + 1];
+} code_pending;
 static bool insert_pending;
 static bool pin_lost;
 static bool suspended, detaching;
@@ -310,9 +317,41 @@ void osmo_l23_sim_resume(void) {
 	set_suspended(false);
 }
 
+/* The card's verdict is told by l1.c, which sees its status word. */
+static void code_reply(struct osmocom_ms *ms, struct msgb *msg) {
+	sim_close(ms, ((struct sim_hdr *)msg->data)->handle);
+	msgb_free(msg);
+}
+
+static void code_run(struct osmocom_ms *ms, const struct sim_code *c) {
+	static const uint8_t jobs[] = {
+	        [L23_SIM_CHANGE_PIN] = SIM_JOB_PIN1_CHANGE,
+	        [L23_SIM_CHANGE_PIN2] = SIM_JOB_PIN2_CHANGE,
+	        [L23_SIM_UNBLOCK_PIN2] = SIM_JOB_PIN2_UNBLOCK,
+	        [L23_SIM_PIN_ON] = SIM_JOB_PIN1_ENABLE,
+	        [L23_SIM_PIN_OFF] = SIM_JOB_PIN1_DISABLE,
+	};
+	struct msgb *msg = NULL;
+	uint32_t handle = 0;
+
+	if (ms && ms->started && ms->subscr.sim_valid && !ms->subscr.sim_pin_required &&
+	    (handle = sim_open(ms, code_reply)) != 0)
+		msg = gsm_sim_msgb_alloc(handle, jobs[c->code]);
+	if (!msg) {
+		if (handle)
+			sim_close(ms, handle);
+		siegsm_event_code_result(c->code, SIEGSM_PIN_ERROR, 0);
+		return;
+	}
+	memcpy(msgb_put(msg, strlen(c->now) + 1), c->now, strlen(c->now) + 1);
+	memcpy(msgb_put(msg, strlen(c->next) + 1), c->next, strlen(c->next) + 1);
+	sim_job(ms, msg);
+}
+
 static int wake_read(struct osmo_fd *ofd, unsigned int what) {
 	eventfd_t count;
 	char pin[sizeof(pin_pending)], puk[sizeof(puk_pending)];
+	struct sim_code code;
 	struct osmocom_ms *ms;
 
 	(void)what;
@@ -325,6 +364,8 @@ static int wake_read(struct osmo_fd *ofd, unsigned int what) {
 	memcpy(puk, puk_pending, sizeof(puk));
 	memset(pin_pending, 0, sizeof(pin_pending));
 	memset(puk_pending, 0, sizeof(puk_pending));
+	code = code_pending;
+	memset(&code_pending, 0, sizeof(code_pending));
 	bool off = suspended, lost = pin_lost;
 	pin_lost = false;
 	insert = insert_pending;
@@ -332,6 +373,11 @@ static int wake_read(struct osmo_fd *ofd, unsigned int what) {
 	sms_dispatch(llist_empty(&ms_list) ? NULL :
 	        llist_first_entry(&ms_list, struct osmocom_ms, entity));
 	pthread_mutex_unlock(&pin_mutex);
+	if (code.due) {
+		code_run(off || llist_empty(&ms_list) ? NULL :
+		        llist_first_entry(&ms_list, struct osmocom_ms, entity), &code);
+		memset(&code, 0, sizeof(code));
+	}
 	if (llist_empty(&ms_list)) {
 		pthread_mutex_lock(&pin_mutex);
 		detaching = false;
@@ -413,6 +459,35 @@ int osmo_l23_sim_pin(const char *pin) {
 
 int osmo_l23_sim_unblock(const char *puk, const char *new_pin) {
 	return puk ? pin_queue(puk, new_pin) : -EINVAL;
+}
+
+int osmo_l23_sim_code(enum l23_sim_code code, const char *now, const char *new_code) {
+	bool sets = code == L23_SIM_CHANGE_PIN || code == L23_SIM_CHANGE_PIN2 ||
+	            code == L23_SIM_UNBLOCK_PIN2;
+	int ret = 0;
+
+	if (wake_fd < 0)
+		return -ENOTCONN;
+	if ((unsigned)code > L23_SIM_PIN_OFF || !now || sets != !!new_code ||
+	    !digits(now, code == L23_SIM_UNBLOCK_PIN2 ? PUK_LEN : 4, PIN_MAX) ||
+	    (sets && !digits(new_code, 4, PIN_MAX)))
+		return -EINVAL;
+	pthread_mutex_lock(&pin_mutex);
+	if (code_pending.due) {
+		ret = -EBUSY;
+	} else {
+		code_pending.due = true;
+		code_pending.code = code;
+		strcpy(code_pending.now, now);
+		if (sets)
+			strcpy(code_pending.next, new_code);
+		if (eventfd_write(wake_fd, 1) != 0) {
+			ret = -EIO;
+			memset(&code_pending, 0, sizeof(code_pending));
+		}
+	}
+	pthread_mutex_unlock(&pin_mutex);
+	return ret;
 }
 
 void osmo_l23_sim_pin_lost(void) {
