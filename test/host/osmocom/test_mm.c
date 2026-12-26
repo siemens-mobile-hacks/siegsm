@@ -1,0 +1,240 @@
+/* SPDX-License-Identifier: MIT */
+/* Location updating (TS 24.008 4.4): failures, refusals and T3212, through MM's event table. */
+#include <assert.h>
+#include <string.h>
+#include <osmocom/core/application.h>
+#include <osmocom/bb/common/l23_app.h>
+#include <osmocom/bb/common/osmocom_data.h>
+static int record_rr(struct osmocom_ms *ms, struct msgb *msg);
+static int count_loci(struct osmocom_ms *ms);
+#define mobile_prim_ntfy_mm_status ignore_mm_status
+#define l23_vty_ms_notify ignore_notify
+#define gsm_subscr_write_loci count_loci
+#define gsm48_rr_downmsg record_rr
+#define gsm48_rr_enc_cm2 no_classmark
+#define SIEGSM_INPROC 1
+#include "gsm48_mm.c"
+
+void *l23_ctx;
+int (*l23_app_start)(void), (*l23_app_work)(void), (*l23_app_exit)(void);
+LLIST_HEAD(ms_list);
+char *config_dir;
+int quit;
+struct l23_global_config l23_cfg;
+void mobile_prim_ntfy_mm_status(struct osmocom_ms *ms, int state, int sub, int old) {}
+void l23_vty_ms_notify(struct osmocom_ms *ms, const char *fmt, ...) {}
+int gsm48_rr_enc_cm2(struct osmocom_ms *ms, struct gsm48_classmark2 *cm, uint16_t arfcn) { return 0; }
+static unsigned loci_writes;
+static int count_loci(struct osmocom_ms *ms) { loci_writes++; return 0; }
+void osmo_l23_sim_detached(void) {}
+void osmo_l23_time_rx(const uint8_t *ies, size_t len) { (void)ies; (void)len; }
+
+static struct osmocom_ms *phone;
+static struct gsm48_mmlayer *mm;
+static struct gsm322_cellsel *cs;
+static struct gsm_subscriber *sim;
+static unsigned requests, aborts;
+static uint8_t lupd_type;
+
+#define HOUR 3600
+
+static int record_rr(struct osmocom_ms *ms, struct msgb *msg) {
+	struct gsm48_rr_hdr *rr = (void *)msg->data;
+	struct gsm48_hdr *gh = (void *)(msg->data + sizeof(*rr));
+
+	if (rr->msg_type == GSM48_RR_ABORT_REQ) {
+		aborts++;
+	} else {
+		assert(rr->msg_type == GSM48_RR_EST_REQ && gh->msg_type == GSM48_MT_MM_LOC_UPD_REQUEST);
+		requests++;
+		lupd_type = gh->data[0] & 3;
+	}
+	msgb_free(msg);
+	return 0;
+}
+
+static void event(int type) { gsm48_mm_ev(phone, type, NULL); }
+
+static void rr_message(int (*handler)(struct osmocom_ms *, struct msgb *), int type, uint8_t cause) {
+	struct msgb *msg = gsm48_rr_msgb_alloc(type);
+
+	((struct gsm48_rr_hdr *)msg->data)->cause = cause;
+	handler(phone, msg);
+	msgb_free(msg);
+}
+
+/* What MM told the network selection: the last event, 0 without one. */
+static int selection_event(void) {
+	struct msgb *msg = msgb_dequeue(&phone->plmn.event_queue);
+	int type = msg ? ((struct gsm322_msg *)msg->data)->msg_type : 0;
+
+	msgb_free(msg);
+	assert(llist_empty(&phone->plmn.event_queue));
+	return type;
+}
+
+/* Rounded up: some microseconds have passed already. */
+static int left(struct osmo_timer_list *timer) {
+	struct timeval rest;
+
+	return osmo_timer_remaining(timer, NULL, &rest) ? 0 : (int)rest.tv_sec + (rest.tv_usec > 0);
+}
+
+static void cell(uint16_t lac, uint16_t id) {
+	cs->sel_cgi.lai.plmn.mcc = 1;
+	cs->sel_cgi.lai.plmn.mnc = 1;
+	cs->sel_cgi.lai.lac = lac;
+	cs->sel_cgi.cell_identity = id;
+}
+
+static void start(void) {
+	if (phone) {
+		struct osmo_timer_list *timers[] = {&mm->t3210, &mm->t3211, &mm->t3212, &mm->t3213, &mm->t3240};
+
+		for (unsigned i = 0; i < ARRAY_SIZE(timers); i++)
+			osmo_timer_del(timers[i]);
+		talloc_free(phone);
+	}
+	phone = talloc_zero(NULL, struct osmocom_ms);
+	mm = &phone->mmlayer;
+	cs = &phone->cellsel;
+	sim = &phone->subscr;
+	memset(&lupd_failed, 0, sizeof(lupd_failed));
+	mm->ms = phone;
+	sim->ms = phone;
+	sim->sim_valid = 1;
+	strcpy(sim->imsi, "001010000000001");
+	sim->acc_class = 1;
+	sim->tmsi = 0x12345678;
+	sim->ustate = GSM_SIM_U2_NOT_UPDATED;
+	INIT_LLIST_HEAD(&sim->plmn_na);
+	INIT_LLIST_HEAD(&phone->plmn.event_queue);
+	INIT_LLIST_HEAD(&phone->plmn.forbidden_la);
+	INIT_LLIST_HEAD(&mm->mm_conn);
+	INIT_LLIST_HEAD(&mm->mmxx_upqueue);
+	INIT_LLIST_HEAD(&phone->trans_list);
+	cs->state = GSM322_C3_CAMPED_NORMALLY;
+	cs->selected = 1;
+	cs->sel_si.t3212 = HOUR;
+	phone->settings.plmn_mode = PLMN_MODE_AUTO;
+	cell(1, 10);
+	mm->state = GSM48_MM_ST_MM_IDLE;
+	mm->substate = GSM48_MM_SST_PLMN_SEARCH;
+	requests = aborts = loci_writes = 0;
+}
+
+/* The network doesn't answer the request, and RR reports the released channel too. */
+static void attempt_fails(unsigned number) {
+	assert(requests == number && mm->state == GSM48_MM_ST_WAIT_RR_CONN_LUPD);
+	gsm48_mm_est_loc_upd(phone, NULL);
+	cs->state = GSM322_CONNECTED_MODE_1;
+	event(GSM48_MM_EVENT_TIMEOUT_T3210);
+	assert(aborts == number);
+	rr_message(gsm48_mm_rel_loc_upd_abort, GSM48_RR_REL_IND, RR_REL_CAUSE_NORMAL);
+	cs->state = GSM322_C3_CAMPED_NORMALLY;
+	event(GSM48_MM_EVENT_CELL_SELECTED);
+	assert(mm->state == GSM48_MM_ST_MM_IDLE && mm->substate == GSM48_MM_SST_ATTEMPT_UPDATE);
+	assert(requests == number);
+}
+
+static void gave_up(void) {
+	start();
+	event(GSM48_MM_EVENT_CELL_SELECTED);
+	for (unsigned i = 1; i <= 3; i++) {
+		attempt_fails(i);
+		assert(left(&mm->t3211) == 15 && !selection_event());
+		osmo_timer_del(&mm->t3211);
+		event(GSM48_MM_EVENT_TIMEOUT_T3211);
+	}
+	osmo_timer_schedule(&mm->t3212, 100, 0);
+	attempt_fails(4);
+	assert(!osmo_timer_pending(&mm->t3211) && left(&mm->t3212) == HOUR);
+	assert(selection_event() == GSM322_EVENT_PLMN_SEARCH_START);
+}
+
+static void test_four_attempts(void) {
+	gave_up();
+
+	/* The same cell again, found by the search: nothing starts, and no second search. */
+	event(GSM48_MM_EVENT_USER_PLMN_SEL);
+	assert(mm->substate == GSM48_MM_SST_PLMN_SEARCH);
+	event(GSM48_MM_EVENT_CELL_SELECTED);
+	event(GSM48_MM_EVENT_CELL_SELECTED);
+	assert(requests == 4 && !selection_event());
+
+	/* Another cell of the area: one attempt. */
+	cell(1, 11);
+	event(GSM48_MM_EVENT_CELL_SELECTED);
+	attempt_fails(5);
+	assert(!osmo_timer_pending(&mm->t3211) && left(&mm->t3212) == HOUR);
+	assert(selection_event() == GSM322_EVENT_PLMN_SEARCH_START);
+
+	/* Another area: from the start. */
+	cell(2, 20);
+	event(GSM48_MM_EVENT_CELL_SELECTED);
+	attempt_fails(6);
+	assert(left(&mm->t3211) == 15 && !selection_event());
+
+	/* A cell change doesn't wait for T3211. */
+	cell(3, 30);
+	event(GSM48_MM_EVENT_CELL_SELECTED);
+	assert(requests == 7 && !osmo_timer_pending(&mm->t3211));
+}
+
+static void test_after_t3212(void) {
+	gave_up();
+	osmo_timer_del(&mm->t3212);
+	event(GSM48_MM_EVENT_TIMEOUT_T3212);
+	assert(lupd_type == 0);
+	attempt_fails(5);
+	assert(left(&mm->t3211) == 15 && !selection_event());
+
+	/* T3212 ended during a search: the update follows it, once. */
+	gave_up();
+	event(GSM48_MM_EVENT_USER_PLMN_SEL);
+	event(GSM48_MM_EVENT_TIMEOUT_T3212);
+	cell(1, 12);
+	event(GSM48_MM_EVENT_CELL_SELECTED);
+	assert(requests == 5 && mm->state == GSM48_MM_ST_WAIT_RR_CONN_LUPD);
+}
+
+static void test_user_request(void) {
+	struct msgb *msg = gsm48_mmxx_msgb_alloc(GSM48_MMCC_EST_REQ, 1, 0, 0);
+
+	gave_up();
+	assert(gsm48_mm_init_mm_no_rr(phone, msg) < 0);
+	assert(requests == 5 && mm->state == GSM48_MM_ST_WAIT_RR_CONN_LUPD);
+	msgb_free(msg);
+	msg = msgb_dequeue(&mm->mmxx_upqueue);
+	assert(msg && ((struct gsm48_mmxx_hdr *)msg->data)->msg_type == GSM48_MMCC_REL_IND);
+	msgb_free(msg);
+}
+
+/* Registered, and the periodic update fails. */
+static void test_periodic(void) {
+	start();
+	sim->ustate = GSM_SIM_U1_UPDATED;
+	sim->imsi_attached = 1;
+	sim->lai = cs->sel_cgi.lai;
+	event(GSM48_MM_EVENT_CELL_SELECTED);
+	assert(!requests && mm->substate == GSM48_MM_SST_NORMAL_SERVICE && left(&mm->t3212) == HOUR);
+	assert(selection_event() == GSM322_EVENT_REG_SUCCESS);
+	osmo_timer_del(&mm->t3212);
+	event(GSM48_MM_EVENT_TIMEOUT_T3212);
+	assert(requests == 1 && lupd_type == 1);
+	rr_message(gsm48_mm_rel_loc_upd_abort, GSM48_RR_REL_IND, RR_REL_CAUSE_NORMAL);
+	assert(mm->substate == GSM48_MM_SST_NORMAL_SERVICE && left(&mm->t3211) == 15);
+	cell(1, 11);
+	event(GSM48_MM_EVENT_CELL_SELECTED);
+	assert(requests == 2 && lupd_type == 1 && mm->lupd_attempt == 1);
+}
+
+int main(void) {
+	osmo_init_logging2(NULL, &log_info);
+	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
+	test_four_attempts();
+	test_after_t3212();
+	test_user_request();
+	test_periodic();
+	return 0;
+}

@@ -1,0 +1,51 @@
+mobile: search again when registering was given up
+
+MM asks once after the fourth failed location update. Automatic selection only.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
+@@ -1435,6 +1435,33 @@ static int gsm322_a_roaming_na(struct osmocom_ms *ms, struct msgb *msg)
+ 	return gsm322_a_sel_first_plmn(ms, msg);
+ }
+ 
++/* MM gave up registering on this network: search for all of them, once, as at switch on */
++static int gsm322_a_search_again(struct osmocom_ms *ms, struct msgb *msg)
++{
++	struct gsm322_plmn *plmn = &ms->plmn;
++	struct msgb *nmsg;
++
++	if (ms->cellsel.state != GSM322_C3_CAMPED_NORMALLY)
++		return 0;
++
++	LOGP(DPLMN, LOGL_INFO, "Registration given up, start PLMN search.\n");
++	new_a_state(plmn, GSM322_A0_NULL);
++	/* the first network of the new list is taken whatever was selected before */
++	memset(&plmn->plmn, 0, sizeof(plmn->plmn));
++
++	nmsg = gsm48_mmevent_msgb_alloc(GSM48_MM_EVENT_USER_PLMN_SEL);
++	if (!nmsg)
++		return -ENOMEM;
++	gsm48_mmevent_msg(ms, nmsg);
++
++	nmsg = gsm322_msgb_alloc(GSM322_EVENT_PLMN_SEARCH_START);
++	if (!nmsg)
++		return -ENOMEM;
++	gsm322_cs_sendmsg(ms, nmsg);
++
++	return 0;
++}
++
+ /* On VPLMN of home country and timeout occurs */
+ static int gsm322_a_hplmn_search_start(struct osmocom_ms *ms, struct msgb *msg)
+ {
+@@ -3771,6 +3798,10 @@ static struct plmnastatelist {
+ 	{SBIT(GSM322_A2_ON_PLMN),
+ 	 GSM322_EVENT_HPLMN_SEARCH, gsm322_a_hplmn_search_start},
+ 
++	{SBIT(GSM322_A1_TRYING_RPLMN) | SBIT(GSM322_A2_ON_PLMN) |
++	 SBIT(GSM322_A3_TRYING_PLMN),
++	 GSM322_EVENT_PLMN_SEARCH_START, gsm322_a_search_again},
++
+ 	{SBIT(GSM322_A2_ON_PLMN),
+ 	 GSM322_EVENT_NO_CELL_FOUND, gsm322_a_loss_of_radio},
+ 

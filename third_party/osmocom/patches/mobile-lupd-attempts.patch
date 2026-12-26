@@ -1,0 +1,194 @@
+mobile: count failed location updates
+
+The attempt counter was compared with 4 but never raised, so an update that kept
+failing was repeated every 15 s without end. As in the stock, three failures are
+followed by T3211, the fourth by T3212 with its full period and one search for
+another network. Until T3212 ends, only another cell (one attempt; a new area
+counts from the start) or the user's request starts an update.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
+@@ -453,11 +453,6 @@ static void timeout_mm_t3212(void *arg)
+ 	LOGP(DMM, LOGL_INFO, "timer T3212 (periodic loc. upd. delay) has "
+ 		"fired\n");
+ 
+-	/* reset attempt counter when attempting to update (4.4.4.5) */
+-	if (mm->state == GSM48_MM_ST_MM_IDLE
+-	 && mm->substate == GSM48_MM_SST_ATTEMPT_UPDATE)
+-		mm->lupd_attempt = 0;
+-
+ 	gsm48_mm_ev(mm->ms, GSM48_MM_EVENT_TIMEOUT_T3212, NULL);
+ }
+ 
+@@ -1032,6 +1027,32 @@ const char *gsm48_mm_substate_names[] = {
+ 	"receiving group call (limiteed service)"
+ };
+ 
++/* 4.4.4.9: the update that failed. mm->lupd_pending stays set until one succeeds or is refused, so
++ * that the same cell doesn't start it again; T3211 repeats it three times. */
++#define LUPD_ATTEMPTS	4
++static struct {
++	bool counted; /* the present attempt's failure: T3210 and the released RR both report it */
++	bool search; /* look for another network once the phone camps again */
++	struct osmo_cell_global_id cell;
++} lupd_failed;
++
++/* No retry is due: only another cell, T3212 or the user starts the next attempt. */
++static bool gsm48_mm_lupd_gave_up(const struct gsm48_mmlayer *mm)
++{
++	return mm->state == GSM48_MM_ST_MM_IDLE && mm->lupd_pending
++	 && mm->lupd_attempt >= LUPD_ATTEMPTS;
++}
++
++/* Idle on another cell than the one where the update failed. */
++static bool gsm48_mm_lupd_new_cell(struct gsm48_mmlayer *mm)
++{
++	const struct osmo_cell_global_id *cell = &mm->ms->cellsel.sel_cgi;
++
++	return mm->state == GSM48_MM_ST_MM_IDLE && mm->lupd_pending && mm->lupd_attempt
++	 && (osmo_lai_cmp(&cell->lai, &lupd_failed.cell.lai) != 0
++	  || cell->cell_identity != lupd_failed.cell.cell_identity);
++}
++
+ /* change state from LOCATION UPDATE NEEDED to ATTEMPTING TO UPDATE */
+ static int gsm48_mm_loc_upd_possible(struct gsm48_mmlayer *mm)
+ {
+@@ -1475,6 +1496,7 @@ int gsm48_mm_init(struct osmocom_ms *ms)
+ 	struct gsm48_mmlayer *mm = &ms->mmlayer;
+ 
+ 	memset(mm, 0, sizeof(*mm));
++	memset(&lupd_failed, 0, sizeof(lupd_failed));
+ 	mm->ms = ms;
+ 
+ 	LOGP(DMM, LOGL_INFO, "init Mobility Management process\n");
+@@ -2445,12 +2467,33 @@ static int gsm48_mm_loc_upd_normal(struct osmocom_ms *ms, struct msgb *msg)
+ 	bool vgcs = mm->vgcs.enabled;
+ 	struct msgb *nmsg;
+ 
+-	/* in case we already have a location update going on */
+-	if (mm->lupd_pending) {
++	if (gsm48_mm_lupd_new_cell(mm)) {
++		LOGP(DMM, LOGL_INFO, "Another cell since the loc. upd. failed.\n");
++		stop_mm_t3211(mm);
++		mm->start_t3211 = 0;
++		mm->lupd_pending = 0;
++		if (osmo_lai_cmp(&cs->sel_cgi.lai, &lupd_failed.cell.lai) != 0)
++			mm->lupd_attempt = 0;
++		else if (mm->lupd_type == 1 && subscr->ustate == GSM_SIM_U1_UPDATED
++		 && osmo_lai_cmp(&cs->sel_cgi.lai, &subscr->lai) == 0) {
++			mm->lupd_pending = 1;
++			return gsm48_mm_loc_upd(ms, msg);
++		}
++	} else if (mm->lupd_pending) {
++		/* in case we already have a location update going on */
+ 		LOGP(DMM, LOGL_INFO, "Loc. upd. already pending.\n");
++		if (lupd_failed.search && gsm48_mm_lupd_gave_up(mm)
++		 && cs->state == GSM322_C3_CAMPED_NORMALLY) {
++			lupd_failed.search = false;
++			nmsg = gsm322_msgb_alloc(GSM322_EVENT_PLMN_SEARCH_START);
++			if (!nmsg)
++				return -ENOMEM;
++			gsm322_plmn_sendmsg(ms, nmsg);
++		}
+ 
+ 		return -EBUSY;
+-	}
++	} else
++		mm->lupd_attempt = 0;
+ 
+ 	/* no location update, if limited service */
+ 	if (cs->state != GSM322_C3_CAMPED_NORMALLY) {
+@@ -2516,7 +2559,6 @@ static int gsm48_mm_loc_upd_normal(struct osmocom_ms *ms, struct msgb *msg)
+ 	}
+ 
+ 	/* start location update */
+-	mm->lupd_attempt = 0;
+ 	mm->lupd_pending = 1;
+ 	mm->lupd_ra_failure = 0;
+ 
+@@ -2529,13 +2571,14 @@ static int gsm48_mm_loc_upd_periodic(struct osmocom_ms *ms, struct msgb *msg)
+ 	struct gsm48_mmlayer *mm = &ms->mmlayer;
+ 
+ 	/* in case we already have a location update going on */
+-	if (mm->lupd_pending) {
++	if (mm->lupd_pending && !gsm48_mm_lupd_gave_up(mm)) {
+ 		LOGP(DMM, LOGL_INFO, "Loc. upd. already pending.\n");
+ 		return -EBUSY;
+ 	}
+ 
+-	/* start periodic location update */
+-	mm->lupd_type = 1;
++	/* start periodic location update, or a normal one again when that was given up */
++	mm->lupd_attempt = 0;
++	mm->lupd_type = ms->subscr.ustate == GSM_SIM_U1_UPDATED ? 1 : 0;
+ 	mm->lupd_pending = 1;
+ 	mm->lupd_ra_failure = 0;
+ 
+@@ -2562,6 +2605,7 @@ static int gsm48_mm_tx_loc_upd_req(struct osmocom_ms *ms)
+ 	uint8_t pwr_lev;
+ 
+ 	LOGP(DMM, LOGL_INFO, "LOCATION UPDATING REQUEST\n");
++	lupd_failed.counted = false;
+ 
+ 	nmsg = gsm48_l3_msgb_alloc();
+ 	if (!nmsg)
+@@ -2899,9 +2943,23 @@ static int gsm48_mm_loc_upd_failed(struct osmocom_ms *ms, struct msgb *msg)
+ 	/* stop location update timer, if running */
+ 	stop_mm_t3210(mm);
+ 
++	if (!lupd_failed.counted) {
++		lupd_failed.counted = true;
++		lupd_failed.cell = ms->cellsel.sel_cgi;
++		if (mm->lupd_attempt < 0xff)
++			mm->lupd_attempt++;
++		if (mm->lupd_attempt == LUPD_ATTEMPTS) {
++			LOGP(DSUM, LOGL_INFO, "Location update given up until T3212 or another cell\n");
++			stop_mm_t3212(mm);
++			mm->t3212_value = ms->cellsel.sel_si.t3212;
++			start_mm_t3212(mm, mm->t3212_value);
++		}
++		lupd_failed.search = mm->lupd_attempt >= LUPD_ATTEMPTS;
++	}
++
+ 	if (subscr->ustate == GSM_SIM_U1_UPDATED
+ 	 && (osmo_lai_cmp(&mm->lupd_lai, &subscr->lai) == 0)) {
+-		if (mm->lupd_attempt < 4) {
++		if (mm->lupd_attempt < LUPD_ATTEMPTS) {
+ 			LOGP(DSUM, LOGL_INFO, "Try location update later\n");
+ 			LOGP(DMM, LOGL_INFO, "Loc. upd. failed, retry #%d\n",
+ 				mm->lupd_attempt);
+@@ -2929,7 +2987,7 @@ static int gsm48_mm_loc_upd_failed(struct osmocom_ms *ms, struct msgb *msg)
+ 	gsm_subscr_write_loci(ms);
+ 
+ 	/* start update retry timer (RR connection is released) */
+-	if (mm->lupd_attempt < 4) {
++	if (mm->lupd_attempt < LUPD_ATTEMPTS) {
+ 		mm->start_t3211 = 1;
+ 		LOGP(DSUM, LOGL_INFO, "Try location update later\n");
+ 	}
+@@ -3178,9 +3236,6 @@ static int gsm48_mm_init_mm(struct osmocom_ms *ms, struct msgb *msg,
+ 	struct gsm48_mm_conn *conn, *conn_found = NULL;
+ 	uint8_t sapi = mmh->sapi;
+ 
+-	/* reset loc. upd. counter on CM service request */
+-	mm->lupd_attempt = 0;
+-
+ 	/* find if there is already a pending connection */
+ 	llist_for_each_entry(conn, &mm->mm_conn, list) {
+ 		if (conn->state == GSM48_MMXX_ST_CONN_PEND) {
+@@ -3215,6 +3270,15 @@ static int gsm48_mm_init_mm(struct osmocom_ms *ms, struct msgb *msg,
+ 	if (msg_type == GSM48_MMCC_EST_REQ && mmh->emergency)
+ 		emergency = 1;
+ 
++	/* the user's request starts a location update that was given up */
++	if (!emergency && gsm48_mm_lupd_gave_up(mm)) {
++		LOGP(DMM, LOGL_INFO, "Init MM Connection, updating first.\n");
++		mm->lupd_attempt = 0;
++		gsm48_mm_loc_upd(ms, NULL);
++		cause = 21;
++		goto reject;
++	}
++
+ 	/* if sim is not updated */
+ 	if (!emergency && subscr->ustate != GSM_SIM_U1_UPDATED) {
+ 		LOGP(DMM, LOGL_INFO, "Init MM Connection, but SIM not "

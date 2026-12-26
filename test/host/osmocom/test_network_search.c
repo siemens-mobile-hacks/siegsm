@@ -1,0 +1,180 @@
+/* SPDX-License-Identifier: MIT */
+/* Network selection (TS 23.122) from its events to the cell, over a band of a few simulated cells. */
+#include <assert.h>
+#include <string.h>
+#include <osmocom/core/application.h>
+#include <osmocom/bb/common/l23_app.h>
+#include <osmocom/bb/common/osmocom_data.h>
+struct osmocom_ms;
+static int scan(struct osmocom_ms *ms, uint16_t from, uint16_t to);
+static int tune(struct osmocom_ms *ms, uint16_t arfcn);
+static int mm_event(struct osmocom_ms *ms, struct msgb *msg);
+#define l1ctl_tx_pm_req_range test_scan
+#define l1ctl_tx_fbsb_req test_tune
+#define l1ctl_tx_reset_req test_reset
+#define l1ctl_tx_neigh_pm_req test_neighbours
+#define gsm48_mmevent_msg mm_event
+#define l23_vty_ms_notify ignore_notify
+#include "gsm322.c"
+
+void *l23_ctx;
+int (*l23_app_start)(void), (*l23_app_work)(void), (*l23_app_exit)(void);
+LLIST_HEAD(ms_list);
+char *config_dir = "/nonexistent";
+int quit;
+struct l23_global_config l23_cfg;
+int test_scan(struct osmocom_ms *ms, uint16_t from, uint16_t to) { return scan(ms, from, to); }
+int test_tune(struct osmocom_ms *ms, uint16_t arfcn, uint8_t flags, uint16_t timeout,
+              uint8_t sync_info_idx, uint8_t ccch_mode, uint8_t rxlev) {
+	return tune(ms, arfcn);
+}
+int test_reset(struct osmocom_ms *ms, uint8_t type) { return 0; }
+int test_neighbours(struct osmocom_ms *ms, int num, uint16_t *arfcn) { return 0; }
+void ignore_notify(struct osmocom_ms *ms, const char *fmt, ...) {}
+
+static struct osmocom_ms *phone;
+static struct gsm322_cellsel *cs;
+static struct gsm322_plmn *plmn;
+static struct gsm_subscriber *sim;
+
+/* DCS 1800 channels: no band flags. */
+#define CHANNELS 6
+#define FIRST 600
+static struct air {
+	uint8_t level;
+	uint16_t mcc, mnc, lac;
+} air[CHANNELS];
+
+static unsigned scan_from, scan_to; /* channel indices, 0 without a scan */
+static int tuned;
+static unsigned scans;
+static int mm_last;
+
+static int scan(struct osmocom_ms *ms, uint16_t from, uint16_t to) {
+	assert(from >= FIRST && to >= from && to < FIRST + CHANNELS);
+	scan_from = from;
+	scan_to = to;
+	scans++;
+	return 0;
+}
+
+static int tune(struct osmocom_ms *ms, uint16_t arfcn) {
+	tuned = arfcn;
+	return 0;
+}
+
+static int mm_event(struct osmocom_ms *ms, struct msgb *msg) {
+	mm_last = ((struct gsm48_mm_event *)msg->data)->msg_type;
+	msgb_free(msg);
+	return 0;
+}
+
+/* Until the phone waits for a timer, MM or the serving cell. */
+static void run(void) {
+	for (unsigned step = 0; step < 200; step++) {
+		if (gsm322_plmn_dequeue(phone) | gsm322_cs_dequeue(phone))
+			continue;
+		if (scan_from) {
+			for (unsigned i = scan_from; i <= scan_to; i++) {
+				cs->list[i].flags |= GSM322_CS_FLAG_POWER;
+				cs->list[i].rxlev = air[i - FIRST].level;
+				if (air[i - FIRST].level)
+					cs->list[i].flags |= GSM322_CS_FLAG_SIGNAL;
+			}
+			scan_from = 0;
+			cs->powerscan = 0;
+			gsm322_cs_powerscan(phone);
+			continue;
+		}
+		if (tuned) {
+			struct air *cell = &air[tuned - FIRST];
+
+			tuned = 0;
+			cs->sync_pending = 0;
+			if (cs->state == GSM322_C3_CAMPED_NORMALLY || cs->state == GSM322_C7_CAMPED_ANY_CELL)
+				continue;
+			assert(cell->level);
+			cs->si->si1 = cs->si->si2 = cs->si->si3 = 1;
+			cs->si->rxlev_acc_min_db = -110;
+			cs->si->lai.plmn = (struct osmo_plmn_id){.mcc = cell->mcc, .mnc = cell->mnc};
+			cs->si->lai.lac = cell->lac;
+			gsm322_cs_store(phone);
+			continue;
+		}
+		return;
+	}
+	assert(!"the search doesn't end");
+}
+
+static void event(int type) {
+	struct msgb *msg = gsm322_msgb_alloc(type);
+
+	gsm322_plmn_sendmsg(phone, msg);
+	run();
+}
+
+static bool on(uint16_t mcc, uint16_t mnc) {
+	return cs->state == GSM322_C3_CAMPED_NORMALLY && cs->sel_cgi.lai.plmn.mcc == mcc &&
+	       cs->sel_cgi.lai.plmn.mnc == mnc;
+}
+
+/* A SIM of 001 01; its lists prefer the networks given. */
+static void start(uint16_t last_mcc, uint16_t last_mnc) {
+	if (phone) {
+		gsm322_exit(phone);
+		talloc_free(phone);
+	}
+	phone = talloc_zero(NULL, struct osmocom_ms);
+	phone->name = "test";
+	cs = &phone->cellsel;
+	plmn = &phone->plmn;
+	sim = &phone->subscr;
+	sim->ms = phone;
+	sim->sim_valid = 1;
+	strcpy(sim->imsi, "001010000000001");
+	sim->acc_class = 1;
+	sim->t6m_hplmn = 2;
+	sim->any_timeout = 30;
+	INIT_LLIST_HEAD(&sim->plmn_na);
+	INIT_LLIST_HEAD(&sim->plmn_list);
+	if (last_mcc) {
+		sim->plmn_valid = 1;
+		sim->plmn = (struct osmo_plmn_id){.mcc = last_mcc, .mnc = last_mnc};
+	}
+	phone->settings.plmn_mode = PLMN_MODE_AUTO;
+	phone->settings.class_dcs = 1;
+	phone->settings.skip_max_per_band = 1;
+	for (unsigned i = FIRST; i < FIRST + CHANNELS; i++)
+		phone->settings.freq_map[i >> 3] |= 1 << (i & 7);
+	memset(air, 0, sizeof(air));
+	scan_from = 0;
+	tuned = 0;
+	scans = 0;
+	mm_last = 0;
+	gsm322_init(phone);
+}
+
+/* MM gives up: all networks are searched once more, and the last one is taken again. */
+static void test_search_again(void) {
+	start(1, 1);
+	air[0] = (struct air){40, 1, 1, 5};
+	event(GSM322_EVENT_SWITCH_ON);
+	assert(on(1, 1) && scans == 1);
+	event(GSM322_EVENT_REG_SUCCESS);
+	air[1] = (struct air){50, 1, 1, 6};
+	event(GSM322_EVENT_PLMN_SEARCH_START);
+	assert(on(1, 1) && cs->sel_cgi.lai.lac == 6 && scans == 3);
+	assert(plmn->state == GSM322_A3_TRYING_PLMN);
+
+	/* Not away from a cell for emergency calls only. */
+	cs->state = GSM322_C7_CAMPED_ANY_CELL;
+	event(GSM322_EVENT_PLMN_SEARCH_START);
+	assert(scans == 3);
+}
+
+int main(void) {
+	osmo_init_logging2(NULL, &log_info);
+	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
+	test_search_again();
+	return 0;
+}
