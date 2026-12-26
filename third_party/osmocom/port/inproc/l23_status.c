@@ -140,7 +140,7 @@ int osmo_l23_status(struct l23_status *out) {
 	if (out->registration == L23_SEARCHING || out->registration == L23_OFF)
 		held.valid = false;
 	if (cs->selected || plmn == &ms->subscr.lai.plmn)
-		l23_network_name(plmn, plmn == &ms->subscr.lai.plmn ? ms->subscr.lai.lac : cs->sel_cgi.lai.lac,
-		        out->registration == L23_REGISTERED, out->operator, sizeof(out->operator));
+		l23_network_names(plmn, plmn == &ms->subscr.lai.plmn ? ms->subscr.lai.lac : cs->sel_cgi.lai.lac,
+		        ms->subscr.imsi, out);
 	return 0;
 }

@@ -16,6 +16,11 @@ struct osmo_plmn_id;
 void l23_network_name(const struct osmo_plmn_id *plmn, uint16_t lac, bool home, char *name,
         size_t space);
 
+/* out's operator, name and provider, from its registration. imsi: the SIM's, up to 15 digits. */
+struct l23_status;
+void l23_network_names(const struct osmo_plmn_id *plmn, uint16_t lac, const char *imsi,
+        struct l23_status *out);
+
 /* The elements of an MM or GMM INFORMATION, for the network the phone is on. */
 void l23_names_received(const uint8_t *ies, size_t len);
 

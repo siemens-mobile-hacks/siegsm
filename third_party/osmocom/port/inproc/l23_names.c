@@ -19,6 +19,8 @@
 #include <osmocom/gsm/protocol/gsm_04_08.h>
 #include <osmocom/gsm/tlv.h>
 
+#include <siegsm/l23/osmo_l23_status.h>
+
 #include "../../../../src/text.h"
 #include "l23_files.h"
 #include "l23_names.h"
@@ -27,6 +29,8 @@
 #define OPL_RECORDS 64
 #define KEPT        4
 #define TEXT        (24 * 3 + 1) /* the stock keeps 24 characters */
+#define SHOWN       18           /* characters of a full name on the stock's idle screen */
+_Static_assert(TEXT == L23_NAME_MAX, "names");
 
 #define IE_FULL  0x43
 #define IE_SHORT 0x45
@@ -231,12 +235,21 @@ static const struct name *by_list(const struct osmo_plmn_id *plmn, uint16_t lac)
 	return NULL;
 }
 
-/* The full name if it fits, else the short one; cut at a character when that is too long as well. */
+static unsigned characters(const char *text) {
+	unsigned n = 0;
+
+	for (; *text; text++)
+		n += ((unsigned char)*text & 0xc0) != 0x80;
+	return n;
+}
+
+/* The full name if it fits, else the short one; cut at a character when that is too long as well. Space
+ * for a whole name goes by the stock's count of characters. */
 static bool put(const struct name *from, char *name, size_t space) {
 	if (!from || (!from->full[0] && !from->brief[0]))
 		return false;
-	const char *text = from->full[0] && (strlen(from->full) < space || !from->brief[0]) ? from->full :
-	                                                                                     from->brief;
+	bool fits = space < TEXT ? strlen(from->full) < space : characters(from->full) <= SHOWN;
+	const char *text = from->full[0] && (fits || !from->brief[0]) ? from->full : from->brief;
 	size_t n = strlen(text);
 	if (n >= space) {
 		n = space - 1;
@@ -286,4 +299,34 @@ void l23_network_name(const struct osmo_plmn_id *plmn, uint16_t lac, bool home, 
 		return;
 	if (!built_in(plmn, name, space))
 		osmo_strlcpy(name, osmo_plmn_name(plmn), space);
+}
+
+/* EL71 A08D319E: SIMs whose provider's name alone is shown on another operator's network, which stands
+ * for their own (national roaming). */
+static bool shared_network(const struct osmo_plmn_id *plmn, const char *imsi) {
+	static const struct { char home[6]; uint16_t mcc, mnc; } pairs[] = {
+	        {"21404", 214, 1}, {"26213", 262, 3}, {"26214", 262, 3}};
+
+	for (unsigned i = 0; i < sizeof(pairs) / sizeof(pairs[0]); i++)
+		if (!strncmp(imsi, pairs[i].home, 5) && plmn->mcc == pairs[i].mcc && plmn->mnc == pairs[i].mnc)
+			return i != 1 || !card.spn_beside;
+	return false;
+}
+
+void l23_network_names(const struct osmo_plmn_id *plmn, uint16_t lac, const char *imsi,
+        struct l23_status *out) {
+	bool home = out->registration == L23_REGISTERED;
+
+	if (card.spn[0] && shared_network(plmn, imsi)) {
+		struct name spn = {0};
+		memcpy(spn.full, card.spn, sizeof(spn.full));
+		put(&spn, out->operator, sizeof(out->operator));
+		put(&spn, out->name, sizeof(out->name));
+		return;
+	}
+	l23_network_name(plmn, lac, home, out->operator, sizeof(out->operator));
+	l23_network_name(plmn, lac, home, out->name, sizeof(out->name));
+	/* The stock repeats a provider that is called like the network. */
+	if ((home ? card.spn_beside : out->registration == L23_ROAMING) && strcmp(card.spn, out->name))
+		snprintf(out->provider, sizeof(out->provider), "%s", card.spn);
 }

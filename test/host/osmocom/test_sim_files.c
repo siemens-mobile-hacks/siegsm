@@ -19,6 +19,7 @@
 #include <siegsm/l23/osmo_l23_fdn.h>
 #include <siegsm/l23/osmo_l23_sim.h>
 #include <siegsm/l23/osmo_l23_sms.h>
+#include <siegsm/l23/osmo_l23_status.h>
 #include <siegsm/l23/osmo_l23_waiting.h>
 
 #include <siegsm/l1.h>
@@ -715,6 +716,80 @@ static void names(void) {
 	IS(262, 98, 7, true, "262-98");
 }
 
+static struct l23_status shown(unsigned mcc, unsigned mnc, const char *sim, uint8_t registration) {
+	struct l23_status s = {.registration = registration};
+	struct osmo_plmn_id plmn = {.mcc = (uint16_t)mcc, .mnc = (uint16_t)mnc};
+
+	l23_network_names(&plmn, 7, sim, &s);
+	return s;
+}
+#define SHOWS(mcc, mnc, sim, registration, network, below) do { \
+	struct l23_status s_ = shown(mcc, mnc, sim, registration); \
+	assert(!strcmp(s_.name, network) && !strcmp(s_.provider, below)); \
+} while (0)
+
+/* An UCS-2 name element with the first n letters of the Cyrillic alphabet. */
+static size_t cyrillic(uint8_t *ie, uint8_t tag, unsigned n) {
+	ie[0] = tag;
+	ie[1] = (uint8_t)(1 + 2 * n);
+	ie[2] = 0x90;
+	for (unsigned i = 0; i < n; i++) {
+		ie[3 + 2 * i] = 4;
+		ie[4 + 2 * i] = (uint8_t)(0x10 + i);
+	}
+	return 3 + 2 * n;
+}
+
+/* Whole names, and the provider below the network's (stock-sim.md 5.2, 5.5, 5.15). */
+static void whole_names(void) {
+	static uint8_t sst[15], spn[17];
+	uint8_t ies[128];
+
+	begin();
+	memset(sst, 0, sizeof(sst));
+	sst[4] = 3; /* 17 */
+	memset(spn, 0xff, sizeof(spn));
+	memcpy(spn, "\0My Sim", 7);
+	card_put(0x7f20, 0x6f38, 0, sst, sizeof(sst));
+	card_put(0x7f20, 0x6f46, 0, spn, sizeof(spn));
+	insert(-1u);
+	SHOWS(262, 98, "262981", L23_REGISTERED, "My Sim", "");
+	SHOWS(234, 15, "262981", L23_ROAMING, "Vodafone", "My Sim");
+	SHOWS(234, 15, "262981", L23_UNREGISTERED, "Vodafone", "");
+	/* On a network that stands for the SIM's own: the provider alone. */
+	SHOWS(214, 1, "214041234567890", L23_ROAMING, "My Sim", "");
+	SHOWS(262, 3, "262131234567890", L23_ROAMING, "My Sim", "");
+	SHOWS(262, 3, "262141234567890", L23_ROAMING, "My Sim", "");
+	assert(!strcmp(shown(262, 3, "262141", L23_ROAMING).operator, "My Sim"));
+	assert(!strcmp(shown(214, 3, "214041", L23_ROAMING).provider, "My Sim"));
+	assert(!strcmp(shown(262, 3, "", L23_ROAMING).provider, "My Sim"));
+	spn[0] = 1;
+	insert(-1u);
+	SHOWS(262, 98, "262981", L23_REGISTERED, "262-98", "My Sim");
+	SHOWS(262, 3, "262141", L23_ROAMING, "My Sim", "");
+	assert(!strcmp(shown(262, 3, "262131", L23_ROAMING).provider, "My Sim"));
+
+	/* 18 letters fit, 19 make way for the short name; without one they stay, 24 at most. */
+	ms->cellsel.sel_cgi.lai.plmn = (struct osmo_plmn_id){.mcc = 262, .mnc = 98};
+	for (unsigned n = 17; n <= 30; n++) {
+		size_t len = cyrillic(ies, 0x43, n);
+		l23_names_received(ies, len);
+		struct l23_status s = shown(262, 98, "262981", L23_REGISTERED);
+		assert(strlen(s.name) == 2 * (n < 24 ? n : 24) && !strcmp(s.provider, "My Sim"));
+		assert(strlen(s.operator) == 16);
+		len += cyrillic(ies + len, 0x45, 3);
+		l23_names_received(ies, len);
+		s = shown(262, 98, "262981", L23_REGISTERED);
+		assert(strlen(s.name) == (n <= 18 ? 2 * n : 6) && strlen(s.operator) == 6);
+	}
+	/* A provider with the network's name isn't repeated. */
+	l23_names_received((const uint8_t[]){0x43, 7, 0x86, 0xcd, 0x3c, 0x68, 0x9a, 0x6e, 0x03}, 9);
+	struct l23_status s = shown(262, 98, "262981", L23_REGISTERED);
+	assert(!strcmp(s.name, "My Sim") && !s.provider[0]);
+	take_out();
+	assert(!shown(262, 98, "262981", L23_REGISTERED).provider[0]);
+}
+
 int main(void) {
 	struct log_info log = {0};
 
@@ -736,5 +811,6 @@ int main(void) {
 	messages();
 	waiting();
 	names();
+	whole_names();
 	return 0;
 }
