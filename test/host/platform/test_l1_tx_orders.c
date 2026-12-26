@@ -174,7 +174,14 @@ bool l1_dsp_dl_early(unsigned int bursts) { return early_there && bursts == 2; }
 void l1_dsp_frame_ack(void) {}
 void l1_dsp_mon_index(unsigned int index) { mon.index = index; }
 static uint32_t pdch_fn;
-int l1_dsp_pdch(unsigned int tsc, unsigned int usf, uint32_t fn) { (void)tsc; (void)usf; pdch_fn = fn; return 0; }
+static unsigned pdch_tsc, pdch_usf, pdch_commands;
+int l1_dsp_pdch(unsigned int tsc, unsigned int usf, uint32_t fn) {
+	pdch_tsc = tsc;
+	pdch_usf = usf;
+	pdch_fn = fn;
+	pdch_commands++;
+	return 0;
+}
 static bool packet_there;
 bool l1_dsp_pdch_dl(uint8_t b[GSM_L1_PDCH_MAX], uint8_t *len, bool *good, bool *data,
                     uint16_t *errors) {
@@ -186,16 +193,17 @@ bool l1_dsp_pdch_dl(uint8_t b[GSM_L1_PDCH_MAX], uint8_t *len, bool *good, bool *
 }
 static uint8_t staged[2], staged_len;
 static uint32_t cleared_fn; /* the frame the uplink record was cleared last */
+static bool data_expected, data_granted; /* the network gives the phone every block */
 void l1_dsp_pdch_ul(const uint8_t *b, uint8_t len, bool control) {
 	if (b) {
-		assert(control);
+		assert(control || data_expected);
 		memcpy(staged, b, len < 2 ? len : 2);
 		staged_len = len;
 	} else {
 		cleared_fn = l1.fn;
 	}
 }
-bool l1_dsp_pdch_ul_selected(void) { return false; }
+bool l1_dsp_pdch_ul_selected(void) { return data_granted; }
 bool l1_dsp_pending(void) { return false; }
 static struct {
 	bool good;
@@ -294,15 +302,15 @@ uint16_t l1_slots_neighbour(unsigned int bank, unsigned int k, struct gsm_l1_cha
 	return published()->gain[k] = l1_agc_gain(c);
 }
 uint16_t l1_slots_monitor(unsigned int bank, struct gsm_l1_channel c) { return l1_slots_neighbour(bank, 0, c); }
-static uint16_t receive_gain;
+static uint16_t receive_gain, received_arfcn, transmitted_arfcn;
 void l1_slots_receive(unsigned int bank, struct gsm_l1_channel c, uint16_t state) {
 	(void)bank;
-	(void)c;
+	received_arfcn = c.arfcn;
 	receive_gain = state;
 	published()->rx = true;
 	published()->rx_gain = state;
 }
-void l1_slots_transmit(unsigned int bank, struct gsm_l1_channel c) { (void)bank; (void)c; }
+void l1_slots_transmit(unsigned int bank, struct gsm_l1_channel c) { (void)bank; transmitted_arfcn = c.arfcn; }
 struct l1_win *l1_win_begin(void) { return NULL; }
 void l1_win_close(struct l1_win *w) { (void)w; }
 void l1_win_frame(struct l1_win *w) { (void)w; }
@@ -424,8 +432,9 @@ static void check_orders(void) {
  * window goes to heard[]. */
 static struct {
 	bool on, normal;
-	uint8_t pcl;
+	uint8_t pcl, block; /* the second octet of the block sent */
 	unsigned ta;
+	uint16_t rx, tx; /* carriers */
 } heard[400];
 static uint32_t heard_from;
 static unsigned confirmed;
@@ -449,6 +458,11 @@ static void packet_frames(uint32_t end, unsigned power_x8) {
 		heard[at].normal = sent.normal;
 		heard[at].pcl = sent.pcl;
 		heard[at].ta = sent.ta;
+		for (unsigned i = 0; i < L1_PDCH_TX_SLOTS; i++)
+			if (l1.pdch_tx[i].slot.active && l1.fn + 1 - l1.pdch_tx[i].fn < 4)
+				heard[at].block = l1.pdch_tx[i].slot.block[1];
+		heard[at].rx = received_arfcn;
+		heard[at].tx = transmitted_arfcn;
 		struct gsm_l1_msg ind;
 		while (l1_ring_get(&l1.ind, &ind)) {
 			if (ind.type == GSM_L1_NEIGH_PM_IND)
@@ -786,6 +800,158 @@ static void check_usf_change(void) {
 		assert(four(3163, true, 7, 12) && confirmed == 1 && confirmed_fn == 3163);
 		l1_pdch_reset();
 	}
+}
+
+/* The packet channel on ARFCN 60, timeslot 2, USF 3 and TSC 4, from which an assignment moves it. */
+static struct gsm_l1_msg change_order(uint16_t arfcn, uint8_t tsc, uint8_t usf, uint32_t start) {
+	return (struct gsm_l1_msg){
+	        .type = GSM_L1_PDCH_REQ,
+	        .pdch_req = {.tn = 2, .tsc = tsc, .uplink = true, .usf_assigned = usf < 8, .usf = usf,
+	                     .ul_ref = 1, .start_fn = start,
+	                     .assignment = {.fixed = true, .carrier = {GSM_L1_BAND_GSM900, arfcn}}}};
+}
+
+static void change_start(void) {
+	struct gsm_l1_msg from = change_order(60, 4, 3, UINT32_MAX);
+
+	camp(GSM_L1_BAND_GSM900, 30);
+	l1.dsp_ready = true;
+	l1.fn = heard_from = 3120;
+	memset(heard, 0, sizeof(heard));
+	packet_order(7, GSM_L1_PDCH_TA_NONE);
+	packet_order(GSM_L1_PDCH_POWER_KEEP, 12);
+	l1_sched_apply(&from);
+	packet_frames(3150, 480);
+	assert(pdch_tsc == 4 && pdch_usf == 3);
+	data_expected = data_granted = true;
+	confirmed = 0;
+	pdch_commands = 0;
+}
+
+static void change_end(void) {
+	data_expected = data_granted = false;
+	l1_pdch_reset();
+}
+
+/* Every frame of [from, to) on the carriers before and after the start. */
+static bool carriers(uint32_t from, uint32_t start, uint32_t to, uint16_t before, uint16_t after) {
+	for (uint32_t f = from; f < to; f++) {
+		uint16_t want = f < start ? before : after;
+
+		if (heard[f - heard_from].rx != want || (heard[f - heard_from].on && heard[f - heard_from].tx != want))
+			return false;
+	}
+	return true;
+}
+
+static bool sent_block(uint32_t fn, uint8_t mark, unsigned ta) {
+	for (uint32_t f = fn; f < fn + 4; f++)
+		if (!heard[f - heard_from].on || heard[f - heard_from].block != mark || heard[f - heard_from].ta != ta)
+			return false;
+	return true;
+}
+
+static struct gsm_l1_msg start_param(uint32_t start, uint8_t ta, uint8_t index) {
+	return (struct gsm_l1_msg){
+	        .type = GSM_L1_PDCH_PARAM_REQ,
+	        .pdch_param = {.timing_advance = ta, .tx_power = GSM_L1_PDCH_POWER_KEEP, .starts = true,
+	                       .start_fn = start, .has_ptcch = true, .ptcch = {.index = index, .tn = 2}}};
+}
+
+/* A new carrier, training sequence, USF, advance and index on the timeslot in use wait for their
+ * frame; the poll of the assignment is answered before it on the old channel. The old allocation's
+ * data ends there, the new one's starts there, and no block between the two goes out. */
+static void check_change(uint16_t arfcn, uint8_t tsc, uint8_t usf) {
+	const uint32_t start = 3189; /* 3176 polled, 3189 = 13 x 245 + 4 */
+	struct gsm_l1_msg to = change_order(arfcn, tsc, usf, start), params = start_param(start, 20, 0);
+
+	change_start();
+	uplink(3154, 23, 0, 0x11);
+	packet_frames(3158, 480);
+	l1_sched_apply(&params);
+	l1_sched_apply(&to);
+	uplink(3176, 23, 0x40, 0x22);
+	uplink(3180, 23, 0, 0x33);
+	packet_frames(3179, 480);
+	uplink(3185, 23, 0, 0x44); /* the old allocation's last block */
+	uplink(start, 23, 0, 0x55);
+	packet_frames(3182, 480);
+	l1_sched_apply(&to); /* the state machine's second order, a few frames before */
+	assert(l1.packet.carrier.arfcn == 60);
+	packet_frames(3210, 480);
+	assert(carriers(3151, start, 3210, 60, arfcn));
+	assert(sent_block(3154, 0x11, 12) && sent_block(3176, 0x22, 12) && sent_block(3180, 0x33, 12));
+	assert(sent_block(3185, 0x44, 12));
+	assert(silent(start) && sent_block(3193, 0x55, 20) && silent(3198) && silent(3202));
+	assert(pdch_commands == (tsc != 4 || usf != 3) && (!pdch_commands || pdch_fn == start));
+	assert(pdch_tsc == tsc && pdch_usf == usf);
+	change_end();
+}
+
+/* Data of the old allocation that got no block before the start never goes out. */
+static void check_change_drops_data(void) {
+	struct gsm_l1_msg to = change_order(61, 4, 3, 3189);
+
+	change_start();
+	data_granted = false;
+	packet_frames(3158, 480);
+	l1_sched_apply(&to);
+	uplink(3172, 23, 0, 0x44);
+	packet_frames(3188, 480);
+	data_granted = true;
+	packet_frames(3230, 480);
+	assert(carriers(3151, 3189, 3230, 60, 61));
+	for (uint32_t f = 3151; f < 3230; f++)
+		assert(!heard[f - heard_from].on);
+	change_end();
+}
+
+/* An order without a start, for what goes on until then, leaves the change alone; without one to
+ * come it cancels it, with its advance and index. */
+static void check_change_kept(bool kept) {
+	struct gsm_l1_msg to = change_order(61, 5, 6, 3189), now = change_order(60, 4, 8, UINT32_MAX);
+	struct gsm_l1_msg params = start_param(3189, 20, 2);
+
+	change_start();
+	packet_frames(3158, 480);
+	l1_sched_apply(&params);
+	l1_sched_apply(&to);
+	now.pdch_req.changes = kept;
+	now.pdch_req.change_fn = 3189;
+	l1_sched_apply(&now); /* the uplink ends before the change */
+	uplink(3180, 23, 0, 0x33);
+	packet_frames(3185, 480);
+	assert(pdch_usf == L1_PDCH_NO_USF && silent(3180));
+	uplink(3198, 23, 0x40, 0x22);
+	packet_frames(3210, 480);
+	assert(carriers(3151, 3189, 3210, 60, kept ? 61 : 60) && sent_block(3198, 0x22, kept ? 20 : 12));
+	assert(l1.ptcch.index == (kept ? 2 : GSM_L1_PDCH_TAI_NONE));
+	assert(pdch_usf == (kept ? 6 : L1_PDCH_NO_USF));
+	if (kept) {
+		/* The same order late, when the change is made: it is void, or it would go back. */
+		l1_sched_apply(&now);
+		packet_frames(3230, 480);
+		assert(carriers(3210, 0, 3230, 60, 61) && pdch_usf == 6);
+	}
+	change_end();
+}
+
+/* The release ends a change to come, and nothing of it is left for the next channel. */
+static void check_change_released(void) {
+	struct gsm_l1_msg to = change_order(61, 5, 6, 3240), off = {.type = GSM_L1_PDCH_REQ};
+	struct gsm_l1_msg params = start_param(3240, 20, 2), from = change_order(60, 4, 3, UINT32_MAX);
+
+	change_start();
+	l1_sched_apply(&params);
+	l1_sched_apply(&to);
+	off.pdch_req.tn = GSM_L1_PDCH_NONE;
+	l1_sched_apply(&off);
+	packet_frames(3180, 480);
+	assert(l1.pdch_tn == GSM_L1_PDCH_NONE);
+	l1_sched_apply(&from);
+	packet_frames(3260, 480);
+	assert(carriers(3200, 3260, 3260, 60, 0) && l1.pdch_ta == 12 && l1.ptcch.index == GSM_L1_PDCH_TAI_NONE);
+	change_end();
 }
 
 /* A frame of a dedicated control channel, in the order of the two interrupts. */
@@ -1477,6 +1643,14 @@ int main(void) {
 	check_packet_neighbours(90);
 	check_continuous_advance();
 	check_usf_change();
+	check_change(61, 4, 3);
+	check_change(60, 4, 6);
+	check_change(61, 5, 3);
+	check_change(30, 5, 6);
+	check_change_drops_data();
+	check_change_kept(true);
+	check_change_kept(false);
+	check_change_released();
 	check_refused_block(true);
 	check_refused_block(false);
 	check_reset_window();

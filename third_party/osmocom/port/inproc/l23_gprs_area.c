@@ -58,6 +58,7 @@ void siegsm_mm_gprs_detached(struct osmocom_ms *ms);
 /* gsm48_rr.c's (patches/mobile-packet-suspend.patch) */
 bool osmo_l23_gprs_suspend(struct osmocom_ms *ms, uint8_t request[11]);
 void osmo_l23_gprs_circuit_over(struct osmocom_ms *ms, bool resumed);
+void osmo_l23_rlcmac_new_cell(void);
 
 static struct {
 	struct osmocom_ms *ms;
@@ -392,8 +393,10 @@ void osmo_l23_gprs_area_cell(struct osmocom_ms *ms) {
 	new_cell = new_area || cell != a.cell;
 	a.area = area;
 	a.cell = cell;
-	if (new_cell)
+	if (new_cell) {
 		a.no_si13 = false;
+		osmo_l23_rlcmac_new_cell();
+	}
 	if (new_area)
 		a.alone = false;
 	if (a.combined && !mode_1(ms)) {

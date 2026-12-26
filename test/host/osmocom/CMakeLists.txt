@@ -68,6 +68,26 @@ if(TARGET osmo_gprs_rlcmac)
 			other_tlli no_slot early_ack endless other_tfi codel countdown_queue order leave)
 		add_test(NAME osmocom.packet_retry_${mode} COMMAND test_packet_retry ${mode})
 	endforeach()
+	add_executable(test_packet_order test_packet_order.c)
+	target_include_directories(test_packet_order BEFORE PRIVATE ${rlcmac_inc})
+	target_link_libraries(test_packet_order PRIVATE osmo_gprs_rlcmac osmo_flags)
+	target_compile_options(test_packet_order PRIVATE -UNDEBUG)
+	foreach(mode index_downlink_ends index_uplink_ends index_new_uplink index_both_end index_downlink_again
+			release_uplink release_uplink_polled release_poll_lost release_uplink_of_both release_downlink
+			release_downlink_alone release_uplink_normal release_uplink_at_once release_others slot_released slot_kept
+			window_lost window_acknowledged window_lost_both
+			n3102_cell_lost n3102_recovers n3102_new_cell n3102_off n3102_not_sent
+			reject_request reject_without_wait reject_new_cell reject_in_downlink reject_others
+			uplink_moves uplink_new_usf uplink_starts_later uplink_polls_left uplink_finishing uplink_keeps_rest
+			uplink_twice uplink_refused uplink_other_slot uplink_others request_answered request_refused
+			downlink_keeps_window downlink_moves downlink_successor downlink_refused downlink_finished
+			downlink_finished_silence downlink_without_tfi
+			index_waits index_waited_for released_before_start
+			reconfigure_moves reconfigure_usf reconfigure_request reconfigure_new_downlink
+			reconfigure_no_downlink_slot reconfigure_no_downlink_tfi reconfigure_no_uplink_slot
+			reconfigure_unusable reconfigure_others)
+		add_test(NAME osmocom.packet_order_${mode} COMMAND test_packet_order ${mode})
+	endforeach()
 endif()
 
 if(TARGET l23_common)
@@ -397,6 +417,42 @@ if(TARGET l23_mobile)
 	target_link_libraries(test_circuit_access PRIVATE l23_common osmo_flags pthread m)
 	add_dependencies(test_circuit_access test_packet_data)
 	add_test(NAME osmocom.circuit_access COMMAND test_circuit_access)
+
+	add_executable(test_packet_carriers test_packet_carriers.c "${inproc}/l23_packet_carriers.c"
+		"${inproc}/l1ctl_inproc.c")
+	target_include_directories(test_packet_carriers BEFORE PRIVATE ${gprs_inc})
+	target_include_directories(test_packet_carriers PRIVATE "${inproc}" "${siegsm_inc}" "${l23}/include"
+		"${FW89_OSMOCOM_SRC}/osmocom-bb/include")
+	target_compile_options(test_packet_carriers PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
+	target_link_options(test_packet_carriers PRIVATE -Wl,--gc-sections)
+	target_link_libraries(test_packet_carriers PRIVATE osmo_gprs_rlcmac l23_common osmo_flags pthread m)
+	add_dependencies(test_packet_carriers test_packet_data)
+	add_test(NAME osmocom.packet_carriers COMMAND test_packet_carriers)
+
+	# A change of the packet channel through RLC/MAC, the port, the bridge and layer 1 (l1_pdch.c).
+	set(l1 "${CMAKE_CURRENT_LIST_DIR}/../../../platform/gsm-l1")
+	add_library(packet_change_l1 OBJECT packet_change_l1.c "${l1}/l1_pdch.c" "${l1}/l1_ptcch.c"
+		"${l1}/l1_pktqual.c" "${l1}/l1_level.c")
+	target_include_directories(packet_change_l1 PRIVATE "${siegsm_inc}" "${l1}" ../platform
+		"${CMAKE_CURRENT_LIST_DIR}/../../../platform/sim")
+	add_library(packet_change_port OBJECT packet_change_port.c "${inproc}/l23_packet_carriers.c"
+		"${inproc}/l1ctl_inproc.c")
+	add_executable(test_packet_change test_packet_change.c $<TARGET_OBJECTS:packet_change_l1>
+		$<TARGET_OBJECTS:packet_change_port>)
+	foreach(target packet_change_port test_packet_change)
+		target_include_directories(${target} BEFORE PRIVATE ${gprs_inc})
+		target_include_directories(${target} PRIVATE "${inproc}" "${siegsm_inc}" ../../../include
+			"${l23}/include" "${FW89_OSMOCOM_SRC}/osmocom-bb/include")
+		target_link_libraries(${target} PRIVATE osmo_gprs_rlcmac l23_common osmo_flags pthread m)
+		add_dependencies(${target} test_packet_data)
+	endforeach()
+	foreach(target packet_change_l1 packet_change_port test_packet_change)
+		target_compile_options(${target} PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
+	endforeach()
+	target_link_options(test_packet_change PRIVATE -Wl,--gc-sections -Wl,--wrap=osmo_l1ctl_inproc_rx)
+	foreach(case slot carrier hopping both)
+		add_test(NAME osmocom.packet_change_${case} COMMAND test_packet_change ${case})
+	endforeach()
 
 	add_executable(test_rr test_rr.c)
 	add_dependencies(test_rr test_rr_source)

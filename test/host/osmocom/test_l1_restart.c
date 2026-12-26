@@ -208,8 +208,8 @@ int main(void) {
 		pthread_mutex_lock(&radio_lock);
 		reset_held = true;
 		held_resets = 2;
-		pdch_tn = 3;
-		ul_slotmask = 8;
+		pdch.tn = 3;
+		pdch.ul = 8;
 		pm_parts = 1;
 		cbch_active = true;
 		pthread_mutex_unlock(&radio_lock);
@@ -220,7 +220,7 @@ int main(void) {
 		assert(!l1_radio_on() && l1_radio_set(true) == -ENOTCONN);
 		assert(l1_start() == 0);
 		assert(l1_radio_on() && starts == i + 2 && stops == i + 1);
-		assert(!reset_held && !held_resets && pdch_tn == GSM_L1_PDCH_NONE && !ul_slotmask);
+		assert(!reset_held && !held_resets && pdch.tn == GSM_L1_PDCH_NONE && !pdch.ul);
 		assert(!pm_parts && !cbch_active && !si_have[0]);
 	}
 	/* A detach that gets no answer holds the switch-off up for five seconds. */

@@ -1,0 +1,23 @@
+mobile: ARFCN 0 is the first carrier of a hopping list
+
+The hopping sequence's index 0 is the lowest ARFCN of the mobile allocation, from 0 to 1023 (TS 45.002,
+6.2.3). The list had ARFCN 0 last, its place in the cell allocation that a mobile allocation's bits count
+(TS 44.018, 10.5.2.21), and all carriers of the sequence were one off. The EL71 moves it to the front
+(A0DB140C), and layer 1 counts from there (A0B1A062, A0B1A1FC).
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
+@@ -4395,6 +4395,13 @@
+ 		return GSM48_RR_CAUSE_ABNORMAL_UNSPEC;
+ 	}
+ 
++	/* TS 45.002 6.2.3: the hopping list begins with the lowest ARFCN, 0
++	 * too. Only the cell allocation has it last (TS 44.018 10.5.2.21). */
++	if (*ma_len > 1 && ma[*ma_len - 1] == 0) {
++		memmove(ma + 1, ma, (*ma_len - 1) * sizeof(*ma));
++		ma[0] = 0;
++	}
++
+ 	/* convert to band_arfcn and check for unsported frequency */
+ 	for (i = 0; i < *ma_len; i++) {
+ 		arfcn = ma[i];
