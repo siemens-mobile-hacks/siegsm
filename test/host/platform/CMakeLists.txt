@@ -20,6 +20,7 @@ endfunction()
 siegsm_l1_test(test_l1_camp_tx "${l1}/l1_camp.c" "${l1}/l1_tch.c" "${l1}/l1_txpower.c"
 	"${l1}/l1_txpwr.c" "${l1}/l1_level.c" "${l1}/l1_pktpwr.c" "${l1}/l1_timing.c")
 siegsm_l1_test(test_l1_scan "${l1}/l1_sync.c" "${l1}/l1_fcch.c")
+siegsm_l1_test(test_l1_windows "${l1}/l1_windows.c")
 siegsm_l1_test(test_l1_fcch "${l1}/l1_fcch.c")
 siegsm_l1_test(test_l1_search "${l1}/l1_sync.c" "${l1}/l1_fcch.c")
 siegsm_l1_test(test_l1_pdch "${l1}/l1_dsp.c" "${l1}/l1_modu_cal.c")
