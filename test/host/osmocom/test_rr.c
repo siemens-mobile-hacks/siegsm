@@ -35,8 +35,8 @@ static struct {
 	unsigned int order, est_at, crypto_at;
 	unsigned int steps[5], hopping, freq;
 	struct osmo_l1ctl_handover step;
-	uint16_t ma[64], freq_fn;
-	uint8_t ma_len, ta;
+	uint16_t ma[64], freq_ma[64], freq_fn;
+	uint8_t ma_len, freq_ma_len, ta;
 	int t3124_ms;
 } seen;
 
@@ -51,6 +51,13 @@ static int record_hopping(const uint16_t *ma, uint8_t len) {
 static int record_freq(uint16_t fn) {
 	seen.freq++;
 	seen.freq_fn = fn;
+	return 0;
+}
+
+static int record_freq_hopping(const uint16_t *ma, uint8_t len) {
+	seen.freq++;
+	seen.freq_ma_len = len;
+	memcpy(seen.freq_ma, ma, len * sizeof(*ma));
 	return 0;
 }
 
@@ -76,6 +83,7 @@ static int record_crypto(uint8_t algo, const uint8_t *key, uint8_t len) {
 #define l1ctl_tx_dm_est_req_h0(ms, arfcn, ...) record_dm_est(arfcn)
 #define l1ctl_tx_dm_est_req_h1(ms, maio, hsn, ma, len, ...) record_hopping(ma, len)
 #define l1ctl_tx_dm_freq_req_h0(ms, arfcn, tsc, fn) record_freq(fn)
+#define l1ctl_tx_dm_freq_req_h1(ms, maio, hsn, ma, len, ...) record_freq_hopping(ma, len)
 #define l1ctl_tx_crypto_req(ms, chan, algo, key, len) record_crypto(algo, key, len)
 #define l1ctl_tx_dm_rel_req(ms) ((void)seen.dm_rel++, 0)
 #define l1ctl_tx_reset_req(ms, type) 0
@@ -611,6 +619,48 @@ static void test_starting_time(void) {
 	assert(seen.timer_us >= 680000 && seen.timer_us <= 700000);
 }
 
+/* The elements that give a hopping channel's carriers, 70 and 72, after and before the starting time. */
+static const struct {
+	uint8_t len, after[11], before[11];
+} lists[] = {
+	{3, {GSM48_IE_MA_AFTER, 1, 3}, {GSM48_IE_MA_BEFORE, 1, 3}},
+	{6, {GSM48_IE_FREQ_L_AFTER, 4, 0x8e, 35, 0x20}, {GSM48_IE_FREQ_L_BEFORE, 4, 0x8e, 35, 0x20}},
+	{10, {GSM48_IE_FRQSHORT_AFTER, 0x8e, 35, 0x20}, {GSM48_IE_FRQSHORT_BEFORE, 0x8e, 35, 0x20}},
+	{10, {GSM48_IE_F_CH_SEQ_AFTER, 70, 0x20}, {GSM48_IE_F_CH_SEQ_BEFORE, 70, 0x20}},
+};
+
+static bool two_carriers(const uint16_t *ma, uint8_t len) {
+	return len == 2 && ma[0] == 70 && ma[1] == 72;
+}
+
+/* An assignment to a hopping channel names its carriers in any of the four ways. */
+static void test_assignment_hopping(void) {
+	static const uint8_t time[] = {GSM48_IE_START_TIME, 1150 / 1326 % 32 << 3 | 1150 % 51 >> 3,
+	                               (1150 % 51 & 7) << 5 | 1150 % 26,
+	                               GSM48_IE_CH_DESC_1_BEFORE, 0x0b, 3 << 5 | 0x10, 0};
+
+	for (unsigned int i = 0; i < 3 * ARRAY_SIZE(lists); i++) {
+		unsigned int list = i % ARRAY_SIZE(lists), way = i / ARRAY_SIZE(lists);
+		bool hopping = way != 1; /* 1: before the time only */
+		uint8_t data[64] = {0x06, GSM48_MT_RR_ASS_CMD, 0x0a, hopping ? 3 << 5 | 0x10 : 3 << 5, hopping ? 0 : 62, 0x05};
+		size_t len = 6;
+
+		if (way) {
+			memcpy(data + len, time, sizeof(time));
+			len += sizeof(time);
+		}
+		memcpy(data + len, hopping ? lists[list].after : lists[list].before, lists[list].len);
+		len += lists[list].len;
+		dedicated();
+		si.freq[70].mask = si.freq[72].mask = FREQ_TYPE_SERV;
+		receive(gsm48_rr_rx_ass_cmd, data, len);
+		assert(seen.prim == RSL_MT_SUSP_REQ);
+		confirm(gsm48_rr_susp_cnf_dedicated);
+		assert(seen.hopping == 1 && two_carriers(seen.ma, seen.ma_len) && seen.freq == (way > 0));
+		assert(way < 2 || two_carriers(seen.freq_ma, seen.freq_ma_len));
+	}
+}
+
 static void cipher_command(uint8_t setting) {
 	const uint8_t data[] = {0x06, GSM48_MT_RR_CIPH_M_CMD, setting};
 
@@ -1027,6 +1077,7 @@ int main(void) {
 	test_handover_cipher();
 	test_handover_then_idle();
 	test_starting_time();
+	test_assignment_hopping();
 	test_cipher();
 	test_suspension();
 	return 0;
