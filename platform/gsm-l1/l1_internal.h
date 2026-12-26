@@ -41,6 +41,7 @@
 #define L1_CMD_PDCH       11u
 #define L1_CMD_BB_OFF     13u
 #define L1_CMD_IDLE       14u
+#define L1_CMD_DTX_ON     30u
 #define L1_CMD_RF_ADAPT   67u
 
 /* Shared words (gsm-l1-dsp.md fact 9). */
@@ -469,6 +470,8 @@ struct l1_sched_state {
 	bool cbch_reserved, cbch_selected;
 	uint8_t cbch_period, cbch_combined, si3_period, si3_combined;
 	bool pwrc; /* the cell lowers the power of its channels off the BCCH carrier (SI3, SI6) */
+	bool dtx_full, dtx_half; /* bursts of a silent call may stay out on a full, a half rate channel */
+	bool dtx_on;             /* and the DSP knows */
 	uint16_t cbch_protected_mf;
 	/* DRX (D86, l1_camp.c): with the paging plan (cbch_period, cbch_combined, paging_block and
 	 * paging_extended) only the own paging block is read, and the platform's SCCU sleep runs
@@ -516,6 +519,7 @@ struct l1_sched_state {
 		uint16_t first_errors;
 		uint8_t last_quality;
 		uint8_t ta;
+		uint32_t dtx; /* bursts of silence left out */
 	} tch_stat;
 	uint8_t dm_ta;
 	uint8_t dm_power, ta_order; /* last orders, held until the schedule applies them */
@@ -607,15 +611,20 @@ static inline void l1_select_dedicated(struct l1_sched_state *s, uint32_t air) {
 
 extern struct l1_sched_state l1;
 
-/* The cell options of an SI3 or, on a channel, an SI6 (TS 44.018 10.5.2.3). */
-static inline void l1_cell_options(uint8_t octet) {
+/* The cell options of an SI3 or, on a channel, an SI6 (TS 44.018 10.5.2.3): bits 6 and 5 say may,
+ * shall or shall not use DTX; the SI6's bit 8 makes them a table of their own for each rate. */
+static inline void l1_cell_options(uint8_t octet, bool sacch) {
+	unsigned int dtx = (octet >> 4 & 3u) | (sacch && octet & 0x80u ? 4u : 0u);
+
 	l1.pwrc = (octet & 0x40u) != 0;
+	l1.dtx_full = sacch ? dtx != 2u && dtx != 6u : dtx < 2u;
+	l1.dtx_half = sacch && dtx >= 3u;
 }
 
 /* A SACCH block: its L1 header, a UI frame of SAPI 0, the message. */
 static inline void l1_sacch_options(const uint8_t block[GSM_L1_BLOCK_BYTES]) {
 	if ((block[2] & 0x1Cu) == 0 && block[3] == 3 && block[5] == 6 && block[6] == 0x1E)
-		l1_cell_options(block[14]);
+		l1_cell_options(block[14], true);
 }
 
 /* EL71 A0BAE12E: with PWRC the BCCH carrier's bursts of a hopping channel are stronger than the
@@ -681,6 +690,8 @@ void l1_tch_frame_start(void);
 bool l1_tch_frame_step(unsigned int bank);
 void l1_tch_release(void); /* DM_REL_REQ */
 void l1_tch_off(void);    /* the camp ends */
+/* Bursts of a silent call were left out since the last report (DTX-USED). */
+bool l1_tch_dtx_used(void);
 void l1_tch_xram_release(void); /* layer 1 stops */
 void l1_pdch_staging_release(void); /* layer 1 stops */
 

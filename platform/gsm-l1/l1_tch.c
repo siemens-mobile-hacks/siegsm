@@ -195,6 +195,31 @@ static bool subset_burst(uint32_t fn) {
  * full set counts, for the level and the gain, only when it was received well (0x17C). */
 #define SENT_QUALITY 0x17Cu
 
+/* Word 0x18A: the DSP's encoder has nothing to say in the next burst; 0x18B: some were left out
+ * (gsm-l1-dsp.md fact 68). */
+#define W_DTX_SKIP 0x18Au
+#define W_DTX_USED 0x18Bu
+
+/* DTX_ON when what the cell allows this channel changes. */
+static void dtx_order(void) {
+	bool on = gsm_l1_half_rate(l1.dm_chan_nr) ? l1.dtx_half : l1.dtx_full;
+	uint16_t param = on;
+
+	if (on != l1.dtx_on && !l1_dsp_pending() && l1_dsp_send(L1_CMD_DTX_ON, &param, 1) == 0)
+		l1.dtx_on = on;
+}
+
+/* EL71 A0BB0B5C: a silent burst stays out; the SACCH's, the SID frame's and the idle frame's never. */
+static bool dtx_skip(uint32_t fn) {
+	bool idle = !gsm_l1_half_rate(l1.dm_chan_nr) && l1_sacch_age(fn, traffic_phase()) % MF == 13u;
+
+	return l1.dtx_on && !idle && !subset_burst(fn) && l1hw_dsp_shared_get(W_DTX_SKIP) != 0;
+}
+
+bool l1_tch_dtx_used(void) {
+	return l1.dm_tch && l1.dtx_on && l1hw_dsp_shared_get(W_DTX_USED) != 0;
+}
+
 static void measure_burst(uint32_t fn) {
 	struct l1_burst b;
 	bool idle = !gsm_l1_half_rate(l1.dm_chan_nr) && l1_sacch_age(fn, traffic_phase()) % MF == 13u;
@@ -380,7 +405,7 @@ void l1_tch_frame_start(void) {
 		    l1_dsp_tch26(l1.dm_tn, l1.dm_tsc, l1.fn + 1u, l1.tch_type, sub) != 0)
 			return;
 		reset_quality();
-		l1.tch_restart = false;
+		l1.tch_restart = l1.dtx_on = false; /* TCH_26 starts without DTX */
 	} else if (l1.tch_phase == 1u) {
 		if (!l1.dsp_ready || l1_dsp_pending())
 			return;
@@ -388,6 +413,7 @@ void l1_tch_frame_start(void) {
 		if (l1_dsp_tch26(l1.dm_tn, l1.dm_tsc, l1.fn + 1u, l1.tch_type, sub) != 0)
 			return;
 		reset_quality();
+		l1.dtx_on = false;
 		l1.tch_phase = 2;
 		l1.tch_stat.fn = l1.fn + 1u;
 		l1.tx_dcch.active = l1.tx_acch.active = false;
@@ -420,6 +446,7 @@ bool l1_tch_frame_step(unsigned int bank) {
 	if (on) {
 		measure_burst(l1.fn);
 		l1_tch_downlink();
+		dtx_order();
 	}
 	(void)l1_cipher_poll();
 	l1_read_monitors(hist);
@@ -436,7 +463,9 @@ bool l1_tch_frame_step(unsigned int bank) {
 		l1_level_window(l1.dm_carrier, gain);
 		l1_win_rx(w);
 		l1_slots_transmit(bank, l1.dm_carrier);
-		if (l1_tx_window(l1.dm_carrier, l1.tx_level))
+		if (dtx_skip(next))
+			l1.tch_stat.dtx++;
+		else if (l1_tx_window(l1.dm_carrier, l1.tx_level))
 			l1_win_tx(w, l1_high_band(l1.dm_carrier.band), l1.dm_ta, true);
 	}
 	if (on) {

@@ -505,7 +505,7 @@ static void poll_dl_block(bool early) {
 			l1.cbch_reserved = valid && (b[10] & 0x38u) != 0;
 			l1.si3_period = valid ? (b[11] & 7u) + 2 : 0;
 			l1.si3_combined = b[10] & 1u;
-			l1_cell_options(b[13]);
+			l1_cell_options(b[13], false);
 		}
 		if (l1.rx_chan_nr == GSM_L1_CHAN_CCCH && drx_plan() && paging_start(l1.rx_fn, false)) {
 			if (ind.data_ind.fire_crc == GSM_L1_CRC_OK) {

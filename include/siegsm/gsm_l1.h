@@ -694,6 +694,7 @@ struct gsm_l1_tch_trace {
 	uint8_t last_quality;
 	uint32_t fn;
 	uint8_t tn, ta;
+	uint32_t dtx; /* bursts of silence left out */
 };
 /* Latest complete TCH/F period, full quality in bits 3:0 and subset in 7:4.
  * Returns -1 until a period completes or after release. */

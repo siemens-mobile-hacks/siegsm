@@ -315,7 +315,8 @@ void gsm_l1_tch_trace(struct gsm_l1_tch_trace *out) {
 	                                 .last_bad = l1.tch_stat.last_bad,
 	                                 .first_errors = l1.tch_stat.first_errors,
 	                                 .last_quality = l1.tch_stat.last_quality,
-	                                 .periods = l1.tch_stat.periods, .ta = l1.tch_stat.ta};
+	                                 .periods = l1.tch_stat.periods, .ta = l1.tch_stat.ta,
+	                                 .dtx = l1.tch_stat.dtx};
 }
 
 /* The SIM commands that only read (receive only, gsm_l1.h). */
