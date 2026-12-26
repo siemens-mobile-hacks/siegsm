@@ -194,3 +194,10 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
 - Calls whose radio link fails are re-established (TS 24.008, 4.5.1.6). Added `L23_CALL_LOST` to
   `enum l23_call_state`: the state from the failure until the call goes on or ends. New lines
   `telephony: call lost its radio link` and `telephony: call re-established`.
+- `gsm_l1.h`: a packet channel's order for a starting time (`pdch_req.start_fn`) leaves the channel as it is until
+  that frame. `pdch_req` has `changes` and `change_fn` for an order that is repeated until a change that was given
+  before; `pdch_param` is `struct gsm_l1_pdch_param` and has `starts` and `start_fn` for values that hold from an
+  assignment's start on.
+- `l23/osmo_l1ctl_inproc.h`: added `osmo_l1ctl_inproc_packet_param_start()` and
+  `osmo_l1ctl_inproc_packet_assignment()`, the starting frame, the carriers and the timeslots of an assignment
+  during a packet transfer.
