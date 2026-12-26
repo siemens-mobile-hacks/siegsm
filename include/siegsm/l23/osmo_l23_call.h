@@ -26,13 +26,16 @@ enum l23_call_state {
 	L23_CALL_INCOMING,   /* incoming: the network offers a call */
 	L23_CALL_ACTIVE,     /* connected; with a cause: the network ended the call and plays its
 	                      * announcement until osmo_l23_call_hangup() or its RELEASE */
-	L23_CALL_HELD,       /* connected, on hold */
+	L23_CALL_HELD,       /* connected, on hold; with a cause: why the second number dialled
+	                      * meanwhile wasn't reached, until the call goes on */
 	L23_CALL_ENDED,      /* the call is over; cause says why (0: it ended normally) */
 	L23_CALL_WAITING,      /* a second caller while the first call is active */
 	L23_CALL_WAITING_HELD, /* a second caller while the first call is held */
 	L23_CALL_TWO,          /* active call with another party held */
 	L23_CALL_JOINING,      /* waiting for a BuildMPTY result */
 	L23_CALL_CONFERENCE,   /* network confirmed both legs joined */
+	L23_CALL_DIALING_HELD, /* a second number is being called while the first call is held */
+	L23_CALL_ALERTING_HELD, /* the second number's phone rings; the first call is held */
 };
 
 struct l23_call {
@@ -51,9 +54,10 @@ void osmo_l23_call_init(void);
 /* The call now. 0, or -ENOTCONN when no app runs. */
 int osmo_l23_call_status(struct l23_call *out);
 
-/* Voice call to a number: digits, and a leading + (international), * # and spaces as dialled.
+/* Voice call to a number, also while the only other call is held: digits, and a leading + (international), * # and spaces as dialled.
  * 0: queued for layer23's thread (the call's progress is in the status); -ENOTCONN: no app runs;
- * -EINVAL: not a number; -EBUSY: the queue is full; -EACCES, -EAGAIN: osmo_l23_fdn_check(). */
+ * -EINVAL: not a number; -EBUSY: the queue is full, or another call
+ * isn't held; -EACCES, -EAGAIN: osmo_l23_fdn_check(). */
 int osmo_l23_call_dial(const char *number);
 
 /* Without registration, only emergency numbers, on any cell: also when the network refused the

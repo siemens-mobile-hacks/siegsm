@@ -7,6 +7,9 @@ SieGSM's API (`include/siegsm/`) and port (`include/siegsm/port/`), as versioned
 
 First versioned API: SieGSM no longer depends on FW89 or NuttX.
 
+- `siegsm/l23/osmo_l23_call.h`: a second number can be dialled while the only call is held. New states
+  `L23_CALL_DIALING_HELD` and `L23_CALL_ALERTING_HELD`; `L23_CALL_HELD` carries the cause when the second
+  number wasn't reached.
 - Added `siegsm/siegsm.h`: version macros, `siegsm_version()`, `struct siegsm_config` and
   `siegsm_init()`. The radio and PIN events are callbacks of the config, replacing the
   application-defined `siegsm_port_radio()` and `siegsm_port_pin_result()` of

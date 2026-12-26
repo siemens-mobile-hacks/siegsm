@@ -371,6 +371,104 @@ static void waiting_calls(void) {
 	notify(MNCC_RETRIEVE_CNF, 7);
 }
 
+/* A second number while call 7 is held: status and what is left when it ends. */
+static bool party(int want, const char *number, int cause) {
+	struct l23_call c;
+
+	CHECK(osmo_l23_call_status(&c) == 0);
+	return c.state == want && !strcmp(c.number, number) && c.cause == cause;
+}
+
+static void second(unsigned ref, int then) {
+	int before = dials;
+
+	dropped[ref] = false;
+	expected_dial = "1008";
+	CHECK(osmo_l23_call_dial("1008") == 0);
+	CHECK(osmo_l23_call_dial("1008") == -EBUSY);
+	dispatch();
+	CHECK(dials == before + 1 && party(L23_CALL_DIALING_HELD, "1008", 0));
+	CHECK(osmo_l23_call_dial("1008") == -EBUSY && osmo_l23_call_join() == -EINVAL &&
+	      osmo_l23_call_hold() == -EINVAL && osmo_l23_call_retrieve() == -EINVAL);
+	if (ref)
+		notify(MNCC_CALL_PROC_IND, ref);
+	if (then)
+		notify(then, ref);
+}
+
+static void second_dial(void) {
+	int ended = hangups, back = retrieves, kept = holds, dialled = dials;
+
+	CHECK(party(L23_CALL_ACTIVE, "1001", 0) && osmo_l23_call_dial("1008") == -EBUSY);
+	ask(osmo_l23_call_hold);
+	CHECK(osmo_l23_call_dial("1008") == -EBUSY); /* HOLD isn't confirmed */
+	notify(MNCC_HOLD_CNF, 7);
+
+	/* Busy, refused before CALL PROCEEDING, no answer, given up here: the held call is left. */
+	second(50, 0);
+	disconnect(50, 8, 17);
+	CHECK(party(L23_CALL_HELD, "1001", 17));
+	notify(MNCC_REL_CNF, 50);
+	CHECK(party(L23_CALL_HELD, "1001", 17));
+	second(0, 0);
+	notify(MNCC_REL_IND, 51);
+	CHECK(party(L23_CALL_HELD, "1001", GSM48_CC_CAUSE_NORM_CALL_CLEAR));
+	second(52, MNCC_ALERT_IND);
+	CHECK(party(L23_CALL_ALERTING_HELD, "1008", 0));
+	ask(osmo_l23_call_hangup);
+	CHECK(hangups == ended + 1);
+	notify(MNCC_REL_CNF, 52);
+	CHECK(party(L23_CALL_HELD, "1001", GSM48_CC_CAUSE_NORM_CALL_CLEAR));
+
+	/* The held call goes on without that cause, and has its tones. */
+	ask(osmo_l23_call_retrieve);
+	notify(MNCC_RETRIEVE_CNF, 7);
+	CHECK(party(L23_CALL_ACTIVE, "1001", 0) && osmo_l23_call_dtmf("1") == 0);
+	dispatch();
+	ask(osmo_l23_call_hold);
+	notify(MNCC_HOLD_CNF, 7);
+
+	/* The held party hangs up while the second is dialled: that call goes on alone. */
+	second(53, MNCC_ALERT_IND);
+	notify(MNCC_REL_IND, 7);
+	CHECK(party(L23_CALL_ALERTING, "1008", 0));
+	notify(MNCC_SETUP_CNF, 53);
+	CHECK(party(L23_CALL_ACTIVE, "1008", 0));
+	notify(MNCC_REL_IND, 53);
+
+	/* Answered: swap, join and end as with a second caller. No third number. */
+	notify(MNCC_SETUP_IND, 7);
+	notify(MNCC_SETUP_COMPL_IND, 7);
+	ask(osmo_l23_call_hold);
+	notify(MNCC_HOLD_CNF, 7);
+	second(8, MNCC_ALERT_IND);
+	notify(MNCC_SETUP_IND, 9);
+	CHECK(!phone.settings.cw && party(L23_CALL_ALERTING_HELD, "1008", 0));
+	notify(MNCC_REL_IND, 9);
+	notify(MNCC_SETUP_CNF, 8);
+	CHECK(party(L23_CALL_TWO, "1008", 0) && osmo_l23_call_dial("1008") == -EBUSY);
+	ask(osmo_l23_call_hold);
+	notify(MNCC_HOLD_CNF, 8);
+	notify(MNCC_RETRIEVE_CNF, 7);
+	CHECK(party(L23_CALL_TWO, "1001", 0) && holds == kept + 4 && retrieves == back + 2);
+	ask(osmo_l23_call_hold);
+	notify(MNCC_HOLD_CNF, 7);
+	notify(MNCC_RETRIEVE_CNF, 8);
+	peer.callref = 7;
+	peer.hold = true;
+	ask(osmo_l23_call_join);
+	join_reply(8, 0xa2, invoke);
+	CHECK(state() == L23_CALL_CONFERENCE);
+	notify(MNCC_REL_IND, 8);
+	CHECK(party(L23_CALL_ACTIVE, "1001", 0));
+
+	/* The rest counts from the start. */
+	expected_dial = "1002";
+	hangups = ended;
+	dials = dialled;
+	digits[0] = '\0';
+}
+
 static void expire(void) {
 	void (*deadline)(void *) = hold_deadline;
 
@@ -522,6 +620,7 @@ int main(void) {
 	CHECK(state() == L23_CALL_ACTIVE);
 	waiting_calls();
 	unanswered();
+	second_dial();
 	conference();
 	CHECK(state() == L23_CALL_ACTIVE);
 	notify(MNCC_HOLD_CNF, 7);

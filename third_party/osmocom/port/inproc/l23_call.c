@@ -138,6 +138,12 @@ bool osmo_l23_call_emergency(const char *number) {
 static bool busy(void) {
 	return current.state != L23_CALL_NONE && current.state != L23_CALL_ENDED;
 }
+
+/* A second number may be dialled while the only call is held (3GPP TS 24.010, 5.3). */
+static bool held_alone(void) {
+	return current.state == L23_CALL_HELD && other.state == L23_CALL_NONE && !holding && !joining;
+}
+
 static bool rejecting; /* we released an incoming call: its REL_CNF is not an ended call */
 static bool hung_up;   /* we sent DISCONNECT for the current call */
 static bool refused;   /* refused_ref is a data call that the app is refusing */
@@ -294,7 +300,9 @@ static void switch_party(void) {
 
 	current = other;
 	callref = other_ref;
+	have_ref = true;
 	other = old;
+	other.cause = 0;
 	other_ref = ref;
 	answer_after_hold = swap_after_hold = hung_up = false;
 	generation++;
@@ -384,8 +392,12 @@ static int call_recv(struct osmocom_ms *ms, int msg_type, void *arg) {
 		goto forward;
 	if (other.state && (msg_type == MNCC_DISC_IND || msg_type == MNCC_REL_IND ||
 	    msg_type == MNCC_REL_CNF || msg_type == MNCC_REJ_IND)) {
+		bool unanswered = current.state == L23_CALL_DIALING || current.state == L23_CALL_ALERTING;
+
 		switch_party();
 		clear_other();
+		if (unanswered) /* why the second number wasn't reached, until the held call goes on */
+			current.cause = cause ? cause : GSM48_CC_CAUSE_NORM_CALL_CLEAR;
 		goto forward;
 	}
 	switch (msg_type) {
@@ -457,8 +469,10 @@ static int call_recv(struct osmocom_ms *ms, int msg_type, void *arg) {
 	case MNCC_RETRIEVE_CNF:
 	case MNCC_RETRIEVE_IND:
 		hold_done();
-		if (current.state == L23_CALL_HELD)
+		if (current.state == L23_CALL_HELD) {
 			current.state = L23_CALL_ACTIVE;
+			current.cause = 0;
+		}
 		break;
 	case MNCC_DISC_IND:
 		hold_done();
@@ -533,7 +547,7 @@ static void run_request(const struct req *r) {
 	case REQ_DIAL_NO_SIM:
 		/* A card change while queued must never reclassify a dial request. */
 		pthread_mutex_lock(&mutex);
-		bool allowed = dial_allowed_locked(ms, r->op, r->text) &&
+		bool allowed = dial_allowed_locked(ms, r->op, r->text) && (!busy() || held_alone()) &&
 		               (r->op != REQ_DIAL || r->emergency == emergency_locked(r->text)) &&
 		               (r->emergency || osmo_l23_fdn_check(r->text) == 0);
 		pthread_mutex_unlock(&mutex);
@@ -542,6 +556,11 @@ static void run_request(const struct req *r) {
 		if (mncc_call(ms, r->emergency ? "emerg" : r->text, GSM_CALL_T_VOICE) == 0) {
 			pthread_mutex_lock(&mutex);
 			generation++;
+			if (current.state == L23_CALL_HELD) {
+				other = current;
+				other.cause = 0;
+				other_ref = callref;
+			}
 			have_ref = rejecting = hung_up = false;
 			current.state = L23_CALL_DIALING;
 			current.dir = 0;
@@ -739,6 +758,10 @@ int osmo_l23_call_status(struct l23_call *out) {
 			out->state = current.state == L23_CALL_HELD ? L23_CALL_WAITING_HELD : L23_CALL_WAITING;
 		} else if (other.state == L23_CALL_HELD && current.state == L23_CALL_ACTIVE) {
 			out->state = joining ? L23_CALL_JOINING : L23_CALL_TWO;
+		} else if (other.state == L23_CALL_HELD && current.state == L23_CALL_DIALING) {
+			out->state = L23_CALL_DIALING_HELD;
+		} else if (other.state == L23_CALL_HELD && current.state == L23_CALL_ALERTING) {
+			out->state = L23_CALL_ALERTING_HELD;
 		} else if (other.state == L23_CALL_ACTIVE) {
 			out->state = L23_CALL_CONFERENCE;
 		}
@@ -764,7 +787,7 @@ static int submit(uint8_t op, const char *text) {
 		ret = -EINVAL;
 	} else if (((joining || holding) && (op == REQ_JOIN || op == REQ_HOLD || op == REQ_RETRIEVE)) ||
 	           queue_n >= QUEUE_LEN ||
-	           (is_dial(op) && (busy() || dial_pending))) {
+	           (is_dial(op) && ((busy() && !held_alone()) || dial_pending))) {
 		ret = -EBUSY;
 	} else if (op == REQ_DIAL && !emergency_locked(text) && (ret = osmo_l23_fdn_check(text)) != 0) {
 		/* -EACCES, or -EAGAIN */
