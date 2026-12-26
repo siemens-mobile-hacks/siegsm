@@ -280,7 +280,7 @@ static void power_parameters(void) {
 	} __attribute__((packed)) msg = {
 	        .ul.chan_nr = CHAN_PDCH, .req = {.ta = INPROC_TA_KEEP, .tx_power = INPROC_POWER_KEEP},
 	        .power = {.alpha = 5, .gamma = {1, 2, 3, 4, 5, 6, 7, 8}, .cell_alpha = 6, .t_avg_w = 13,
-	                  .t_avg_t = 9, .pb = 3, .pc_meas_chan = 1}};
+	                  .t_avg_t = 9, .pb = 3, .pc_meas_chan = 1, .n_avg_i = 4}};
 	const struct gsm_l1_pdch_power *p = &last.pdch_param.power;
 
 	assert(!submit(L1CTL_PARAM_REQ, &msg, sizeof(msg)));
@@ -288,7 +288,7 @@ static void power_parameters(void) {
 	assert(last.pdch_param.timing_advance == GSM_L1_PDCH_TA_KEEP);
 	assert(last.pdch_param.tx_power == GSM_L1_PDCH_POWER_KEEP);
 	assert(p->alpha == 5 && !memcmp(p->gamma, msg.power.gamma, 8) && p->cell_alpha == 6);
-	assert(p->t_avg_w == 13 && p->t_avg_t == 9 && p->pb == 3 && p->pc_meas_chan == 1);
+	assert(p->t_avg_w == 13 && p->t_avg_t == 9 && p->pb == 3 && p->pc_meas_chan == 1 && p->n_avg_i == 4);
 	assert(!submit(L1CTL_PARAM_REQ, &msg, sizeof(msg) - sizeof(msg.power)));
 	assert(!last.pdch_param.has_power);
 }

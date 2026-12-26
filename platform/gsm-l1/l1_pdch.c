@@ -57,7 +57,20 @@ enum l1_pdch_phase {
 static bool staging_claimed;
 static struct l1_pktqual quality;  /* the frame interrupt's; gsm_l1_pdch_quality() reads its value whole */
 static volatile bool quality_read; /* the mean starts anew */
+static struct l1_interf interf; /* as quality */
+static struct gsm_l1_assignment interf_channel; /* what it was measured on, and until when */
+static uint32_t interf_frame;
+static uint16_t interf_gain;
+static bool interf_gain_set;
 static bool staging_release_due; /* the reset sent a BB_OFF: released once the DSP took it */
+/* A frame of interference monitors under way. */
+static struct {
+	bool on;
+	uint32_t frame; /* the interrupt its window was published at (l1.frames) */
+	struct gsm_l1_channel c;
+	uint16_t gain;
+	uint8_t first; /* the word of its first result, 0: none came */
+} interf_window;
 static bool moved; /* the TPU frame runs on the timeslot */
 static struct {
 	bool on; /* a channel asked for while the frame goes back: it starts after */
@@ -99,6 +112,7 @@ void l1_pdch_reset(void) {
 	}
 	again.on = false;
 	l1_pktqual_reset(&quality);
+	interf_window.on = false;
 	l1.pdch_tn = GSM_L1_PDCH_NONE;
 	l1.pdch_ul = false;
 	l1.pdch_phase = PHASE_OFF;
@@ -229,10 +243,96 @@ static void burst_level(void) {
 		levels.burst[levels.n++] = b;
 }
 
+static bool same_channel(const struct gsm_l1_assignment *a, const struct gsm_l1_assignment *b) {
+	return a->fixed == b->fixed && a->count == b->count && a->hsn == b->hsn && a->maio == b->maio &&
+	       a->carrier.band == b->carrier.band && a->carrier.arfcn == b->carrier.arfcn &&
+	       !memcmp(a->ma, b->ma, a->count * sizeof(a->ma[0]));
+}
+
+/* The channel starts or changes. The interference goes on from the last transfer on the same
+ * carriers and timeslot while it is recent (EL71 A0D8FFF4), with the cell's N_AVG_I now. */
+static void interference_start(void) {
+	unsigned int n_avg = l1_tx_pdch_n_avg_i();
+
+	if (interf.n && interf.tn == l1.pdch_tn && interf.n_avg == n_avg &&
+	    same_channel(&interf_channel, &l1.packet) && l1.frames - interf_frame <= l1_interf_age(n_avg))
+		return;
+	interf_window.on = false;
+	l1_interf_reset(&interf, l1.pdch_tn, n_avg);
+	interf_channel = l1.packet;
+	interf_frame = l1.frames;
+	interf_gain_set = false;
+}
+
+/*
+ * The PTCCH's frame and the idle frame of a 26-multiframe measure the interference (EL71 A0B1BF04,
+ * FW89's doc/hw/gsm-l1.md): never the BCCH carrier's, whose timeslots are all sent.
+ */
+static bool interference_frame(uint32_t next, struct gsm_l1_channel c) {
+	unsigned int pos = next % 26u;
+
+	return (pos == 12u || pos == 25u) && l1.pdch_phase == PHASE_ON && l1_agc_on() &&
+	       (c.band != l1.cell.band || c.arfcn != l1.cell.arfcn);
+}
+
+static void interference_window(unsigned int bank, struct l1_win *w, struct gsm_l1_channel c) {
+	if (interf.n_avg != l1_tx_pdch_n_avg_i())
+		l1_interf_reset(&interf, l1.pdch_tn, l1_tx_pdch_n_avg_i());
+	if (!interf_gain_set)
+		interf_gain = l1_call_gain(c);
+	interf_gain_set = true;
+	interf_window.on = true;
+	interf_window.frame = l1.frames;
+	interf_window.c = c;
+	interf_window.gain = interf_gain;
+	interf_window.first = 0;
+	l1_slots_monitor_at(bank, c, interf_gain);
+	l1_win_interference(w);
+}
+
+/*
+ * The results are in five words from 1 on, all in by the second interrupt after the window's. The
+ * serving monitor of the frame before is among them, in the first word, when the DSP hadn't got to it
+ * by the time the index was set: the index one interrupt after the window's tells.
+ */
+static void interference_read(void) {
+	uint16_t power[L1_INTERF_SLOTS];
+	int32_t sum = 0;
+	unsigned int n = 0;
+
+	if (!interf_window.on)
+		return;
+	if (l1.frames - interf_window.frame == 1u) {
+		unsigned int next = l1_dsp_mon_next();
+
+		interf_window.first = next == 1u + L1_INTERF_SLOTS ? 1u : next == 1u || next == 2u ? (uint8_t)next : 0;
+		return;
+	}
+	interf_window.on = false;
+	if (l1.frames - interf_window.frame != 2u || !interf_window.first)
+		return;
+	for (unsigned int i = 0; i < L1_INTERF_SLOTS; i++) {
+		int16_t level = l1_dsp_camp_level(interf_window.first + i);
+
+		if (level == L1_LEVEL_NONE)
+			return;
+		if (i < interf.n) {
+			sum += level;
+			n++;
+		}
+		power[i] = l1_agc_power(interf_window.c, interf_window.gain, level);
+	}
+	interf_gain = l1_agc_moved(interf_window.c, interf_window.gain, (int16_t)(sum / (int32_t)n));
+	interf_frame = l1.frames;
+	(void)l1_interf_frame(&interf, power);
+}
+
 void gsm_l1_pdch_quality(struct gsm_l1_pdch_quality *q) {
 	uint8_t c = l1_tx_pdch_c();
 
 	q->c_value = c != 0xFFu ? c : l1.rxlev;
+	for (unsigned int i = 0; i < 8; i++)
+		q->i_level[i] = l1_interf_level(&interf, i, q->c_value);
 	q->sign_var = quality.sign_var;
 	quality_read = true;
 }
@@ -510,6 +610,7 @@ void l1_pdch_frame_start(void) {
 			l1.pdch_ul = again.ul != 0;
 			l1.pdch_new_usf = again.usf;
 			l1.pdch_ul_ref = again.ul_ref;
+			interference_start();
 			l1.pdch_phase = PHASE_STOP;
 			l1_call_gain_start(l1_assigned_carrier(&l1.packet, l1.cell, l1.fn + 1u));
 		}
@@ -568,6 +669,7 @@ void l1_pdch_window(unsigned int bank) {
 	(void)l1_cipher_poll();
 	l1_read_monitors(hist);
 	memset(hist, 0, sizeof(*hist));
+	interference_read();
 	l1_sync_burst(L1_SYNC_PACKET);
 	burst_level();
 	if (l1_pdch_block_start(next))
@@ -579,8 +681,11 @@ void l1_pdch_window(unsigned int bank) {
 		tx_first = next == l1.pdch_tx[i].fn;
 	}
 	l1_win_frame(w);
-	if (on) {
+	if (on)
 		l1.pdch_carrier = l1_assigned_carrier(&l1.packet, l1.cell, next);
+	if (on && interference_frame(next, l1.pdch_carrier)) {
+		interference_window(bank, w, l1.pdch_carrier);
+	} else if (on) {
 		uint16_t gain = l1_call_gain(l1.pdch_carrier);
 
 		l1_slots_receive(bank, l1.pdch_carrier, gain);
@@ -605,7 +710,11 @@ void l1_pdch_window(unsigned int bank) {
 		hist->gain[0] = gain;
 	}
 	l1_win_close(w);
-	l1_dsp_mon_index(UINT16_MAX);
+	/* The index stays while the interference's results come in. */
+	if (!interf_window.on)
+		l1_dsp_mon_index(UINT16_MAX);
+	else if (interf_window.frame == l1.frames)
+		l1_dsp_mon_index(1);
 	l1_publish(bank, w);
 }
 
@@ -685,6 +794,7 @@ void l1_pdch_apply(const struct gsm_l1_msg *m) {
 			retire_data();
 		l1.pdch_new_usf = usf;
 		l1.pdch_ul_ref = m->pdch_req.ul_ref;
+		interference_start();
 		break;
 	}
 	case GSM_L1_PDCH_UL_REQ: {

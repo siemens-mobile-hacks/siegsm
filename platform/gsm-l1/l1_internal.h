@@ -120,6 +120,7 @@ bool l1_dsp_sch_done(uint16_t out[4], int16_t *position);
 /* The monitor results: the DSP writes them from word L1_W_MON_VALUES + index, one per MONON of
  * the window. */
 void l1_dsp_mon_index(unsigned int index);
+unsigned int l1_dsp_mon_next(void); /* where the next one goes */
 void l1_dsp_frame_ack(void);
 /* The monitor's result at word L1_W_MON_VALUES + m: the level in quarter dB, or < 0 when none;
  * the slot is reset for the next window. */
@@ -229,6 +230,9 @@ void l1_win_close(struct l1_win *w);
 void l1_win_rx(struct l1_win *w);
 /* The serving cell's monitor at 0x1C52 (MONON at 0x1EBE). */
 void l1_win_monitor(struct l1_win *w);
+/* Four monitors one timeslot apart from the frame's first on, all of l1_slots_monitor_at()'s carrier
+ * and gain: in place of the receive and the monitor. */
+void l1_win_interference(struct l1_win *w);
 /* Neighbour monitor k of the frame at the stock's bases 0x0A10, 0x1000, 0x15F0 (the second and
  * third overlap an uplink burst: no neighbours in a frame that transmits). */
 void l1_win_neighbour(struct l1_win *w, unsigned int k);
@@ -825,6 +829,7 @@ struct l1_burst;
 void l1_tx_pdch_idle_level(uint16_t power_x8, uint8_t paging_period);
 void l1_tx_pdch_block_level(const struct l1_burst *bursts); /* its four */
 uint8_t l1_tx_pdch_c(void); /* the filtered level C as RXLEV, 0xFF without one */
+uint8_t l1_tx_pdch_n_avg_i(void); /* the cell's N_AVG_I */
 void l1_tx_sacch_header(uint8_t block[GSM_L1_BLOCK_BYTES]);
 void l1_tx_dm_start(void);
 void l1_tx_frame(uint32_t fn);

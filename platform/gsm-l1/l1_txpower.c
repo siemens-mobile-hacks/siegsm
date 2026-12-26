@@ -146,6 +146,10 @@ void l1_tx_pdch_block_level(const struct l1_burst *bursts) {
 	l1_pktpwr_block(&packet, (uint16_t)(sum / 4u));
 }
 
+uint8_t l1_tx_pdch_n_avg_i(void) {
+	return packet.n_avg_i;
+}
+
 uint8_t l1_tx_pdch_c(void) {
 	return packet.samples ? l1_agc_rxlev(packet.c >> 16) : 0xFFu;
 }

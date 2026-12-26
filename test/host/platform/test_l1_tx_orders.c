@@ -94,7 +94,46 @@ static struct radio_window *published(void) { return &radio.window[l1.frames & 3
 static int16_t radio_level(uint16_t arfcn, uint16_t gain) {
 	return fake_level(radio.power_x8[arfcn == 30 ? 0 : arfcn - 59], gain);
 }
+/* The packet channel's monitors: the DSP puts each result at its index and counts it on, or at 0
+ * while the index is none of the eight. Late, it gets to a frame's results at the next monitor only. */
+static struct {
+	bool on, late, lost;
+	unsigned index;
+	uint16_t word[8]; /* bit 15: taken */
+	unsigned published, waiting; /* the windows' monitors: 1 the serving cell's, 4 the interference's */
+	struct gsm_l1_channel c, waiting_c;
+	uint16_t gain, waiting_gain;
+	uint16_t power_x8[4]; /* the timeslots' */
+	unsigned frames[26];  /* interference windows by frame number */
+} mon;
+static void mon_results(unsigned n, uint16_t gain) {
+	for (unsigned k = 0; k < n; k++) {
+		bool given = mon.index < 8;
+
+		mon.word[given ? mon.index : 0] = (uint16_t)fake_level(n == 1 ? 300 : mon.power_x8[k], gain);
+		mon.index = !given ? 0xFFFF : (mon.index + 1) % 8;
+	}
+}
+static void mon_frame(void) {
+	if (!mon.published)
+		return;
+	mon_results(mon.waiting, mon.waiting_gain);
+	mon.waiting = mon.lost ? 0 : mon.published;
+	mon.waiting_gain = mon.gain;
+	if (!mon.late) {
+		mon_results(mon.waiting, mon.waiting_gain);
+		mon.waiting = 0;
+	}
+	mon.published = 0;
+}
+unsigned int l1_dsp_mon_next(void) { return mon.index; }
 int16_t l1_dsp_camp_level(unsigned int region) {
+	if (mon.on) {
+		uint16_t raw = mon.word[region];
+
+		mon.word[region] |= 0x8000u;
+		return raw & 0x8000u ? L1_LEVEL_NONE : (int16_t)raw;
+	}
 	if (!radio.on)
 		return region ? L1_LEVEL_NONE : monitor_level;
 	struct radio_window *w = &radio.window[(l1.frames - 3u) & 3u];
@@ -127,7 +166,7 @@ int l1_dsp_cch_tx(unsigned int tsc, uint32_t fn) {
 static bool early_there;
 bool l1_dsp_dl_early(unsigned int bursts) { return early_there && bursts == 2; }
 void l1_dsp_frame_ack(void) {}
-void l1_dsp_mon_index(unsigned int index) { (void)index; }
+void l1_dsp_mon_index(unsigned int index) { mon.index = index; }
 static uint32_t pdch_fn;
 int l1_dsp_pdch(unsigned int tsc, unsigned int usf, uint32_t fn) { (void)tsc; (void)usf; pdch_fn = fn; return 0; }
 static bool packet_there;
@@ -226,7 +265,7 @@ bool l1_sched_scan_frame(unsigned int bank) {
 }
 static struct gsm_l1_channel monitored;
 static uint16_t monitor_gain;
-void l1_slots_monitor_at(unsigned int bank, struct gsm_l1_channel c, uint16_t state) { (void)bank; monitored = c; monitor_gain = state; }
+void l1_slots_monitor_at(unsigned int bank, struct gsm_l1_channel c, uint16_t state) { (void)bank; monitored = c; monitor_gain = state; mon.c = c; mon.gain = state; }
 uint16_t l1_slots_neighbour(unsigned int bank, unsigned int k, struct gsm_l1_channel c) {
 	(void)bank;
 	published()->arfcn[k] = c.arfcn;
@@ -245,7 +284,12 @@ void l1_slots_transmit(unsigned int bank, struct gsm_l1_channel c) { (void)bank;
 struct l1_win *l1_win_begin(void) { return NULL; }
 void l1_win_close(struct l1_win *w) { (void)w; }
 void l1_win_frame(struct l1_win *w) { (void)w; }
-void l1_win_monitor(struct l1_win *w) { (void)w; supply.used = true; }
+void l1_win_monitor(struct l1_win *w) { (void)w; supply.used = true; mon.published = 1; }
+void l1_win_interference(struct l1_win *w) {
+	(void)w;
+	mon.published = 4;
+	mon.frames[(l1.fn + 1u) % 26u]++;
+}
 void l1_win_neighbour(struct l1_win *w, unsigned int k) { (void)w; (void)k; supply.used = true; }
 void l1_win_rx(struct l1_win *w) { (void)w; supply.used = true; }
 void l1hw_afc_set(uint16_t value, bool enable) { (void)value; (void)enable; }
@@ -371,6 +415,8 @@ static void packet_frames(uint32_t end, unsigned power_x8) {
 
 		packet_there = l1_pdch_block_start(l1.fn);
 		l1_pdch_frame_start();
+		if (mon.on)
+			mon_frame();
 		level_word = (uint16_t)(fake_level(power_x8, receive_gain) * 4);
 		l1_pdch_window(0);
 		uint32_t at = l1.fn + 1 - heard_from;
@@ -392,7 +438,7 @@ static void packet_frames(uint32_t end, unsigned power_x8) {
 
 static void uplink(uint32_t fn, uint8_t len, uint8_t a, uint8_t b) {
 	struct gsm_l1_msg m = {.type = GSM_L1_PDCH_UL_REQ,
-	                       .pdch_ul = {.tn = 7, .fn = fn, .len = len, .block = {a, b}}};
+	                       .pdch_ul = {.tn = l1.pdch_tn, .fn = fn, .len = len, .block = {a, b}}};
 	l1_sched_apply(&m);
 }
 
@@ -492,6 +538,90 @@ static void check_access_ack(void) {
 	assert(four(3397, true, 7, 12));
 	fake_uncalibrated = false;
 	l1_pdch_reset();
+}
+
+static void interference_channel(uint16_t arfcn, uint8_t tn, uint8_t n_avg) {
+	struct gsm_l1_msg channel = {.type = GSM_L1_PDCH_REQ,
+	                             .pdch_req = {.tn = tn, .uplink = true, .start_fn = UINT32_MAX,
+	                                          .assignment = {.fixed = true, .carrier = {.band = GSM_L1_BAND_GSM900, .arfcn = arfcn}}}};
+	struct gsm_l1_msg power = {.type = GSM_L1_PDCH_PARAM_REQ,
+	                           .pdch_param = {.timing_advance = 12, .tx_power = 7, .has_power = true}};
+
+	memset(&power.pdch_param.power, GSM_L1_PDCH_POWER_KEEP, sizeof(power.pdch_param.power));
+	power.pdch_param.power.cell_alpha = 0;
+	power.pdch_param.power.t_avg_w = power.pdch_param.power.t_avg_t = 0;
+	power.pdch_param.power.pb = power.pdch_param.power.pc_meas_chan = 0;
+	power.pdch_param.power.n_avg_i = n_avg;
+	l1_sched_apply(&power);
+	l1_sched_apply(&channel);
+}
+
+/* The two frames without a block measure the carrier on up to four timeslots; the stronger of the two
+ * counts, and I_LEVEL compares it with C (TS 45.008 10.3, EL71 A0B1BF04). */
+static void check_interference(bool late) {
+	struct gsm_l1_pdch_quality q;
+
+	memset(&mon, 0, sizeof(mon));
+	mon.on = true;
+	mon.late = late;
+	memset(fake_gain, 0, sizeof(fake_gain));
+	mon.index = UINT16_MAX;
+	memcpy(mon.power_x8, (uint16_t[]){640, 720, 480, 560}, sizeof(mon.power_x8));
+	camp(GSM_L1_BAND_GSM900, 30);
+	l1.dsp_ready = true;
+	l1.rxlev = 50; /* C: -60 dBm */
+	l1.fn = heard_from = 3120;
+	l1.frames = 1;
+	interference_channel(60, 2, 0);
+	packet_frames(3135, 480);
+	gsm_l1_pdch_quality(&q);
+	for (unsigned i = 0; i < 8; i++)
+		assert(q.i_level[i] == 0xFF); /* one frame isn't enough */
+	mon.power_x8[1] = 800; /* the frame before's is the stronger */
+	mon.power_x8[3] = 520;
+	packet_frames(3149, 480);
+	gsm_l1_pdch_quality(&q);
+	assert(!memcmp(q.i_level, (uint8_t[]){0xFF, 0xFF, 11, 15, 1, 3, 0xFF, 0xFF}, 8));
+	assert(mon.frames[12] == 1 && mon.frames[25] == 1);
+	uplink(3163, 23, 0x40, 0x07);
+	packet_frames(3172, 480);
+	assert(four(3163, true, 7, 12));
+
+	/* The next transfer on the timeslot soon after has them at once, another timeslot not. */
+	l1_pdch_reset();
+	l1.fn = 3172;
+	interference_channel(60, 2, 0);
+	gsm_l1_pdch_quality(&q);
+	assert(q.i_level[2] == 11);
+	l1_pdch_reset();
+	interference_channel(60, 3, 0);
+	gsm_l1_pdch_quality(&q);
+	assert(q.i_level[2] == 0xFF && q.i_level[3] == 0xFF);
+
+	/* Timeslot 7 is the last. No result: no value, and the old ones don't come back. */
+	l1_pdch_reset();
+	interference_channel(60, 7, 0);
+	packet_frames(3204, 480);
+	gsm_l1_pdch_quality(&q);
+	assert(!memcmp(q.i_level, (uint8_t[]){0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 11}, 8));
+	l1.frames += 27;
+	l1_pdch_reset();
+	interference_channel(60, 7, 0);
+	mon.lost = true;
+	packet_frames(3260, 480);
+	gsm_l1_pdch_quality(&q);
+	assert(q.i_level[7] == 0xFF);
+	mon.lost = false;
+
+	/* The BCCH carrier is sent on every timeslot: it says nothing about interference. */
+	l1_pdch_reset();
+	memset(mon.frames, 0, sizeof(mon.frames));
+	interference_channel(30, 2, 0);
+	packet_frames(3300, 480);
+	gsm_l1_pdch_quality(&q);
+	assert(q.i_level[2] == 0xFF && !mon.frames[12] && !mon.frames[25]);
+	l1_pdch_reset();
+	memset(&mon, 0, sizeof(mon));
 }
 
 static void packet_channel(void) {
@@ -1238,6 +1368,8 @@ int main(void) {
 	check_classes();
 	check_access_ack();
 	check_late_control();
+	check_interference(false);
+	check_interference(true);
 	check_usf_change();
 	check_refused_block(true);
 	check_refused_block(false);

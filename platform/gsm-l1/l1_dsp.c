@@ -309,6 +309,10 @@ void l1_dsp_mon_index(unsigned int index) {
 	l1hw_dsp_shared_set(L1_W_MON_INDEX, (uint16_t)index);
 }
 
+unsigned int l1_dsp_mon_next(void) {
+	return l1hw_dsp_shared_get(L1_W_MON_INDEX);
+}
+
 /* Serving and neighbour results share the idle handshake (gsm-l1-dsp.md fact 14).
  * The scan below has its own signed samples and empty marker. */
 int16_t l1_dsp_camp_level(unsigned int region) {

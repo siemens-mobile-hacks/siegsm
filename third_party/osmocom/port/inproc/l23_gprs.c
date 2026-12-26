@@ -107,7 +107,6 @@ int osmo_l23_packet_capability(MS_RA_capability_value_t *cap) {
 void osmo_l23_packet_quality(uint8_t *c_value, uint8_t *sign_var, uint8_t i_level[8]) {
 	struct gsm_l1_pdch_quality q;
 
-	(void)i_level;
 	gsm_l1_pdch_quality(&q);
 	*c_value = q.c_value;
 	*sign_var = q.sign_var;
@@ -216,10 +215,10 @@ void osmo_l23_packet_power(uint8_t alpha, const uint8_t gamma[8]) {
 }
 
 void osmo_l23_packet_cell_power(uint8_t alpha, uint8_t t_avg_w, uint8_t t_avg_t, uint8_t pb,
-                                uint8_t pc_meas_chan) {
+                                uint8_t pc_meas_chan, uint8_t n_avg_i) {
 	struct osmo_l1ctl_packet_power p = {.alpha = INPROC_POWER_KEEP, .cell_alpha = alpha,
 	                                    .t_avg_w = t_avg_w, .t_avg_t = t_avg_t, .pb = pb,
-	                                    .pc_meas_chan = pc_meas_chan};
+	                                    .pc_meas_chan = pc_meas_chan, .n_avg_i = n_avg_i};
 
 	memset(p.gamma, INPROC_POWER_KEEP, sizeof(p.gamma));
 	if (gprs_ms)

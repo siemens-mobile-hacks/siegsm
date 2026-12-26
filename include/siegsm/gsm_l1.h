@@ -211,7 +211,7 @@ static inline unsigned int gsm_l1_channel_type(uint8_t nr, uint8_t mode) {
  * GSM_L1_PDCH_POWER_KEEP leaves an alpha or gamma as it is, and in cell_alpha all of the cell's. */
 struct gsm_l1_pdch_power {
 	uint8_t alpha, gamma[8];
-	uint8_t cell_alpha, t_avg_w, t_avg_t, pb, pc_meas_chan;
+	uint8_t cell_alpha, t_avg_w, t_avg_t, pb, pc_meas_chan, n_avg_i;
 };
 
 struct gsm_l1_msg {
@@ -707,6 +707,7 @@ int gsm_l1_tch_rxlev(void);
 struct gsm_l1_pdch_quality {
 	uint8_t c_value;
 	uint8_t sign_var; /* 63: nothing measured yet, or the largest */
+	uint8_t i_level[8]; /* per timeslot; 0xFF: not measured */
 };
 void gsm_l1_pdch_quality(struct gsm_l1_pdch_quality *q);
 void gsm_l1_tch_trace(struct gsm_l1_tch_trace *out);

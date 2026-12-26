@@ -96,6 +96,7 @@ libosmo-gprs, every build (src/rlcmac, src/gmm, src/llc, src/sndcp and rlcmac's 
   sm-modify.patch                  the network changes a running PDP context (sm/, sndcp/)
   rlcmac-leave-channel.patch       the packet channel is left at once, the LLC queues stay (rlcmac/)
   rlcmac-channel-quality.patch     the quality reports carry what layer 1 and RLC measured (rlcmac/)
+  rlcmac-interference.patch        the cell's N_AVG_I reaches layer 1 (rlcmac/)
 port/rlcmac_size.c fails the build if the RLC/MAC entity or the block store grows back. The three
 alloc-fail patches are for memory running out (FW89's doc/gsm.md, "When memory runs out");
 test/host/osmocom/test_gprs_alloc_fail.c runs them without memory.

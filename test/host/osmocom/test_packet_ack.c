@@ -28,7 +28,7 @@
 static unsigned established, sent;
 static uint8_t block[64], block_len, advance = KEEP, established_ta;
 static uint8_t alpha, gammas[8];
-static uint8_t cell[5];
+static uint8_t cell[6];
 
 void osmo_l23_packet_ta(uint8_t ta) { advance = ta; }
 
@@ -37,8 +37,9 @@ void osmo_l23_packet_power(uint8_t a, const uint8_t gamma[8]) {
 	memcpy(gammas, gamma, sizeof(gammas));
 }
 
-void osmo_l23_packet_cell_power(uint8_t a, uint8_t w, uint8_t t, uint8_t pb, uint8_t chan) {
-	memcpy(cell, (uint8_t[]){a, w, t, pb, chan}, sizeof(cell));
+void osmo_l23_packet_cell_power(uint8_t a, uint8_t w, uint8_t t, uint8_t pb, uint8_t chan,
+                                uint8_t n_avg_i) {
+	memcpy(cell, (uint8_t[]){a, w, t, pb, chan, n_avg_i}, sizeof(cell));
 }
 
 static uint8_t c_value = 37, sign_var = 11, levels[8] = {0xff, 3, 0xff, 0xff, 0, 0xff, 0xff, 15};
@@ -125,9 +126,9 @@ static void si13(unsigned control_ack_type, unsigned access_burst_type) {
 	put(13, 5); /* T_AVG_W */
 	put(9, 5);  /* T_AVG_T */
 	put(1, 1);  /* PC_MEAS_CHAN */
-	put(3, 4);
+	put(3, 4);  /* N_AVG_I */
 	lower_up(osmo_gprs_rlcmac_prim_alloc_l1ctl_ccch_data_ind(6300, si));
-	assert(!memcmp(cell, (uint8_t[]){6, 13, 9, 0, 1}, sizeof(cell)));
+	assert(!memcmp(cell, (uint8_t[]){6, 13, 9, 0, 1, 3}, sizeof(cell)));
 }
 
 /* A downlink IMMEDIATE ASSIGNMENT without a valid advance. */

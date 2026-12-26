@@ -1347,6 +1347,7 @@ static int pdch_param(const struct l1ctl_par_req *req, const struct osmo_l1ctl_p
 		m.pdch_param.power.t_avg_t = power->t_avg_t;
 		m.pdch_param.power.pb = power->pb;
 		m.pdch_param.power.pc_meas_chan = power->pc_meas_chan;
+		m.pdch_param.power.n_avg_i = power->n_avg_i;
 	}
 	int rc = queue(&m);
 	if (rc)
