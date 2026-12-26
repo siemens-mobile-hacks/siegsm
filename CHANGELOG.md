@@ -194,3 +194,5 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
 - Calls whose radio link fails are re-established (TS 24.008, 4.5.1.6). Added `L23_CALL_LOST` to
   `enum l23_call_state`: the state from the failure until the call goes on or ends. New lines
   `telephony: call lost its radio link` and `telephony: call re-established`.
+- GSM off in a connection on a cell without IMSI attachment ends the connection and the SIM's session at once
+  (`mobile-detach-connection.patch`).

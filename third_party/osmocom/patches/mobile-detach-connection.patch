@@ -1,0 +1,31 @@
+mobile: a detach that the network needn't know of ends the connection
+
+On a cell without IMSI attachment MM waited for the network to release the connection, without
+a timer, and never told the end of the detach. The connection is released now, with T3220 for
+a release that isn't confirmed.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
+@@ -2191,6 +2191,7 @@ static int gsm48_mm_imsi_detach_release(struct osmocom_ms *ms, struct msgb *msg)
+ 	struct gsm_subscriber *subscr = &ms->subscr;
+ 	struct gsm48_mmlayer *mm = &ms->mmlayer;
+ 	struct gsm48_sysinfo *s = &ms->cellsel.sel_si;
++	struct msgb *nmsg;
+ 
+ 	/* stop MM connection timer */
+ 	stop_mm_t3230(mm);
+@@ -2209,6 +2210,14 @@ static int gsm48_mm_imsi_detach_release(struct osmocom_ms *ms, struct msgb *msg)
+ 			return 0;
+ 		}
+ 
++		gsm48_mm_imsi_detach_sent(ms, msg);
++		nmsg = gsm48_rr_msgb_alloc(GSM48_RR_ABORT_REQ);
++		if (!nmsg)
++			return -ENOMEM;
++		((struct gsm48_rr_hdr *)nmsg->data)->cause =
++			GSM48_RR_CAUSE_NORMAL;
++		gsm48_rr_downmsg(ms, nmsg);
++
+ 		return 0;
+ 	}
+ 

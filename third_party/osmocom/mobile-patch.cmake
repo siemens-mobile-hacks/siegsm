@@ -6,7 +6,7 @@ set(SIEGSM_RR_PATCHES packet-page initial-report tch-period idle-meas ass-ho-fai
 	t3126 first-burst t3122-cell visited-classes-rr packet-suspend handover reestablish-rr
 	ass-hopping ass-release)
 set(SIEGSM_MM_PATCHES mm-time lupd-attempts no-suitable-cell t3212-change equivalent-list
-	visited-classes-mm combined-update reestablish-mm)
+	visited-classes-mm combined-update reestablish-mm detach-connection)
 set(SIEGSM_CS_PATCHES leave-idle-neighbour reselection idle-probe search-again search-pause
 	forbidden-la-time better-network limited-home equivalent-select
 	deaf-cell visited-classes deaf-packet-cell transfer-reselection call-neighbour reestablish-cs
