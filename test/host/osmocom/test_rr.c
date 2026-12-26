@@ -101,7 +101,7 @@ static int record_rslms(struct msgb *msg, struct lapdm_channel *lc) {
 }
 
 static void record_timer(struct osmo_timer_list *timer, int seconds, int microseconds) {
-	if (timer != &ms.rrlayer.t_starting)
+	if (timer != &ms.rrlayer.t_starting && timer != &ms.rrlayer.t3126)
 		return;
 	seen.timer_s = seconds;
 	seen.timer_us = microseconds;
@@ -332,6 +332,23 @@ static void request_channel(uint8_t tx_integer, bool combined, unsigned int left
 	assert(seen.prim == RSL_MT_CHAN_RQD);
 }
 
+/* T3126: T + 2S slots of the RACH, a frame each, and about two on a combined CCCH. */
+static void test_assignment_wait(void) {
+	static const struct {
+		uint8_t tx_integer;
+		bool combined;
+		unsigned int frames;
+	} cells[] = {{10, false, 228}, {50, false, 160}, {32, false, 466}, {3, true, 194}, {25, true, 418}};
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(cells); i++) {
+		request_channel(cells[i].tx_integer, cells[i].combined, 0);
+		assert(gsm48_rr_tx_rand_acc(&ms, NULL) == 0);
+		int us = seen.timer_s * 1000000 + seen.timer_us;
+
+		assert(seen.timer_us < 1000000 && abs(us - (int)(cells[i].frames * 60000 / 13)) <= 1);
+	}
+}
+
 /* Only silence is a reason to leave the cell. */
 static void test_access_fails(void) {
 	uint8_t reject[23] = {0x4d, 0x06, GSM48_MT_RR_IMM_ASS_REJ, 0x00, 0x11};
@@ -358,6 +375,7 @@ int main(void) {
 	test_assignment_fails();
 	test_assignment_refused();
 	test_repetition();
+	test_assignment_wait();
 	test_access_fails();
 	test_handover_refused();
 	test_starting_time();

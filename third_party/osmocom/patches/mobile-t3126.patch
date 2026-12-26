@@ -1,0 +1,109 @@
+mobile: wait for an assignment as long as the cell asks
+
+T3126 was 5 s, the longest time that TS 44.018, 11.1.1 allows. The
+shortest, T + 2S slots of the RACH, gives 0.5 to 2.5 s. The stock
+firmware uses it.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
+@@ -2563,6 +2563,40 @@ rel_ind:
+ 	return 0;
+ }
+ 
++/* S of TS 44.018, table 3.1.1.1 */
++static int gsm48_rr_rach_spread(const struct gsm48_sysinfo *s)
++{
++	bool combined = s->ccch_conf == 1;
++
++	switch (s->tx_integer) {
++	case 3: case 8: case 14: case 50:
++		return combined ? 41 : 55;
++	case 4: case 9: case 16:
++		return combined ? 52 : 76;
++	case 5: case 10: case 20:
++		return combined ? 58 : 109;
++	case 6: case 11: case 25:
++		return combined ? 86 : 163;
++	default:
++		return combined ? 115 : 217;
++	}
++}
++
++/* T3126 runs for T + 2S slots of the RACH (TS 44.018, 11.1.1). A combined
++ * CCCH has 27 of them in 51 frames, counted here as every second frame. */
++static void gsm48_rr_wait_assignment(struct gsm48_rrlayer *rr)
++{
++	const struct gsm48_sysinfo *s = &rr->ms->cellsel.sel_si;
++	unsigned int frames = s->tx_integer + 2 * gsm48_rr_rach_spread(s);
++
++	if (osmo_timer_pending(&rr->t3126))
++		return;
++	if (s->ccch_conf == 1)
++		frames = 2 * frames + 24;
++	/* a frame is 60/13 ms */
++	start_rr_t3126(rr, frames * 60 / 13000, frames * 60 % 13000 * 1000 / 13);
++}
++
+ /* send first/next channel request in conn pend state */
+ int gsm48_rr_tx_rand_acc(struct osmocom_ms *ms, struct msgb *msg)
+ {
+@@ -2645,8 +2679,7 @@ fail:
+ 	if (!rr->n_chan_req) {
+ 		LOGP(DRR, LOGL_INFO, "Done with sending RANDOM ACCESS "
+ 			"bursts\n");
+-		if (!osmo_timer_pending(&rr->t3126))
+-			start_rr_t3126(rr, 5, 0); /* TODO improve! */
++		gsm48_rr_wait_assignment(rr);
+ 		return 0;
+ 	}
+ 	rr->n_chan_req--;
+@@ -2658,38 +2691,7 @@ fail:
+ 		access_rejected = false;
+ 	} else {
+ 		/* subsequent random access, with slots from table 3.1 */
+-		switch(s->tx_integer) {
+-		case 3: case 8: case 14: case 50:
+-			if (s->ccch_conf != 1) /* not combined CCCH */
+-				slots = 55;
+-			else
+-				slots = 41;
+-			break;
+-		case 4: case 9: case 16:
+-			if (s->ccch_conf != 1)
+-				slots = 76;
+-			else
+-				slots = 52;
+-			break;
+-		case 5: case 10: case 20:
+-			if (s->ccch_conf != 1)
+-				slots = 109;
+-			else
+-				slots = 58;
+-			break;
+-		case 6: case 11: case 25:
+-			if (s->ccch_conf != 1)
+-				slots = 163;
+-			else
+-				slots = 86;
+-			break;
+-		default:
+-			if (s->ccch_conf != 1)
+-				slots = 217;
+-			else
+-				slots = 115;
+-			break;
+-		}
++		slots = gsm48_rr_rach_spread(s);
+ 	}
+ 
+ 	chan_req = layer23_random();
+@@ -3808,8 +3810,7 @@ static int gsm48_rr_rx_imm_ass_rej(struct osmocom_ms *ms, struct msgb *msg)
+ 			if (t3122_value)
+ 				start_rr_t3122(rr, t3122_value, 0);
+ 			/* start timer 3126 if not already */
+-			if (!osmo_timer_pending(&rr->t3126))
+-				start_rr_t3126(rr, 5, 0); /* TODO improve! */
++			gsm48_rr_wait_assignment(rr);
+ 			/* stop assignment requests */
+ 			rr->n_chan_req = 0;
+ 
