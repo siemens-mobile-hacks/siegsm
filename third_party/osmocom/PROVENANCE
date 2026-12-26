@@ -102,6 +102,8 @@ libosmo-gprs, every build (src/rlcmac, src/gmm, src/llc, src/sndcp and rlcmac's 
   rlcmac-ta-index-ended.patch      the timing advance index ends with its TBF (rlcmac/)
   rlcmac-network-release.patch     PACKET TBF RELEASE and PACKET PDCH RELEASE end what they name, a
                                    poll is answered before the channel goes (rlcmac/)
+  rlcmac-window-stall.patch        T3182 runs while the transmit window is full, and its end
+                                   releases both directions (rlcmac/)
 port/rlcmac_size.c fails the build if the RLC/MAC entity or the block store grows back. The three
 alloc-fail patches are for memory running out (FW89's doc/gsm.md, "When memory runs out");
 test/host/osmocom/test_gprs_alloc_fail.c runs them without memory.

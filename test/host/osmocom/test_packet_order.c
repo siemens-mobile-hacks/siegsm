@@ -15,6 +15,7 @@
 #include <osmocom/core/timer_compat.h>
 #include <osmocom/gprs/rlcmac/csn1_defs.h>
 #include <osmocom/gprs/rlcmac/gre.h>
+#include <osmocom/gprs/rlcmac/rlc_window_ul.h>
 #include <osmocom/gprs/rlcmac/rlcmac.h>
 #include <osmocom/gprs/rlcmac/rlcmac_dec.h>
 #include <osmocom/gprs/rlcmac/rlcmac_prim.h>
@@ -522,6 +523,73 @@ static void slot_kept(void) {
 	assert(rts(fn + 17, UL_USF) == A_DATA && !releases && ta_index == 12);
 }
 
+/* RAD2-5, TS 44.060 table 13.1: T3182 (5 s) runs too while the window is full. A block a multiframe
+ * goes out, as long as the USF names the phone. */
+static uint32_t blocks_for(uint32_t fn, double seconds) {
+	for (const double end = now + seconds; now < end; fn += 13) {
+		if (gre()->ul_tbf && !releases)
+			assert(rts(fn, UL_USF) == A_DATA);
+		else
+			silent(fn, 1);
+		run(0.06);
+	}
+	return fn;
+}
+
+/* 64 blocks unacknowledged: the next one is the first of them again. */
+static uint32_t fill_window(uint32_t fn) {
+	unsigned v_a = gre()->ul_tbf->ulw->v_a;
+
+	while ((gre()->ul_tbf->ulw->v_s - v_a) % 128 != 64) {
+		assert(rts(fn, UL_USF) == A_DATA);
+		fn += 13;
+	}
+	return fn;
+}
+
+static void window_lost(void) {
+	uint32_t fn;
+
+	send_len(0x11, 1500);
+	fn = uplink_runs(3) + 13;
+	fn = blocks_for(fill_window(fn), 4.8);
+	assert(gre()->ul_tbf);
+	fn = blocks_for(fn, 0.3);
+	assert(!gre()->ul_tbf && ta_index == NONE);
+	silent(fn, 20);
+	access_again(0x11, fn + 1300);
+}
+
+static void window_acknowledged(void) {
+	uint32_t fn;
+
+	send_len(0x11, 1500);
+	fn = fill_window(uplink_runs(3) + 13);
+	fn = blocks_for(fn, 4);
+	pacch(uplink_ack(20, false), ACK_NACK, fn);
+	/* Room for some more, and then it is full again: 5 s from there. */
+	fn = blocks_for(fn + 13, 4.5);
+	assert(gre()->ul_tbf);
+	fn = blocks_for(fn, 2);
+	assert(!gre()->ul_tbf);
+}
+
+/* TS 44.060 8.7.2: the downlink TBF goes with it. */
+static void window_lost_both(void) {
+	uint32_t fn;
+
+	send_len(0x11, 1500);
+	fn = fill_window(both_run(3, 12) + 13);
+	for (unsigned i = 0; i < 4; i++) {
+		fn = blocks_for(fn, 1.2);
+		downlink_data(fn - 13, 1, false);
+	}
+	assert(gre()->ul_tbf && gre()->dl_tbf);
+	fn = blocks_for(fn, 0.3);
+	assert(!gre()->dl_tbf && releases == 1);
+	silent(fn, 20);
+}
+
 int main(int argc, char **argv) {
 	static const struct log_info_cat cats[] = {{.name = "DRLCMAC", .enabled = 1, .loglevel = LOGL_FATAL}};
 	static const struct log_info logs = {.cat = cats, .num_cat = 1};
@@ -536,6 +604,7 @@ int main(int argc, char **argv) {
 		T(release_uplink_of_both), T(release_downlink), T(release_downlink_alone),
 		T(release_uplink_normal), T(release_uplink_at_once), T(release_others),
 		T(slot_released), T(slot_kept),
+		T(window_lost), T(window_acknowledged), T(window_lost_both),
 	};
 
 	assert(argc == 2);
