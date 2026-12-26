@@ -178,9 +178,10 @@ osmocom-bb src/host/layer23, the in-process build (OSMO_PORT=inproc) only:
   mobile-sms-download.patch        a message for the SIM itself is answered with what the card says
                                    (mobile/gsm411_sms.c, after mobile-sms-send.patch)
   mobile-dtmf.patch                keypad tones are queued and recover after a rejection or 10 s without an answer
-                                   (mobile/mnccms.c, as the next two)
+                                   (mobile/mnccms.c, as the next three)
   mobile-emergency-bearer.patch    EMERGENCY SETUP with the bearer capability
   mobile-refuse-data-calls.patch   data and fax calls are refused without a data channel
+  mobile-dialled-ref.patch         the reference of the call dialled last, for port/inproc/l23_call.c
   mobile-rxqual.patch              L1CTL's error counts in the serving cell's report
                                    (mobile/gsm48_rr.c, as the next fifteen)
   mobile-packet-page.patch         takes the circuit paging of the PACCH

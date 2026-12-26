@@ -27,7 +27,7 @@ int osmo_l23_fdn_check(const char *number) { (void)number; return fdn; }
 LLIST_HEAD(ms_list);
 static struct osmocom_ms phone;
 static struct osmo_fd *wake;
-static int errors, answers, hangups, rejects, notifications;
+static int errors, answers, rejects, notifications;
 static const char *expected_dial = "1002";
 static int dials, holds, retrieves, disconnects;
 static unsigned last_ref, invoke, legs;
@@ -98,10 +98,9 @@ int mncc_answer(struct osmocom_ms *ms) {
 	return 0;
 }
 
-int mncc_hangup(struct osmocom_ms *ms) {
-	hangups++;
-	return 0;
-}
+/* The call that the network has not mentioned yet. */
+#define DIALLED 39
+uint32_t mncc_dialled_ref(void) { return DIALLED; }
 
 int mncc_dtmf(struct osmocom_ms *ms, char *d) {
 	if (strlen(digits) + strlen(d) < sizeof(digits))
@@ -125,7 +124,7 @@ int mncc_tx_to_cc(void *ms, int type, void *arg) {
 		return 0;
 	}
 	if (type == MNCC_HOLD_REQ || type == MNCC_RETRIEVE_REQ || type == MNCC_DISC_REQ) {
-		CHECK(m->callref == 7 || m->callref == 8);
+		CHECK(m->callref == 7 || m->callref == 8 || type == MNCC_DISC_REQ);
 		if (type == MNCC_HOLD_REQ)
 			holds++;
 		else if (type == MNCC_RETRIEVE_REQ)
@@ -133,7 +132,7 @@ int mncc_tx_to_cc(void *ms, int type, void *arg) {
 		else {
 			CHECK(m->cause.value == GSM48_CC_CAUSE_NORM_CALL_CLEAR);
 			disconnects++;
-			legs |= 1u << m->callref;
+			legs |= m->callref == 7 || m->callref == 8 ? 1u << m->callref : 0;
 		}
 		return 0;
 	}
@@ -166,6 +165,17 @@ static void notify(int kind, unsigned ref) {
 	int before = notifications;
 	CHECK(phone.mncc_entity.mncc_recv(&phone, kind, &m) == 0);
 	CHECK(notifications == before + 1);
+}
+
+/* The network's last words on a call that ended here: neither the app nor the user hears them. */
+static void late(int kind, unsigned ref) {
+	struct gsm_mncc m = {.callref = ref};
+	struct l23_call old, new;
+	int before = notifications;
+
+	CHECK(osmo_l23_call_status(&old) == 0);
+	CHECK(phone.mncc_entity.mncc_recv(&phone, kind, &m) == 0 && notifications == before);
+	CHECK(osmo_l23_call_status(&new) == 0 && !memcmp(&old, &new, sizeof(old)));
 }
 
 /* CC's word on the radio link isn't for the app. */
@@ -226,28 +236,30 @@ static void dial_to(unsigned ref, int then) {
 /* DISCONNECT with progress indicator 8: the network's announcement is heard until End or the
  * network's RELEASE. */
 static void announcements(void) {
+	releases = 0;
 	phone.rrlayer.cd_now.mode = GSM48_CMODE_SPEECH_V1;
 	dial_to(40, 0);
 	disconnect(40, 8, 17);
 	CHECK(is(L23_CALL_ACTIVE, 17) && !dropped[40] && !releases);
 	CHECK(osmo_l23_call_dtmf("1") == -EINVAL && osmo_l23_call_hold() == -EINVAL);
-	int before = hangups;
+	int before = disconnects;
 	ask(osmo_l23_call_hangup);
-	CHECK(releases == 1 && last_ref == 40 && hangups == before && dropped[40]);
+	CHECK(releases == 1 && last_ref == 40 && disconnects == before && dropped[40]);
 	CHECK(is(L23_CALL_ENDED, 17));
 
 	/* Dialled again before the old call's RELEASE COMPLETE, which is not the new call's. */
 	expected_dial = "1002";
 	CHECK(osmo_l23_call_dial("1002") == 0);
 	dispatch();
-	notify(MNCC_REL_CNF, 40);
+	CHECK(releases == 2 && last_ref == 40); /* CC sends it once */
+	late(MNCC_REL_CNF, 40);
 	CHECK(state() == L23_CALL_DIALING);
 	notify(MNCC_CALL_PROC_IND, 41);
 	notify(MNCC_SETUP_CNF, 41);
 	disconnect(41, 8, 0);
 	CHECK(is(L23_CALL_ACTIVE, GSM48_CC_CAUSE_NORM_CALL_CLEAR));
 	notify(MNCC_REL_IND, 41);
-	CHECK(is(L23_CALL_ENDED, GSM48_CC_CAUSE_NORM_CALL_CLEAR) && releases == 1);
+	CHECK(is(L23_CALL_ENDED, GSM48_CC_CAUSE_NORM_CALL_CLEAR) && releases == 2);
 
 	/* Released at once: another indicator, no speech channel, on hold, our own DISCONNECT. */
 	dial_to(42, MNCC_SETUP_CNF);
@@ -264,8 +276,10 @@ static void announcements(void) {
 	CHECK(is(L23_CALL_ENDED, 16) && dropped[44]);
 	dial_to(45, MNCC_SETUP_CNF);
 	ask(osmo_l23_call_hangup);
-	disconnect(45, 8, 16);
-	CHECK(is(L23_CALL_ENDED, 16) && dropped[45]);
+	CHECK(disconnects == before + 1 && last_ref == 45 && is(L23_CALL_ENDED, 16) && dropped[45]);
+	disconnect(45, 8, 17);
+	CHECK(releases == 3 && last_ref == 45 && is(L23_CALL_ENDED, 16));
+	late(MNCC_REL_CNF, 45);
 
 	/* A second caller during the announcement: answering releases the old call. */
 	dial_to(46, MNCC_SETUP_CNF);
@@ -274,9 +288,9 @@ static void announcements(void) {
 	CHECK(state() == L23_CALL_WAITING);
 	int answered = answers, held = holds;
 	ask(osmo_l23_call_answer);
-	CHECK(releases == 2 && dropped[46] && answers == answered + 1 && holds == held);
+	CHECK(releases == 4 && dropped[46] && answers == answered + 1 && holds == held);
 	notify(MNCC_SETUP_COMPL_IND, 47);
-	notify(MNCC_REL_CNF, 46);
+	late(MNCC_REL_CNF, 46);
 	CHECK(is(L23_CALL_ACTIVE, 0));
 	notify(MNCC_REL_IND, 47);
 }
@@ -333,9 +347,11 @@ static void conference(void) {
 	CHECK(osmo_l23_call_hangup() == 0);
 	dispatch();
 	CHECK(disconnects == 2 && legs == ((1u << 7) | (1u << 8)));
-	notify(MNCC_DISC_IND, 8);
-	notify(MNCC_REL_CNF, 8);
-	CHECK(state() == L23_CALL_ACTIVE);
+	CHECK(state() == L23_CALL_ENDED && dropped[8]);
+	late(MNCC_REL_CNF, 8);
+	late(MNCC_REL_CNF, 7);
+	notify(MNCC_SETUP_IND, 7);
+	notify(MNCC_SETUP_COMPL_IND, 7);
 }
 
 static void waiting_calls(void) {
@@ -351,8 +367,8 @@ static void waiting_calls(void) {
 	CHECK(state() == L23_CALL_WAITING);
 	CHECK(osmo_l23_call_reject() == 0);
 	dispatch();
-	CHECK(last_ref == 8 && rejects == 1);
-	notify(MNCC_REL_CNF, 8);
+	CHECK(last_ref == 8 && rejects == 1 && dropped[8]);
+	late(MNCC_REL_CNF, 8);
 	CHECK(state() == L23_CALL_ACTIVE);
 	CHECK(osmo_l23_call_status(&status) == 0 && !strcmp(status.number, "1001"));
 	notify(MNCC_SETUP_IND, 8);
@@ -426,7 +442,7 @@ static void second(unsigned ref, int then) {
 }
 
 static void second_dial(void) {
-	int ended = hangups, back = retrieves, kept = holds, dialled = dials;
+	int ended = disconnects, back = retrieves, kept = holds, dialled = dials;
 
 	CHECK(party(L23_CALL_ACTIVE, "1001", 0) && osmo_l23_call_dial("1008") == -EBUSY);
 	ask(osmo_l23_call_hold);
@@ -445,9 +461,15 @@ static void second_dial(void) {
 	second(52, MNCC_ALERT_IND);
 	CHECK(party(L23_CALL_ALERTING_HELD, "1008", 0));
 	ask(osmo_l23_call_hangup);
-	CHECK(hangups == ended + 1);
-	notify(MNCC_REL_CNF, 52);
+	CHECK(disconnects == ended + 1 && last_ref == 52);
 	CHECK(party(L23_CALL_HELD, "1001", GSM48_CC_CAUSE_NORM_CALL_CLEAR));
+	late(MNCC_REL_CNF, 52);
+	int before = releases;
+	second(0, 0); /* no word from the network yet */
+	ask(osmo_l23_call_hangup);
+	CHECK(releases == before + 1 && last_ref == DIALLED);
+	CHECK(party(L23_CALL_HELD, "1001", GSM48_CC_CAUSE_NORM_CALL_CLEAR));
+	late(MNCC_REL_IND, DIALLED);
 
 	/* The radio link is lost: no dial then, and a second one that was being dialled is over. */
 	radio_link(L23_MNCC_LINK_LOST);
@@ -504,7 +526,7 @@ static void second_dial(void) {
 
 	/* The rest counts from the start. */
 	expected_dial = "1002";
-	hangups = ended;
+	disconnects = ended;
 	dials = dialled;
 	digits[0] = '\0';
 }
@@ -666,17 +688,23 @@ int main(void) {
 	notify(MNCC_HOLD_CNF, 7);
 	CHECK(osmo_l23_call_hangup() == 0);
 	dispatch();
-	CHECK(disconnects == 3 && hangups == 0);
-	notify(MNCC_REL_IND, 7);
-	CHECK(state() == L23_CALL_ENDED);
+	CHECK(disconnects == 3 && last_ref == 7 && state() == L23_CALL_ENDED);
+	late(MNCC_REL_IND, 7);
 	CHECK(osmo_l23_call_clear() == 0);
 	dispatch();
 	notify(MNCC_SETUP_IND, 9);
 	CHECK(osmo_l23_call_reject() == 0);
 	dispatch();
 	CHECK(rejects == 2 && state() == L23_CALL_NONE);
-	notify(MNCC_REL_CNF, 9);
-	CHECK(state() == L23_CALL_NONE);
+	CHECK(dropped[9]);
+	/* Another caller before that one's RELEASE COMPLETE. */
+	notify(MNCC_SETUP_IND, 12);
+	late(MNCC_REL_CNF, 9);
+	CHECK(state() == L23_CALL_INCOMING);
+	CHECK(osmo_l23_call_reject() == 0);
+	dispatch();
+	late(MNCC_REL_CNF, 12);
+	CHECK(rejects == 3 && state() == L23_CALL_NONE);
 
 	CHECK(osmo_l23_call_dial("1002") == 0);
 	dispatch();
@@ -704,9 +732,12 @@ int main(void) {
 	CHECK(osmo_l23_call_dtmf("#") == -EBUSY);
 	dispatch();
 	CHECK(strcmp(digits, "12*****") == 0);
-	CHECK(hangups == 1);
-	CHECK(osmo_l23_call_dtmf("#") == 0);
-	notify(MNCC_REL_CNF, 10);
+	CHECK(disconnects == 4 && last_ref == 10 && state() == L23_CALL_ENDED);
+	CHECK(osmo_l23_call_dtmf("#") == -EINVAL);
+	CHECK(osmo_l23_call_hangup() == 0); /* END again */
+	dispatch();
+	CHECK(disconnects == 4);
+	late(MNCC_REL_CNF, 10);
 	notify(MNCC_SETUP_IND, 11);
 	notify(MNCC_SETUP_COMPL_IND, 11);
 	dispatch();

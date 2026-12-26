@@ -1,0 +1,21 @@
+layer23: the reference of the call dialled last
+
+The call bridge (port/inproc/l23_call.c) ends a call before the network has said anything about it.
+
+Against osmocom-bb 168b8c5 after mobile-refuse-data-calls.patch.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/mnccms.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/mnccms.c
+@@ -920,6 +920,12 @@
+ 	return mncc_tx_to_cc(ms, MNCC_SETUP_REQ, &setup);
+ }
+ 
++/* the call that mncc_call() made last */
++uint32_t mncc_dialled_ref(void)
++{
++	return new_callref - 1;
++}
++
+ int mncc_hangup(struct osmocom_ms *ms)
+ {
+ 	struct gsm_call *call, *found = NULL;

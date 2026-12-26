@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * Call re-establishment (TS 24.008, 4.5.1.6) from the lost radio link to the call's state for the
- * user: the real MM, CC, call list and call glue. RR and the cell selection are played, the time
+ * user, and what follows the end of a call: the real MM, CC, call list and call glue. RR and the cell selection are played, the time
  * is set by hand.
  */
 #include <assert.h>
@@ -102,7 +102,7 @@ static void from_rr(int type, uint8_t cause) {
 	run();
 }
 
-static void network(const uint8_t *l3, size_t len) {
+static void link_message(int type, const uint8_t *l3, size_t len) {
 	struct msgb *msg = gsm48_l3_msgb_alloc();
 	struct gsm48_rr_hdr *h;
 
@@ -110,8 +110,12 @@ static void network(const uint8_t *l3, size_t len) {
 	memcpy(msg->l3h, l3, len);
 	h = (void *)msgb_push(msg, sizeof(*h));
 	memset(h, 0, sizeof(*h));
-	h->msg_type = GSM48_RR_DATA_IND;
+	h->msg_type = type;
 	gsm48_rr_upmsg(ms, msg);
+}
+
+static void network(const uint8_t *l3, size_t len) {
+	link_message(GSM48_RR_DATA_IND, l3, len);
 	run();
 }
 #define NETWORK(...) network((const uint8_t[]){__VA_ARGS__}, sizeof((const uint8_t[]){__VA_ARGS__}))
@@ -177,7 +181,8 @@ static void start(void) {
 	ms->cellsel.selected = 1;
 	ms->cellsel.sel_cgi.lai = ms->subscr.lai;
 	current = other = (struct l23_call){0};
-	have_ref = dial_pending = link_lost = hung_up = false;
+	have_ref = dial_pending = hangup_pending = link_lost = false;
+	clearing_n = 0;
 	app_recv = mncc_recv_internal;
 	ms->mncc_entity.mncc_recv = call_recv;
 	if (wake_fd < 0)
@@ -554,6 +559,137 @@ static void test_detach(void) {
 	silent();
 }
 
+static bool sent(uint8_t protocol, uint8_t type) {
+	return (rr.l3[0] & 0x0f) == protocol && (rr.l3[1] & 0x3f) == type;
+}
+
+static void dial_as(int (*how)(const char *), const char *number) {
+	assert(how(number) == 0);
+	run();
+	assert(status().state == L23_CALL_DIALING && !strcmp(status().number, number));
+}
+
+/* The new call, from the CM service on, whatever happens to the old one. */
+static void goes_through(uint8_t setup) {
+	NETWORK(GSM48_PDISC_MM, GSM48_MT_MM_CM_SERV_ACC);
+	assert(sent(GSM48_PDISC_CC, setup));
+	uint8_t ti = rr.l3[0] | 0x80;
+	NETWORK(ti, GSM48_MT_CC_CALL_PROC);
+	NETWORK(ti, GSM48_MT_CC_CONNECT);
+	assert(status().state == L23_CALL_ACTIVE);
+}
+
+static void channel_released(void) {
+	ms->cellsel.state = GSM322_C3_CAMPED_NORMALLY;
+	from_rr(GSM48_RR_REL_IND, RR_REL_CAUSE_NORMAL);
+	pass(1);
+}
+
+/* END frees the phone at once (EL71 A0E2B0E0, A0EF2CD8): the next call goes out on the same channel. */
+static void test_dial_after_end(void) {
+	for (int way = 0; way < 2; way++) {
+		active();
+		hang_up();
+		assert(rr.data == 1 && sent(GSM48_PDISC_CC, GSM48_MT_CC_DISCONNECT));
+		assert(status().state == L23_CALL_ENDED && status().cause == 16);
+		dial_as(osmo_l23_call_dial, way ? "112" : "1003");
+		assert(rr.data == 3 && !rr.establish && sent(GSM48_PDISC_MM, GSM48_MT_MM_CM_SERV_REQ));
+		assert((rr.l3[2] & 0x0f) == (way ? 2 : 1));
+		NETWORK(0x83, GSM48_MT_CC_RELEASE_COMPL);
+		assert(status().state == L23_CALL_DIALING && !strcmp(status().number, way ? "112" : "1003"));
+		goes_through(way ? GSM48_MT_CC_EMERG_SETUP : GSM48_MT_CC_SETUP);
+		hang_up();
+		NETWORK(0x83 + (rr.l3[0] & 0x70), GSM48_MT_CC_RELEASE);
+		assert(!connections() && llist_empty(&ms->trans_list) && !clearing_n);
+	}
+
+	/* END while CC's word of their DISCONNECT is still queued. */
+	active();
+	link_message(GSM48_RR_DATA_IND, (const uint8_t[]){0x83, GSM48_MT_CC_DISCONNECT, 2, 0xe0, 0x90}, 5);
+	gsm48_rr_dequeue(ms);
+	gsm48_mmxx_dequeue(ms);
+	assert(osmo_l23_call_hangup() == 0);
+	wake_read(&wake_oftd, OSMO_FD_READ);
+	run();
+	assert(sent(GSM48_PDISC_CC, GSM48_MT_CC_RELEASE) && status().state == L23_CALL_ENDED);
+	NETWORK(0x83, GSM48_MT_CC_RELEASE_COMPL);
+	assert(!connections() && !clearing_n);
+
+	/* END and the number before the stack's thread runs. */
+	active();
+	assert(osmo_l23_call_hangup() == 0);
+	dial_as(osmo_l23_call_dial, "112");
+	assert(sent(GSM48_PDISC_MM, GSM48_MT_MM_CM_SERV_REQ));
+
+	/* The call is over for the network too, its channel not yet. */
+	for (int emergency = 0; emergency < 2; emergency++) {
+		active();
+		hang_up();
+		NETWORK(0x83, GSM48_MT_CC_RELEASE);
+		assert(mm->state == GSM48_MM_ST_WAIT_NETWORK_CMD);
+		dial_as(osmo_l23_call_dial, emergency ? "112" : "1003");
+		assert(rr.data == 2 && !rr.establish);
+		channel_released();
+		assert(rr.establish == 1 && status().state == L23_CALL_DIALING);
+	}
+
+	/* In limited service, on the channel of the emergency call before. */
+	active();
+	hang_up();
+	ms->subscr.ustate = GSM_SIM_U3_ROAMING_NA;
+	dial_as(osmo_l23_call_dial_limited, "112");
+	assert(rr.data == 3 && sent(GSM48_PDISC_MM, GSM48_MT_MM_CM_SERV_REQ));
+}
+
+/* A network that doesn't answer keeps no channel open, and the ended call doesn't come back. */
+static void test_end_unanswered(void) {
+	active();
+	hang_up();
+	pass(31);
+	assert(rr.data == 2 && sent(GSM48_PDISC_CC, GSM48_MT_CC_RELEASE));
+	assert(status().state == L23_CALL_ENDED);
+	pass(61);
+	assert(!connections() && llist_empty(&ms->trans_list) && !clearing_n);
+	pass(11);
+	assert(rr.abort == 1 && status().state == L23_CALL_ENDED);
+}
+
+/* END before the network knew of the call. */
+static void test_end_dialling(void) {
+	start();
+	dial_as(osmo_l23_call_dial, "1002");
+	hang_up();
+	assert(status().state == L23_CALL_ENDED && !connections());
+	/* The channel comes, nobody needs it any more; the next call waits for its release. */
+	dial_as(osmo_l23_call_dial, "112");
+	ms->cellsel.state = GSM322_CONNECTED_MODE_1;
+	from_rr(GSM48_RR_EST_CNF, 0);
+	assert(rr.data == 1 && rr.l3[1] == GSM48_MT_MM_CM_SERV_ABORT);
+	channel_released();
+	assert(rr.establish == 2 && (rr.l3[2] & 0x0f) == 2 && status().state == L23_CALL_DIALING);
+}
+
+/* A refused caller's RELEASE COMPLETE isn't needed for the next one to ring (EL71 A0E2D260). */
+static void test_next_caller(void) {
+	active();
+	hang_up();
+	NETWORK(0x83, GSM48_MT_CC_RELEASE);
+	mm->state = GSM48_MM_ST_MM_CONN_ACTIVE;
+	ms->settings.cw = 0; /* only the bridge sets it, for a second call */
+	NETWORK(0x03, GSM48_MT_CC_SETUP);
+	assert(status().state == L23_CALL_INCOMING);
+	assert(osmo_l23_call_reject() == 0);
+	run();
+	assert(sent(GSM48_PDISC_CC, GSM48_MT_CC_RELEASE) && status().state == L23_CALL_NONE);
+	NETWORK(0x13, GSM48_MT_CC_SETUP);
+	assert(sent(GSM48_PDISC_CC, GSM48_MT_CC_ALERTING) && status().state == L23_CALL_INCOMING);
+	NETWORK(0x03, GSM48_MT_CC_RELEASE_COMPL);
+	assert(status().state == L23_CALL_INCOMING);
+	assert(osmo_l23_call_answer() == 0);
+	run();
+	assert(sent(GSM48_PDISC_CC, GSM48_MT_CC_CONNECT) && (rr.l3[0] & 0x70) == 0x10);
+}
+
 int main(void) {
 	osmo_gettimeofday_override = true;
 	osmo_init_logging2(NULL, &log_info);
@@ -569,5 +705,9 @@ int main(void) {
 	test_two_calls();
 	test_other_connections();
 	test_detach();
+	test_dial_after_end();
+	test_end_unanswered();
+	test_end_dialling();
+	test_next_caller();
 	return 0;
 }
