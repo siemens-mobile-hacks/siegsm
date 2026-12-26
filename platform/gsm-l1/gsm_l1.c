@@ -19,6 +19,7 @@
 #define BATTERY_US   10000000u /* the transmit power's battery reading, every 10 s */
 /* The board temperature, every 30 s: the stock's AMC cycle (doc/hw/battery.md fact 31). */
 #define TEMPERATURE_US 30000000u
+#define FINISH_FRAMES  5u
 #define CHANNEL_END_US 400000u /* L1_RESET_MAX frames and the DSP's answer */
 
 static struct {
@@ -88,11 +89,21 @@ static void end_channel(void) {
 		(void)siegsm_sem_timedwait(&api.wake, 5);
 }
 
+/* The DSP carries BB_OFF out at its next frame tasks; stopping the frames before then crashes it. */
+static void finish_frames(void) {
+	uint64_t deadline = siegsm_time_us() + 2u * FINISH_FRAMES * 4615u;
+	uint32_t from = l1.frames;
+
+	while (l1.mode != L1_MODE_OFF && l1.frames - from < FINISH_FRAMES && siegsm_time_us() < deadline)
+		(void)siegsm_sem_timedwait(&api.wake, 5);
+}
+
 void gsm_l1_stop(void) {
 	if (!api.up)
 		return;
 	api.up = false;
 	end_channel();
+	finish_frames();
 	l1_sched_stop();
 	l1_tch_xram_release();
 	l1_pdch_staging_release();
