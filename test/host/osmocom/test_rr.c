@@ -264,9 +264,17 @@ static void test_cipher(void) {
 	assert(!seen.dm_rel);
 }
 
+/* What the phone offers. */
+static void test_support(void) {
+	dedicated();
+	gsm_support_init(&ms);
+	assert(!ms.support.half_v1 && !ms.support.half_v3 && ms.support.ch_cap == GSM_CAP_SDCCH_TCHF);
+}
+
 int main(void) {
 	osmo_init_logging2(NULL, &log_info);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
+	test_support();
 	test_assignment_fails();
 	test_assignment_refused();
 	test_handover_refused();

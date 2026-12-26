@@ -23,6 +23,7 @@ PATCHES = Path(__file__).resolve().parents[3] / 'third_party/osmocom/patches'
 PATCH = PATCHES / 'gmm-ms-capabilities.patch'
 SUPPORT_PATCH = PATCHES / 'mobile-no-a5-2.patch'
 DATA_PATCH = PATCHES / 'mobile-no-data-channels.patch'
+HALF_RATE_PATCH = PATCHES / 'mobile-no-half-rate.patch'
 
 
 def leaves(node, out):
@@ -99,9 +100,9 @@ def main():
     flags = dict(re.findall(r'sup->(\w+) = (\d);', support))
     for name in ('r_gsm', 'er_gsm', 'half_v3', 'full_v3'):
         expect(name, flags.get(name), '0')
-    expect('GSM HR', flags.get('half_v1'), '1')
     expect('E-GSM', flags.get('e_gsm'), '1')
 
+    expect('GSM HR', re.findall(r'^\+#define SIEGSM_HALF_RATE (\d)$', HALF_RATE_PATCH.read_text(), re.M), ['0'])
     data = re.findall(r'^\+.*sup->csd_tch_(\w+) = (\d);', DATA_PATCH.read_text(), re.M)
     expect('data channels', data, [(rate, '0') for rate in ('f96', 'f48', 'h48', 'f24', 'h24')])
 

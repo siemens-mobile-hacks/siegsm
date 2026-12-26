@@ -1,0 +1,37 @@
+mobile: no half rate
+
+A half-rate call was not yet held to a clean end. Build with SIEGSM_HALF_RATE=1 to
+offer it again.
+
+--- a/osmocom-bb/src/host/layer23/src/common/support.c
++++ b/osmocom-bb/src/host/layer23/src/common/support.c
+@@ -22,6 +22,11 @@
+ #include <osmocom/bb/common/osmocom_data.h>
+ #include <osmocom/bb/common/ms.h>
+ 
++/* 1 offers half rate again */
++#ifndef SIEGSM_HALF_RATE
++#define SIEGSM_HALF_RATE 0
++#endif
++
+ void gsm_support_init(struct osmocom_ms *ms)
+ {
+ 	struct gsm_support *sup = &ms->support;
+@@ -86,7 +91,7 @@ void gsm_support_init(struct osmocom_ms *ms)
+ 	//sup->sm_val = ;
+ 
+ 	/* radio */
+-	sup->ch_cap = GSM_CAP_SDCCH_TCHF_TCHH;
++	sup->ch_cap = SIEGSM_HALF_RATE ? GSM_CAP_SDCCH_TCHF_TCHH : GSM_CAP_SDCCH_TCHF;
+ 	sup->min_rxlev_dbm = -106; // TODO
+ 	sup->sync_to = 6; /* how long to wait sync (0.9 s) */
+ 	sup->scan_to = 4; /* how long to wait for all sysinfos (>=4 s) */
+@@ -96,7 +101,7 @@ void gsm_support_init(struct osmocom_ms *ms)
+ 	sup->full_v1 = 1;
+ 	sup->full_v2 = 1;
+ 	sup->full_v3 = 0;
+-	sup->half_v1 = 1; /* GSM HR, DSP TCH_26 channel type 9 */
++	sup->half_v1 = SIEGSM_HALF_RATE; /* GSM HR, DSP TCH_26 channel type 9 */
+ 	sup->half_v3 = 0;
+ 
+ 	/* CSD modes: layer 1 has speech and signalling only */
