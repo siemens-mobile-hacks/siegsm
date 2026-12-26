@@ -5,6 +5,7 @@
 #include "l1_internal.h"
 #include <errno.h>
 #include "fake_agc.h"
+#include "fake_neighbour.h"
 struct l1_sched_state l1;
 static int writes, commands;
 static uint8_t sent[2], control_header[2];

@@ -107,6 +107,14 @@ struct osmo_l1ctl_handover_ind {
 };
 void gsm48_rr_handover_ind(struct osmocom_ms *ms, const struct osmo_l1ctl_handover_ind *ind);
 
+/* Ring-private GSM_L1_NEIGH_ID_IND, on an FBSB_CONF. */
+#define INPROC_NEIGHBOUR_ID 0x10u
+struct osmo_l1ctl_neighbour_id {
+	uint16_t arfcn;
+	uint8_t bsic; /* GSM_L1_BSIC_NONE: not found */
+};
+void gsm322_neighbour_id(struct osmocom_ms *ms, uint16_t arfcn, uint8_t bsic);
+
 /* Ring-private RACH_CONF flag, transferred to msgb metadata before LAPDm. */
 #define INPROC_PACKET_RACH 0x80u
 #define INPROC_RACH_CB 4

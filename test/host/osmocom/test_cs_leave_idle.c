@@ -370,6 +370,7 @@ int main(void) {
 	initial_report(0x20, false);
 	packet_access();
 	camped();
+	cs->arfcn = SERV;
 	ms->rrlayer.dm_est = 1;
 	struct gsm48_rr_meas *r = &ms->rrlayer.meas;
 	r->nc_num = 2;
@@ -386,6 +387,44 @@ int main(void) {
 	assert(r->nc_rxlev_dbm[1] == -55 && r->nc_bsic[1] == 23);
 	r->nc_rxlev_dbm[1] = -128;
 	nb->when -= 31;
+	measure_neighbour();
+	assert(r->nc_rxlev_dbm[1] == -128);
+	/* Read in the call: idle mode need not have known the cell. */
+	gsm322_neighbour_id(ms, NEIGH, 24);
+	llist_del(&nb->entry);
+	measure_neighbour();
+	assert(r->nc_rxlev_dbm[1] == -55 && r->nc_bsic[1] == 24);
+	/* After a handover the cell selected in idle mode is a neighbour like any other. */
+	r->nc_rxlev_dbm[1] = -128;
+	cs->arfcn = NEIGH;
+	cs->sel_arfcn = SERV;
+	measure_neighbour();
+	assert(r->nc_rxlev_dbm[1] == -128);
+	cs->sel_arfcn = NEIGH;
+	cs->arfcn = SERV;
+	measure_neighbour();
+	assert(r->nc_rxlev_dbm[1] == -55);
+	/* Gone after three searches in vain, back with the next result, forgotten with the call. */
+	for (unsigned i = 0; i < 3; i++) {
+		r->nc_rxlev_dbm[1] = -128;
+		measure_neighbour();
+		assert(r->nc_rxlev_dbm[1] == -55 && r->nc_bsic[1] == 24);
+		gsm322_neighbour_id(ms, NEIGH, 0xff);
+	}
+	r->nc_rxlev_dbm[1] = -128;
+	measure_neighbour();
+	assert(r->nc_rxlev_dbm[1] == -128);
+	gsm322_neighbour_id(ms, NEIGH, 25);
+	measure_neighbour();
+	assert(r->nc_rxlev_dbm[1] == -55 && r->nc_bsic[1] == 25);
+	r->nc_rxlev_dbm[1] = -128;
+	cs->sel_arfcn = SERV;
+	leave_idle();
+	measure_neighbour();
+	assert(r->nc_rxlev_dbm[1] == -128);
+	ms->rrlayer.dm_est = 0;
+	gsm322_neighbour_id(ms, NEIGH, 26); /* a late result */
+	ms->rrlayer.dm_est = 1;
 	measure_neighbour();
 	assert(r->nc_rxlev_dbm[1] == -128);
 	talloc_free(ms);

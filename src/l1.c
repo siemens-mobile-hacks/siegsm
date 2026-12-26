@@ -70,7 +70,7 @@
  *   telephony: l1 unsupported <type>, once per type
  *   telephony: l1 receive only: request <gsm_l1 type> refused, once per type (transmitting off)
  *   telephony: tch tn <n> tsc <n> tch_mode <n> | telephony: tch end facch=<n>/<n> sacch=<n>/<n>
- *              bad=<n> ta=<n> fn=<n>
+ *              bad=<n> ta=<n> fn=<n> dtx=<n> neighbours=<searches that read a BSIC>/<all of them>
  *   (debug) telephony: fbsb <arfcn> fn=<n> result=<n> try=<n> ... [afc=<hex>] per try of a search
  *              (afc: the AFCVAL the AFC loop wrote after the try's FCCH) that found
  *              a cell or began a sweep, at most one search of each kind a minute; telephony:
@@ -112,6 +112,7 @@ static pthread_cond_t ready = PTHREAD_COND_INITIALIZER;
 static int started; /* 0 booting, 1 up, negative errno when the boot failed */
 static uint32_t unsupported[64 / 32];
 static uint32_t dropped;
+static uint32_t neighbours_read, neighbour_searches; /* in this call */
 static uint8_t dm_chan_nr; /* the dedicated channel, for the requests that don't name it */
 /* Layer 1 left the cell the upper layers searched for, or may have: only a search tells again. */
 static bool handed_over;
@@ -964,6 +965,18 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 		send_l23(L1CTL_FBSB_CONF, INPROC_HANDOVER, &r, sizeof(r));
 		break;
 	}
+	case GSM_L1_NEIGH_ID_IND: {
+		struct osmo_l1ctl_neighbour_id r = {
+			.arfcn = band_arfcn_of(ind->neigh_id.cell.band, ind->neigh_id.cell.arfcn),
+			.bsic = ind->neigh_id.bsic,
+		};
+
+		neighbour_searches++;
+		if (r.bsic != GSM_L1_BSIC_NONE)
+			neighbours_read++;
+		send_l23(L1CTL_FBSB_CONF, INPROC_NEIGHBOUR_ID, &r, sizeof(r));
+		break;
+	}
 	case GSM_L1_NEIGH_PM_IND:
 		for (unsigned int i = 0; i < ind->neigh_pm_ind.n; i++) {
 			struct l1ctl_neigh_pm_ind pm;
@@ -1611,11 +1624,12 @@ static int request(const uint8_t *msg, size_t len) {
 			printf("telephony: tch periods=%lu quality=%d first_bad=%lu errors=%u last_bad=%lu\n",
 			       (unsigned long)t.periods, t.periods ? t.last_quality : -1, (unsigned long)t.first_bad,
 			       t.first_errors, (unsigned long)t.last_bad);
-			printf("telephony: tch end facch=%lu/%lu sacch=%lu/%lu bad=%lu ta=%u fn=%lu dtx=%lu\n",
+			printf("telephony: tch end facch=%lu/%lu sacch=%lu/%lu bad=%lu ta=%u fn=%lu dtx=%lu neighbours=%lu/%lu\n",
 			       (unsigned long)t.facch_tx, (unsigned long)t.facch_rx, (unsigned long)t.sacch_tx,
 			       (unsigned long)t.sacch_rx, (unsigned long)t.bad, t.ta, (unsigned long)t.fn,
-			       (unsigned long)t.dtx);
+			       (unsigned long)t.dtx, (unsigned long)neighbours_read, (unsigned long)neighbour_searches);
 		}
+		neighbours_read = neighbour_searches = 0;
 		dm_chan_nr = 0;
 		break;
 	}

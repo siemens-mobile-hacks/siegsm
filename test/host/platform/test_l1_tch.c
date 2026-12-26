@@ -6,6 +6,7 @@
 #include "l1_internal.h"
 #include <errno.h>
 #include "fake_agc.h"
+#include "fake_neighbour.h"
 #include "l1_level.h"
 
 /* Link the production request dispatch without emulating unrelated hardware. */

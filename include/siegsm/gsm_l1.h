@@ -34,6 +34,7 @@ static inline int gsm_l1_pdch_coding(size_t len) {
 #define GSM_L1_NEIGH_MAX   12u /* results in one NEIGH_PM_IND */
 #define GSM_L1_NEIGH_LIST  64u /* one complete L1CTL measurement list */
 #define GSM_L1_KEY_BYTES   16u
+#define GSM_L1_BSIC_NONE   0xFFu
 #define GSM_L1_QUEUE_DEPTH 16u /* requests waiting for the scheduler */
 
 /* EELITE 299 monitor ranges (doc/hw/gsm-l1-calibration.md). */
@@ -123,6 +124,7 @@ enum gsm_l1_msg_type {
 	GSM_L1_PDCH_UL_CONF,
 	GSM_L1_TCH_PERIOD_IND,
 	GSM_L1_HANDOVER_IND,
+	GSM_L1_NEIGH_ID_IND,
 };
 
 /*
@@ -369,6 +371,12 @@ struct gsm_l1_msg {
 			uint8_t n;
 			struct gsm_l1_neigh cells[GSM_L1_NEIGH_MAX];
 		} neigh_pm_ind;
+		/* NEIGH_ID_IND, on a traffic channel: a cell of the measurement list searched for, one after
+		 * the other of the six strongest; bsic GSM_L1_BSIC_NONE: not found. */
+		struct {
+			struct gsm_l1_channel cell;
+			uint8_t bsic;
+		} neigh_id;
 		/* PDCH_REQ: the packet data channel on tn of the serving cell (tn GSM_L1_PDCH_NONE: off),
 		 * tsc its training sequence. uplink: the upper layers want RTS_INDs (an uplink TBF).
 		 * While it runs, the BCCH and CCCH are not received: the DSP's packet mode carries the

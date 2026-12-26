@@ -505,7 +505,7 @@ void l1_sched_frame(void) {
 	/* Hold requests across a shifted CBCH receive until TN0 is restored. */
 	while (l1.probe.phase <= PROBE_QUEUED && !l1.cbch_shift && !l1_rf_waking() &&
 	       l1.mode != L1_MODE_OFF && l1.mode != L1_MODE_SCAN &&
-	       !l1.reset_wait && !l1_handover_waits() && l1_ring_get(&l1.req, &m))
+	       !l1.reset_wait && !l1_handover_waits() && !l1_neighbour_waits() && l1_ring_get(&l1.req, &m))
 		l1_sched_apply(&m);
 	if (l1.have_fn)
 		l1.fn++;
@@ -571,6 +571,7 @@ void l1_sched_frame(void) {
 			l1_tch_frame_start(); /* TCH_26 must precede a pending SABM. */
 			l1_camp_frame_tx();
 			l1_pdch_frame_start();
+			l1_neighbour_frame();
 			break;
 	}
 	l1_handover_frame();
@@ -614,6 +615,7 @@ int l1_sched_start(void) {
 	l1.drx_wake = 0;
 	l1_agc_load();
 	l1_sched_scan_reset();
+	l1_neighbour_reset();
 	l1_tx_load();
 	ret = l1hw_rf_board_init();
 	if (ret < 0)

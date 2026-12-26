@@ -114,6 +114,8 @@ void l1_dsp_rx_reference(uint16_t state);
 void l1_dsp_fcch_arm(void);
 /* Once the status word changed: out[5] is the job's result. */
 bool l1_dsp_fcch_done(uint16_t out[5]);
+/* The position in bits of the FCCH found by a window that is over; false without one. */
+bool l1_dsp_fcch_position(uint16_t *start);
 bool l1_dsp_sch_busy(void);
 void l1_dsp_sch_arm(void);
 bool l1_dsp_sch_done(uint16_t out[4], int16_t *position);
@@ -248,6 +250,9 @@ enum l1_fcch_step {
 void l1_publish_idle(unsigned int bank);
 void l1_publish_fcch(unsigned int bank, enum l1_fcch_step step);
 void l1_publish_sch(unsigned int bank);
+/* A search in a traffic channel's lengthened idle frame; at: the SCH's tick in it. */
+void l1_publish_neighbour_fcch(unsigned int bank);
+void l1_publish_neighbour_sch(unsigned int bank, uint16_t at);
 void l1_publish_rf_init(unsigned int bank, bool first);
 void l1_publish_quiet(unsigned int bank);
 /* The scan's window: four monitors, the first three the camp's neighbour monitors. */
@@ -709,6 +714,19 @@ static inline void l1_probe_reply(struct gsm_l1_channel cell, uint32_t token, in
 }
 
 bool l1_probe_frame(void);
+/* An SCH result's BSIC (gsm-l1-dsp.md fact 13). */
+static inline uint8_t l1_sch_bsic(const uint16_t sch[4]) {
+	return (uint8_t)(sch[2] >> 2 & 0x3Fu);
+}
+
+/* l1_neighbour.c: the neighbours' identities, searched for in a traffic channel's idle frame. */
+void l1_neighbour_reset(void);
+void l1_neighbour_level(unsigned int i, uint8_t rxlev); /* of l1.nb[i], 0xFF: not measured */
+void l1_neighbour_frame(void);                 /* the frame start's step */
+bool l1_neighbour_waits(void);                 /* the search's frame starts: requests stay queued */
+bool l1_neighbour_quiet(uint32_t next);        /* no monitor in next: the frame may be cut short */
+bool l1_neighbour_window(unsigned int bank);   /* the search's window published for the next frame */
+bool l1_neighbour_idle(void);                  /* the search's window runs in this frame */
 void l1_sched_fbsb_frame(unsigned int bank);
 void l1_flush_scan(void); /* the PM_IND being filled, as the last */
 

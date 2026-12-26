@@ -62,6 +62,7 @@ __attribute__((weak)) bool osmo_l23_gprs_full_ccch(const struct osmocom_ms *ms);
 static osmo_probe_sink_t probe_sink;
 extern void gsm322_idle_probe_result(struct osmocom_ms *, uint32_t, int) __attribute__((weak));
 extern void gsm48_rr_handover_ind(struct osmocom_ms *, const struct osmo_l1ctl_handover_ind *) __attribute__((weak));
+extern void gsm322_neighbour_id(struct osmocom_ms *, uint16_t, uint8_t) __attribute__((weak));
 
 void osmo_l1ctl_inproc_set_probe_sink(osmo_probe_sink_t callback) {
 	probe_sink = callback;
@@ -243,6 +244,16 @@ static int efd_cb(struct osmo_fd *ofd, unsigned int what) {
 			msgb_free(msg);
 			if (gsm48_rr_handover_ind)
 				gsm48_rr_handover_ind(rx_ms, &ind);
+			continue;
+		}
+		if (n == sizeof(struct l1ctl_hdr) + sizeof(struct osmo_l1ctl_neighbour_id) &&
+		    msg->l1h[0] == L1CTL_FBSB_CONF && msg->l1h[1] == INPROC_NEIGHBOUR_ID) {
+			struct osmo_l1ctl_neighbour_id id;
+
+			memcpy(&id, msg->l1h + sizeof(struct l1ctl_hdr), sizeof(id));
+			msgb_free(msg);
+			if (gsm322_neighbour_id)
+				gsm322_neighbour_id(rx_ms, id.arfcn, id.bsic);
 			continue;
 		}
 		/* L1 ignores schedules queued while searching. Republish after

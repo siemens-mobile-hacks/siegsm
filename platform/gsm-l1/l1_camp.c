@@ -558,6 +558,7 @@ unsigned int l1_nb_round_take(void) {
 void l1_clear_neighbours(void) {
 	l1.nb_n = 0;
 	l1.nb_at = 0;
+	l1_neighbour_reset();
 	memset(l1.monitor, 0, sizeof(l1.monitor));
 	/* A previous window can still refer to the same index on a different
 	 * frequency. Leave serving and power scan history alone. */
@@ -635,12 +636,15 @@ static void report_neighbours(void) {
 	struct gsm_l1_msg ind = {.type = GSM_L1_NEIGH_PM_IND};
 
 	for (unsigned int i = 0; i < l1.nb_n; i++) {
-		if (!l1.nb[i].count)
+		if (!l1.nb[i].count) {
+			l1_neighbour_level(i, 0xFF);
 			continue;
+		}
 		struct gsm_l1_neigh *cell = &ind.neigh_pm_ind.cells[ind.neigh_pm_ind.n++];
 		cell->c = l1.nb[i].c;
 		cell->tn = l1.nb[i].tn;
 		cell->rxlev = l1.nb[i].sum / l1.nb[i].count;
+		l1_neighbour_level(i, cell->rxlev);
 		l1.nb[i].sum = l1.nb[i].count = 0;
 		if (ind.neigh_pm_ind.n == GSM_L1_NEIGH_MAX) {
 			(void)l1_ring_put(&l1.ind, &ind);

@@ -285,6 +285,9 @@ void l1_tch_downlink(void) {
 	int result = check ? l1_dsp_tch_dl(block, true, &errors) : 0;
 	int facch = result ? errors : -1;
 	int sacch = -1;
+	/* The frame before was short: its block may have come too late for its own step. */
+	if (l1_neighbour_idle() && !result)
+		result = l1_dsp_tch_dl(block, true, &errors);
 	if (result < 0) {
 		if (!l1.tch_stat.bad) {
 			l1.tch_stat.first_bad = l1.fn;
@@ -459,6 +462,10 @@ bool l1_tch_frame_step(unsigned int bank) {
 	(void)l1_cipher_poll();
 	l1_read_monitors(hist);
 	memset(hist, 0, sizeof(*hist));
+	if (on && l1_neighbour_window(bank)) {
+		l1_dsp_mon_index(UINT16_MAX);
+		return true;
+	}
 	l1_win_frame(w);
 	if (on && l1_tch_burst(next, l1.dm_chan_nr)) {
 		/* Retain the carrier of the frame reported to layer 23 across a retune. */
@@ -479,8 +486,10 @@ bool l1_tch_frame_step(unsigned int bank) {
 			l1_win_tx(w, l1_high_band(l1.dm_carrier.band), l1.dm_ta, true);
 	}
 	if (on) {
-		l1_dedicated_slots(bank, false);
-		l1_win_monitor(w);
+		if (!l1_neighbour_quiet(next)) {
+			l1_dedicated_slots(bank, false);
+			l1_win_monitor(w);
+		}
 		l1.tch_stat.ta = l1.dm_ta;
 	}
 	l1_win_close(w);

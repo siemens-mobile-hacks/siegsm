@@ -14,6 +14,7 @@
 #include <errno.h>
 #include "l1_afc.h"
 #include "fake_agc.h"
+#include "fake_neighbour.h"
 
 static struct {
 	unsigned windows;

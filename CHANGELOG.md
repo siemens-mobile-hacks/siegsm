@@ -172,3 +172,5 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
 - Handover to another cell: `GSM_L1_HANDOVER_REQ` and `GSM_L1_HANDOVER_IND` in `gsm_l1.h`. The in-process
   transport passes the steps with `osmo_l1ctl_handover()` and the sink of
   `osmo_l1ctl_inproc_set_handover_sink()`.
+- Neighbours' BSICs during a call: `GSM_L1_NEIGH_ID_IND` in `gsm_l1.h`. On a traffic channel layer 1
+  searches the cells of `GSM_L1_NEIGH_PM_REQ` in the idle frames without being asked.
