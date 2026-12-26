@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <siegsm/port/l1hw.h>
@@ -214,6 +215,8 @@ uint32_t simhw_stat(void) { return 0; }
 uint32_t simhw_ris(void) { return 0; }
 void simhw_init(void) {}
 void simhw_off(void) {}
+void simhw_clock_stop(bool high) { (void)high; abort(); }
+void simhw_clock_start(void) { abort(); }
 void simhw_inverse(bool inverse) { (void)inverse; }
 void simhw_error_signal(bool on) { (void)on; }
 void siegsm_mutex_init(siegsm_mutex_t *m) { (void)m; }

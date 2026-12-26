@@ -22,6 +22,9 @@ static bool locked;
 static uint64_t now, byte_time;
 static const uint8_t *script;
 static void (*on_sleep)(void);
+static bool clock_on = true, clock_high;
+static unsigned clock_stops;
+static uint64_t last_byte;
 static bool keep_script; /* one script for a command and its GET RESPONSE */
 
 int simhw_activate(void) {
@@ -33,6 +36,8 @@ int simhw_activate(void) {
 
 int simhw_send(uint8_t byte, uint32_t timeout_us, bool answered) {
 	(void)timeout_us;
+	assert(clock_on);
+	last_byte = now;
 	if (keep_script) {
 		sent = 1;
 		tx[0] = 0xa0;
@@ -51,6 +56,8 @@ int simhw_send(uint8_t byte, uint32_t timeout_us, bool answered) {
 
 int simhw_receive(uint8_t *byte, uint32_t timeout_us) {
 	(void)timeout_us;
+	assert(clock_on);
+	last_byte = now;
 	if (!sent) {
 		assert(received < sizeof(atr));
 		*byte = atr[received++];
@@ -90,11 +97,26 @@ unsigned int simhw_parity_errors(void) { return 0; }
 uint32_t simhw_stat(void) { return 0; }
 uint32_t simhw_ris(void) { return 0; }
 void simhw_init(void) {}
-void simhw_off(void) {}
+void simhw_off(void) { clock_on = true; }
+void simhw_clock_stop(bool high) {
+	assert(clock_on && locked && now - last_byte >= 500000);
+	clock_on = false;
+	clock_high = high;
+	clock_stops++;
+}
+void simhw_clock_start(void) {
+	assert(!clock_on && locked);
+	clock_on = true;
+}
 void simhw_inverse(bool inverse) { assert(!inverse); }
 void simhw_error_signal(bool on) { (void)on; }
 void siegsm_mutex_init(siegsm_mutex_t *m) { (void)m; }
 void siegsm_mutex_lock(siegsm_mutex_t *m) { (void)m; assert(!locked); locked = true; }
+bool siegsm_mutex_timedlock(siegsm_mutex_t *m, uint32_t ms) {
+	(void)m;
+	(void)ms;
+	return !locked && (locked = true);
+}
 void siegsm_mutex_unlock(siegsm_mutex_t *m) { (void)m; assert(locked); locked = false; }
 siegsm_irqstate_t siegsm_irq_save(void) { return 0; }
 void siegsm_irq_restore(siegsm_irqstate_t s) { (void)s; }
@@ -190,6 +212,68 @@ static void toolkit(void) {
 	script = NULL;
 }
 
+/* STATUS with these characteristics and this CHV1 status. */
+static void directory(uint8_t characteristics, uint8_t chv1) {
+	static const uint8_t cmd[] = {0xa0, 0xf2, 0, 0, 22};
+	static uint8_t line[25];
+	uint8_t out[24];
+
+	memset(line, 0, sizeof(line));
+	line[0] = 0xf2;
+	line[1 + 6] = 1;
+	line[1 + 13] = characteristics;
+	line[1 + 18] = chv1;
+	line[23] = 0x90;
+	script = line;
+	assert(sim_apdu(cmd, sizeof(cmd), out, sizeof(out)) == 24);
+}
+
+/* EL71 A0CCB02C and A8E00A28. */
+static void clock_stop(void) {
+	static const struct { uint8_t characteristics, chv1; int stops; } cards[] = {
+	        {0x80, 0x83, -1}, {0x90, 0x83, -1}, {0x81, 0x83, 0}, {0x88, 0x83, 0}, {0x89, 0x83, 0},
+	        {0x84, 0x83, 1}, {0x85, 0x83, 1}, {0x8d, 0x83, 1},
+	        {0x01, 0x83, -1}, /* waits for its PIN */
+	        {0x01, 0x80, 0}}; /* blocked */
+	struct sim_atr a;
+
+	sim_stop();
+	assert(sim_clock_poll() == -1);
+	byte_time = 0;
+	script = ok;
+	assert(!sim_start(&a) && sim_clock_poll() == -1); /* nothing known yet */
+	for (unsigned i = 0; i < sizeof(cards) / sizeof(*cards); i++) {
+		unsigned before = clock_stops;
+		directory(cards[i].characteristics, cards[i].chv1);
+		assert(clock_on && sim_clock_poll() == (cards[i].stops < 0 ? -1 : 500));
+		now += 499000;
+		assert(sim_clock_poll() == (cards[i].stops < 0 ? -1 : 1) && clock_on);
+		now += 1000;
+		assert(sim_clock_poll() == -1);
+		assert(clock_stops == before + (cards[i].stops >= 0));
+		assert(cards[i].stops < 0 || (!clock_on && clock_high == cards[i].stops));
+		assert(sim_clock_poll() == -1);
+	}
+	/* Any command starts it, and the half second again. */
+	directory(0x81, 0x83);
+	now += 400000;
+	assert(command(0xa4, ok) == 0x90 && sim_clock_poll() == 500);
+	now += 500000;
+	locked = true; /* an exchange goes on */
+	assert(sim_clock_poll() == 500 && clock_on);
+	locked = false;
+	assert(sim_clock_poll() == -1 && !clock_on);
+	assert(command(0xa4, ok) == 0x90 && clock_on);
+	/* Switched off with the clock stopped, and another card in. */
+	now += 500000;
+	assert(sim_clock_poll() == -1 && !clock_on);
+	sim_stop();
+	assert(!sim_start(&a) && clock_on);
+	now += 1000000;
+	assert(sim_clock_poll() == -1 && clock_on);
+	script = NULL;
+}
+
 int main(void) {
 	struct sim_atr card;
 	struct sim_status status;
@@ -224,5 +308,6 @@ int main(void) {
 	}
 	response_kept();
 	toolkit();
+	clock_stop();
 	return 0;
 }

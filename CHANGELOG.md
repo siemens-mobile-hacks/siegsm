@@ -155,3 +155,6 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
   `struct siegsm_stk_app`. `siegsm_menu_load()` is gone, and `siegsm_menu_select()` and
   `siegsm_menu_done()` take that struct. New in the SIM driver: `sim_proactive()`,
   `sim_take_proactive()`, `sim_activations()`; `sim_apdu()` fetches an ENVELOPE's response itself.
+- `sim_clock_poll()` stops the card's clock half a second after the last command, if the card allows it
+  and at the level it allows. The host calls it from its loop and implements `simhw_clock_stop()` and
+  `simhw_clock_start()` in `port/simhw.h`.

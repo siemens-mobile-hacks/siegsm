@@ -159,7 +159,7 @@ API instead: FW89 calls `l1_radio(false)` and then `l1_radio(true)`, see Q7.
 
 ### 4.5 `include/siegsm/port/simhw.h`
 
-The SIM interface (USIM UART and its supply): `simhw_init`, `activate`, `off`, `send`, `receive`,
+The SIM interface (USIM UART and its supply): `simhw_init`, `activate`, `off`, `clock_stop`, `clock_start`, `send`, `receive`,
 rate and convention, error signalling, counters, diagnostics and `prepare_reset`: the functions the
 protocol in `platform/sim` drives.
 

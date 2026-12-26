@@ -9,7 +9,6 @@
  */
 #include <errno.h>
 #include <stdarg.h>
-#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -46,17 +45,24 @@
 #define MENU_POLL_MS    5u
 /* doc/hw/sim.md fact 9: 20 ticks of 4.615 ms between attempts. */
 #define RETRY_MS      92u
+/* doc/hw/stock-sim.md fact 3.3. */
+#define CLOCK_IDLE_MS 500u
 
 static siegsm_mutex_t lock;
 static bool lock_ready, up;
+/* What the card last said of its clock and PIN: the file characteristics and the CHV1 status of a
+ * directory (GSM 11.11 9.2.1); 0: nothing yet. */
+static uint8_t characteristics, chv1_status;
+static volatile bool clock_stopped;
+static volatile uint32_t idle_since_ms;
 /* A successful PPS can still overrun during a long T=0 response. Keep the
  * fast negotiation budget across recovery resets until the next start. */
 static uint8_t pps_tries;
 static volatile bool resetting;
 static unsigned int etu_us;
 static struct sim_status status;
-static atomic_uchar proactive;
-static atomic_uint activations;
+static volatile uint8_t proactive;
+static volatile unsigned int activations;
 static uint8_t logged_state = SIM_OFF;
 static int logged_err;
 
@@ -79,6 +85,11 @@ static void lock_take(void) {
 
 /* An exchange with the card runs at 104 MHz or more, whatever the cap (FW89's D70). */
 static void exchange(bool on) {
+	if (on && clock_stopped) {
+		simhw_clock_start();
+		clock_stopped = false;
+	}
+	idle_since_ms = (uint32_t)(siegsm_time_us() / 1000u);
 	l1hw_cpu_request(L1HW_CPU_SIM, on ? L1HW_CPU_104M : L1HW_CPU_LOW);
 }
 
@@ -358,6 +369,7 @@ static int power_up(struct sim_atr *atr) {
 	status.err = ret;
 	up = ret == 0;
 	proactive = 0;
+	characteristics = 0;
 	if (up)
 		activations++;
 	log_change();
@@ -369,7 +381,12 @@ uint8_t sim_proactive(void) {
 }
 
 uint8_t sim_take_proactive(void) {
-	return atomic_exchange(&proactive, 0);
+	siegsm_irqstate_t state = siegsm_irq_save();
+	uint8_t length = proactive;
+
+	proactive = 0;
+	siegsm_irq_restore(state);
+	return length;
 }
 
 unsigned sim_activations(void) {
@@ -409,7 +426,7 @@ int sim_start(struct sim_atr *atr) {
 }
 
 static void stopped(int err) {
-	up = false;
+	up = clock_stopped = false;
 	status.state = SIM_OFF;
 	status.err = err;
 	log_change();
@@ -631,6 +648,45 @@ static bool iccid_known;
 static uint8_t prev[SIM_APDU_MAX]; /* the last successful command, for a GET RESPONSE */
 static size_t prev_len;
 
+/* EL71 A0CCB02C: bit 2 high, also when the clock may stop at no other level; bits 0 and 3 low. */
+#define CLOCK_HIGH 0x04u
+#define CLOCK_LOW  0x09u
+#define CHV1_OFF   0x80u
+
+static bool clock_may_stop(void) {
+	return up && !clock_stopped && (characteristics & (CLOCK_HIGH | CLOCK_LOW)) != 0 &&
+	       ((characteristics & CHV1_OFF) != 0 || chv1_known || (chv1_status & 0x0Fu) == 0);
+}
+
+int sim_clock_poll(void) {
+	uint32_t idle = (uint32_t)(siegsm_time_us() / 1000u) - idle_since_ms;
+
+	if (!clock_may_stop())
+		return -1;
+	if (idle < CLOCK_IDLE_MS)
+		return (int)(CLOCK_IDLE_MS - idle);
+	/* Held: an exchange goes on. */
+	if (!siegsm_mutex_timedlock(&lock, 0))
+		return (int)CLOCK_IDLE_MS;
+	idle = (uint32_t)(siegsm_time_us() / 1000u) - idle_since_ms;
+	bool stop = idle >= CLOCK_IDLE_MS && clock_may_stop() && !resetting;
+	if (stop) {
+		simhw_clock_stop((characteristics & CLOCK_HIGH) != 0);
+		clock_stopped = true;
+	}
+	siegsm_mutex_unlock(&lock);
+	return stop ? -1 : (int)CLOCK_IDLE_MS;
+}
+
+/* A directory's answer to STATUS or to the GET RESPONSE after its SELECT. */
+static void note_directory(uint8_t ins, const uint8_t *resp, size_t n) {
+	if ((ins == 0xF2 || (ins == 0xC0 && prev_len > 1 && prev[1] == 0xA4)) && n > 18 &&
+	    (resp[6] == 1 || resp[6] == 2)) {
+		characteristics = resp[13];
+		chv1_status = resp[18];
+	}
+}
+
 static bool repeatable(uint8_t ins) {
 	return ins != 0x20 && ins != 0x24 && ins != 0x26 && ins != 0x28 && ins != 0x2C &&
 	       ins != 0x32;
@@ -675,6 +731,7 @@ static void note(const uint8_t *apdu, size_t len, const uint8_t *resp, int n) {
 
 	if (!status_ok(resp[n - 2]))
 		return;
+	note_directory(ins, resp, (size_t)n - 2);
 	if (ins == 0xA4 && len == 7) {
 		uint16_t fid = (uint16_t)(apdu[5] << 8 | apdu[6]);
 

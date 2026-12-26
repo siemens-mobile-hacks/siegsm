@@ -96,6 +96,10 @@ unsigned sim_activations(void);
  * repeated. Only when that fails too does the error reach the caller.
  * The PIN goes to the card again only with all three tries left, and is forgotten when the card was
  * gone and at the first PIN command that was refused or not answered. */
+/* Stops the card's clock half a second after the last exchange, if the card allows it (GSM 11.11 9.2.1,
+ * the file characteristics) and isn't waiting for its PIN; the next exchange starts it again. Call it
+ * now and then: it returns the milliseconds until it is of use again, or -1: after the next exchange. */
+int sim_clock_poll(void);
 /* True once after a reset that left the card without an accepted PIN: the user has to type it. */
 bool sim_take_pin_lost(void);
 /* Tests: the card's first answer byte after each of the next n commands' last

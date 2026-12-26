@@ -88,6 +88,11 @@ struct simhw_diag {
 	uint32_t con;          /* SIM_CON with reset high */
 };
 void simhw_diag(struct simhw_diag *out);
+/* The card's clock stopped at a level, and the module with it, half a second after the last answer.
+ * No other call but the start, an activation or the deactivation until it runs again; start returns
+ * when the card takes a command (744 clocks, GSM 11.11 5.6). A host may do nothing in both. */
+void simhw_clock_stop(bool high);
+void simhw_clock_start(void);
 /* The card's deactivation, the stock's (doc/hw/sim.md fact 8): reset low, the clock, the I/O
  * line and the supply off, the interface off. */
 void simhw_off(void);
