@@ -582,6 +582,19 @@ void l1_set_neighbours(const struct gsm_l1_msg *m) {
 	}
 }
 
+/* The next monitor of a round over the serving cell (serving is 1) and the neighbours. */
+static struct gsm_l1_channel round_next(unsigned int serving) {
+	unsigned int round = l1.nb_n + serving;
+	uint32_t due = l1.frames + 2u;
+	unsigned int at = l1.nb_at % round;
+	l1.nb_at = (at + 1u) % round;
+	uint8_t slot = at < serving ? L1_NB_SERVING : (uint8_t)(at - serving);
+	struct gsm_l1_channel c = slot == L1_NB_SERVING ? l1.cell : l1.nb[slot].c;
+	l1.monitor[due & 3u] = (struct l1_due_monitor){
+	        .due = due, .gain = l1_agc_gain(c), .slot = slot, .valid = true};
+	return c;
+}
+
 /* EL71 A0BADC94 and A0B1DDD4. The monitor window being prepared runs
  * next frame. Its result is consumed at the following frame start.
  * Each round takes the serving cell, then every neighbour (EL71 A0B1D476). Without the AGC there is
@@ -608,14 +621,7 @@ struct gsm_l1_channel l1_dedicated_monitor(bool transmitting) {
 		if (l1.dm_sdcch8 ? (pos >= 86u && pos <= 100u) : (pos >= 1u && pos <= 15u))
 			return l1.dm_carrier;
 	}
-	uint32_t due = l1.frames + 2u;
-	unsigned int at = l1.nb_at % round;
-	l1.nb_at = (at + 1u) % round;
-	uint8_t slot = at < serving ? L1_NB_SERVING : (uint8_t)(at - serving);
-	struct gsm_l1_channel c = slot == L1_NB_SERVING ? l1.cell : l1.nb[slot].c;
-	l1.monitor[due & 3u] = (struct l1_due_monitor){
-	        .due = due, .gain = l1_agc_gain(c), .slot = slot, .valid = true};
-	return c;
+	return round_next(serving);
 }
 
 /* With the AGC every carrier is measured at its own gain (EL71 A0BB4C9C). */
@@ -631,9 +637,36 @@ void l1_dedicated_slots(unsigned int bank, bool transmitting) {
 		l1_slots_monitor(bank, c);
 }
 
+/* The packet channel measures the BCCH carriers of the serving cell and the neighbours in turn, one
+ * in every frame (EL71 A0B1D5B4), and reports them every 52-multiframe. */
+#define PACKET_REPORT 52u
+
+static struct {
+	uint16_t sum, count;
+} packet_serving;
+
+void l1_packet_monitor_start(void) {
+	packet_serving.sum = packet_serving.count = 0;
+}
+
+void l1_packet_slots(unsigned int bank) {
+	struct gsm_l1_channel c = round_next(1);
+
+	if (l1_agc_on())
+		l1_slots_monitor_at(bank, c, l1.monitor[(l1.frames + 2u) & 3u].gain);
+	else
+		l1_slots_monitor(bank, c);
+}
+
 static void report_neighbours(void) {
 	struct gsm_l1_msg ind = {.type = GSM_L1_NEIGH_PM_IND};
 
+	if (packet_serving.count && !l1.dm) {
+		ind.neigh_pm_ind.cells[0].c = l1.cell;
+		ind.neigh_pm_ind.cells[0].rxlev = (uint8_t)(packet_serving.sum / packet_serving.count);
+		ind.neigh_pm_ind.n = 1;
+	}
+	packet_serving.sum = packet_serving.count = 0;
 	for (unsigned int i = 0; i < l1.nb_n; i++) {
 		if (!l1.nb[i].count)
 			continue;
@@ -663,16 +696,25 @@ static uint8_t calibrated_monitor(struct gsm_l1_channel c, uint16_t gain, int16_
 	return l1_agc_rxlev(l1_agc_power(c, gain, level));
 }
 
+static void serving_level(int16_t level, uint16_t gain);
+
 void l1_collect_monitor(void) {
 	struct l1_due_monitor *h = &l1.monitor[l1.frames & 3u];
 
-	if (!l1.dm)
+	if (!l1.dm && !l1_pdch_moved())
 		return;
 	if (h->valid && h->due == l1.frames && (h->slot < l1.nb_n || h->slot == L1_NB_SERVING)) {
 		int16_t level = l1_dsp_camp_level(0);
 		if (h->slot == L1_NB_SERVING) {
-			if (level != L1_LEVEL_NONE)
+			if (level == L1_LEVEL_NONE) {
+				/* the DSP was late */
+			} else if (l1.dm) {
 				(void)calibrated_monitor(l1.cell, h->gain, level);
+			} else {
+				serving_level(level, h->gain);
+				packet_serving.sum += l1.rxlev;
+				packet_serving.count++;
+			}
 		} else if (l1_agc_on() ? level != L1_LEVEL_NONE : level > 0) {
 			l1.nb[h->slot].sum += l1_agc_on() ? calibrated_monitor(l1.nb[h->slot].c, h->gain, level) :
 			                                    l1_rxlev_of(level);
@@ -680,7 +722,7 @@ void l1_collect_monitor(void) {
 		}
 	}
 	h->valid = false;
-	if (l1_report_period_start(l1.fn))
+	if (l1.dm ? l1_report_period_start(l1.fn) : l1.fn % PACKET_REPORT == 0)
 		report_neighbours();
 }
 

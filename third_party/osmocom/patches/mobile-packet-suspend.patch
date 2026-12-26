@@ -1,0 +1,85 @@
+RR: the packet service is suspended for a circuit-switched connection
+
+TS 44.018 3.4.25 and 3.4.13.1.1. The port ends the packet channel before the access. Once the link
+is up, a GPRS SUSPENSION REQUEST goes out, after an early CLASSMARK CHANGE. The CHANNEL RELEASE's GPRS
+Resumption tells whether the network resumed the service.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
+@@ -463,6 +463,14 @@ const char *gsm48_rr_state_names[] = {
+ /* A CIPHERING MODE COMMAND was carried out in this connection. */
+ static bool cipher_started;
+ 
++/* The packet side (port/inproc). The phone does one at a time (class B): a circuit-switched
++ * connection is requested, wants a GPRS SUSPENSION REQUEST (the contents, or false when the phone is
++ * not registered for packet data), and is over. */
++void osmo_l23_gprs_circuit_access(struct osmocom_ms *ms);
++bool osmo_l23_gprs_suspend(struct osmocom_ms *ms, uint8_t request[11]);
++void osmo_l23_gprs_circuit_over(struct osmocom_ms *ms, bool resumed);
++static bool gprs_resumed; /* by the network, in the CHANNEL RELEASE */
++
+ static void new_rr_state(struct gsm48_rrlayer *rr, int state)
+ {
+ 	struct osmocom_ms *ms = rr->ms;
+@@ -537,6 +545,7 @@ static void new_rr_state(struct gsm48_rrlayer *rr, int state)
+ 			em = (struct gsm322_msg *) nmsg->data;
+ 			em->same_cell = 1;
+ 		}
++		osmo_l23_gprs_circuit_over(rr->ms, gprs_resumed);
+ 		gsm322_c_event(rr->ms, nmsg);
+ 		msgb_free(nmsg);
+ 		/* reset any BA range */
+@@ -1694,6 +1703,27 @@ static int gsm48_rr_tx_cm_change(struct osmocom_ms *ms)
+ 	return gsm48_send_rsl(ms, RSL_MT_DATA_REQ, nmsg, 0);
+ }
+ 
++/* 3.4.25: TLLI, routing area and cause in a GPRS SUSPENSION REQUEST (9.1.13b) */
++static int gsm48_rr_tx_gprs_suspension(struct osmocom_ms *ms)
++{
++	uint8_t request[11];
++	struct gsm48_hdr *gh;
++	struct msgb *nmsg;
++
++	gprs_resumed = false;
++	if (!osmo_l23_gprs_suspend(ms, request))
++		return 0;
++	nmsg = gsm48_l3_msgb_alloc();
++	if (!nmsg)
++		return -ENOMEM;
++	LOGP(DRR, LOGL_NOTICE, "GPRS SUSPENSION REQUEST (cause %u)\n", request[10]);
++	gh = (struct gsm48_hdr *) msgb_put(nmsg, sizeof(*gh));
++	gh->proto_discr = GSM48_PDISC_RR;
++	gh->msg_type = GSM48_MT_RR_GPRS_SUSP_REQ;
++	memcpy(msgb_put(nmsg, sizeof(request)), request, sizeof(request));
++	return gsm48_send_rsl(ms, RSL_MT_DATA_REQ, nmsg, 0);
++}
++
+ /* receiving classmark enquiry */
+ static int gsm48_rr_rx_cm_enq(struct osmocom_ms *ms, struct msgb *msg)
+ {
+@@ -2396,6 +2426,7 @@ static int gsm48_rr_chan_req(struct osmocom_ms *ms, int cause, int paging,
+ 	}
+ 
+ 	/* 3.3.1.1.2 */
++	osmo_l23_gprs_circuit_access(ms);
+ 	new_rr_state(rr, GSM48_RR_ST_CONN_PEND);
+ 
+ 	/* set assignment state */
+@@ -4481,6 +4512,7 @@ static int gsm48_rr_estab_cnf(struct osmocom_ms *ms, struct msgb *msg)
+ 	/* early classmark sending */
+ 	if (cs->si->ecsm && sup->es_ind)
+ 		gsm48_rr_tx_cm_change(ms);
++	gsm48_rr_tx_gprs_suspension(ms);
+ 
+ 	/* send confirm to upper layer */
+ 	nmsg = gsm48_rr_msgb_alloc(
+@@ -4570,6 +4602,9 @@ static int gsm48_rr_rx_chan_rel(struct osmocom_ms *ms, struct msgb *msg)
+ 		 * (see new_rr_state)
+ 		 */
+ 	}
++	/* 3.4.13.1.1: without the ACK bit, GMM has to resume the packet service itself */
++	gprs_resumed = TLVP_PRESENT(&tp, GSM48_IE_GPRS_RESUMPT_HO) &&
++		       (*TLVP_VAL(&tp, GSM48_IE_GPRS_RESUMPT_HO) & 1);
+ 
+ 	new_rr_state(rr, GSM48_RR_ST_REL_PEND);
+ 

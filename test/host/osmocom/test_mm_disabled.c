@@ -68,6 +68,8 @@ static void check_location_accept(const uint8_t *identity, size_t len, uint32_t 
 }
 
 void osmo_l23_sim_detached(void) {}
+bool osmo_l23_gprs_updates_mm(struct osmocom_ms *ms, bool periodic) { return false; }
+bool osmo_l23_gprs_detaches_mm(struct osmocom_ms *ms) { return false; }
 
 static unsigned time_len;
 static uint8_t time_ies[16];

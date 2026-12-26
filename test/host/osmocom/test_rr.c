@@ -78,6 +78,28 @@ int gsm_l1_tch_rxlev(void) {
 	return -1;
 }
 
+/* The packet side. */
+static bool packet_registered;
+static struct {
+	unsigned int accesses, overs;
+	bool resumed;
+} packet;
+
+void osmo_l23_gprs_circuit_access(struct osmocom_ms *m) {
+	packet.accesses++;
+}
+
+bool osmo_l23_gprs_suspend(struct osmocom_ms *m, uint8_t request[11]) {
+	for (unsigned int i = 0; i < 11; i++)
+		request[i] = 0xa0 + i;
+	return packet_registered;
+}
+
+void osmo_l23_gprs_circuit_over(struct osmocom_ms *m, bool resumed) {
+	packet.overs++;
+	packet.resumed = resumed;
+}
+
 void record_access_failed(void) {
 	seen.access_failed++;
 }
@@ -464,6 +486,60 @@ static void test_access_classes(void) {
 	}
 }
 
+/* A connection as MM asks for it, with its link up. */
+static void link_up(bool registered, bool early_classmark) {
+	dedicated();
+	packet_registered = registered;
+	memset(&packet, 0, sizeof(packet));
+	gsm_support_init(&ms);
+	ms.support.es_ind = 1;
+	si.ecsm = early_classmark;
+	ms.rrlayer.state = GSM48_RR_ST_CONN_PEND;
+	ms.rrlayer.rr_est_req = 1;
+	confirm(gsm48_rr_estab_cnf);
+	assert(ms.rrlayer.state == GSM48_RR_ST_DEDICATED);
+}
+
+static void released(void) {
+	new_rr_state(&ms.rrlayer, GSM48_RR_ST_IDLE);
+	assert(packet.overs == 1);
+}
+
+static void test_suspension(void) {
+	static const uint8_t request[] = {0x06, 0x34, 0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa};
+	static const struct {
+		uint8_t data[6], len;
+		bool resumed;
+	} releases[] = {
+	        {{0x06, GSM48_MT_RR_CHAN_REL, 0, 0xc1}, 4, true},
+	        {{0x06, GSM48_MT_RR_CHAN_REL, 0, 0xc0}, 4, false},
+	        {{0x06, GSM48_MT_RR_CHAN_REL, 0}, 3, false},
+	};
+
+	link_up(false, false);
+	assert(!seen.messages);
+	link_up(false, true);
+	assert(seen.messages == 1 && seen.l3[1] == GSM48_MT_RR_CLSM_CHG);
+	link_up(true, true);
+	assert(seen.messages == 2 && seen.prim == RSL_MT_DATA_REQ); /* the classmark first */
+	assert(seen.len == sizeof(request) && !memcmp(seen.l3, request, sizeof(request)));
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(releases); i++) {
+		link_up(true, false);
+		receive(gsm48_rr_rx_chan_rel, releases[i].data, releases[i].len);
+		assert(!packet.overs);
+		released();
+		assert(packet.resumed == releases[i].resumed);
+	}
+	/* The answer of the connection before is not this one's. */
+	link_up(true, false);
+	receive(gsm48_rr_rx_chan_rel, releases[0].data, releases[0].len);
+	released();
+	link_up(true, false);
+	released();
+	assert(!packet.resumed);
+}
+
 int main(void) {
 	osmo_init_logging2(NULL, &log_info);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
@@ -480,5 +556,6 @@ int main(void) {
 	test_handover_refused();
 	test_starting_time();
 	test_cipher();
+	test_suspension();
 	return 0;
 }

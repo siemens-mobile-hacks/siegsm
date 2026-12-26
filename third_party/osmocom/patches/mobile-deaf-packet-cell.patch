@@ -1,0 +1,45 @@
+mobile: leave a cell that doesn't answer packet accesses
+
+After two packet accesses in a row without an answer (modem/grr.c) the phone changes to another
+suitable cell, if it knows one, as after a circuit-switched access (mobile-deaf-cell.patch).
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
+@@ -4863,6 +4863,18 @@ static int gsm322_nb_trigger_event(struct gsm322_cellsel *cs, int detected)
+ 		return 0;
+ 	time(&now);
+ 
++	if (gsm322_leave_deaf_cell(cs)) {
++		struct msgb *nmsg;
++
++		gsm322_unselect_cell(cs);
++		nmsg = gsm322_msgb_alloc(GSM322_EVENT_CELL_RESEL);
++		if (!nmsg)
++			return -ENOMEM;
++		gsm322_c_event(ms, nmsg);
++		msgb_free(nmsg);
++		return 0;
++	}
++
+ 	/* check the list for reading neighbour cell's BCCH */
+ 	llist_for_each_entry(nb, &cs->nb_list, entry) {
+ 		if (nb->rla_c_dbm >= cs->ms->settings.min_rxlev_dbm) {
+@@ -4984,6 +4996,18 @@ printf("%d time to sync again: %u\n", nb->arfcn, now + GSM58_READ_AGAIN - nb->wh
+ 	return 0;
+ }
+ 
++/* A packet access got no answer. The phone may be reading a neighbour meanwhile: then it leaves the
++ * cell afterwards. */
++void gsm322_packet_access_failed(struct osmocom_ms *ms)
++{
++	struct gsm322_cellsel *cs = &ms->cellsel;
++
++	if (cs->state != GSM322_C3_CAMPED_NORMALLY && cs->state != GSM322_C7_CAMPED_ANY_CELL)
++		return;
++	access_failed = true;
++	if (!cs->neighbour && !cs->sync_pending)
++		gsm322_nb_trigger_event(cs, -1);
++}
+ 
+ /* Results are dispatched on the Layer 23 thread. Never retain a
+  * neighbour pointer across that round trip or accept a stale hit. */

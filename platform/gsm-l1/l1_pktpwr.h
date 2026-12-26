@@ -14,7 +14,7 @@
 struct l1_pktpwr {
 	uint8_t alpha;    /* the assignment's, or GSM_L1_PDCH_POWER_KEEP: the cell's */
 	uint8_t gamma[8]; /* GSM_L1_PDCH_POWER_KEEP: none, counts as 0 */
-	uint8_t cell_alpha, t_avg_w, t_avg_t, pb, pc_meas_chan;
+	uint8_t cell_alpha, t_avg_w, t_avg_t, pb, pc_meas_chan, n_avg_i;
 	int32_t c;        /* C in -dBm x 8, 16 fraction bits */
 	uint32_t samples;
 	bool skip;        /* a BCCH carrier's block between two samples */

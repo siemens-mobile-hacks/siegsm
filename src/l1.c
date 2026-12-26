@@ -666,13 +666,14 @@ static void pdch_end_report(void) {
 	gsm_l1_pdch_trace(&t);
 	printf("telephony: pdch end armed=%lu read=%lu lost=%lu rts=%lu ul_req=%lu tx=%lu control=%lu "
 	       "tx_late=%lu tx_full=%lu refused=%lu/%lu/%lu rejected=%lu tx_busy=%lu tx_fail=%lu "
-	       "last fn=%lu+%lu status=%04x selected=%lu/%lu\n", (unsigned long)t.armed, (unsigned long)t.read,
+	       "last fn=%lu+%lu status=%04x selected=%lu/%lu ptcch=%lu/%lu\n", (unsigned long)t.armed, (unsigned long)t.read,
 	       (unsigned long)t.lost, (unsigned long)t.rts, (unsigned long)t.ul_req, (unsigned long)t.tx,
 	       (unsigned long)t.tx_control, (unsigned long)t.tx_late, (unsigned long)t.tx_full,
 	       (unsigned long)t.arm_busy, (unsigned long)t.arm_setup, (unsigned long)t.arm_refused,
 	       (unsigned long)t.rejected, (unsigned long)t.tx_busy, (unsigned long)t.tx_fail,
 	       (unsigned long)t.last_fn, (unsigned long)t.read_offset, t.last_status,
-	       (unsigned long)(t.tx - t.tx_control), (unsigned long)t.tx_staged);
+	       (unsigned long)(t.tx - t.tx_control), (unsigned long)t.tx_staged, (unsigned long)t.ptcch_ta,
+	       (unsigned long)t.ptcch_tx);
 }
 
 static int queue(const struct gsm_l1_msg *req);
@@ -908,7 +909,7 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 		m.ind.hdr.fn = htonl(ind->pdch_dl.fn);
 		m.ind.hdr.tn = ind->pdch_dl.tn;
 		m.ind.meas.rx_lev = ind->pdch_dl.rx_level;
-		m.ind.meas.ber10k = htons(ind->pdch_dl.num_biterr * 100u);
+		m.ind.meas.ber10k = htons((uint16_t)(ind->pdch_dl.num_biterr * 10000u / 456u));
 		m.ind.meas.ci_cb = htons((uint16_t)(int16_t)(ind->pdch_dl.snr * 10));
 		m.ind.usf = ind->pdch_dl.usf;
 		memcpy(m.data, ind->pdch_dl.block, ind->pdch_dl.len);
@@ -1332,6 +1333,25 @@ _Static_assert(INPROC_TA_KEEP == GSM_L1_PDCH_TA_KEEP && INPROC_TA_NONE == GSM_L1
 
 /* The packet channel's orders; the log tells the changes (the network may repeat an advance in
  * every acknowledgement). */
+static int packet_ptcch(const struct osmo_l1ctl_packet_ptcch *ptcch) {
+	static uint8_t index = INPROC_TAI_NONE;
+	struct gsm_l1_msg m = {.type = GSM_L1_PDCH_PARAM_REQ,
+	                       .pdch_param = {.timing_advance = GSM_L1_PDCH_TA_KEEP,
+	                                      .tx_power = GSM_L1_PDCH_POWER_KEEP,
+	                                      .has_ptcch = true,
+	                                      .ptcch = {.index = ptcch->index, .tn = ptcch->tn,
+	                                                .wide = ptcch->wide}}};
+	int rc = queue(&m);
+
+	if (rc)
+		return rc;
+	if (index != ptcch->index)
+		printf("telephony: gprs ta index %d tn %u\n",
+		       ptcch->index == INPROC_TAI_NONE ? -1 : ptcch->index, ptcch->tn);
+	index = ptcch->index;
+	return 0;
+}
+
 static int pdch_param(const struct l1ctl_par_req *req, const struct osmo_l1ctl_packet_power *power) {
 	static uint8_t ta = GSM_L1_PDCH_TA_NONE, max_power;
 	struct gsm_l1_msg m = {.type = GSM_L1_PDCH_PARAM_REQ};
@@ -1347,6 +1367,7 @@ static int pdch_param(const struct l1ctl_par_req *req, const struct osmo_l1ctl_p
 		m.pdch_param.power.t_avg_t = power->t_avg_t;
 		m.pdch_param.power.pb = power->pb;
 		m.pdch_param.power.pc_meas_chan = power->pc_meas_chan;
+		m.pdch_param.power.n_avg_i = power->n_avg_i;
 	}
 	int rc = queue(&m);
 	if (rc)
@@ -1607,9 +1628,11 @@ static int request(const uint8_t *msg, size_t len) {
 		if ((((const struct l1ctl_info_ul *)p)->chan_nr & 0xF8u) == CHAN_PDCH) {
 			const struct l1ctl_par_req *order =
 			        (const struct l1ctl_par_req *)(p + sizeof(struct l1ctl_info_ul));
-			bool power = n >= sizeof(struct l1ctl_info_ul) + sizeof(*order) +
-			                          sizeof(struct osmo_l1ctl_packet_power);
+			size_t extra = n - sizeof(struct l1ctl_info_ul) - sizeof(*order);
+			bool power = extra >= sizeof(struct osmo_l1ctl_packet_power);
 
+			if (extra == sizeof(struct osmo_l1ctl_packet_ptcch))
+				return packet_ptcch((const struct osmo_l1ctl_packet_ptcch *)(order + 1));
 			return pdch_param(order, power ? (const struct osmo_l1ctl_packet_power *)(order + 1) : NULL);
 		}
 		p += sizeof(struct l1ctl_info_ul);
