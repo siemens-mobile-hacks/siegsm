@@ -88,7 +88,7 @@ libosmo-gprs, every build (src/rlcmac, src/gmm, src/llc, src/sndcp and rlcmac's 
                                    signature, the foreign TLLI of an attach
   sm-procedures.patch              the transaction identifier flag, T3380 five times, every failure
                                    and deactivation told, the network's requests answered
-  gmm-time.patch                   GMM INFORMATION's time elements go to port/inproc/l23_time.c, in the
+  gmm-time.patch                   GMM INFORMATION's elements go to port/inproc/l23_time.c, in the
                                    in-process build (gmm/gmm.c)
 port/rlcmac_size.c fails the build if the RLC/MAC entity or the block store grows back. The three
 alloc-fail patches are for memory running out (FW89's doc/gsm.md, "When memory runs out");
@@ -121,7 +121,7 @@ osmocom-bb src/host/layer23, every build:
   mobile-mm-no-cell-quiet.patch    disabled location updating stops in limited service without
                                    adding a forbidden PLMN or retrying recursively; MM's "no cell
                                    found" while idle is logged at debug (mobile/gsm48_mm.c)
-  mobile-mm-time.patch             MM INFORMATION's time elements go to port/inproc/l23_time.c, in the
+  mobile-mm-time.patch             MM INFORMATION's elements go to port/inproc/l23_time.c, in the
                                    in-process build (mobile/gsm48_mm.c, as the next five)
   mobile-lupd-attempts.patch       failed location updates are counted; after four the phone waits
   mobile-no-suitable-cell.patch    reject cause 15 bars the location area

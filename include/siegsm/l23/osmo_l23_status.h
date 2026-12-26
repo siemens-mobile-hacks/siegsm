@@ -31,7 +31,7 @@ enum l23_update {
 struct l23_status {
 	uint8_t registration; /* enum l23_registration */
 	uint8_t signal;       /* 0 (nothing) to 4 (excellent): the bars, from the serving cell's level */
-	char operator[L23_OPERATOR_MAX]; /* the network's name as it sent it, else its MCC-MNC, else "" */
+	char operator[L23_OPERATOR_MAX]; /* the network's name (l23_names.c), else its MCC-MNC, else "" */
 	char msisdn[L23_MISDN_MAX]; /* the SIM's own number (EF-MSISDN): "+" or "0" and the digits; "" when
 	                             * the SIM has none or it is not read yet */
 	uint8_t update;             /* enum l23_update */

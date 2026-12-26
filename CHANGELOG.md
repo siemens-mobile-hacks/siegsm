@@ -147,3 +147,5 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
 - USSD that the network starts: notifications are confirmed, requests answered (`L23_USSD_NETWORK` in
   the session's ID), anything else refused as TS 24.080 asks. Replies take any text of the GSM
   alphabet: `siegsm_ussd_encode()`.
+- `osmo_l23_status()`'s operator comes from the SIM first (SPN, PNN with OPL, CPHS), then from the
+  network, each name kept for its own network and UCS-2 decoded, then from the built-in table.

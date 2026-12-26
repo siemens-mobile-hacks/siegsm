@@ -22,5 +22,5 @@ struct siegsm_network_time {
  * element with impossible contents counts as absent. received_us is left alone. */
 bool osmo_l23_time_decode(const uint8_t *ies, size_t len, struct siegsm_network_time *out);
 
-/* Layer23's thread, for every INFORMATION message. */
+/* Layer23's thread, for every INFORMATION message. Its names go to l23_names.c. */
 void osmo_l23_time_rx(const uint8_t *ies, size_t len);

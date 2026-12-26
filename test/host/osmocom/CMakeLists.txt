@@ -166,7 +166,8 @@ if(TARGET l23_common)
 			git -C "${files_dir}" apply -p2 ${files_patches}
 		DEPENDS "${FW89_OSMOCOM_SRC}/osmocom-bb/${files_src}/sim.c" ${files_patches} VERBATIM)
 	add_executable(test_sim_files test_sim_files.c "${files_dir}/${files_src}/sim.c"
-		"${inproc}/l23_files.c" "${inproc}/l23_fdn.c" "${inproc}/l23_waiting.c" "${plmn_src}/networks.c")
+		"${inproc}/l23_files.c" "${inproc}/l23_fdn.c" "${inproc}/l23_waiting.c"
+		"${inproc}/l23_names.c" "${CMAKE_CURRENT_LIST_DIR}/../../../src/sms.c" "${plmn_src}/networks.c")
 	add_dependencies(test_sim_files l23_common)
 	target_include_directories(test_sim_files PRIVATE "${siegsm_inc}" "${inproc}" "${plmn_src}"
 		"${FW89_OSMOCOM_SRC}/osmocom-bb/${files_src}"
@@ -177,12 +178,12 @@ if(TARGET l23_common)
 	target_link_libraries(test_sim_files PRIVATE osmo_gsm osmo_flags pthread m)
 	add_test(NAME osmocom.sim_files COMMAND test_sim_files)
 	add_executable(test_l23_time test_l23_time.c "${inproc}/l23_time.c")
-	target_include_directories(test_l23_time PRIVATE "${siegsm_inc}"
+	target_include_directories(test_l23_time PRIVATE "${siegsm_inc}" "${inproc}"
 		"${CMAKE_CURRENT_LIST_DIR}/../../../src")
 	target_link_libraries(test_l23_time PRIVATE osmo_flags osmo_gsm)
 	add_test(NAME osmocom.network_time COMMAND test_l23_time)
 	add_executable(test_l23_status test_l23_status.c "${inproc}/l23_status.c"
-		"${inproc}/l23_cell.c")
+		"${inproc}/l23_cell.c" "${inproc}/l23_names.c" "${CMAKE_CURRENT_LIST_DIR}/../../../src/sms.c")
 	target_include_directories(test_l23_status PRIVATE "${siegsm_inc}" "${inproc}"
 		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include")
 	target_compile_options(test_l23_status PRIVATE -UNDEBUG)

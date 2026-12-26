@@ -21,6 +21,7 @@
 #include <siegsm/l23/osmo_l23_sms.h>
 
 #include "l23_files.h"
+#include "l23_names.h"
 
 #define RETRY_S    10
 #define RETRIES    5
@@ -147,6 +148,11 @@ static const struct l23_file files[] = {
 	{DF_TELECOM, 0x6f42, true, 1, NULL, on_smsp, NULL},
 	{DF_GSM, 0x6fca, true, 1, NULL, l23_waiting_status, NULL},
 	{DF_GSM, 0x6f11, false, 0, NULL, l23_waiting_cphs, l23_waiting_end},
+	{DF_GSM, 0x6f46, false, 0, l23_names_wanted_spn, l23_names_spn, NULL},
+	{DF_GSM, 0x6fc5, true, 10, l23_names_wanted_pnn, l23_names_pnn, NULL},
+	{DF_GSM, 0x6fc6, true, 64, l23_names_wanted_opl, l23_names_opl, NULL},
+	{DF_GSM, 0x6f14, false, 0, NULL, l23_names_cphs, NULL},
+	{DF_GSM, 0x6f18, false, 0, NULL, l23_names_cphs_short, NULL},
 };
 #define FILES (sizeof(files) / sizeof(files[0]))
 
@@ -264,6 +270,7 @@ static void forget(void) {
 	sms_validity = 0xff;
 	l23_fdn_forget();
 	l23_waiting_forget();
+	l23_names_forget();
 }
 
 static int on_signal(unsigned subsys, unsigned signal, void *handler, void *data) {

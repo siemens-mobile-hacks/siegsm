@@ -12,6 +12,8 @@
 
 #include <siegsm/l23/osmo_l23_cell.h>
 #include <siegsm/l23/osmo_l23_status.h>
+#include "l23_files.h"
+#include "l23_names.h"
 #include "l23_paging.h"
 
 LLIST_HEAD(ms_list);
@@ -21,10 +23,20 @@ int arfcn2index(uint16_t arfcn) {
 }
 static struct osmocom_ms phone;
 
-static int registration(void) {
+/* A card without names. */
+bool l23_sim_service(unsigned service) {
+	(void)service;
+	return false;
+}
+
+static struct l23_status status(void) {
 	struct l23_status s;
 	assert(osmo_l23_status(&s) == 0);
-	return s.registration;
+	return s;
+}
+
+static int registration(void) {
+	return status().registration;
 }
 
 static int sent;
@@ -117,12 +129,6 @@ static void check_paging(void) {
 	strcpy(phone.subscr.imsi, "001010000001000");
 	cs->selected = 0;
 	assert(!l23_paging(&phone, false).period);
-}
-
-static struct l23_status status(void) {
-	struct l23_status s;
-	assert(osmo_l23_status(&s) == 0);
-	return s;
 }
 
 /* A camp whose location updates fail: the level stays the cell's through each attempt, and the
@@ -226,7 +232,15 @@ int main(void) {
 	phone.cellsel.sel_cgi.lai.plmn = (struct osmo_plmn_id){.mcc = 1, .mnc = 1};
 	mm->state = GSM48_MM_ST_MM_IDLE;
 	mm->substate = GSM48_MM_SST_NORMAL_SERVICE;
-	assert(registration() == L23_REGISTERED);
+	phone.cellsel.selected = 1;
+	assert(registration() == L23_REGISTERED && !strcmp(status().operator, "001-01"));
+	/* A name is its network's: another network doesn't inherit it. */
+	l23_names_received((const uint8_t[]){0x45, 2, 0x81, 0x41}, 4);
+	assert(!strcmp(status().operator, "A"));
+	phone.cellsel.sel_cgi.lai.plmn.mnc = 2;
+	assert(!strcmp(status().operator, "001-02"));
+	phone.cellsel.sel_cgi.lai.plmn.mnc = 1;
+	phone.cellsel.selected = 0;
 	check_paging();
 	phone.cellsel.sel_cgi.lai.plmn = (struct osmo_plmn_id){.mcc = 310, .mnc = 26};
 	strcpy(phone.subscr.imsi, "310261000000000");

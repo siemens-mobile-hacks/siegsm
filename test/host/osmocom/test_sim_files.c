@@ -21,6 +21,7 @@
 #include <siegsm/l23/osmo_l23_waiting.h>
 
 #include "l23_files.h"
+#include "l23_names.h"
 
 struct llist_head ms_list;
 struct l23_global_config l23_cfg;
@@ -300,6 +301,120 @@ static void waiting(void) {
 	assert(told == 2);
 }
 
+static const char *name_of(unsigned mcc, unsigned mnc, unsigned lac, bool home, size_t space) {
+	static char name[64];
+	struct osmo_plmn_id plmn = {.mcc = (uint16_t)mcc, .mnc = (uint16_t)mnc};
+
+	memset(name, '~', sizeof(name));
+	l23_network_name(&plmn, (uint16_t)lac, home, name, space);
+	assert(memchr(name, 0, space) && name[space] == '~');
+	return name;
+}
+#define IS(mcc, mnc, lac, home, want) assert(!strcmp(name_of(mcc, mnc, lac, home, 17), want))
+
+static void names(void) {
+	static uint8_t sst[15], spn[17], opl[5][8], pnn[3][24];
+	static const uint8_t info[] = {0x43, 6, 0x85, 0xce, 0x32, 0x9d, 0x56, 0x03, /* "Net45" */
+	                               0x45, 5, 0x90, 0x04, 0x11, 0x04, 0x12};
+
+	begin();
+	insert(-1u);
+	IS(262, 99, 7, true, "262-99");
+	IS(1, 1, 7, true, "001-01");
+	IS(234, 15, 7, false, "Vodafone");
+
+	/* What the network sent, whichever message: each network keeps its own. */
+	ms->cellsel.sel_cgi.lai.plmn = (struct osmo_plmn_id){.mcc = 262, .mnc = 99};
+	l23_names_received(info, sizeof(info));
+	IS(262, 99, 7, true, "Net45");
+	assert(!strcmp(name_of(262, 99, 7, true, 5), "\u0411\u0412"));
+	assert(!strcmp(name_of(262, 99, 7, true, 4), "\u0411"));
+	IS(262, 98, 7, true, "262-98");
+	for (unsigned i = 1; i <= 3; i++) {
+		ms->cellsel.sel_cgi.lai.plmn.mnc = (uint16_t)i;
+		l23_names_received(info, 8);
+		l23_names_received(info, 8);
+	}
+	IS(262, 99, 7, true, "Net45");
+	ms->cellsel.sel_cgi.lai.plmn.mnc = 4;
+	l23_names_received(info, 8);
+	IS(262, 99, 7, true, "262-99");
+	/* Cut anywhere, a reserved coding, no text: nothing. */
+	ms->cellsel.sel_cgi.lai.plmn.mnc = 99;
+	for (size_t n = 0; n < 8; n++) {
+		uint8_t *cut = malloc(n + 1);
+		memcpy(cut + 1, info, n);
+		l23_names_received(cut + 1, n);
+		free(cut);
+	}
+	l23_names_received((const uint8_t[]){0x43, 2, 0xa0, 0x41}, 4);
+	l23_names_received((const uint8_t[]){0x43, 1, 0x80, 0x45, 0}, 5);
+	l23_names_received((const uint8_t[]){0x45, 2, 0x90, 0x04}, 4);
+	IS(262, 99, 7, true, "262-99");
+	/* A name of 7 characters leaves 7 bits; a line break becomes a space. */
+	l23_names_received((const uint8_t[]){0x43, 8, 0x87, 0x41, 0xa1, 0x82, 0x58, 0x34, 0x1e, 0x01}, 10);
+	IS(262, 99, 7, true, "AB DEFG");
+
+	/* CPHS: only at home. */
+	card_put(0x7f20, 0x6f14, 0, "Cphs One\xff\xffx", 11);
+	card_put(0x7f20, 0x6f18, 0, "C1\xff", 3);
+	insert(-1u);
+	IS(262, 98, 7, true, "Cphs One");
+	assert(!strcmp(name_of(262, 98, 7, true, 8), "C1"));
+	IS(262, 98, 7, false, "262-98");
+
+	/* The card's own name: instead of the network's, or only beside it. */
+	memset(sst, 0, sizeof(sst));
+	sst[4] = 3; /* 17 */
+	memset(spn, 0xff, sizeof(spn));
+	memcpy(spn, "\0My\nSim", 7);
+	card_put(0x7f20, 0x6f38, 0, sst, sizeof(sst));
+	card_put(0x7f20, 0x6f46, 0, spn, sizeof(spn));
+	insert(-1u);
+	IS(262, 98, 7, true, "My Sim");
+	IS(262, 98, 7, false, "262-98");
+	spn[0] = 1;
+	insert(-1u);
+	IS(262, 98, 7, true, "262-98");
+	spn[1] = 0xff;
+	insert(-1u);
+	IS(262, 98, 7, true, "Cphs One");
+
+	/* By area. 262-9x with a digit left open, 310-26 written with a third digit. */
+	memset(pnn, 0xff, sizeof(pnn));
+	memcpy(pnn[0], "\x43\x05\x90\0H\0o", 7);
+	memcpy(pnn[1], "\x43\x07\x90\0A\0r\0e\x45\x03\x90\0a", 14);
+	memcpy(pnn[2], "\x43\xf0\x90\0X", 5); /* longer than its record */
+	card_put(0x7f20, 0x6fc5, 24, pnn, sizeof(pnn));
+	sst[12] = 0x30; /* 51 */
+	insert(-1u);
+	IS(262, 98, 7, true, "Ho"); /* no list: record 1 at home */
+	IS(262, 98, 7, false, "262-98");
+	static const uint8_t list[5][8] = {
+	        {0x62, 0xf2, 0xd9, 0x01, 0x00, 0x01, 0xff, 2}, {0x62, 0xf2, 0x89, 0x02, 0x00, 0x02, 0x00, 0},
+	        {0x13, 0x00, 0x62, 0x00, 0x00, 0xff, 0xfe, 1}, {0x62, 0xf2, 0x79, 0, 0, 0xff, 0xfe, 3},
+	        {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}};
+	memcpy(opl, list, sizeof(opl));
+	card_put(0x7f20, 0x6fc6, 8, opl, sizeof(opl));
+	sst[12] = 0xf0; /* and 52 */
+	insert(-1u);
+	IS(262, 98, 0x100, true, "Are");
+	IS(262, 98, 0x1ff, false, "Are");
+	IS(262, 98, 0x300, true, "Are"); /* no area fits: the network's first record */
+	IS(310, 26, 5, false, "Ho");
+	assert(!strcmp(name_of(262, 98, 0x100, true, 3), "a"));
+	opl[0][0] = 0;
+	insert(-1u);
+	IS(262, 98, 0x200, true, "Cphs One"); /* record 0 */
+	IS(262, 97, 0x200, false, "262-97");  /* record 3, broken */
+	/* Records too short. */
+	card_put(0x7f20, 0x6fc6, 7, opl, 35);
+	insert(-1u);
+	IS(262, 98, 0x100, true, "Cphs One");
+	take_out();
+	IS(262, 98, 7, true, "262-98");
+}
+
 int main(void) {
 	struct log_info log = {0};
 
@@ -317,5 +432,6 @@ int main(void) {
 	unknown();
 	messages();
 	waiting();
+	names();
 	return 0;
 }

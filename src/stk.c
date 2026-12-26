@@ -6,8 +6,7 @@
 
 #include <siegsm/stk.h>
 
-int stk_string(unsigned coding, const uint8_t *data, size_t n, char *text, size_t space);
-int stk_alpha(const uint8_t *data, size_t n, char *text, size_t space);
+#include "text.h"
 
 struct cursor {
 	const uint8_t *p;
