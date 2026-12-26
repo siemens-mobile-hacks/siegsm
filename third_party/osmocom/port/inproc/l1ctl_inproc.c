@@ -32,6 +32,7 @@
 
 #include "l23_bands.h"
 #include "l23_files.h"
+#include "l23_imeisv.h"
 #include "l23_paging.h"
 #include <siegsm/l23/osmo_l1ctl_inproc.h>
 #include <siegsm/l23/osmo_mem.h>
@@ -237,9 +238,18 @@ static int efd_cb(struct osmo_fd *ofd, unsigned int what) {
 }
 
 static uint16_t bands = UINT16_MAX;
+static char software_version[2] = {'0', '0'};
 
 void osmo_l1ctl_inproc_set_bands(uint16_t mask) {
 	bands = mask;
+}
+
+int osmo_l1ctl_inproc_set_software_version(unsigned major, unsigned minor) {
+	if (major > 9 || minor > 9 || (major == 9 && minor == 9)) /* 99 is reserved */
+		return -EINVAL;
+	software_version[0] = (char)('0' + major);
+	software_version[1] = (char)('0' + minor);
+	return 0;
 }
 
 int layer2_open(struct osmocom_ms *ms, const char *socket_path) {
@@ -249,6 +259,7 @@ int layer2_open(struct osmocom_ms *ms, const char *socket_path) {
 	if (rx_ms)
 		return -EBUSY;
 	l23_apply_bands(ms, bands);
+	l23_apply_software_version(ms, software_version);
 	if (osmo_l23_gprs_start)
 		osmo_l23_gprs_start(ms);
 	fd = eventfd(0, EFD_NONBLOCK);

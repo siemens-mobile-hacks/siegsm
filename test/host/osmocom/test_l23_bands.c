@@ -3,6 +3,7 @@
 #include <osmocom/gsm/gsm48_ie.h>
 #include "gsm48_rr.c"
 #include "l23_bands.h"
+#include "l23_imeisv.h"
 #include <osmocom/bb/common/l23_app.h>
 
 const struct l23_app_info l23_app_info = {0};
@@ -50,6 +51,11 @@ int main(void) {
 		assert(enabled(1024) == !!(mask & 16) && enabled(1322) == enabled(1024));
 		assert(enabled(128) == !!(mask & 32) && enabled(251) == enabled(128));
 	}
+	strcpy(ms.settings.imei, "359000000000897");
+	strcpy(ms.settings.imeisv, "3590000000008970");
+	l23_apply_software_version(&ms, "01");
+	assert(!strcmp(ms.settings.imeisv, "3590000000008901"));
+
 	ms.settings.dcs = 0;
 	l23_apply_bands(&ms, 0x3b);
 	assert(!enabled(512) && ms.support.dcs);
