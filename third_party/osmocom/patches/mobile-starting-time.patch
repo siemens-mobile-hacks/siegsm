@@ -1,0 +1,25 @@
+mobile: wait the whole time before an assignment or handover
+
+The part below a second went to the timer in milliseconds instead of
+microseconds, so the phone changed the channel up to a second too early.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
+@@ -5110,7 +5110,7 @@ static int gsm48_rr_rx_ass_cmd(struct osmocom_ms *ms, struct msgb *msg)
+ 	/* schedule start of assignment */
+ 	rr->modify_state = GSM48_RR_MOD_ASSIGN;
+ 	if (!before_time && cda->start) {
+-		start_rr_t_starting(rr, start_mili / 1000, start_mili % 1000);
++		start_rr_t_starting(rr, start_mili / 1000, (start_mili % 1000) * 1000);
+ 		/* when timer fires, start time is already elapsed */
+ 		cda->start = 0;
+ 
+@@ -5521,7 +5521,7 @@ static int gsm48_rr_rx_hando_cmd(struct osmocom_ms *ms, struct msgb *msg)
+ 	/* schedule start of handover */
+ 	rr->modify_state = GSM48_RR_MOD_HANDO;
+ 	if (!before_time && cda->start) {
+-		start_rr_t_starting(rr, start_mili / 1000, start_mili % 1000);
++		start_rr_t_starting(rr, start_mili / 1000, (start_mili % 1000) * 1000);
+ 		/* when timer fires, start time is already elapsed */
+ 		cda->start = 0;
+ 

@@ -189,11 +189,24 @@ static void test_handover_refused(void) {
 	assert(ms.rrlayer.state == GSM48_RR_ST_DEDICATED && ms.rrlayer.cd_now.arfcn == 30);
 }
 
+static void test_starting_time(void) {
+	/* 150 frames after the last block: 692 ms. T1' = fn / 1326 mod 32, T3, T2. */
+	unsigned int fn = 1150, t1 = fn / 1326 % 32, t3 = fn % 51, t2 = fn % 26;
+	uint8_t start[] = {GSM48_IE_START_TIME, t1 << 3 | t3 >> 3, (t3 & 7) << 5 | t2};
+
+	dedicated();
+	assignment(start, sizeof(start));
+	assert(ms.rrlayer.modify_state == GSM48_RR_MOD_ASSIGN && !seen.messages);
+	assert(seen.timer_s == 0);
+	assert(seen.timer_us >= 680000 && seen.timer_us <= 700000);
+}
+
 int main(void) {
 	osmo_init_logging2(NULL, &log_info);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
 	test_assignment_fails();
 	test_assignment_refused();
 	test_handover_refused();
+	test_starting_time();
 	return 0;
 }
