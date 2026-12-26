@@ -23,8 +23,8 @@ card ("telephony: pin ok") and the registration must follow ("telephony: registe
 Then GSM service and GPRS in one boot, each step after the one before: the location update with
 the SIM's number ("Updating LOCI", "telephony: registered ... number"), the GPRS attach and the
 PDP context ("Attach success", "Rx SM Activate PDP Context Accept", the TUN with an address), a
-page by address over GPRS from a server of the test on the host ("browser: loaded
-http://10.0.2.2:<port>/", port 18099 on the EL71, 18098 on the S75, 18096 on the E71), a call ("telephony: call
+page by address over GPRS from a server of the test on the host ("agave: response
+200", port 18099 on the EL71, 18098 on the S75, 18096 on the E71), a call ("telephony: call
 outgoing dialing 1000": the network assigns it a dedicated channel, RR_EST_CNF and CM SERVICE
 REQUEST, and the built-in cell rejects it), the page again over GPRS after the call, and About
 with the SIM's number (test/emu/<board>/goldens/telephony-about.png). The cell's GSMTAP copy of
@@ -258,7 +258,8 @@ def pin_pass(board, name, flash):
 
 
 HTTP_PORTS = {"el71": 18099, "s75": 18098, "s68": 18097, "e71": 18096}  # check.sh runs the boards at once
-LOADED = re.compile(rb"browser: (loaded|failed) [^\r\n]*\r?\n")
+# Agave's own start page answers with status 0.
+LOADED = re.compile(rb"agave: (response|failed) (?!0 )[^\r\n]*\r?\n")
 
 
 def both_pass(board, name, args):
@@ -348,8 +349,8 @@ def both_pass(board, name, args):
 			def fetch(tag, start):
 				if not gprs:
 					return None
-				emu_ok("serial", inst, "--send", r"fw89 browser fetch http://10.0.2.2:%d/\r" % port,
-				       "--expect", r"browser: OK", "--timeout", 20)
+				emu_ok("serial", inst, "--send", r"fw89 app-open agave http://10.0.2.2:%d/\r" % port,
+				       "--expect", r"app-open: OK", "--timeout", 20)
 				m = phone.wait(LOADED, start, timeout=240)
 				if not m:
 					failures.append(f"{tag}: no answer to the page by address over GPRS")

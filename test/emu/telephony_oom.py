@@ -14,7 +14,7 @@ of the heap the stack does not hold already, and the stack runs on its reserve
     ("fw89 telephony report"); the memory line reports the reserve's use;
   - after "fw89 heap release": the attach and the PDP context ("Attach success",
     "Rx SM Activate PDP Context Accept"), a page by address over GPRS from a server of the test
-    on the host ("browser: loaded http://10.0.2.2:18096/"), and "telephony: memory back";
+    on the host ("agave: response 200"), and "telephony: memory back";
   - never an assertion, a panic, a data or prefetch abort, or "telephony: the app exited" (the
     stack's thread ended).
 The instance is stopped; its serial log is build/run/<name>/serial.log.
@@ -139,7 +139,7 @@ def run(board, inst, no_build):
 					re.compile(rb"net: if fw89tun0 (?!0\.0\.0\.0)(\S+) RUNNING"), at, timeout=10):
 				failures.append("the TUN has no address after the release")
 			at = phone.size()
-			command(f"browser fetch http://10.0.2.2:{PORT}/", r"browser: OK", 20)
+			command(f"app-open agave http://10.0.2.2:{PORT}/", r"app-open: OK", 20)
 			m = phone.wait(LOADED, at, timeout=240)
 			if not m:
 				failures.append("no answer to the page by address over GPRS after the release")
