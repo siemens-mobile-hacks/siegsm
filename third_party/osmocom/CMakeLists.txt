@@ -280,6 +280,7 @@ target_link_libraries(osmo_gprs_rlcmac PUBLIC osmo_gprs_csn1 osmo_gsm)
 #   gmm-mobility.patch               GMM: another cell or area, updates that fail, combined procedures
 #   rlcmac-channel-quality.patch     the reports carry the level, its variance, the bit errors, the interference
 #   rlcmac-interference.patch       N_AVG_I with the cell's power parameters
+#   rlcmac-ta-index.patch           the timing advance index, for the PTCCH
 #   rlcmac-network-order.patch      NC2, for the reselection in a transfer
 set(rlcmac_patched "${gen}/patched-gprs")
 set(rlcmac_patched_inc "${rlcmac_patched}/include/osmocom/gprs/rlcmac")
@@ -325,7 +326,7 @@ foreach(p rlcmac-n3104-freed-tbf rlcmac-t3168-single-block rlcmac-starting-time 
 		rlcmac-control-ack rlcmac-power-control rlcmac-access-retry rlcmac-invalid-messages
 		rlcmac-llc-queue llc-peer-frames sndcp-peer-frames gmm-procedures sm-procedures gmm-time
 		gmm-mobility sm-deactivate sm-modify rlcmac-leave-channel
-		rlcmac-channel-quality rlcmac-interference rlcmac-network-order)
+		rlcmac-channel-quality rlcmac-interference rlcmac-network-order rlcmac-ta-index)
 	set(patch "${CMAKE_CURRENT_LIST_DIR}/patches/${p}.patch")
 	list(APPEND rlcmac_patches "${patch}")
 	list(APPEND rlcmac_patch_cmds

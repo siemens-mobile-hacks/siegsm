@@ -266,7 +266,8 @@ static void interference_start(void) {
 }
 
 /*
- * The PTCCH's frame and the idle frame of a 26-multiframe measure the interference (EL71 A0B1BF04,
+ * The PTCCH's frame, when it has no burst for this phone, and the idle frame of a 26-multiframe
+ * measure the interference (EL71 A0BAF732, A0B1BF04,
  * FW89's doc/hw/gsm-l1.md): never the BCCH carrier's, whose timeslots are all sent.
  */
 static bool interference_frame(uint32_t next, struct gsm_l1_channel c) {
@@ -542,11 +543,24 @@ void l1_pdch_frame_any(void) {
 		pdch_staging(false);
 }
 
+/* EL71 A0B18984. A bad block or a value past 63 is waited out: the next block has all advances again. */
+static void continuous_advance(void) {
+	uint8_t octet;
+
+	if (l1.pdch_phase != PHASE_ON || !l1_ptcch_block_due(&l1.ptcch, l1.fn) ||
+	    !l1_dsp_ptcch_octet(l1.ptcch.index, &octet) || !l1_ptcch_answer(&l1.ptcch, octet))
+		return;
+	l1.pdch_ta = octet & 0x7Fu;
+	l1.pdch_ta_valid = true;
+	l1.pdch_stat.ptcch_ta++;
+}
+
 void l1_pdch_frame_start(void) {
 	/* A missed mid-frame interrupt must leave the candidate pending. */
 	l1.pdch_candidate = 0;
 	if (l1.pdch_phase == PHASE_OFF)
 		return;
+	continuous_advance();
 	if (!command_done())
 		return;
 	/* The assignment poll is acknowledged on the original PACCH. Drain
@@ -653,6 +667,28 @@ void l1_pdch_frame_step(uint32_t next) {
 		request_to_transmit(from);
 }
 
+/* EL71 list 0x10E (A0B188F8, A0B18932): the PTCCH's access burst has the advance 0, for the network to
+ * measure it, and the power of the blocks. */
+static void ptcch_window(unsigned int bank, struct l1_win *w, struct l1_ptcch_frame f) {
+	struct gsm_l1_channel c = l1.pdch_carrier;
+
+	if (f.rx) {
+		uint16_t gain = l1_call_gain(c);
+
+		if (f.first)
+			l1_dsp_ptcch_clear();
+		l1_slots_receive(bank, c, gain);
+		l1_level_window(c, gain);
+		l1_win_rx(w);
+	}
+	if (f.tx && l1_tx_window(c, l1_tx_pdch_pcl(c.band, l1.pdch_tn))) {
+		l1_dsp_ptcch_burst(l1.bsic, l1.ptcch.wide);
+		l1_slots_transmit(bank, c);
+		l1_win_tx(w, l1_high_band(c.band), 0, false);
+		l1.pdch_stat.ptcch_tx++;
+	}
+}
+
 /*
  * The window of the frame published now, while the frame runs on the timeslot: the receive and
  * a monitor in every frame (the DSP takes the bursts of its blocks), the transmit
@@ -684,7 +720,12 @@ void l1_pdch_window(unsigned int bank) {
 	l1_win_frame(w);
 	if (on)
 		l1.pdch_carrier = l1_assigned_carrier(&l1.packet, l1.cell, next);
-	if (on && interference_frame(next, l1.pdch_carrier)) {
+	struct l1_ptcch_frame ptcch = {0};
+	if (l1.pdch_phase == PHASE_ON)
+		ptcch = l1_ptcch_frame(&l1.ptcch, next, l1.pdch_tn);
+	if (ptcch.tx || ptcch.rx) {
+		ptcch_window(bank, w, ptcch);
+	} else if (on && interference_frame(next, l1.pdch_carrier)) {
 		interference_window(bank, w, l1.pdch_carrier);
 	} else if (on) {
 		uint16_t gain = l1_call_gain(l1.pdch_carrier);

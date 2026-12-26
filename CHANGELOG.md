@@ -182,3 +182,5 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
 - A packet transfer is left for a better cell or when the serving one is lost
   (`mobile-transfer-reselection.patch`, `rlcmac-network-order.patch`): layer 1 measures the neighbours on
   the packet channel, and `GSM_L1_NEIGH_PM_IND` has the serving cell's level there too.
+- The continuous timing advance of a packet channel (PTCCH): `pdch_param.ptcch` of a PDCH_PARAM_REQ, counted
+  in `ptcch_tx` and `ptcch_ta` of `gsm_l1_pdch_trace()`.

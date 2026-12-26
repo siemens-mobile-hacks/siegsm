@@ -16,6 +16,7 @@
 #include <siegsm/gsm_l1.h>
 
 #include "l1_fcch.h"
+#include "l1_ptcch.h"
 
 #define L1_FBSB_TRIES   16u /* FCCH searches one FBSB may take: more don't fit in L1_FCCH_TICKS */
 
@@ -129,6 +130,12 @@ int16_t l1_dsp_camp_level(unsigned int region);
 
 /* Access burst: eight-bit RA, selector zero, serving BSIC (gsm-l1-dsp.md fact 17). */
 void l1_dsp_rach_words(uint8_t ra, uint8_t bsic);
+/* The PTCCH's access burst with its ones, 8 or 11 bits of them, in the same record. */
+void l1_dsp_ptcch_burst(uint8_t bsic, bool wide);
+/* The PTCCH's block, which the packet mode decodes by itself: its octet for a timing advance index;
+ * false when it is bad or none came since l1_dsp_ptcch_clear(). */
+void l1_dsp_ptcch_clear(void);
+bool l1_dsp_ptcch_octet(unsigned int index, uint8_t *octet);
 /* The next uplink block, in little-endian words. */
 void l1_dsp_ul_block(const uint8_t block[GSM_L1_BLOCK_BYTES]);
 /* The downlink block when a new one arrived; marks it taken. */
@@ -559,6 +566,7 @@ struct l1_sched_state {
 	uint8_t pdch_rxlev;      /* its level, RXLEV */
 	uint8_t pdch_ta;         /* the packet channel's own timing advance, when pdch_ta_valid */
 	bool pdch_ta_valid;
+	struct l1_ptcch ptcch;   /* the continuous timing advance */
 	uint8_t pdch_power;      /* MS_TXPWR_MAX_CCH's level: its most, and its access's */
 	uint8_t pdch_tx_pcl;     /* the level of the block going out */
 	uint8_t pdch_release_frames; /* the release asked for: frames since (0: none; thirty end it whatever came) */

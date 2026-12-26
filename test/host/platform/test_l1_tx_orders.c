@@ -196,6 +196,19 @@ void l1_dsp_pdch_ul(const uint8_t *b, uint8_t len, bool control) {
 }
 bool l1_dsp_pdch_ul_selected(void) { return false; }
 bool l1_dsp_pending(void) { return false; }
+static struct {
+	bool good;
+	unsigned bursts, cleared, asked;
+	uint8_t octet, bsic;
+	bool wide;
+} ptcch;
+void l1_dsp_ptcch_burst(uint8_t bsic, bool wide) { ptcch.bursts++; ptcch.bsic = bsic; ptcch.wide = wide; }
+void l1_dsp_ptcch_clear(void) { ptcch.cleared++; }
+bool l1_dsp_ptcch_octet(unsigned int index, uint8_t *octet) {
+	ptcch.asked = index;
+	*octet = ptcch.octet;
+	return ptcch.good;
+}
 void l1_dsp_rach_words(uint8_t ra, uint8_t bsic) { (void)ra; (void)bsic; }
 int l1_dsp_reply(void) { return 0; }
 static uint16_t dsp_sent[64];
@@ -669,6 +682,45 @@ static void check_packet_neighbours(uint16_t arfcn) {
 		       report.neigh_pm_ind.cells[i].rxlev == 50 - i);
 	l1_pdch_reset();
 	memset(&mon, 0, sizeof(mon));
+}
+
+/* With an index the phone measures itself on the PTCCH, and its blocks take the advance from there. */
+static void check_continuous_advance(void) {
+	struct gsm_l1_msg index = {.type = GSM_L1_PDCH_PARAM_REQ,
+	                           .pdch_param = {.timing_advance = GSM_L1_PDCH_TA_KEEP,
+	                                          .tx_power = GSM_L1_PDCH_POWER_KEEP,
+	                                          .has_ptcch = true, .ptcch = {.index = 1, .tn = 2, .wide = true}}};
+
+	memset(&ptcch, 0, sizeof(ptcch));
+	camp(GSM_L1_BAND_GSM900, 30);
+	l1.dsp_ready = true;
+	l1.bsic = 21;
+	l1.fn = heard_from = 3328; /* slot 0 of the round */
+	interference_channel(30, 2, 0);
+	l1_sched_apply(&index);
+	packet_frames(3380, 480);
+	/* Slot 1: an access burst without an advance, in its frame alone. */
+	for (uint32_t fn = 3350; fn < 3380; fn++)
+		assert(heard[fn - heard_from].on == (fn == 3366));
+	assert(!heard[3366 - heard_from].normal && !heard[3366 - heard_from].ta && heard[3366 - heard_from].pcl == 7);
+	assert(ptcch.bursts == 1 && ptcch.bsic == 21 && ptcch.wide && !ptcch.cleared);
+	/* Slots 4 to 7 are bad; the next block is good, and the next burst has its advance. */
+	packet_frames(3530, 480);
+	assert(ptcch.cleared == 1 && ptcch.asked == 1 && l1.pdch_ta == 12);
+	ptcch.good = true;
+	ptcch.octet = 33;
+	packet_frames(3627, 480);
+	assert(ptcch.cleared == 2 && l1.pdch_ta == 12);
+	uplink(3635, 23, 0x40, 0x07);
+	packet_frames(3645, 480);
+	assert(four(3635, true, 7, 33));
+	packet_frames(3726, 480);
+	assert(ptcch.bursts == 1 && ptcch.cleared == 2);
+
+	/* A new access has no advance and no index. */
+	packet_order(7, GSM_L1_PDCH_TA_NONE);
+	assert(l1.ptcch.index == GSM_L1_PDCH_TAI_NONE);
+	l1_pdch_reset();
 }
 
 static void packet_channel(void) {
@@ -1419,6 +1471,7 @@ int main(void) {
 	check_interference(true);
 	check_packet_neighbours(30);
 	check_packet_neighbours(90);
+	check_continuous_advance();
 	check_usf_change();
 	check_refused_block(true);
 	check_refused_block(false);

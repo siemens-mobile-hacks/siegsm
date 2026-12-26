@@ -83,6 +83,7 @@ int osmo_l23_rr_packet_page(struct osmocom_ms *ms, uint8_t need, uint8_t type);
 bool osmo_l23_packet_access_blocked(void);
 bool osmo_l23_packet_page(const Packet_Paging_Request_t *req);
 void osmo_l23_packet_ta(uint8_t ta);
+void osmo_l23_packet_ta_index(uint8_t index, uint8_t tn, bool wide);
 /* patches/rlcmac-channel-quality.patch */
 void osmo_l23_packet_quality(uint8_t *c_value, uint8_t *sign_var, uint8_t i_level[8]);
 /* patches/mobile-packet-suspend.patch, patches/rlcmac-leave-channel.patch */
@@ -208,6 +209,14 @@ bool osmo_l23_gprs_full_ccch(const struct osmocom_ms *ms) {
 void osmo_l23_packet_ta(uint8_t ta) {
 	if (gprs_ms)
 		(void)osmo_l1ctl_inproc_pdch_param(gprs_ms, ta, INPROC_POWER_KEEP);
+}
+
+/* RLC/MAC's (patches/rlcmac-ta-index.patch): the continuous timing advance, index 0xff for none. */
+void osmo_l23_packet_ta_index(uint8_t index, uint8_t tn, bool wide) {
+	struct osmo_l1ctl_packet_ptcch ptcch = {.index = index, .tn = tn, .wide = wide};
+
+	if (gprs_ms)
+		(void)osmo_l1ctl_inproc_packet_ptcch(gprs_ms, &ptcch);
 }
 
 /* RLC/MAC's (patches/rlcmac-power-control.patch): the uplink's power parameters. */

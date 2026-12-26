@@ -350,11 +350,12 @@ int osmo_l1ctl_inproc_pdch_param(struct osmocom_ms *ms, uint8_t ta, uint8_t tx_p
 	return osmo_send_l1(ms, msg);
 }
 
-int osmo_l1ctl_inproc_packet_power(struct osmocom_ms *ms, const struct osmo_l1ctl_packet_power *power) {
+/* A parameter request that keeps the advance and the power, with more after it. */
+static int packet_extra(struct osmocom_ms *ms, const void *extra, size_t len) {
 	struct l1ctl_hdr *hdr;
 	struct l1ctl_info_ul *ul;
 	struct l1ctl_par_req *req;
-	struct msgb *msg = msgb_alloc(sizeof(*hdr) + sizeof(*ul) + sizeof(*req) + sizeof(*power), "PDCH power");
+	struct msgb *msg = msgb_alloc(sizeof(*hdr) + sizeof(*ul) + sizeof(*req) + len, "PDCH extra");
 	if (!msg)
 		return -ENOMEM;
 	hdr = (void *)msgb_put(msg, sizeof(*hdr));
@@ -363,8 +364,16 @@ int osmo_l1ctl_inproc_packet_power(struct osmocom_ms *ms, const struct osmo_l1ct
 	*ul = (struct l1ctl_info_ul){.chan_nr = RSL_CHAN_OSMO_PDCH};
 	req = (void *)msgb_put(msg, sizeof(*req));
 	*req = (struct l1ctl_par_req){.ta = INPROC_TA_KEEP, .tx_power = INPROC_POWER_KEEP};
-	memcpy(msgb_put(msg, sizeof(*power)), power, sizeof(*power));
+	memcpy(msgb_put(msg, len), extra, len);
 	return osmo_send_l1(ms, msg);
+}
+
+int osmo_l1ctl_inproc_packet_power(struct osmocom_ms *ms, const struct osmo_l1ctl_packet_power *power) {
+	return packet_extra(ms, power, sizeof(*power));
+}
+
+int osmo_l1ctl_inproc_packet_ptcch(struct osmocom_ms *ms, const struct osmo_l1ctl_packet_ptcch *ptcch) {
+	return packet_extra(ms, ptcch, sizeof(*ptcch));
 }
 
 void osmo_l1ctl_inproc_set_sink(osmo_l1ctl_sink_t s, void *data) {

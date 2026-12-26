@@ -201,6 +201,7 @@ static inline unsigned int gsm_l1_channel_type(uint8_t nr, uint8_t mode) {
 
 #define GSM_L1_PDCH_TA_KEEP    0x7Fu
 #define GSM_L1_PDCH_TA_NONE    0xFFu
+#define GSM_L1_PDCH_TAI_NONE   0xFFu
 #define GSM_L1_PDCH_POWER_KEEP 0xFFu
 
 /* An uplink block this short is no block: its octets go out as four access bursts, eight bits, or
@@ -330,6 +331,15 @@ struct gsm_l1_msg {
 			uint8_t tx_power;       /* the level of MS_TXPWR_MAX_CCH, or GSM_L1_PDCH_POWER_KEEP */
 			bool has_power;
 			struct gsm_l1_pdch_power power;
+			/* The continuous timing advance on the PTCCH of timeslot tn: the index the
+			 * network gave (0..15) or GSM_L1_PDCH_TAI_NONE; wide: access bursts of 11 bits.
+			 * It ends with GSM_L1_PDCH_TA_NONE. The advances received replace
+			 * timing_advance. */
+			bool has_ptcch;
+			struct {
+				uint8_t index, tn;
+				bool wide;
+			} ptcch;
 		} pdch_param;
 		/* CRYPTO_REQ: ciphering on the dedicated channel. */
 		struct {
@@ -682,6 +692,7 @@ struct gsm_l1_pdch_trace {
 	unsigned int last_status;
 	uint32_t cell_armed, cell_refused, cell_read, cell_lost;
 	uint32_t rach_sent, rach_on_rx, rach_blocked; /* scheduled, overlapping RX, denied TX window */
+	uint32_t ptcch_tx, ptcch_ta; /* the PTCCH's bursts sent, and advances received */
 };
 void gsm_l1_pdch_trace(struct gsm_l1_pdch_trace *out);
 

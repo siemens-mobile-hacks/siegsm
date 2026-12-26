@@ -105,6 +105,8 @@ void l1_tx_pdch_param(uint8_t pcl, uint8_t ta) {
 	if (ta == GSM_L1_PDCH_TA_KEEP)
 		return;
 	l1.pdch_ta_valid = ta != GSM_L1_PDCH_TA_NONE;
+	if (!l1.pdch_ta_valid)
+		l1_ptcch_set(&l1.ptcch, GSM_L1_PDCH_TAI_NONE, 0, false);
 	l1.pdch_ta = !l1.pdch_ta_valid ? 0 : ta > 63 ? 63 : ta;
 }
 

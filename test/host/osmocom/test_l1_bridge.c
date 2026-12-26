@@ -291,6 +291,20 @@ static void power_parameters(void) {
 	assert(p->t_avg_w == 13 && p->t_avg_t == 9 && p->pb == 3 && p->pc_meas_chan == 1 && p->n_avg_i == 4);
 	assert(!submit(L1CTL_PARAM_REQ, &msg, sizeof(msg) - sizeof(msg.power)));
 	assert(!last.pdch_param.has_power);
+
+	struct {
+		struct l1ctl_info_ul ul;
+		struct l1ctl_par_req req;
+		struct osmo_l1ctl_packet_ptcch ptcch;
+	} __attribute__((packed)) index = {
+	        .ul.chan_nr = CHAN_PDCH, .req = {.ta = INPROC_TA_KEEP, .tx_power = INPROC_POWER_KEEP},
+	        .ptcch = {.index = 9, .tn = 6, .wide = 1}};
+
+	assert(!submit(L1CTL_PARAM_REQ, &index, sizeof(index)));
+	assert(last.type == GSM_L1_PDCH_PARAM_REQ && last.pdch_param.has_ptcch && !last.pdch_param.has_power);
+	assert(last.pdch_param.timing_advance == GSM_L1_PDCH_TA_KEEP);
+	assert(last.pdch_param.tx_power == GSM_L1_PDCH_POWER_KEEP);
+	assert(last.pdch_param.ptcch.index == 9 && last.pdch_param.ptcch.tn == 6 && last.pdch_param.ptcch.wide);
 }
 
 /* An uplink block of the packet channel: a coding scheme's length, or the octets of access bursts. */
