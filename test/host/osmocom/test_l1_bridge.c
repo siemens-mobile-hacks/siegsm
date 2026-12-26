@@ -12,12 +12,27 @@ static enum siegsm_pin_result told;
 static uint8_t told_tries;
 static struct gsm_l1_channel camped = {.band = GSM_L1_BAND_DCS1800, .arfcn = 600};
 
+void cbch_resync(void) {}
+void cbch_si3(const uint8_t block[23]) { (void)block; }
+bool cbch_si4(const uint8_t block[23], uint16_t arfcn, uint8_t *tsc) {
+	(void)block;
+	(void)arfcn;
+	(void)tsc;
+	return false;
+}
+int cbch_block(uint32_t fn, bool good, const uint8_t block[23]) {
+	(void)fn;
+	(void)good;
+	(void)block;
+	return -1;
+}
 int gsm_l1_request(const struct gsm_l1_msg *req) {
 	requests++;
 	last = *req;
 	return refusal;
 }
 
+static unsigned block_ber10k;
 int osmo_l1ctl_inproc_rx(const uint8_t *msg, size_t len) {
 	assert(len >= sizeof(struct l1ctl_hdr));
 	if (msg[0] == L1CTL_DATA_IND) {
@@ -26,6 +41,12 @@ int osmo_l1ctl_inproc_rx(const uint8_t *msg, size_t len) {
 	}
 	if (msg[0] == L1CTL_RESET_CONF || msg[0] == L1CTL_FBSB_CONF)
 		return 0;
+	if (msg[0] == L1CTL_GPRS_DL_BLOCK_IND) {
+		const struct l1ctl_gprs_dl_block_ind *ind = (const void *)(msg + sizeof(struct l1ctl_hdr));
+
+		block_ber10k = ntohs(ind->meas.ber10k);
+		return 0;
+	}
 	assert(msg[0] == L1CTL_CCCH_MODE_CONF || msg[0] == L1CTL_SIM_CONF);
 	if (msg[0] == L1CTL_SIM_CONF)
 		assert(len >= sizeof(struct l1ctl_hdr) + 2); /* layer23 waits for ever without a status */
@@ -291,6 +312,22 @@ static void uplink_blocks(void) {
 	}
 }
 
+/* RLC/MAC gets a block's bit error rate (TS 45.008 8.2.4 grades it) whole, however bad the block. */
+static void downlink_blocks(void) {
+	pdch_tn = 2;
+	static const struct { uint16_t errors, ber10k; } want[] = {{0, 0}, {1, 21}, {5, 109}, {60, 1315}, {456, 10000}};
+
+	for (unsigned i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+		struct gsm_l1_msg ind = {.type = GSM_L1_PDCH_DL_IND,
+		                         .pdch_dl = {.fn = 3180, .tn = 2, .len = 23, .num_biterr = want[i].errors}};
+
+		block_ber10k = 0xffff;
+		on_ind(NULL, &ind);
+		assert(block_ber10k == want[i].ber10k);
+	}
+	pdch_tn = GSM_L1_PDCH_NONE;
+}
+
 int main(void) {
 	radio_up = true;
 	struct l1ctl_ccch_mode_req ccch = {.ccch_mode = 1};
@@ -340,6 +377,7 @@ int main(void) {
 	assert(verified == 1 && confirmations == 2 && told == SIEGSM_PIN_OK && !told_tries);
 	channel_orders();
 	power_parameters();
+	downlink_blocks();
 	pin_counter();
 	puk_counter();
 	pin_gone();

@@ -146,6 +146,10 @@ void l1_tx_pdch_block_level(const struct l1_burst *bursts) {
 	l1_pktpwr_block(&packet, (uint16_t)(sum / 4u));
 }
 
+uint8_t l1_tx_pdch_c(void) {
+	return packet.samples ? l1_agc_rxlev(packet.c >> 16) : 0xFFu;
+}
+
 void l1_tx_sacch_header(uint8_t block[GSM_L1_BLOCK_BYTES]) {
 	/* EL71 A0BAE506 and A0BAE592 use the pre-step power snapshot. */
 	block[0] = l1_txpwr_pcl(l1.dm_carrier.band, l1.tx_report);

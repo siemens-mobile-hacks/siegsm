@@ -507,8 +507,9 @@ int l1_dsp_tch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], bool facch, uint16_t *error
 #define W_PDCH_RX      0x243u /* per channel: its timeslot of the assignment, 0xFFFF unused */
 #define W_PDCH_UL      0x26Au /* per channel, 0x52 words apart: the type, then the block */
 #define W_PDCH_UL_ON   0x56Au /* per channel: the channel's number when its uplink record is set */
-#define W_PDCH_DL      0x3B2u /* per channel, 0x1E words apart: ?, status, coding, the block */
+#define W_PDCH_DL      0x3B2u /* per channel, 0x1E words apart: bit errors, status, coding, the block */
 #define PDCH_CHANNELS  4u
+#define CS4_ERRORS     60u /* A0B20204: CS-4 has no code to count them by */
 #define UL_CONTROL     6u
 #define UL_ACCESS_8    4u /* A0B2002E, A0B20056: four access bursts of 8 or 11 bits */
 #define UL_ACCESS_11   5u
@@ -565,7 +566,8 @@ void l1_dsp_pdch_ul(const uint8_t *block, uint8_t len, bool control) {
 
 /* The status word: bit 15 the ARM's "taken"; for CS-1 0 and 1 are a good block (A0B2023A); the
  * coding word: bits 1:0 the coding scheme, bit 4 a block the DSP made up itself. */
-bool l1_dsp_pdch_dl(uint8_t block[GSM_L1_PDCH_MAX], uint8_t *len, bool *good, bool *data) {
+bool l1_dsp_pdch_dl(uint8_t block[GSM_L1_PDCH_MAX], uint8_t *len, bool *good, bool *data,
+                    uint16_t *errors) {
 	uint16_t status = l1hw_dsp_shared_get(W_PDCH_DL + 1u);
 	uint16_t coding;
 
@@ -576,6 +578,7 @@ bool l1_dsp_pdch_dl(uint8_t block[GSM_L1_PDCH_MAX], uint8_t *len, bool *good, bo
 	*good = status == 0 || (coding == 0 && status == 1) || (coding == 3 && status == 2);
 	*len = gsm_l1_pdch_bytes(coding & 3u);
 	*data = (coding & 0x10u) == 0;
+	*errors = (coding & 0x1Fu) == 3u ? CS4_ERRORS : l1hw_dsp_shared_get(W_PDCH_DL) & 0x1FFu; /* A0B201EE */
 	uint16_t words[GSM_L1_PDCH_MAX / 2];
 	l1hw_dsp_shared_read(W_PDCH_DL + 3u, words, (*len + 1u) / 2u);
 	for (unsigned int i = 0; i < *len; i++)

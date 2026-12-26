@@ -69,6 +69,7 @@
 #include <osmocom/gsm/rsl.h>
 #include <osmocom/vty/command.h>
 #include <osmocom/vty/vty.h>
+#include <siegsm/gsm_l1.h>
 
 #include "l23_gprs_area.h"
 #include "l23_gprs_retry.h"
@@ -82,6 +83,8 @@ int osmo_l23_rr_packet_page(struct osmocom_ms *ms, uint8_t need, uint8_t type);
 bool osmo_l23_packet_access_blocked(void);
 bool osmo_l23_packet_page(const Packet_Paging_Request_t *req);
 void osmo_l23_packet_ta(uint8_t ta);
+/* patches/rlcmac-channel-quality.patch */
+void osmo_l23_packet_quality(uint8_t *c_value, uint8_t *sign_var, uint8_t i_level[8]);
 /* patches/mobile-packet-suspend.patch, patches/rlcmac-leave-channel.patch */
 void osmo_l23_gprs_circuit_access(struct osmocom_ms *ms);
 void osmo_l23_rlcmac_leave_channel(void);
@@ -99,6 +102,15 @@ static lapdm_cb_t rr_rcv[2]; /* the mobile RR's L3 callback, by LAPDm entity */
 
 int osmo_l23_packet_capability(MS_RA_capability_value_t *cap) {
 	return l23_packet_capability(gprs_ms, cap);
+}
+
+void osmo_l23_packet_quality(uint8_t *c_value, uint8_t *sign_var, uint8_t i_level[8]) {
+	struct gsm_l1_pdch_quality q;
+
+	(void)i_level;
+	gsm_l1_pdch_quality(&q);
+	*c_value = q.c_value;
+	*sign_var = q.sign_var;
 }
 
 unsigned int osmo_l23_ra_capability(uint8_t *out, unsigned int size) {

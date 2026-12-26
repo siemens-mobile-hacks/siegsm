@@ -2,7 +2,8 @@
 /*
  * The PACKET CONTROL ACKNOWLEDGEMENT's format and when it goes out (patches/rlcmac-control-ack.patch):
  * a cell that has no timing advance yet polls in the assignment and measures the access bursts.
- * test_packet_ack <CONTROL_ACK_TYPE> <ACCESS_BURST_TYPE> <assignment: poll, late or none; or uplink>
+ * test_packet_ack <CONTROL_ACK_TYPE> <ACCESS_BURST_TYPE> <assignment: poll, late or none; or uplink; or
+ * quality: what the channel quality reports carry, patches/rlcmac-channel-quality.patch>
  */
 #include <assert.h>
 #include <stdlib.h>
@@ -38,6 +39,14 @@ void osmo_l23_packet_power(uint8_t a, const uint8_t gamma[8]) {
 
 void osmo_l23_packet_cell_power(uint8_t a, uint8_t w, uint8_t t, uint8_t pb, uint8_t chan) {
 	memcpy(cell, (uint8_t[]){a, w, t, pb, chan}, sizeof(cell));
+}
+
+static uint8_t c_value = 37, sign_var = 11, levels[8] = {0xff, 3, 0xff, 0xff, 0, 0xff, 0xff, 15};
+
+void osmo_l23_packet_quality(uint8_t *c, uint8_t *var, uint8_t i_level[8]) {
+	*c = c_value;
+	*var = sign_var;
+	memcpy(i_level, levels, sizeof(levels));
 }
 
 static bool power_is(uint8_t a, uint8_t tn, uint8_t gamma) {
@@ -214,6 +223,60 @@ static void send_llc(void) {
 	assert(osmo_gprs_rlcmac_prim_upper_down(prim) == 0);
 }
 
+/* The PACKET RESOURCE REQUEST of a two-phase access has no SIGN_VAR (TS 44.060 11.2.16). */
+static void resource_request(void) {
+	RlcMacUplink_t ul = {0};
+	struct bitvec v = {.data = block, .data_len = block_len};
+	const Packet_Resource_Request_t *req = &ul.u.Packet_Resource_Request;
+
+	assert(osmo_gprs_rlcmac_decode_uplink(&v, &ul) == 0);
+	assert(ul.u.MESSAGE_TYPE == OSMO_GPRS_RLCMAC_UL_MSGT_PACKET_RESOURCE_REQUEST);
+	assert(req->C_VALUE == c_value && !req->Exist_SIGN_VAR);
+	for (unsigned i = 0; i < 8; i++)
+		assert(req->I_LEVEL_TN[i].Exist == (levels[i] != 0xff) &&
+		       (levels[i] == 0xff || req->I_LEVEL_TN[i].I_LEVEL == levels[i]));
+}
+
+/* A downlink data block for tfi with a bit error rate in 1/10000; poll: the answer at fn + 13. */
+static void data_block(uint32_t fn, uint8_t tfi, uint8_t bsn, unsigned ber10k, bool poll) {
+	uint8_t data[23] = {(uint8_t)(poll ? 0x0f : 0x07), (uint8_t)(tfi << 1), (uint8_t)(bsn << 1 | 1)};
+
+	memset(data + 3, 0x2b, sizeof(data) - 3);
+	lower_up(osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_data_ind(TS, fn, 0, ber10k, 0, data, sizeof(data)));
+}
+
+static uint8_t reported_rxqual(uint32_t fn) {
+	RlcMacUplink_t ul = {0};
+	struct bitvec v = {.data = block, .data_len = 23};
+	const Channel_Quality_Report_t *r = &ul.u.Packet_Downlink_Ack_Nack.Channel_Quality_Report;
+
+	assert(rts(fn) == 23 && osmo_gprs_rlcmac_decode_uplink(&v, &ul) == 0);
+	assert(ul.u.MESSAGE_TYPE == OSMO_GPRS_RLCMAC_UL_MSGT_PACKET_DOWNLINK_ACK_NACK);
+	assert(r->C_VALUE == c_value && r->SIGN_VAR == sign_var);
+	for (unsigned i = 0; i < 8; i++)
+		assert(r->Slot[i].Exist == (levels[i] != 0xff) &&
+		       (levels[i] == 0xff || r->Slot[i].I_LEVEL_TN == levels[i]));
+	return r->RXQUAL;
+}
+
+/* RXQUAL is the mean of the blocks of our own TFI since the last report. */
+static void quality(void) {
+	static const struct { unsigned ber10k; uint8_t rxqual; } want[] = {
+	        {0, 0}, {19, 0}, {20, 1}, {40, 2}, {80, 3}, {160, 4}, {320, 5}, {640, 6}, {1279, 6}, {1280, 7}, {5000, 7}};
+	uint32_t fn = START;
+	uint8_t bsn = 0;
+
+	assign(false, false, 0);
+	for (unsigned i = 0; i < sizeof(want) / sizeof(want[0]); i++, fn += 26) {
+		data_block(fn, DL_TFI, bsn++, 0, false);
+		data_block(fn + 4, DL_TFI + 1, 0, 9000, false);
+		data_block(fn + 8, DL_TFI, bsn++, 2 * want[i].ber10k, true);
+		c_value++;
+		sign_var--;
+		assert(reported_rxqual(fn + 21) == want[i].rxqual);
+	}
+}
+
 /* The poll of a final PACKET UPLINK ACK/NACK with TBF_EST and data waiting (TS 44.060 9.3.2.4.2): a
  * new TBF is asked for with CTRL_ACK 0 where access bursts are the format, else in the block. */
 static void uplink(bool as_block, bool eleven) {
@@ -228,6 +291,7 @@ static void uplink(bool as_block, bool eleven) {
 	lower_up(osmo_gprs_rlcmac_prim_alloc_l1ctl_ccch_data_ind(6381, ia));
 	assert(established == 1 && established_ta == 33);
 	assert(rts(6391) == 23);
+	resource_request();
 	a->ID.UnionType = 1;
 	a->ID.u.TLLI = OUR_TLLI;
 	g->UnionType = 1;
@@ -300,6 +364,10 @@ int main(int argc, char **argv) {
 	si13(as_block, eleven);
 	if (!strcmp(argv[3], "uplink")) {
 		uplink(as_block, eleven);
+		return 0;
+	}
+	if (!strcmp(argv[3], "quality")) {
+		quality();
 		return 0;
 	}
 	if (!strcmp(argv[3], "none")) {

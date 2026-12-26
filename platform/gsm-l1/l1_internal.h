@@ -169,8 +169,9 @@ int l1_dsp_pdch(unsigned int tsc, unsigned int usf, uint32_t fn);
 bool l1_dsp_pdch_ul_selected(void);
 void l1_dsp_pdch_ul(const uint8_t *block, uint8_t len, bool control);
 /* The downlink block the DSP decoded last, once: true when there was a new one; *good: its CRC
- * held; *data: a block of the channel's (not the DSP's own filler). */
-bool l1_dsp_pdch_dl(uint8_t block[GSM_L1_PDCH_MAX], uint8_t *len, bool *good, bool *data);
+ * held; *data: a block of the channel's (not the DSP's own filler); *errors: of its 456 bits. */
+bool l1_dsp_pdch_dl(uint8_t block[GSM_L1_PDCH_MAX], uint8_t *len, bool *good, bool *data,
+                    uint16_t *errors);
 
 /* ---- the TPU windows (l1_windows.c) ---- */
 
@@ -823,6 +824,7 @@ uint8_t l1_tx_pdch_pcl(uint8_t band, uint8_t tn);
 struct l1_burst;
 void l1_tx_pdch_idle_level(uint16_t power_x8, uint8_t paging_period);
 void l1_tx_pdch_block_level(const struct l1_burst *bursts); /* its four */
+uint8_t l1_tx_pdch_c(void); /* the filtered level C as RXLEV, 0xFF without one */
 void l1_tx_sacch_header(uint8_t block[GSM_L1_BLOCK_BYTES]);
 void l1_tx_dm_start(void);
 void l1_tx_frame(uint32_t fn);

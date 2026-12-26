@@ -374,7 +374,7 @@ struct gsm_l1_msg {
 			uint8_t usf;
 			uint8_t rx_level;
 			uint8_t snr;
-			uint8_t num_biterr;
+			uint16_t num_biterr; /* of 456 */
 			uint8_t fire_crc; /* GSM_L1_CRC_* */
 			uint8_t len;
 			uint8_t block[GSM_L1_PDCH_MAX];
@@ -702,6 +702,13 @@ int gsm_l1_tch_quality(void);
 /* RXLEV of the same period, full in bits 5:0 and subset in 13:8, from the calibrated levels of its
  * bursts. -1 without a period, and on a phone without the gain calibration. */
 int gsm_l1_tch_rxlev(void);
+/* What the packet channel's reports to the network carry (TS 45.008 10.2.3), coded as in TS 44.060
+ * 11.2.6. Reading it is the report: SIGN_VAR's mean starts anew. */
+struct gsm_l1_pdch_quality {
+	uint8_t c_value;
+	uint8_t sign_var; /* 63: nothing measured yet, or the largest */
+};
+void gsm_l1_pdch_quality(struct gsm_l1_pdch_quality *q);
 void gsm_l1_tch_trace(struct gsm_l1_tch_trace *out);
 
 /*

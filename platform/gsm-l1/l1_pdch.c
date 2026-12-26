@@ -31,6 +31,7 @@
 
 #include "l1_internal.h"
 #include "l1_level.h"
+#include "l1_pktqual.h"
 
 #define BLOCK 4u
 #define RTS_LEAD 9u /* frames between an RTS_IND's step and the block it names */
@@ -54,6 +55,8 @@ enum l1_pdch_phase {
  * in, though (fact 28): those are claimed from before the PDCH command's words are written until
  * the DSP has taken the BB_OFF. Not in l1, which the start clears. */
 static bool staging_claimed;
+static struct l1_pktqual quality;  /* the frame interrupt's; gsm_l1_pdch_quality() reads its value whole */
+static volatile bool quality_read; /* the mean starts anew */
 static bool staging_release_due; /* the reset sent a BB_OFF: released once the DSP took it */
 static bool moved; /* the TPU frame runs on the timeslot */
 static struct {
@@ -95,6 +98,7 @@ void l1_pdch_reset(void) {
 		moved = false;
 	}
 	again.on = false;
+	l1_pktqual_reset(&quality);
 	l1.pdch_tn = GSM_L1_PDCH_NONE;
 	l1.pdch_ul = false;
 	l1.pdch_phase = PHASE_OFF;
@@ -225,6 +229,32 @@ static void burst_level(void) {
 		levels.burst[levels.n++] = b;
 }
 
+void gsm_l1_pdch_quality(struct gsm_l1_pdch_quality *q) {
+	uint8_t c = l1_tx_pdch_c();
+
+	q->c_value = c != 0xFFu ? c : l1.rxlev;
+	q->sign_var = quality.sign_var;
+	quality_read = true;
+}
+
+static void block_variance(void) {
+	uint16_t level[BLOCK];
+	unsigned int bcch = 0;
+
+	for (unsigned int i = 0; i < BLOCK; i++) {
+		const struct l1_burst *b = &levels.burst[i];
+
+		level[i] = b->power;
+		if (b->c.arfcn == l1.cell.arfcn && b->c.band == l1.cell.band)
+			bcch |= 1u << i;
+	}
+	if (quality_read) {
+		quality_read = false;
+		l1_pktqual_restart(&quality);
+	}
+	l1_pktqual_block(&quality, level, bcch);
+}
+
 /* A block the DSP decoded was sent, so its bursts say something about the carrier. */
 static void block_level(uint32_t fn) {
 	uint32_t sum = 0;
@@ -236,8 +266,10 @@ static void block_level(uint32_t fn) {
 		sum += levels.burst[i].power;
 	}
 	l1.pdch_rxlev = l1_agc_rxlev((int32_t)(sum / levels.n));
-	if (levels.n == BLOCK)
+	if (levels.n == BLOCK) {
 		l1_tx_pdch_block_level(levels.burst);
+		block_variance();
+	}
 	levels.n = 0;
 }
 
@@ -250,7 +282,7 @@ static void downlink(void) {
 	int16_t level;
 
 	memset(&ind, 0, sizeof(ind));
-	if (!l1_dsp_pdch_dl(ind.pdch_dl.block, &ind.pdch_dl.len, &good, &data))
+	if (!l1_dsp_pdch_dl(ind.pdch_dl.block, &ind.pdch_dl.len, &good, &data, &ind.pdch_dl.num_biterr))
 		return;
 	if (fn < l1.pdch_on_fn)
 		return;

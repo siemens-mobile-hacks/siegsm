@@ -131,9 +131,11 @@ void l1_dsp_mon_index(unsigned int index) { (void)index; }
 static uint32_t pdch_fn;
 int l1_dsp_pdch(unsigned int tsc, unsigned int usf, uint32_t fn) { (void)tsc; (void)usf; pdch_fn = fn; return 0; }
 static bool packet_there;
-bool l1_dsp_pdch_dl(uint8_t b[GSM_L1_PDCH_MAX], uint8_t *len, bool *good, bool *data) {
+bool l1_dsp_pdch_dl(uint8_t b[GSM_L1_PDCH_MAX], uint8_t *len, bool *good, bool *data,
+                    uint16_t *errors) {
 	memset(b, 0, GSM_L1_PDCH_MAX);
 	*len = 23;
+	*errors = 0;
 	*good = *data = true;
 	return packet_there;
 }
@@ -446,6 +448,19 @@ static void check_access_ack(void) {
 	packet_frames(3223, 480);
 	assert(four(3215, false, 7, 0)); /* an access burst has none even now */
 
+	/* At -60 dBm all the while; then every other burst 4 dB lower: 16/3 dB^2 from the mean. */
+	struct gsm_l1_pdch_quality q;
+	gsm_l1_pdch_quality(&q);
+	assert(q.c_value == 50 && q.sign_var == 0);
+	while (l1.fn < 3275) {
+		packet_frames(l1.fn + 1, l1.fn & 1 ? 480 : 512);
+		if (l1.fn == 3249)
+			gsm_l1_pdch_quality(&q);
+	}
+	gsm_l1_pdch_quality(&q);
+	assert(q.sign_var == 21 && q.c_value < 50 && q.c_value > 46);
+	packet_frames(3301, 480);
+
 	/* Alpha 0.5 and gamma 20 dB at -60 dBm: 25 dBm, level 9; the access bursts alike. */
 	struct gsm_l1_msg power = {.type = GSM_L1_PDCH_PARAM_REQ,
 	                           .pdch_param = {.timing_advance = GSM_L1_PDCH_TA_KEEP,
@@ -454,27 +469,27 @@ static void check_access_ack(void) {
 	power.pdch_param.power.alpha = 5;
 	power.pdch_param.power.gamma[7] = 10;
 	l1_sched_apply(&power);
-	uplink(3228, 23, 0x40, 0x07);
-	packet_frames(3236, 480);
-	assert(four(3228, true, 9, 12));
-	uplink(3241, 1, 0x7F, 0);
-	packet_frames(3249, 480);
-	assert(four(3241, false, 9, 0));
+	uplink(3306, 23, 0x40, 0x07);
+	packet_frames(3314, 480);
+	assert(four(3306, true, 9, 12));
+	uplink(3319, 1, 0x7F, 0);
+	packet_frames(3327, 480);
+	assert(four(3319, false, 9, 0));
 
 	/* The next access's assignment starts from the cell's limit again. */
 	packet_order(7, 12);
-	uplink(3254, 23, 0x40, 0x07);
-	packet_frames(3262, 480);
-	assert(four(3254, true, 7, 12));
+	uplink(3332, 23, 0x40, 0x07);
+	packet_frames(3340, 480);
+	assert(four(3332, true, 7, 12));
 
 	/* Without the phone's calibration the level says nothing: MS_TXPWR_MAX_CCH. */
 	l1_sched_apply(&power);
 	l1.cell.arfcn = 31;
 	fake_uncalibrated = true;
-	packet_frames(3314, 480);
-	uplink(3319, 23, 0x40, 0x07);
-	packet_frames(3327, 480);
-	assert(four(3319, true, 7, 12));
+	packet_frames(3392, 480);
+	uplink(3397, 23, 0x40, 0x07);
+	packet_frames(3405, 480);
+	assert(four(3397, true, 7, 12));
 	fake_uncalibrated = false;
 	l1_pdch_reset();
 }

@@ -908,7 +908,7 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 		m.ind.hdr.fn = htonl(ind->pdch_dl.fn);
 		m.ind.hdr.tn = ind->pdch_dl.tn;
 		m.ind.meas.rx_lev = ind->pdch_dl.rx_level;
-		m.ind.meas.ber10k = htons(ind->pdch_dl.num_biterr * 100u);
+		m.ind.meas.ber10k = htons((uint16_t)(ind->pdch_dl.num_biterr * 10000u / 456u));
 		m.ind.meas.ci_cb = htons((uint16_t)(int16_t)(ind->pdch_dl.snr * 10));
 		m.ind.usf = ind->pdch_dl.usf;
 		memcpy(m.data, ind->pdch_dl.block, ind->pdch_dl.len);

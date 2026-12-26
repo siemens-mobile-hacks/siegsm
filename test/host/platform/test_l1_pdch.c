@@ -151,6 +151,7 @@ int main(void) {
 				expected = i;
 		assert(gsm_l1_pdch_coding(n) == expected);
 	}
+	uint16_t count;
 	for (unsigned int cs = 0; cs < 4; cs++) {
 		memset(ram, 0xff, sizeof(ram));
 		l1_dsp_pdch_ul(tx, bytes[cs], false);
@@ -167,14 +168,16 @@ int main(void) {
 		ram[DL + 2] = cs;
 		for (unsigned int status = 0; status < 4; status++) {
 			ram[DL + 1] = status;
+			ram[DL] = 0xfe00 | 0x12d;
+			count = 0;
 			memset(rx, 0, sizeof(rx));
-			assert(l1_dsp_pdch_dl(rx, &len, &good, &data));
+			assert(l1_dsp_pdch_dl(rx, &len, &good, &data, &count));
+			assert(count == (cs == 3 ? 60 : 0x12d));
 			assert(len == bytes[cs] && data && !memcmp(tx, rx, len));
 			assert(good == (status == 0 || (cs == 0 && status == 1) || (cs == 3 && status == 2)));
-			assert(!l1_dsp_pdch_dl(rx, &len, &good, &data));
+			assert(!l1_dsp_pdch_dl(rx, &len, &good, &data, &count));
 		}
 	}
-	uint16_t count;
 	/* FACCH has a separate presence word. Both status words accept 0 and 1. */
 	for (unsigned int facch = 0; facch < 2; facch++) {
 		unsigned int word = facch ? 0x143 : 0x151;
