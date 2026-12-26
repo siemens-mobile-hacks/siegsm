@@ -1,0 +1,31 @@
+mobile: a new cell ends the wait after an access reject
+
+TS 44.018, 3.3.1.1.3.2 bars new requests in the same cell until T3122
+ends. The phone went on refusing calls in every other cell.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
+@@ -1036,8 +1036,12 @@ static void start_rr_t3110(struct gsm48_rrlayer *rr, int sec, int micro)
+ 	osmo_timer_schedule(&rr->t3110, sec, micro);
+ }
+ 
++/* The cell that T3122 is for */
++static struct osmo_cell_global_id t3122_cell;
++
+ static void start_rr_t3122(struct gsm48_rrlayer *rr, int sec, int micro)
+ {
++	t3122_cell = rr->ms->cellsel.sel_cgi;
+ 	LOGP(DRR, LOGL_INFO, "starting T3122 with %d.%03d seconds\n", sec,
+ 		micro / 1000);
+ 	rr->t3122.cb = timeout_rr_t3122;
+@@ -5758,7 +5762,9 @@ static int gsm48_rr_est_req(struct osmocom_ms *ms, struct msgb *msg)
+ 		goto reject;
+ 	}
+ 
+-	/* 3.3.1.1.3.2 */
++	/* 3.3.1.1.3.2: only the cell that refused is to be left alone */
++	if (cs->selected && osmo_cgi_cmp(&t3122_cell, &cs->sel_cgi) != 0)
++		stop_rr_t3122(rr);
+ 	if (osmo_timer_pending(&rr->t3122)) {
+ 		if (rrh->cause != RR_EST_CAUSE_EMERGENCY) {
+ 			LOGP(DRR, LOGL_INFO, "T3122 running, rejecting!\n");

@@ -107,6 +107,8 @@ static int record_rslms(struct msgb *msg, struct lapdm_channel *lc) {
 }
 
 static void record_timer(struct osmo_timer_list *timer, int seconds, int microseconds) {
+	if (timer == &ms.rrlayer.t3122) /* it has to run */
+		osmo_timer_schedule(timer, seconds, microseconds);
 	if (timer != &ms.rrlayer.t_starting && timer != &ms.rrlayer.t3126)
 		return;
 	seen.timer_s = seconds;
@@ -393,6 +395,48 @@ static void test_access_fails(void) {
 	}
 }
 
+/* RR's answer to a request of MM's: the reject's cause, or 0 once the cell's checks are passed.
+ * The request ends there, as it has no message. */
+static uint8_t establish(uint8_t cause) {
+	struct msgb *msg = gsm48_rr_msgb_alloc(GSM48_RR_EST_REQ);
+
+	((struct gsm48_rr_hdr *)msg->data)->cause = cause;
+	ms.rrlayer.state = GSM48_RR_ST_IDLE;
+	int ret = gsm48_rr_est_req(&ms, msg);
+	msgb_free(msg);
+	msg = msgb_dequeue(&ms.mmlayer.rr_upqueue);
+	if (!msg) {
+		assert(ret == -EINVAL);
+		return 0;
+	}
+	cause = ((struct gsm48_rr_hdr *)msg->data)->cause;
+	msgb_free(msg);
+	return cause;
+}
+
+/* The wait after a reject is for the cell that sent it. */
+static void test_reject_wait(void) {
+	uint8_t reject[23] = {0x4d, 0x06, GSM48_MT_RR_IMM_ASS_REJ, 0x00, 0x11, 0, 0, 20};
+	struct osmo_cell_global_id *cell = &ms.cellsel.sel_cgi;
+
+	for (unsigned int i = 0; i < 3; i++) {
+		request_channel(10, false, 0);
+		ms.cellsel.state = GSM322_C3_CAMPED_NORMALLY;
+		ms.subscr.acc_class = 1;
+		*cell = (struct osmo_cell_global_id){.lai = {.plmn = {.mcc = 1, .mnc = 1}, .lac = 1}, .cell_identity = 1};
+		ms.rrlayer.cr_hist[0].valid = 1;
+		ms.rrlayer.cr_hist[0].ref.ra = 0x11;
+		receive(gsm48_rr_rx_imm_ass_rej, reject, sizeof(reject));
+		assert(establish(RR_EST_CAUSE_OTHER_SDCCH) == RR_REL_CAUSE_T3122);
+		if (i == 0)
+			cell->cell_identity = 2;
+		else if (i == 1)
+			cell->lai.lac = 2;
+		assert(establish(i < 2 ? RR_EST_CAUSE_OTHER_SDCCH : RR_EST_CAUSE_EMERGENCY) == 0);
+		assert(!osmo_timer_pending(&ms.rrlayer.t3122));
+	}
+}
+
 int main(void) {
 	osmo_init_logging2(NULL, &log_info);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
@@ -404,6 +448,7 @@ int main(void) {
 	test_burst_spread();
 	test_assignment_wait();
 	test_access_fails();
+	test_reject_wait();
 	test_handover_refused();
 	test_starting_time();
 	test_cipher();
