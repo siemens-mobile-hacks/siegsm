@@ -174,3 +174,6 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
   `osmo_l1ctl_inproc_set_handover_sink()`.
 - Neighbours' BSICs during a call: `GSM_L1_NEIGH_ID_IND` in `gsm_l1.h`. On a traffic channel layer 1
   searches the cells of `GSM_L1_NEIGH_PM_REQ` in the idle frames without being asked.
+- Calls whose radio link fails are re-established (TS 24.008, 4.5.1.6). Added `L23_CALL_LOST` to
+  `enum l23_call_state`: the state from the failure until the call goes on or ends. New lines
+  `telephony: call lost its radio link` and `telephony: call re-established`.

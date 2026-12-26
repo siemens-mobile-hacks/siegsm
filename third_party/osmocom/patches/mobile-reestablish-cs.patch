@@ -1,0 +1,115 @@
+mobile: choose the cell for a call re-establishment
+
+TS 45.008, 6.7.2: the serving cell and its neighbours, the strongest first and
+at most six, with a permitted NCC, and only cells that allow the
+re-establishment. MM hears when there is none.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
+@@ -522,6 +522,35 @@ static void gsm322_unselect_cell(struct gsm322_cellsel *cs)
+ 	memset(&cs->sel_cgi, 0, sizeof(cs->sel_cgi));
+ }
+ 
++#define REEST_CELLS	6
++
++/* the connection that was lost */
++static struct {
++	bool lost;
++	int arfci;		/* its cell */
++	uint8_t ncc_permitted;	/* and the neighbours' */
++	unsigned int tried;
++} reest;
++
++/* RR has lost the connection and is about to return to idle mode. */
++void gsm322_link_lost(struct osmocom_ms *ms)
++{
++	const struct gsm322_cellsel *cs = &ms->cellsel;
++	const struct gsm48_sysinfo *s = cs->si;
++
++	reest.lost = true;
++	reest.arfci = cs->arfci;
++	reest.ncc_permitted = s && s->si6 ? s->nb_ncc_permitted_si6 : 0xff;
++	reest.tried = 0;
++}
++
++static bool gsm322_reestablishing(const struct osmocom_ms *ms)
++{
++	return ms->mmlayer.state == GSM48_MM_ST_WAIT_REEST
++	    && (ms->cellsel.state == GSM322_C5_CHOOSE_CELL
++	     || ms->cellsel.state == GSM322_C9_CHOOSE_ANY_CELL);
++}
++
+ /* print to DCS logging */
+ static void print_dcs(void *priv, const char *fmt, ...)
+ {
+@@ -2058,6 +2087,14 @@ static int gsm322_cs_select(struct osmocom_ms *ms, int index, const struct osmo_
+ 			continue;
+ 		}
+ 
++		if (gsm322_reestablishing(ms) && (s->reest_denied
++		 || (i != reest.arfci && !(reest.ncc_permitted >> (s->bsic >> 3 & 7) & 1)))) {
++			LOGP(DCS, LOGL_INFO, "Skip ARFCN %s: No call "
++				"re-establishment there.\n",
++				gsm_print_arfcn(index2arfcn(i)));
++			continue;
++		}
++
+ 		/* store temporary available and allowable flag */
+ 		cs->list[i].flags |= GSM322_CS_FLAG_TEMP_AA;
+ 
+@@ -2265,6 +2302,12 @@ static int gsm322_search_end(struct osmocom_ms *ms)
+ 		break;
+ 
+ 	default:
++		if (gsm322_reestablishing(ms)) {
++			nmsg = gsm48_mmevent_msgb_alloc(GSM48_MM_EVENT_NO_CELL_FOUND);
++			if (!nmsg)
++				return -ENOMEM;
++			gsm48_mmevent_msg(ms, nmsg);
++		}
+ 		/* we start normal cell selection if this fails */
+ 		if (cs->state == GSM322_C2_STORED_CELL_SEL
+ 		 || cs->state == GSM322_C5_CHOOSE_CELL) {
+@@ -2387,6 +2430,11 @@ static int gsm322_cs_scan(struct osmocom_ms *ms)
+ 	}
+ 	cs->scan_state = weight;
+ 
++	if (weight && gsm322_reestablishing(ms) && reest.tried++ >= REEST_CELLS) {
++		LOGP(DCS, LOGL_INFO, "No cell among the strongest.\n");
++		weight = 0;
++	}
++
+ 	/* if all frequencies have been searched */
+ 	if (!weight) {
+ 		gsm322_dump_cs_list(cs, GSM322_CS_FLAG_SYSINFO, print_dcs,
+@@ -3701,8 +3749,11 @@ static int gsm322_cs_choose(struct osmocom_ms *ms)
+ 	struct gsm322_cellsel *cs = &ms->cellsel;
+ 	struct gsm48_rrlayer *rr = &ms->rrlayer;
+ 	struct gsm322_ba_list *ba = NULL;
++	static struct gsm322_ba_list none;
++	bool lost = reest.lost;
+ 	int i;
+ 
++	reest.lost = false;
+ 	/* NOTE: The call to this function is synchron to RR layer, so
+ 	 * we may access the BA range there.
+ 	 */
+@@ -3720,6 +3771,8 @@ static int gsm322_cs_choose(struct osmocom_ms *ms)
+ 		}
+ 	}
+ 
++	if (!ba && lost)
++		ba = &none;
+ 	if (!ba) {
+ 		struct msgb *nmsg;
+ 
+@@ -3738,7 +3791,8 @@ static int gsm322_cs_choose(struct osmocom_ms *ms)
+ 	/* flag all frequencies that are in current band allocation */
+ 	for (i = 0; i <= 1023+299; i++) {
+ 		if (cs->state == GSM322_C5_CHOOSE_CELL) {
+-			if ((ba->freq[i >> 3] & (1 << (i & 7)))) {
++			if ((ba->freq[i >> 3] & (1 << (i & 7)))
++			 || (lost && i == reest.arfci)) {
+ 				cs->list[i].flags |= GSM322_CS_FLAG_BA;
+ 			} else {
+ 				cs->list[i].flags &= ~GSM322_CS_FLAG_BA;

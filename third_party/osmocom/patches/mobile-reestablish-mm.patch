@@ -1,0 +1,322 @@
+mobile: re-establish calls after a radio link failure
+
+TS 24.008, 4.5.1.6. Calls wait in WAIT FOR REESTABLISH until a cell is
+selected, which then gets a CM RE-ESTABLISHMENT REQUEST. Everything that ends
+the wait without a cell, or the request without an accept, releases them.
+CM SERVICE REJECT for the last connection starts T3240, as 4.5.1.1 asks.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
+@@ -66,6 +66,12 @@ static int gsm48_mm_group_reject(struct osmocom_ms *ms, struct msgb *msg);
+ static int gsm48_mm_group_rel_req(struct osmocom_ms *ms, struct msgb *msg);
+ static int gsm48_mm_uplink_reject(struct osmocom_ms *ms, struct msgb *msg);
+ 
++/* The time to find a cell after a radio link failure (TS 45.008, 6.7.2, allows
++ * 20 s; EL71 A0DA87C6 takes 18 s) */
++#define REEST_SEARCH_S	18
++
++static struct osmo_timer_list reest_timer;
++
+ /*
+  * notes
+  */
+@@ -1131,6 +1137,9 @@ static void new_mm_state(struct gsm48_mmlayer *mm, int state, int substate)
+ 		}
+ 	}
+ 
++	if (state != GSM48_MM_ST_WAIT_REEST)
++		osmo_timer_del(&reest_timer);
++
+ 	/* remember most recent substate */
+ 	if (mm->state == GSM48_MM_ST_MM_IDLE)
+ 		mm->mr_substate = mm->substate;
+@@ -1550,6 +1559,7 @@ int gsm48_mm_exit(struct osmocom_ms *ms)
+ 	stop_mm_t3220(mm);
+ 	stop_mm_t3230(mm);
+ 	stop_mm_t3240(mm);
++	osmo_timer_del(&reest_timer);
+ 
+ 	return 0;
+ }
+@@ -1661,6 +1671,21 @@ void mm_conn_free(struct gsm48_mm_conn *conn)
+ 	talloc_free(conn);
+ }
+ 
++enum { RELEASE_PENDING, RELEASE_ALL, RELEASE_NOT_REEST };
++
++static bool gsm48_mm_conn_ends(const struct gsm48_mm_conn *conn, int which)
++{
++	switch (which) {
++	case RELEASE_PENDING:
++		return conn->state == GSM48_MMXX_ST_CONN_PEND
++		    || conn->state == GSM48_MMXX_ST_REESTPEND;
++	case RELEASE_NOT_REEST:
++		return conn->state != GSM48_MMXX_ST_REESTPEND;
++	default:
++		return true;
++	}
++}
++
+ /* support function to release pending/all ongoing MM connections */
+ static int gsm48_mm_release_mm_conn(struct osmocom_ms *ms, int abort_any,
+ 				    uint8_t cause, int error, uint8_t sapi)
+@@ -1683,7 +1708,7 @@ static int gsm48_mm_release_mm_conn(struct osmocom_ms *ms, int abort_any,
+ 	/* release MM connection(s) */
+ 	llist_for_each_entry_safe(conn, conn2, &mm->mm_conn, list) {
+ 		/* abort any OR the pending connection */
+-		if ((abort_any || conn->state == GSM48_MMXX_ST_CONN_PEND)
++		if (gsm48_mm_conn_ends(conn, abort_any)
+ 		 && (sapi == conn->sapi || sapi == 0)) {
+ 			/* send MMXX-REL-IND or MMXX-ERR-IND */
+ 			switch(conn->protocol) {
+@@ -3234,9 +3259,10 @@ static int gsm48_mm_rx_cm_service_rej(struct osmocom_ms *ms, struct msgb *msg)
+ 	gsm48_mm_release_mm_conn(ms, abort_any, 16, 0, 0);
+ 
+ 	/* state depends on the existence of remaining MM connections */
+-	if (llist_empty(&mm->mm_conn))
++	if (llist_empty(&mm->mm_conn)) {
++		start_mm_t3240(mm);
+ 		new_mm_state(mm, GSM48_MM_ST_WAIT_NETWORK_CMD, 0);
+-	else
++	} else
+ 		new_mm_state(mm, GSM48_MM_ST_MM_CONN_ACTIVE, 0);
+ 
+ 	return 0;
+@@ -3536,6 +3562,21 @@ static int gsm48_mm_conn_go_dedic(struct osmocom_ms *ms)
+ 	struct gsm48_mmlayer *mm = &ms->mmlayer;
+ 	struct gsm48_mm_conn *conn, *conn_found = NULL;
+ 	struct msgb *nmsg;
++	bool resumed = false;
++
++	llist_for_each_entry(conn, &mm->mm_conn, list) {
++		if (conn->state != GSM48_MMXX_ST_REESTPEND)
++			continue;
++		new_conn_state(conn, GSM48_MMXX_ST_DEDICATED);
++		nmsg = gsm48_mmxx_msgb_alloc(GSM48_MMCC_REEST_CNF, conn->ref,
++			conn->transaction_id, conn->sapi);
++		if (!nmsg)
++			return -ENOMEM;
++		gsm48_mmxx_upmsg(ms, nmsg);
++		resumed = true;
++	}
++	if (resumed)
++		return 0;
+ 
+ 	/* the first and only pending connection is the recent requested */
+ 	llist_for_each_entry(conn, &mm->mm_conn, list) {
+@@ -3689,6 +3730,150 @@ static int gsm48_mm_abort_mm_con(struct osmocom_ms *ms, struct msgb *msg)
+ 	return gsm48_mm_return_idle(ms, NULL);
+ }
+ 
++/*
++ * 4.5.1.6 call re-establishment
++ */
++
++/* The attempt has ended before a request was sent. */
++static int gsm48_mm_reest_over(struct osmocom_ms *ms)
++{
++	struct gsm322_cellsel *cs = &ms->cellsel;
++
++	if (cs->state == GSM322_C3_CAMPED_NORMALLY
++	 || cs->state == GSM322_C7_CAMPED_ANY_CELL)
++		return gsm48_mm_return_idle(ms, NULL);
++	/* The selected cell will find MM as it does after a search. */
++	new_mm_state(&ms->mmlayer, GSM48_MM_ST_MM_IDLE,
++		gsm48_mm_set_plmn_search(ms));
++	return 0;
++}
++
++/* no cell for the calls */
++static int gsm48_mm_reest_fail(struct osmocom_ms *ms, struct msgb *msg)
++{
++	LOGP(DMM, LOGL_NOTICE, "No cell to re-establish the call.\n");
++	gsm48_mm_release_mm_conn(ms, RELEASE_ALL, 47, 0, 0);
++
++	return gsm48_mm_reest_over(ms);
++}
++
++static void gsm48_mm_reest_timeout(void *arg)
++{
++	struct gsm48_mmlayer *mm = arg;
++
++	if (mm->state == GSM48_MM_ST_WAIT_REEST)
++		gsm48_mm_reest_fail(mm->ms, NULL);
++}
++
++/* RR has lost the connection: the calls wait for another one, all else ends */
++static int gsm48_mm_link_lost(struct osmocom_ms *ms, struct msgb *msg)
++{
++	struct gsm48_mmlayer *mm = &ms->mmlayer;
++	struct gsm48_rr_hdr *rrh = (struct gsm48_rr_hdr *)msg->data;
++	struct gsm48_mm_conn *conn;
++	struct msgb *nmsg;
++	bool calls = false;
++
++	if (rrh->cause == RR_REL_CAUSE_LOST_SIGNAL
++	 || rrh->cause == RR_REL_CAUSE_LINK_FAILURE) {
++		llist_for_each_entry(conn, &mm->mm_conn, list) {
++			if (conn->protocol != GSM48_PDISC_CC
++			 || conn->state == GSM48_MMXX_ST_CONN_PEND)
++				continue;
++			new_conn_state(conn, GSM48_MMXX_ST_REESTPEND);
++			calls = true;
++		}
++	}
++	if (!calls)
++		return gsm48_mm_abort_mm_con(ms, msg);
++
++	stop_mm_t3230(mm);
++	stop_mm_t3240(mm);
++	gsm48_mm_release_mm_conn(ms, RELEASE_NOT_REEST, 47,
++		rrh->msg_type == GSM48_RR_ABORT_IND, 0);
++
++	new_mm_state(mm, GSM48_MM_ST_WAIT_REEST, 0);
++	osmo_timer_setup(&reest_timer, gsm48_mm_reest_timeout, mm);
++	osmo_timer_schedule(&reest_timer, REEST_SEARCH_S, 0);
++
++	/* CC releases those that are not in the active state */
++	llist_for_each_entry(conn, &mm->mm_conn, list) {
++		nmsg = gsm48_mmxx_msgb_alloc(GSM48_MMCC_ERR_IND, conn->ref,
++			conn->transaction_id, conn->sapi);
++		if (!nmsg)
++			return -ENOMEM;
++		((struct gsm48_mmxx_hdr *)nmsg->data)->cause = 47;
++		gsm48_mmxx_upmsg(ms, nmsg);
++	}
++
++	return 0;
++}
++
++/* a cell was selected: request a channel for the calls */
++static int gsm48_mm_reest(struct osmocom_ms *ms, struct msgb *msg)
++{
++	struct gsm48_mmlayer *mm = &ms->mmlayer;
++	struct gsm_subscriber *subscr = &ms->subscr;
++	struct msgb *nmsg;
++	struct gsm48_hdr *ngh;
++	uint8_t *p;
++
++	LOGP(DMM, LOGL_INFO, "CM RE-ESTABLISHMENT REQUEST\n");
++
++	nmsg = gsm48_l3_msgb_alloc();
++	if (!nmsg)
++		return gsm48_mm_reest_fail(ms, NULL);
++	ngh = (struct gsm48_hdr *)msgb_put(nmsg, sizeof(*ngh));
++	ngh->proto_discr = GSM48_PDISC_MM;
++	ngh->msg_type = GSM48_MT_MM_CM_REEST_REQ;
++	*msgb_put(nmsg, 1) = gsm_subscr_get_key_seq(ms, subscr);
++	p = msgb_put(nmsg, 1 + sizeof(struct gsm48_classmark2));
++	p[0] = sizeof(struct gsm48_classmark2);
++	gsm48_rr_enc_cm2(ms, (struct gsm48_classmark2 *)(p + 1),
++		ms->cellsel.sel_arfcn);
++	if (!subscr->sim_valid)
++		gsm48_encode_mi_lv(ms, nmsg, GSM_MI_TYPE_IMEI, false);
++	else if (subscr->tmsi == GSM_RESERVED_TMSI)
++		gsm48_encode_mi_lv(ms, nmsg, GSM_MI_TYPE_IMSI, false);
++	else {
++		struct gsm48_loc_area_id lai;
++
++		gsm48_encode_mi_lv(ms, nmsg, GSM_MI_TYPE_TMSI, false);
++		/* the area in which the TMSI was given */
++		gsm48_generate_lai2(&lai, &subscr->lai);
++		msgb_tv_fixed_put(nmsg, GSM48_IE_LOCATION_AREA, sizeof(lai),
++			(const uint8_t *)&lai);
++	}
++
++	mm->est_cause = RR_EST_CAUSE_REESTAB_TCH_F;
++	new_mm_state(mm, GSM48_MM_ST_WAIT_RR_CONN_MM_CON, 0);
++
++	return gsm48_mm_to_rr(ms, nmsg, GSM48_RR_EST_REQ, 0, mm->est_cause);
++}
++
++/* CC gives a waiting call up */
++static int gsm48_mm_release_reest(struct osmocom_ms *ms, struct msgb *msg)
++{
++	struct gsm48_mmlayer *mm = &ms->mmlayer;
++	struct gsm48_mmxx_hdr *mmh = (struct gsm48_mmxx_hdr *)msg->data;
++	struct gsm48_mm_conn *conn;
++
++	conn = mm_conn_by_ref_and_class(mm, mmh->ref, (mmh->msg_type & GSM48_MMXX_MASK));
++	if (conn)
++		mm_conn_free(conn);
++
++	return llist_empty(&mm->mm_conn) ? gsm48_mm_reest_over(ms) : 0;
++}
++
++/* The radio connection has gone already: there is nothing to detach with. */
++static int gsm48_mm_reest_detach(struct osmocom_ms *ms, struct msgb *msg)
++{
++	gsm48_mm_release_mm_conn(ms, RELEASE_ALL, 16, 0, 0);
++	gsm48_mm_reest_over(ms);
++
++	return gsm48_mm_imsi_detach_end(ms, msg);
++}
++
+ /* 4.5.1.2 timeout is received during MM connection establishment */
+ static int gsm48_mm_timeout_mm_con(struct osmocom_ms *ms, struct msgb *msg)
+ {
+@@ -4517,6 +4702,9 @@ static struct downstate {
+ 	{SBIT(GSM48_MM_ST_WAIT_RR_CONN_MM_CON), ALL_STATES,
+ 	 GSM48_MMBCC_REL_REQ, gsm48_mm_release_wait_rr},
+ 
++	{SBIT(GSM48_MM_ST_WAIT_REEST), ALL_STATES,
++	 GSM48_MMCC_REL_REQ, gsm48_mm_release_reest},
++
+ 	/* Group transmit mode */
+ 	{SBIT(GSM48_MM_ST_WAIT_RR_CONN_VGCS) |
+ 	 SBIT(GSM48_MM_ST_MM_CONN_ACTIVE_VGCS), ALL_STATES,
+@@ -4649,22 +4837,21 @@ static struct rrdatastate {
+ 
+ 	/* MM connection (REL/ABORT) */
+ 	{SBIT(GSM48_MM_ST_WAIT_RR_CONN_MM_CON) |
+-	 SBIT(GSM48_MM_ST_WAIT_OUT_MM_CONN) |
+-	 SBIT(GSM48_MM_ST_WAIT_ADD_OUT_MM_CON), /* 4.5.1.2 */
++	 SBIT(GSM48_MM_ST_WAIT_OUT_MM_CONN), /* 4.5.1.2 */
+ 	 GSM48_RR_REL_IND, gsm48_mm_abort_mm_con},
+ 
+ 	{SBIT(GSM48_MM_ST_WAIT_RR_CONN_MM_CON) |
+-	 SBIT(GSM48_MM_ST_WAIT_OUT_MM_CONN) |
+-	 SBIT(GSM48_MM_ST_WAIT_ADD_OUT_MM_CON), /* 4.5.1.2 */
++	 SBIT(GSM48_MM_ST_WAIT_OUT_MM_CONN), /* 4.5.1.2 */
+ 	 GSM48_RR_ABORT_IND, gsm48_mm_abort_mm_con},
+ 
+ 	/* MM connection (REL/ABORT with re-establishment possibility) */
+-	{SBIT(GSM48_MM_ST_MM_CONN_ACTIVE), /* not supported */
+-	 GSM48_RR_REL_IND, gsm48_mm_abort_mm_con},
++	{SBIT(GSM48_MM_ST_MM_CONN_ACTIVE) |
++	 SBIT(GSM48_MM_ST_WAIT_ADD_OUT_MM_CON), /* 4.5.2.3 */
++	 GSM48_RR_REL_IND, gsm48_mm_link_lost},
+ 
+ 	{SBIT(GSM48_MM_ST_MM_CONN_ACTIVE) |
+-	 SBIT(GSM48_MM_ST_WAIT_ADD_OUT_MM_CON), /* not supported */
+-	 GSM48_RR_ABORT_IND, gsm48_mm_abort_mm_con},
++	 SBIT(GSM48_MM_ST_WAIT_ADD_OUT_MM_CON), /* 4.5.2.3 */
++	 GSM48_RR_ABORT_IND, gsm48_mm_link_lost},
+ 
+ 	/* Group call */
+ 	{ALL_STATES,
+@@ -4962,6 +5149,16 @@ static struct eventstate {
+ 	int		type;
+ 	int		(*rout) (struct osmocom_ms *ms, struct msgb *msg);
+ } eventstatelist[] = {
++	/* 4.5.1.6 call re-establishment */
++	{SBIT(GSM48_MM_ST_WAIT_REEST), ALL_STATES,
++	 GSM48_MM_EVENT_NO_CELL_FOUND, gsm48_mm_reest_fail},
++
++	{SBIT(GSM48_MM_ST_WAIT_REEST), ALL_STATES,
++	 GSM48_MM_EVENT_CELL_SELECTED, gsm48_mm_reest},
++
++	{SBIT(GSM48_MM_ST_WAIT_REEST), ALL_STATES,
++	 GSM48_MM_EVENT_IMSI_DETACH, gsm48_mm_reest_detach},
++
+ 	/* 4.2.3 return to MM IDLE */
+ 	{ALL_STATES - SBIT(GSM48_MM_ST_MM_IDLE), ALL_STATES,
+ 	 GSM48_MM_EVENT_NO_CELL_FOUND, gsm48_mm_no_cell_found},
+@@ -5076,7 +5273,6 @@ static struct eventstate {
+ 	{SBIT(GSM48_MM_ST_WAIT_OUT_MM_CONN) |
+ 	 SBIT(GSM48_MM_ST_MM_CONN_ACTIVE) |
+ 	 SBIT(GSM48_MM_ST_PROCESS_CM_SERV_P) |
+-	 SBIT(GSM48_MM_ST_WAIT_REEST) |
+ 	 SBIT(GSM48_MM_ST_WAIT_ADD_OUT_MM_CON) |
+ 	 SBIT(GSM48_MM_ST_WAIT_NETWORK_CMD), ALL_STATES, /* we can release */
+ 	 GSM48_MM_EVENT_IMSI_DETACH, gsm48_mm_imsi_detach_release},

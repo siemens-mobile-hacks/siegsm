@@ -265,6 +265,14 @@ static void test_both_gone(void) {
 	assert(carrier == 30);
 	pass(12000);
 	assert(ms.rrlayer.state == GSM48_RR_ST_IDLE && released);
+	/* MM hears of a lost link, not of a release. */
+	struct msgb *msg;
+	uint8_t cause = 0;
+	while ((msg = msgb_dequeue(&ms.mmlayer.rr_upqueue))) {
+		cause = ((struct gsm48_rr_hdr *)msg->data)->cause;
+		msgb_free(msg);
+	}
+	assert(cause == RR_REL_CAUSE_LINK_FAILURE);
 	unsigned int frames = air.count;
 
 	pass(5000);

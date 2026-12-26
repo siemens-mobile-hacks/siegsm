@@ -82,8 +82,12 @@ static int record_crypto(uint8_t algo, const uint8_t *key, uint8_t len) {
 #define l1ctl_tx_param_req(ms, advance, power) (seen.ta = (advance), 0)
 #define l1ctl_tx_data_req(ms, msg, chan, link) (msgb_free(msg), 0)
 #define gsm322_access_failed record_access_failed
+#define gsm322_link_lost record_link_lost
+#define gsm322_c_event record_cell_event
 #include "gsm48_rr.c"
 #undef gsm322_access_failed
+#undef gsm322_link_lost
+#undef gsm322_c_event
 #undef osmo_timer_schedule
 
 struct l23_global_config l23_cfg;
@@ -99,6 +103,28 @@ int gsm_l1_tch_quality(void) {
 
 int gsm_l1_tch_rxlev(void) {
 	return -1;
+}
+
+static struct {
+	unsigned int events, lost;
+	bool same_cell, lost_first;
+} idle; /* what the cell selection hears at the end of a connection */
+
+void record_link_lost(struct osmocom_ms *ms) {
+	(void)ms;
+	idle.lost++;
+}
+
+int record_cell_event(struct osmocom_ms *ms, struct msgb *msg) {
+	const struct gsm322_msg *gm = (void *)msg->data;
+
+	(void)ms;
+	if (gm->msg_type == GSM322_EVENT_RET_IDLE) {
+		idle.events++;
+		idle.same_cell = gm->same_cell;
+		idle.lost_first = idle.lost;
+	}
+	return 0;
 }
 
 void record_access_failed(void) {
@@ -444,7 +470,7 @@ static void test_handover_fails(void) {
 	leave(0x0a, NULL, 0);
 	event(GSM_L1_HANDOVER_FAILED, 0, 0, 0);
 	confirm(gsm48_rr_rel_ind);
-	assert(ms.rrlayer.state == GSM48_RR_ST_REL_PEND && !ms.rrlayer.modify_state);
+	assert(ms.rrlayer.state == GSM48_RR_ST_IDLE && !ms.rrlayer.modify_state);
 	assert(!llist_empty(&ms.mmlayer.rr_upqueue));
 }
 
@@ -793,6 +819,112 @@ static void test_access_classes(void) {
 	}
 }
 
+/* The end of a connection for MM: the message, its cause, and what the cell selection was told. */
+static void ends(uint32_t type, uint8_t cause, bool lost) {
+	struct msgb *msg = msgb_dequeue(&ms.mmlayer.rr_upqueue);
+	const struct gsm48_rr_hdr *h = (void *)msg->data;
+
+	assert(h->msg_type == type && h->cause == cause && ms.rrlayer.state == GSM48_RR_ST_IDLE);
+	assert(idle.events == 1 && idle.lost == lost && idle.lost_first == lost && !link_lost);
+	msgb_free(msg);
+	assert(!msgb_dequeue(&ms.mmlayer.rr_upqueue));
+}
+
+static void connection(void) {
+	dedicated();
+	memset(&idle, 0, sizeof(idle));
+}
+
+/* MM re-establishes a call only when the link was lost. */
+static void test_link_lost(void) {
+	uint8_t release[] = {0x06, GSM48_MT_RR_CHAN_REL, 0};
+
+	connection();
+	ms.rrlayer.est_cause = RR_EST_CAUSE_LOC_UPD;
+	assert(gsm48_rr_los(&ms) == 0 && seen.prim == RSL_MT_REL_REQ);
+	confirm(gsm48_rr_rel_cnf);
+	ends(GSM48_RR_REL_IND, RR_REL_CAUSE_LOST_SIGNAL, true);
+	assert(!idle.same_cell);
+
+	/* The next connection has nothing of it. */
+	connection();
+	ms.rrlayer.est_cause = RR_EST_CAUSE_LOC_UPD;
+	receive(gsm48_rr_rx_chan_rel, release, sizeof(release));
+	confirm(gsm48_rr_rel_cnf);
+	ends(GSM48_RR_REL_IND, RR_REL_CAUSE_NORMAL, false);
+	assert(idle.same_cell);
+
+	/* The signal goes while the network's release is under way. */
+	connection();
+	receive(gsm48_rr_rx_chan_rel, release, sizeof(release));
+	gsm48_rr_los(&ms);
+	confirm(gsm48_rr_rel_cnf);
+	ends(GSM48_RR_REL_IND, RR_REL_CAUSE_NORMAL, false);
+
+	/* Layer 2 gives up. */
+	connection();
+	struct msgb *msg = gsm48_l3_msgb_alloc();
+	struct abis_rsl_rll_hdr *rllh = (void *)msgb_put(msg, sizeof(*rllh) + 3);
+	memset(rllh, 0, sizeof(*rllh));
+	memcpy(rllh->data, (uint8_t[]){RSL_IE_RLM_CAUSE, 1, RLL_CAUSE_SEQ_ERR}, 3);
+	msg->l2h = (void *)rllh;
+	gsm48_rr_mdl_error_ind(&ms, msg);
+	msgb_free(msg);
+	ends(GSM48_RR_ABORT_IND, RR_REL_CAUSE_LINK_FAILURE, true);
+
+	/* The channel to come back to after a failed assignment or handover is gone too. */
+	for (int i = 0; i < 4; i++) {
+		connection();
+		ms.rrlayer.modify_state = i & 1 ? GSM48_RR_MOD_HANDO_RESUME : GSM48_RR_MOD_ASSIGN_RESUME;
+		confirm(i & 2 ? gsm48_rr_rel_ind : gsm48_rr_rel_cnf);
+		ends(GSM48_RR_REL_IND, RR_REL_CAUSE_LINK_FAILURE, true);
+		assert(!ms.rrlayer.modify_state);
+	}
+}
+
+/* The channel request after a lost connection on this channel, in a cell with this NECI. */
+static uint8_t request_after(uint8_t chan_nr, uint8_t neci, uint8_t mask) {
+	struct msgb *msg = gsm48_rr_msgb_alloc(GSM48_RR_EST_REQ);
+
+	connection();
+	ms.rrlayer.cd_now.chan_nr = chan_nr;
+	gsm48_rr_los(&ms);
+	confirm(gsm48_rr_rel_cnf);
+	msgb_free(msgb_dequeue(&ms.mmlayer.rr_upqueue));
+	assert(ms.rrlayer.state == GSM48_RR_ST_IDLE);
+	request_channel(10, false, 0);
+	ms.rrlayer.state = GSM48_RR_ST_IDLE;
+	ms.cellsel.state = GSM322_C3_CAMPED_NORMALLY;
+	ms.subscr.acc_class = 1;
+	si.neci = neci;
+	((struct gsm48_rr_hdr *)msg->data)->cause = RR_EST_CAUSE_REESTAB_TCH_F;
+	msg->l3h = msgb_put(msg, 2);
+	assert(gsm48_rr_est_req(&ms, msg) == 0 && ms.rrlayer.state == GSM48_RR_ST_CONN_PEND);
+	msgb_free(msg);
+	assert(ms.rrlayer.chan_req_mask == mask);
+	return ms.rrlayer.chan_req_val;
+}
+
+/* TS 44.018, table 9.1.8.1. */
+static void test_reestablishment_request(void) {
+	assert(request_after(0x0a, 0, 0x1f) == 0xc0);
+	assert(request_after(0x0a, 1, 0x1f) == 0xc0);
+	assert(request_after(0x12, 0, 0x1f) == 0xc0);
+	assert(request_after(0x12, 1, 0x03) == 0x68);
+	assert(request_after(0x1a, 1, 0x03) == 0x68);
+	assert(request_after(0x41, 1, 0x1f) == 0xc0);
+
+	/* An emergency call without service comes back on any cell, unless the cell bars those. */
+	for (unsigned int barred = 0; barred < 2; barred++) {
+		request_channel(10, false, 0);
+		ms.subscr.acc_class = 1;
+		ms.cellsel.state = GSM322_C7_CAMPED_ANY_CELL;
+		ms.cellsel.sel_si.class_barr = barred ? 0x0400 : 0x0001;
+		assert(establish(RR_EST_CAUSE_REESTAB_TCH_F) == (barred ? RR_REL_CAUSE_NOT_AUTHORIZED : 0));
+		assert(establish(RR_EST_CAUSE_ORIG_TCHF) == RR_REL_CAUSE_EMERGENCY_ONLY);
+	}
+}
+
 int main(void) {
 	osmo_init_logging2(NULL, &log_info);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
@@ -806,6 +938,8 @@ int main(void) {
 	test_access_fails();
 	test_reject_wait();
 	test_access_classes();
+	test_link_lost();
+	test_reestablishment_request();
 	test_handover_refused();
 	test_handover_not_synchronised();
 	test_handover_synchronised();

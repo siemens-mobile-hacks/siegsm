@@ -75,6 +75,7 @@ static void start(int state) {
 	}
 	phone = talloc_zero(NULL, struct osmocom_ms);
 	INIT_LLIST_HEAD(&phone->trans_list);
+	INIT_LLIST_HEAD(&phone->mmlayer.mm_conn);
 	phone->started = true;
 	phone->mncc_entity.mncc_recv = receive;
 	gsm48_cc_init(phone);

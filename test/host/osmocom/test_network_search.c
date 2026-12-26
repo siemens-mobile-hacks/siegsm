@@ -38,17 +38,22 @@ static struct gsm322_plmn *plmn;
 static struct gsm_subscriber *sim;
 
 /* DCS 1800 channels: no band flags. */
-#define CHANNELS 6
+#define CHANNELS 9
 #define FIRST 600
 static struct air {
 	uint8_t level;
 	uint16_t mcc, mnc, lac;
+	uint8_t ncc;
+	bool no_calls_back; /* call re-establishment not allowed */
 } air[CHANNELS];
 
 static unsigned scan_from, scan_to; /* channel indices, 0 without a scan */
 static int tuned;
 static unsigned scans;
 static int mm_last;
+static unsigned mm_no_cell;
+static int tried[16];
+static unsigned tries; /* cells whose system information was read in the search */
 
 static int scan(struct osmocom_ms *ms, uint16_t from, uint16_t to) {
 	assert(from >= FIRST && to >= from && to < FIRST + CHANNELS);
@@ -65,6 +70,7 @@ static int tune(struct osmocom_ms *ms, uint16_t arfcn) {
 
 static int mm_event(struct osmocom_ms *ms, struct msgb *msg) {
 	mm_last = ((struct gsm48_mm_event *)msg->data)->msg_type;
+	mm_no_cell += mm_last == GSM48_MM_EVENT_NO_CELL_FOUND;
 	msgb_free(msg);
 	return 0;
 }
@@ -94,7 +100,11 @@ static void run(void) {
 			if (cs->state == GSM322_C3_CAMPED_NORMALLY || cs->state == GSM322_C7_CAMPED_ANY_CELL)
 				continue;
 			assert(cell->level);
+			if (tries < ARRAY_SIZE(tried))
+				tried[tries++] = cs->arfcn;
 			cs->si->si1 = cs->si->si2 = cs->si->si3 = 1;
+			cs->si->bsic = cell->ncc << 3;
+			cs->si->reest_denied = cell->no_calls_back;
 			cs->si->rxlev_acc_min_db = -110;
 			cs->si->lai.plmn = (struct osmo_plmn_id){.mcc = cell->mcc, .mnc = cell->mnc};
 			cs->si->lai.lac = cell->lac;
@@ -399,6 +409,102 @@ static void test_deaf_cell(void) {
 	}
 }
 
+/* A call in cell 0 with these neighbours. */
+static void call_in_first(unsigned neighbours) {
+	struct gsm48_sysinfo *si;
+
+	start(1, 1);
+	air[0] = (struct air){50, 1, 1, 5};
+	event(GSM322_EVENT_SWITCH_ON);
+	gsm322(GSM322_EVENT_LEAVE_IDLE, false);
+	si = cs->si;
+	si->si5 = si->si6 = 1;
+	si->nb_ncc_permitted_si6 = 1 << 2;
+	for (unsigned i = 1; i <= neighbours; i++) {
+		si->freq[FIRST + i].mask |= FREQ_TYPE_REP;
+		air[i] = (struct air){.level = 10 + 5 * i, .mcc = 1, .mnc = 1, .lac = 5, .ncc = 2};
+	}
+	mm_no_cell = tries = 0;
+}
+
+static void link_lost(void) {
+	gsm322_link_lost(phone);
+	phone->mmlayer.state = GSM48_MM_ST_WAIT_REEST;
+	gsm322(GSM322_EVENT_RET_IDLE, false);
+}
+
+static bool back_on(unsigned cell) {
+	return cs->state == GSM322_C3_CAMPED_NORMALLY && cs->sel_arfcn == FIRST + cell && !mm_no_cell &&
+	       mm_last == GSM48_MM_EVENT_CELL_SELECTED;
+}
+
+/* The cell for a call whose link was lost (TS 45.008, 6.7.2). */
+static void test_reestablishment(void) {
+	/* The strongest neighbour, or the serving cell, which its own list leaves out. */
+	call_in_first(3);
+	air[0].level = 0;
+	link_lost();
+	assert(back_on(3) && tries == 1);
+	call_in_first(3);
+	link_lost();
+	assert(back_on(0) && tries == 1);
+
+	/* No neighbour list. */
+	call_in_first(0);
+	link_lost();
+	assert(back_on(0));
+
+	/* A cell without call re-establishment, one of another country's network, another network. */
+	call_in_first(3);
+	air[0].no_calls_back = true;
+	air[3].ncc = 5;
+	air[2].mnc = 2;
+	link_lost();
+	assert(back_on(1) && tries == 4);
+	/* The serving cell's NCC needs no permission. */
+	call_in_first(1);
+	air[0].ncc = 7;
+	link_lost();
+	assert(back_on(0));
+
+	/* None: MM hears it once, and the search for service goes on. */
+	call_in_first(2);
+	for (unsigned i = 0; i <= 2; i++)
+		air[i].no_calls_back = true;
+	link_lost();
+	assert(mm_no_cell == 1 && on(1, 1) && mm_last == GSM48_MM_EVENT_CELL_SELECTED);
+
+	/* The seventh isn't tried. */
+	call_in_first(8);
+	for (unsigned i = 0; i <= 8; i++)
+		air[i].no_calls_back = i != 1;
+	air[0].level = 60;
+	link_lost();
+	assert(mm_no_cell == 1 && tried[5] == FIRST + 4 && on(1, 1));
+	call_in_first(8);
+	for (unsigned i = 0; i <= 8; i++)
+		air[i].no_calls_back = i != 4;
+	air[0].level = 60;
+	link_lost();
+	assert(back_on(4) && tries == 6);
+
+	/* The user hung up: any cell of the network will do. */
+	call_in_first(2);
+	air[0].level = 0;
+	air[2].no_calls_back = true;
+	gsm322_link_lost(phone);
+	phone->mmlayer.state = GSM48_MM_ST_MM_IDLE;
+	gsm322(GSM322_EVENT_RET_IDLE, false);
+	assert(back_on(2));
+
+	/* A released call returns as before: only the neighbour list counts. */
+	call_in_first(2);
+	air[2].no_calls_back = true;
+	air[2].ncc = 5;
+	gsm322(GSM322_EVENT_RET_IDLE, false);
+	assert(back_on(2) && tries == 1);
+}
+
 int main(void) {
 	osmo_init_logging2(NULL, &log_info);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
@@ -409,5 +515,6 @@ int main(void) {
 	test_limited();
 	test_equivalents();
 	test_deaf_cell();
+	test_reestablishment();
 	return 0;
 }

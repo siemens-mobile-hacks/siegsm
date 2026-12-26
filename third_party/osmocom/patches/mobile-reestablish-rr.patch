@@ -1,0 +1,127 @@
+mobile: tell a lost radio link from a released one
+
+MM re-establishes calls after LOST SIGNAL or LINK FAILURE, not after a
+release by the network, which has cause NORMAL. The channel request of a
+re-establishment depends on the rate of the lost channel (TS 44.018, table
+9.1.8.1). A call without a normal service, so an emergency call, may be
+re-established on any cell.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
+@@ -493,6 +493,13 @@ static struct {
+ /* This connection is on another cell than the one it was set up on. */
+ static bool ho_moved;
+ 
++/* This connection ends by itself, not by a release. */
++static bool link_lost;
++/* The last connection's traffic channel was a TCH/H. */
++static bool last_half_rate;
++
++void gsm322_link_lost(struct osmocom_ms *ms);
++
+ static void new_rr_state(struct gsm48_rrlayer *rr, int state)
+ {
+ 	struct osmocom_ms *ms = rr->ms;
+@@ -547,6 +554,7 @@ static void new_rr_state(struct gsm48_rrlayer *rr, int state)
+ 		/* free all pending messages */
+ 		while((msg = msgb_dequeue(&rr->downqueue)))
+ 			msgb_free(msg);
++		last_half_rate = (rr->cd_now.chan_nr & 0xf0) == RSL_CHAN_Lm_ACCHs;
+ 		/* clear all descriptions of last channel */
+ 		memset(&rr->cd_now, 0, sizeof(rr->cd_now));
+ 		/* reset ciphering */
+@@ -564,11 +572,14 @@ static void new_rr_state(struct gsm48_rrlayer *rr, int state)
+ 		if (!nmsg)
+ 			return;
+ 		/* return to same cell after LOC.UPD. */
+-		if (rr->est_cause == RR_EST_CAUSE_LOC_UPD && !ho_moved) {
++		if (rr->est_cause == RR_EST_CAUSE_LOC_UPD && !ho_moved && !link_lost) {
+ 			em = (struct gsm322_msg *) nmsg->data;
+ 			em->same_cell = 1;
+ 		}
+ 		ho_moved = false;
++		if (link_lost)
++			gsm322_link_lost(rr->ms);
++		link_lost = false;
+ 		gsm322_c_event(rr->ms, nmsg);
+ 		msgb_free(nmsg);
+ 		/* reset any BA range */
+@@ -4070,6 +4081,7 @@ int gsm48_rr_los(struct osmocom_ms *ms)
+ 		LOGP(DRR, LOGL_INFO, "LOS during dedicated mode, release "
+ 			"locally\n");
+ 
++		link_lost = true;
+ 		new_rr_state(rr, GSM48_RR_ST_REL_PEND);
+ 
+ 		/* release message */
+@@ -4548,8 +4560,9 @@ static int gsm48_rr_rel_ind(struct osmocom_ms *ms, struct msgb *msg)
+ 		return gsm48_rr_rel_cnf(ms, msg);
+ 	case GSM48_RR_MOD_ASSIGN_RESUME:
+ 	case GSM48_RR_MOD_HANDO_RESUME:
+-		rr->modify_state = GSM48_RR_MOD_NONE;
+-		break;
++		/* The old channel is gone as well, and nobody waits for a UA. */
++		gsm48_release_sapi3_link(ms);
++		return gsm48_rr_rel_cnf(ms, msg);
+ 	}
+ 
+ 	LOGP(DSUM, LOGL_INFO, "Radio link is released\n");
+@@ -5992,6 +6005,9 @@ static int gsm48_rr_est_req(struct osmocom_ms *ms, struct msgb *msg)
+ 	struct msgb *nmsg;
+ 	struct gsm48_rr_hdr *nrrh;
+ 	uint16_t acc_class;
++	bool any_cell = rrh->cause == RR_EST_CAUSE_EMERGENCY
++		|| (rrh->cause == RR_EST_CAUSE_REESTAB_TCH_F
++		 && cs->state == GSM322_C7_CAMPED_ANY_CELL);
+ 
+ 	/* Reject during group call. */
+ 	if (rr->vgcs.group_state != GSM48_RR_GST_OFF) {
+@@ -6036,8 +6052,7 @@ static int gsm48_rr_est_req(struct osmocom_ms *ms, struct msgb *msg)
+ 	}
+ 
+ 	/* check if camping */
+-	if (cs->state != GSM322_C3_CAMPED_NORMALLY
+-	 && rrh->cause != RR_EST_CAUSE_EMERGENCY) {
++	if (cs->state != GSM322_C3_CAMPED_NORMALLY && !any_cell) {
+ 		LOGP(DRR, LOGL_INFO, "Not camping normally, rejecting! "
+ 			"(cs->state = %d)\n", cs->state);
+ 		cause = RR_REL_CAUSE_EMERGENCY_ONLY;
+@@ -6066,7 +6081,7 @@ static int gsm48_rr_est_req(struct osmocom_ms *ms, struct msgb *msg)
+ 	}
+ 	acc_class = siegsm_access_classes(subscr, &cs->sel_cgi.lai.plmn) & 0xfbff;
+ 	/* bit 10 speaks for classes 0 to 9 */
+-	if (rrh->cause == RR_EST_CAUSE_EMERGENCY)
++	if (any_cell)
+ 		acc_class = (acc_class & 0xf800) | 0x0400;
+ 	if (!subscr->acc_barr && !(acc_class & (s->class_barr ^ 0xffff))) {
+ 		LOGP(DRR, LOGL_INFO, "Cell barred for our access class (access "
+@@ -6075,6 +6090,9 @@ static int gsm48_rr_est_req(struct osmocom_ms *ms, struct msgb *msg)
+ 		goto reject;
+ 	}
+ 
++	if (rrh->cause == RR_EST_CAUSE_REESTAB_TCH_F && last_half_rate)
++		rrh->cause = RR_EST_CAUSE_REESTAB_TCH_H;
++
+ 	/* requested by RR */
+ 	rr->rr_est_req = 1;
+ 
+@@ -6856,6 +6874,11 @@ static int gsm48_rr_rel_cnf(struct osmocom_ms *ms, struct msgb *msg)
+ 		break;
+ 	}
+ 
++	if (cause == RR_REL_CAUSE_LINK_FAILURE)
++		link_lost = true;
++	else if (link_lost)
++		cause = RR_REL_CAUSE_LOST_SIGNAL;
++
+ 	LOGP(DSUM, LOGL_INFO, "Requested channel aborted\n");
+ 
+ 	/* stop T3211 if running */
+@@ -6931,6 +6954,7 @@ static int gsm48_rr_mdl_error_ind(struct osmocom_ms *ms, struct msgb *msg)
+ 
+ 	/* only for main signalling link */
+ 	if ((link_id & 7) == 0) {
++		link_lost = true;
+ 		/* return idle */
+ 		new_rr_state(rr, GSM48_RR_ST_IDLE);
+ 		/* release SAPI 3 link, if exits */
