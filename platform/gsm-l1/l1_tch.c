@@ -393,11 +393,11 @@ void l1_tch_frame_start(void) {
 		/* The frame starting now runs to the end of its timeslot tn: the next interrupt is the
 		 * timeslot's frame. */
 		frame_tn = l1.dm_tn;
-		l1hw_tpu_frame_ticks(L1HW_TPU_FRAME_TICKS + TS_TICKS * frame_tn);
+		l1_frame_shift(L1HW_TPU_FRAME_TICKS + TS_TICKS * frame_tn);
 	} else if (l1.tch_phase == 3u) {
 		/* The frame runs on to timeslot 0 of the frame after the next, which the next interrupt
 		 * starts: that frame is the one skipped. */
-		l1hw_tpu_frame_ticks(L1HW_TPU_FRAME_TICKS + TS_TICKS * (8u - frame_tn));
+		l1_frame_shift(L1HW_TPU_FRAME_TICKS + TS_TICKS * (8u - frame_tn));
 		l1.fn++;
 		l1.tch_phase = l1.tch_again ? 1u : 0u;
 		l1.tch_again = false;
@@ -475,7 +475,7 @@ void l1_tch_off(void) {
 	if (l1.tch_phase == 2u)
 		(void)l1_dsp_send(L1_CMD_IDLE, NULL, 0);
 	if (l1.tch_phase >= 2u) {
-		l1hw_tpu_frame_ticks(L1HW_TPU_FRAME_TICKS + TS_TICKS * (8u - frame_tn));
+		l1_frame_shift(L1HW_TPU_FRAME_TICKS + TS_TICKS * (8u - frame_tn));
 		l1.fn++;
 	}
 	l1.dm_tch = false;

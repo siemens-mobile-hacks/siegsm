@@ -90,7 +90,7 @@ void l1_pdch_reset(void) {
 	else
 		pdch_staging(false);
 	if (moved) {
-		l1hw_tpu_frame_ticks(L1HW_TPU_FRAME_TICKS + TS_TICKS * (8u - l1.pdch_tn));
+		l1_frame_shift(L1HW_TPU_FRAME_TICKS + TS_TICKS * (8u - l1.pdch_tn));
 		l1.fn++;
 		moved = false;
 	}
@@ -199,7 +199,7 @@ static void start(void) {
 		return;
 	/* The frame starting now runs to the end of its timeslot: the next interrupt is the
 	 * timeslot's frame, and the windows keep timeslot 0's places (as the stock's, fact 40). */
-	l1hw_tpu_frame_ticks(L1HW_TPU_FRAME_TICKS + TS_TICKS * l1.pdch_tn);
+	l1_frame_shift(L1HW_TPU_FRAME_TICKS + TS_TICKS * l1.pdch_tn);
 	moved = true;
 	l1.pdch_on_fn = first;
 }

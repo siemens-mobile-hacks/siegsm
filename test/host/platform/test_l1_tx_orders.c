@@ -725,7 +725,8 @@ static void check_serving_monitors(uint8_t nr, uint8_t mode, uint8_t neighbours,
  * waits for the next one. */
 static void check_cbch_correction(void) {
 	camp(GSM_L1_BAND_GSM900, 30);
-	l1_timing_camp_frame(true, 2);
+	l1_timing_camp_frame(L1_AFC_TRACK_DEDICATED, 2);
+	l1_timing_camp_frame(L1_AFC_TRACK_IDLE, 2); /* back from a channel: starts over */
 	block_there = true;
 	l1.rx_carrier = l1.cell;
 	l1.rx_chan_nr = GSM_L1_CHAN_CCCH;
@@ -733,18 +734,18 @@ static void check_cbch_correction(void) {
 	l1.rx_fn = l1.fn - 3;
 	l1_sched_camp_frame(0);
 	block_there = false;
-	for (unsigned i = 0; i < 101; i++)
-		l1_timing_camp_frame(false, 2);
+	for (unsigned i = 0; i < 100; i++)
+		l1_timing_camp_frame(L1_AFC_TRACK_IDLE, 2);
 	l1.rx_bursts = 0;
 	l1.cbch_shift = 1250;
 	l1.rx_fn = l1.fn + 1 - 3;
 	frame_ticks = 0;
 	l1_sched_frame();
 	assert(!l1.cbch_shift && frame_ticks == L1HW_TPU_FRAME_TICKS - 1250);
-	l1_timing_camp_frame(false, 2);
+	l1_timing_camp_frame(L1_AFC_TRACK_IDLE, 2);
 	assert(frame_ticks == L1HW_TPU_FRAME_TICKS - 1250);
 	l1_sched_frame();
-	l1_timing_camp_frame(false, 2);
+	l1_timing_camp_frame(L1_AFC_TRACK_IDLE, 2);
 	assert(frame_ticks == L1HW_TPU_FRAME_TICKS + 40);
 }
 
@@ -956,6 +957,68 @@ static void check_sync_uses(void) {
 	l1_pdch_reset();
 }
 
+/* n frames of a channel with its timing check; the bursts received until the first move. */
+static unsigned timing_frames(unsigned n, unsigned *moves, bool shifted) {
+	unsigned bursts = 0, first = 0;
+
+	*moves = 0;
+	for (unsigned i = 0; i < n; i++) {
+		bool due = false;
+
+		frame_ticks = 0;
+		sync_frames(1);
+		if (shifted)
+			l1_frame_shift(L1HW_TPU_FRAME_TICKS + 1250);
+		uint32_t shift = frame_ticks;
+
+		bursts += sync_uses[L1_SYNC_CHANNEL] + sync_uses[L1_SYNC_TRAFFIC];
+		l1_timing_camp_frame(l1_afc_state(&due), 2);
+		if (shift) {
+			assert(frame_ticks == shift);
+			continue;
+		}
+		if (!frame_ticks)
+			continue;
+		assert(frame_ticks > L1HW_TPU_FRAME_TICKS && (frame_ticks - L1HW_TPU_FRAME_TICKS) % 2 == 0);
+		if (++*moves == 1)
+			first = bursts;
+	}
+	return first;
+}
+
+/* A channel's offset moves the frame, at that channel's rate (gsm-l1.md fact 27), and never in a
+ * frame that has a timeslot shift's length. */
+static void check_channel_timing(void) {
+	static const struct {
+		uint8_t nr, mode;
+		unsigned bursts; /* 312 / the step, rounded up */
+	} CHANNEL[] = {
+		{GSM_L1_CHAN_SDCCH4(1), 0, 35},
+		{GSM_L1_CHAN_TCHF | 2, 1, 312},
+	};
+
+	for (unsigned i = 0; i < sizeof(CHANNEL) / sizeof(CHANNEL[0]); i++) {
+		struct gsm_l1_msg est = {.type = GSM_L1_DM_EST_REQ,
+		                         .dm_est = {.chan_nr = CHANNEL[i].nr, .tsc = 3, .tch_mode = CHANNEL[i].mode,
+		                                    .assignment = {.fixed = true, .carrier = {GSM_L1_BAND_GSM900, 62}}}};
+		struct gsm_l1_msg end = {.type = GSM_L1_DM_REL_REQ};
+		unsigned moves;
+
+		camp(GSM_L1_BAND_GSM900, 30);
+		l1.dsp_ready = true;
+		l1.fn = 1040;
+		l1_sched_apply(&est);
+		unsigned first = timing_frames(1040, &moves, false);
+		/* The first frame's burst starts the tracking. */
+		assert(first >= CHANNEL[i].bursts && first <= CHANNEL[i].bursts + 1);
+		assert(moves == 1000 / CHANNEL[i].bursts || i == 0);
+		assert(timing_frames(1040, &moves, true) == 0 && moves == 0);
+		(void)timing_frames(2, &moves, false);
+		assert(moves == 1);
+		l1_sched_apply(&end);
+	}
+}
+
 int main(void) {
 	fake_agc_on = true;
 	check_orders();
@@ -980,5 +1043,6 @@ int main(void) {
 	check_cbch_correction();
 	check_camp_gain();
 	check_sync_uses();
+	check_channel_timing();
 	return 0;
 }

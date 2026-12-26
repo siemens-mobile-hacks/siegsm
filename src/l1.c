@@ -42,8 +42,8 @@
  *              150 Hz or more (at most one line in 10 s), every 5 minutes while camped, and in
  *              the report; afc the AFCVAL it wrote last, base the correction the
  *              search started from, moved how far the loop has taken it, word and samples the
- *              last update's mean frequency word and its count; timing the camp's last downlink
- *              timing update (the mean timing word, TPU ticks, / its count), frame_moves and
+ *              last update's mean frequency word and its count; timing the last downlink timing
+ *              update, the camp's or the channel's (the mean timing word, TPU ticks, / its count), frame_moves and
  *              frame_moved the updates that moved a frame and by how many ticks in all
  *              (doc/hw/gsm-l1.md facts 26-27); start the correction the next search starts
  *              from and start_moves how often the learning moved it (gsm-l1-rf.md fact 47);

@@ -580,9 +580,9 @@ struct gsm_l1_afc_track_info {
 	uint16_t samples;
 	uint8_t index, n;
 	uint32_t updates, large;
-	/* The idle camp's downlink timing (doc/hw/gsm-l1.md facts 26-27): the last update's mean
-	 * timing word (TPU ticks) and its number of words, the updates that moved the frame and
-	 * the ticks they moved it by, since the layer started. */
+	/* The downlink timing of the idle camp or the channel (doc/hw/gsm-l1.md facts 26-27): the
+	 * last update's mean timing word (TPU ticks) and its number of words, the updates that moved
+	 * the frame and the ticks they moved it by, since the layer started. */
 	int16_t timing;
 	uint16_t timing_samples;
 	uint32_t timing_moves;

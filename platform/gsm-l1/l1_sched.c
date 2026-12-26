@@ -276,6 +276,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			l1.dedicated = m->dm_est.assignment;
 			l1_call_gain_start(l1_assigned_carrier(&l1.dedicated, l1.cell, l1.fn + 1u));
 			l1.freq_pending = false;
+			l1_timing_channel_restart();
 			l1.dm_chan_nr = nr;
 			l1.dm_tsc = m->dm_est.tsc & 7u;
 			/* PARAM_REQ already supplied this assignment's TA and power. */
@@ -414,6 +415,8 @@ uint8_t l1_afc_state(bool *due) {
 
 /* Mid-frame (INT1): the camp's step, once the frame's bursts are decoded (l1_camp.c). */
 static void on_mid(int irq, void *arg) {
+	uint8_t state = L1_AFC_TRACK_IDLE;
+
 	(void)irq;
 	(void)arg;
 	l1_subrange_camp(l1.mode == L1_MODE_CAMP);
@@ -423,7 +426,7 @@ static void on_mid(int irq, void *arg) {
 		if (l1_pdch_busy())
 			l1.afc_access = false;
 		bool due = false;
-		uint8_t state = l1_afc_state(&due);
+		state = l1_afc_state(&due);
 		uint16_t afc = l1_afc_camp_frame(state, l1.cell.band, l1.si3_period, due);
 
 		if (afc) {
@@ -436,7 +439,7 @@ static void on_mid(int irq, void *arg) {
 		l1_sched_camp_frame(l1.bank ^= 1u);
 	}
 	if (l1.mode == L1_MODE_CAMP)
-		l1_timing_camp_frame(l1.dm || l1_pdch_busy(), l1.si3_period);
+		l1_timing_camp_frame(state, l1.si3_period);
 	if (l1.ind.head != l1.ind_tail_seen && l1.wake)
 		siegsm_sem_post(l1.wake);
 	l1.ind_tail_seen = l1.ind.tail;
@@ -515,10 +518,9 @@ void l1_sched_frame(void) {
 				break;
 			if (l1.cbch_shift && l1.fn == l1.rx_fn + 3u) {
 				/* EL71 A0A6F39E. End the fourth burst's frame on TN0. */
-				l1hw_tpu_frame_ticks(L1HW_TPU_FRAME_TICKS - l1.cbch_shift);
+				l1_frame_shift(L1HW_TPU_FRAME_TICKS - l1.cbch_shift);
 				l1hw_tpu_mid_irq_tick(9000u - l1.cbch_shift);
 				l1.cbch_shift = 0;
-				l1.cbch_back = l1.frames;
 			} else {
 				l1hw_tpu_mid_irq_tick(L1_MID_FRAME_TICKS);
 			}

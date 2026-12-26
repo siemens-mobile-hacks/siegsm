@@ -28,6 +28,7 @@ uint16_t l1_afc_start(void) { assert(0); }
 void l1_afc_search_start(uint8_t band) { (void)band; assert(0); }
 void l1_afc_tx_level(uint8_t pcl) { (void)pcl; }
 void l1_sync_burst(enum l1_sync_use use) { (void)use; }
+void l1_timing_channel_restart(void) {}
 void l1hw_afc_set(uint16_t value, bool enable) { (void)value; (void)enable; assert(0); }
 void l1hw_dsp_shared_fill(unsigned int word, uint16_t value, size_t n) {
 	(void)word;

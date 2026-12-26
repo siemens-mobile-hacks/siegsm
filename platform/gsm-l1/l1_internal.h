@@ -470,7 +470,7 @@ struct l1_sched_state {
 	uint32_t drx_bcch_fn; /* the start of the BCCH block read last */
 	struct gsm_l1_sleep_info drx_info;
 	uint16_t cbch_shift, grant_wait;
-	uint32_t cbch_back; /* the frame (frames) whose length brought the CBCH's shift back */
+	uint32_t shift_frame; /* the frame (frames) whose length l1_frame_shift() changed last */
 	uint32_t cbch_skip_fn;
 	uint8_t bsic;
 	uint8_t tsc; /* the serving cell's */
@@ -589,6 +589,13 @@ static inline void l1_select_dedicated(struct l1_sched_state *s, uint32_t air) {
 }
 
 extern struct l1_sched_state l1;
+
+/* Another length for this frame, to move the frame start to or from a timeslot. CORRECTION holds
+ * one value a frame, so the timing tracking leaves such a frame alone. */
+static inline void l1_frame_shift(uint32_t ticks) {
+	l1.shift_frame = l1.frames;
+	l1hw_tpu_frame_ticks(ticks);
+}
 
 /* Scheduler start and end (l1_sched.c): the RF board, the AFC and the TPU with its interrupt. */
 int l1_sched_start(void);
@@ -811,12 +818,14 @@ void l1_sync_burst(enum l1_sync_use use);
 void l1_afc_slept(uint32_t frames); /* as l1_timing_slept() */
 void l1_afc_track_info(struct gsm_l1_afc_track_info *out);
 /*
- * The idle camp's downlink timing (l1_camp.c, l1_timing.h; doc/hw/gsm-l1.md facts 26-27):
- * l1_timing_camp_start() when a camp starts, l1_timing_camp_frame() at every camped mid-frame
- * interrupt after the camp's step (held on a dedicated or the packet channel; n the paging period).
+ * The downlink timing (l1_camp.c, l1_timing.h; doc/hw/gsm-l1.md facts 26-27):
+ * l1_timing_camp_start() when a camp starts, l1_timing_channel_restart() when a dedicated channel
+ * is assigned, l1_timing_camp_frame() at every camped mid-frame interrupt after the camp's step
+ * (state: the AFC's; n: the paging period).
  */
 void l1_timing_camp_start(void);
-void l1_timing_camp_frame(bool held, uint8_t n);
+void l1_timing_channel_restart(void);
+void l1_timing_camp_frame(uint8_t state, uint8_t n);
 /* The frames an SCCU sleep skipped count towards the update (one per paging period, slept or not). */
 void l1_timing_slept(uint32_t frames);
 void l1_timing_info(int16_t *last, uint16_t *samples, uint32_t *moves, int32_t *moved);

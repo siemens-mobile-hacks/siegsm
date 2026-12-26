@@ -206,13 +206,16 @@ void l1_camp(void) {
 	l1_timing_camp_start();
 }
 
-/* ---- the downlink timing (l1_timing.h): the stock's FUN_a0a78b74 and FUN_a0a78b9c ---- */
+/* ---- the downlink timing (l1_timing.h) ---- */
 
 #define W_TIMING  0x8Cu /* channel 0's timing word */
 #define W_QUALITY 0x8Fu
 #define W_KIND    0x87u
 
 static struct l1_timing_track timing;
+static struct l1_timing_channel timing_channel;
+static uint8_t timing_state; /* the AFC's state timing_channel runs for, 0 none */
+static bool timing_burst;    /* a burst was received since the last check */
 static uint32_t timing_frames;
 static int32_t timing_pending; /* ticks still to move a frame by */
 
@@ -226,6 +229,11 @@ void l1_timing_camp_start(void) {
 	timing.moved = moved;
 	timing_frames = 0;
 	timing_pending = 0;
+	timing_state = 0;
+}
+
+void l1_timing_channel_restart(void) {
+	timing_state = 0;
 }
 
 /* EL71 A0A6F42E, A0BAE330, A0BAE12E and A0BAFE66 (gsm-l1-rf.md fact 55). */
@@ -234,33 +242,62 @@ void l1_sync_burst(enum l1_sync_use use) {
 	uint16_t level = use == L1_SYNC_PACKET ? 0 : l1hw_dsp_shared_get(L1_W_BURST_LEVEL);
 	uint16_t quality = l1_timing_quality(l1hw_dsp_shared_get(W_QUALITY));
 
+	timing_burst = true;
 	if (!l1_afc_word_fresh(use == L1_SYNC_TIMING ? 0 : freq, level))
 		return;
 	if (use == L1_SYNC_TIMING || use == L1_SYNC_IDLE)
 		(void)l1_timing_sample(&timing, quality, (int16_t)l1hw_dsp_shared_get(W_TIMING));
+	else
+		(void)l1_timing_channel_sample(&timing_channel, quality, (int16_t)l1hw_dsp_shared_get(W_TIMING));
 	if (use != L1_SYNC_TIMING && l1_afc_burst(use, freq, quality, l1hw_dsp_shared_get(W_KIND)))
 		l1hw_dsp_shared_set(L1_W_BLOCK_FREQ, l1_afc_word_taken(freq));
+}
+
+static uint8_t timing_step(uint8_t state) {
+	switch (state) {
+		case L1_AFC_TRACK_TRAFFIC:
+			return L1_TIMING_STEP_TRAFFIC;
+		case L1_AFC_TRACK_DEDICATED:
+			return L1_TIMING_STEP_DEDICATED;
+		case L1_AFC_TRACK_PACKET:
+			return L1_TIMING_STEP_PACKET;
+		default:
+			return L1_TIMING_STEP_ACCESS;
+	}
 }
 
 /*
  * Mid-frame interrupt, after the camp's step: every 51 n idle frames (n the paging period) the
  * update, whose mean moves the frame's end by that many ticks, as the stock's A0984810 does at
- * its next frame. Held on a dedicated or the packet channel (their own windows move the frame),
- * and deferred while a CBCH on another timeslot has moved it, and in the frame that moves it back.
+ * its next frame; on a channel the check after each frame with a burst. A move waits while a CBCH
+ * on another timeslot has moved the frame, and in a frame whose length is already another one.
  */
-void l1_timing_camp_frame(bool held, uint8_t n) {
-	if (held) {
+void l1_timing_camp_frame(uint8_t state, uint8_t n) {
+	bool idle = state == L1_AFC_TRACK_IDLE, burst = timing_burst;
+	int move = 0;
+
+	timing_burst = false;
+	if (state != timing_state) {
+		timing_state = state;
 		timing.sum = 0;
 		timing.count = 0;
 		timing_frames = 0;
 		timing_pending = 0;
-		return;
+		if (!idle)
+			l1_timing_channel_start(&timing_channel, timing_step(state));
+		burst = false;
 	}
-	if (++timing_frames >= 51u * (n >= 2 && n <= 9 ? n : 2u)) {
-		timing_frames = 0;
-		timing_pending += l1_timing_update(&timing);
+	if (idle) {
+		if (++timing_frames >= 51u * (n >= 2 && n <= 9 ? n : 2u)) {
+			timing_frames = 0;
+			timing_pending += l1_timing_update(&timing);
+		}
+	} else if (burst && (move = l1_timing_channel_check(&timing_channel)) != 0) {
+		timing.moves++;
+		timing.moved += move;
+		timing_pending += move;
 	}
-	if (timing_pending && !l1.cbch_shift && l1.cbch_back != l1.frames) {
+	if (timing_pending && !l1.cbch_shift && l1.shift_frame != l1.frames) {
 		l1hw_tpu_frame_ticks((uint32_t)((int32_t)L1HW_TPU_FRAME_TICKS + timing_pending));
 		timing_pending = 0;
 	}
@@ -271,8 +308,10 @@ void l1_timing_slept(uint32_t frames) {
 }
 
 void l1_timing_info(int16_t *last, uint16_t *samples, uint32_t *moves, int32_t *moved) {
-	*last = timing.last;
-	*samples = timing.samples;
+	bool channel = timing_state && timing_state != L1_AFC_TRACK_IDLE;
+
+	*last = channel ? (int16_t)timing_channel.last : timing.last;
+	*samples = channel ? (uint16_t)timing_channel.samples : timing.samples;
 	*moves = timing.moves;
 	*moved = timing.moved;
 }
@@ -1064,7 +1103,7 @@ void l1_sched_camp_frame(unsigned int bank) {
 			l1.pdch_stat.cell_armed++;
 			if (cls == L1_BLK_CBCH && l1.cbch_tn) {
 				l1.cbch_shift = 1250u * l1.cbch_tn;
-				l1hw_tpu_frame_ticks(L1HW_TPU_FRAME_TICKS + l1.cbch_shift);
+				l1_frame_shift(L1HW_TPU_FRAME_TICKS + l1.cbch_shift);
 			}
 		}
 		l1hw_dsp_flags_clear(0x0002u);
