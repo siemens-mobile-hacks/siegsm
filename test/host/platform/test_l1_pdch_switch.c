@@ -22,6 +22,8 @@ bool l1_dsp_pending(void) { return false; }
 int l1_dsp_reply(void) { return 0; }
 uint8_t l1_tx_pdch_pcl(uint8_t band, uint8_t tn) { (void)band; (void)tn; return 0; }
 uint8_t l1_tx_pdch_c(void) { return 0xFF; }
+void l1_tx_pdch_param(uint8_t pcl, uint8_t ta) { (void)pcl; (void)ta; assert(0); }
+void l1_tx_pdch_power(const struct gsm_l1_pdch_power *orders) { (void)orders; assert(0); }
 void l1_dsp_ptcch_burst(uint8_t bsic, bool wide) { (void)bsic; (void)wide; assert(0); }
 void l1_dsp_ptcch_clear(void) { assert(0); }
 bool l1_dsp_ptcch_octet(unsigned int index, uint8_t *octet) { (void)index; (void)octet; return false; }

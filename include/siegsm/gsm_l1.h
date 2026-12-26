@@ -351,7 +351,7 @@ struct gsm_l1_msg {
 		/* PDCH_PARAM_REQ: the same for the packet channel and its access bursts, kept apart from
 		 * the dedicated channel's. Until a timing advance comes after GSM_L1_PDCH_TA_NONE, the
 		 * channel sends access bursts alone (TS 45.010 6.5.2). */
-		struct {
+		struct gsm_l1_pdch_param {
 			uint8_t timing_advance; /* 0..63, GSM_L1_PDCH_TA_KEEP or GSM_L1_PDCH_TA_NONE */
 			uint8_t tx_power;       /* the level of MS_TXPWR_MAX_CCH, or GSM_L1_PDCH_POWER_KEEP */
 			bool has_power;
@@ -365,6 +365,10 @@ struct gsm_l1_msg {
 				uint8_t index, tn;
 				bool wide;
 			} ptcch;
+			/* starts: an assignment's values, which hold from the frame start_fn on, as the
+			 * PDCH_REQ for that frame does; one that cancels the change cancels them. */
+			bool starts;
+			uint32_t start_fn;
 		} pdch_param;
 		/* CRYPTO_REQ: ciphering on the dedicated channel. */
 		struct {
@@ -399,7 +403,14 @@ struct gsm_l1_msg {
 			uint8_t ul_ref; /* L1CTL uplink TBF reference, independent of downlink TBFs */
 			bool usf_assigned; /* false for single-block access or downlink only */
 			uint8_t usf;
-			uint32_t start_fn; /* absolute TBF starting time, UINT32_MAX if immediate */
+			/* Absolute TBF starting time, UINT32_MAX if immediate. The channel stays as it is
+			 * until that frame, polls are answered on it, and a block is sent on the one that
+			 * its frame belongs to. */
+			uint32_t start_fn;
+			/* changes: the channel only until change_fn, for which an order was given before
+			 * and comes again after this one. Without it an immediate order cancels a change. */
+			bool changes;
+			uint32_t change_fn;
 		} pdch_req;
 		/* PDCH_UL_REQ: a block for the one that starts at fn, one of the RTS_IND's. */
 		struct {

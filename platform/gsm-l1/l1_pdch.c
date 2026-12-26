@@ -72,12 +72,16 @@ static struct {
 	uint8_t first; /* the word of its first result, 0: none came */
 } interf_window;
 static bool moved; /* the TPU frame runs on the timeslot */
+/* A channel asked for that isn't the phone's yet: on the timeslot in use from start_fn on, on another
+ * one as soon as the frame has gone back. */
 static struct {
-	bool on; /* a channel asked for while the frame goes back: it starts after */
+	bool on;
 	struct gsm_l1_assignment assignment;
 	uint8_t tn, tsc, ul, usf, ul_ref;
 	uint32_t start_fn;
 } again;
+static struct gsm_l1_pdch_param later; /* its advance, index and power, while later.starts */
+static uint8_t dsp_tsc;                /* the training sequence of the last PDCH command */
 
 static void pdch_staging(bool claim) {
 	staging_release_due = false;
@@ -112,6 +116,7 @@ void l1_pdch_reset(void) {
 		l1_neighbour_stop();
 	}
 	again.on = false;
+	later.starts = false;
 	l1_pktqual_reset(&quality);
 	interf_window.on = false;
 	l1.pdch_tn = GSM_L1_PDCH_NONE;
@@ -140,9 +145,12 @@ bool l1_pdch_moved(void) {
 	return moved;
 }
 
+static bool restart_due(void) {
+	return l1.pdch_new_usf != l1.pdch_dsp_usf || l1.pdch_tsc != dsp_tsc;
+}
+
 bool l1_pdch_steady(void) {
-	return moved && l1.pdch_phase == PHASE_ON && l1.pdch_cmd_frames == 0 && !again.on &&
-	       l1.pdch_new_usf == l1.pdch_dsp_usf;
+	return moved && l1.pdch_phase == PHASE_ON && l1.pdch_cmd_frames == 0 && !again.on && !restart_due();
 }
 
 bool l1_pdch_block_start(uint32_t fn) {
@@ -217,6 +225,7 @@ static void start(void) {
 	}
 	l1.pdch_cmd_frames = 1;
 	l1.pdch_dsp_usf = l1.pdch_new_usf;
+	dsp_tsc = l1.pdch_tsc;
 	l1.pdch_stat.armed++;
 	l1.pdch_phase = PHASE_ON;
 	if (moved)
@@ -507,7 +516,10 @@ static void uplink(bool release) {
 		return;
 	drop_late_control(u);
 	i = pick(u);
-	if (i >= 0 && (release || l1.pdch_dsp_usf == L1_PDCH_NO_USF) && !is_control(&l1.pdch_tx[i].slot))
+	/* A grant counts for the channel it was received on, so a new one's first block carries no data. */
+	bool granted = !release && l1.pdch_dsp_usf != L1_PDCH_NO_USF && !restart_due() &&
+	               !(again.on && !l1_pdch_wait_slot(u, again.start_fn));
+	if (i >= 0 && !granted && !is_control(&l1.pdch_tx[i].slot))
 		i = -1;
 	if (i < 0) {
 		l1_dsp_pdch_ul(NULL, 0, false);
@@ -561,17 +573,64 @@ static void continuous_advance(void) {
 	l1.pdch_stat.ptcch_ta++;
 }
 
+/* A data block belongs to its uplink allocation: of those waiting, the ones for frames before fn go.
+ * Polled control responses and confirmations already on the air stay. */
+static void retire_data(uint32_t fn) {
+	for (unsigned i = 0; i < TX_SLOTS; i++) {
+		struct l1_pdch_slot *slot = &l1.pdch_tx[i].slot;
+
+		if (!is_control(slot) && (int32_t)(l1.pdch_tx[i].fn - fn) < 0)
+			slot->pending = false;
+	}
+}
+
+static void set_param(const struct gsm_l1_pdch_param *p) {
+	l1_tx_pdch_param(p->tx_power, p->timing_advance);
+	if (p->has_ptcch)
+		l1_ptcch_set(&l1.ptcch, p->ptcch.index, p->ptcch.tn, p->ptcch.wide);
+	if (p->has_power)
+		l1_tx_pdch_power(&p->power);
+}
+
+/* The change on the timeslot in use, at the frame interrupt before its first block: the windows
+ * published from here on are the new channel's. */
+static void change_channel(void) {
+	uint32_t next = l1.fn + 1u;
+
+	if (again.on && again.tn == l1.pdch_tn && l1.pdch_phase != PHASE_RELEASE && l1.pdch_phase != PHASE_BACK &&
+	    !l1_pdch_wait_slot(next, again.start_fn) && (l1.pdch_phase != PHASE_ON || l1_pdch_block_start(next))) {
+		bool carriers = !same_channel(&l1.packet, &again.assignment);
+
+		again.on = false;
+		l1.packet = again.assignment;
+		l1.pdch_tsc = again.tsc;
+		l1.pdch_ul = again.ul != 0;
+		l1.pdch_new_usf = again.usf;
+		l1.pdch_ul_ref = again.ul_ref;
+		l1.pdch_usf = L1_PDCH_NO_USF;
+		retire_data(next);
+		interference_start();
+		if (carriers)
+			l1_call_gain_start(l1_assigned_carrier(&l1.packet, l1.cell, next));
+	}
+	if (later.starts && !again.on && !l1_pdch_wait_slot(next, later.start_fn)) {
+		later.starts = false;
+		set_param(&later);
+	}
+}
+
 void l1_pdch_frame_start(void) {
 	/* A missed mid-frame interrupt must leave the candidate pending. */
 	l1.pdch_candidate = 0;
 	if (l1.pdch_phase == PHASE_OFF)
 		return;
+	change_channel();
 	continuous_advance();
 	if (!command_done())
 		return;
 	/* The assignment poll is acknowledged on the original PACCH. Drain
 	 * that control block before retiming the TPU for the allocated slot. */
-	if (l1.pdch_phase == PHASE_ON && again.on &&
+	if (l1.pdch_phase == PHASE_ON && again.on && again.tn != l1.pdch_tn &&
 	    !l1_pdch_wait_slot(l1.fn + RTS_LEAD, again.start_fn)) {
 		l1.pdch_phase = PHASE_RELEASE;
 		l1.pdch_release_frames = 0;
@@ -588,7 +647,7 @@ void l1_pdch_frame_start(void) {
 	case PHASE_ON:
 		downlink();
 		confirm();
-		if (l1.pdch_new_usf != l1.pdch_dsp_usf && l1_pdch_block_start(l1.fn + 1u)) {
+		if (restart_due() && l1_pdch_block_start(l1.fn + 1u)) {
 			/* Restart between blocks. The record of a polled control block stays and goes
 			 * out in its block (EL71 A0A6DC50, A0BAF468); data from the superseded
 			 * allocation is never retried. */
@@ -622,9 +681,10 @@ void l1_pdch_frame_start(void) {
 	case PHASE_BACK: {
 		/* The frame runs on to timeslot 0 of the frame after the next, which the next interrupt
 		 * starts: that frame is the one skipped (l1_pdch_reset). */
-		bool resume = again.on;
+		bool resume = again.on, starts = later.starts;
 		l1_pdch_reset();
 		if (resume) {
+			later.starts = starts;
 			l1.packet = again.assignment;
 			l1.pdch_tn = again.tn;
 			l1.pdch_tsc = again.tsc;
@@ -771,17 +831,6 @@ void l1_pdch_window(unsigned int bank) {
 	l1_publish(bank, w);
 }
 
-/* A withheld data block belongs to its uplink allocation. Keep
- * polled control responses and confirmations already on the air. */
-static void retire_data(void) {
-	for (unsigned i = 0; i < TX_SLOTS; i++) {
-		struct l1_pdch_slot *slot = &l1.pdch_tx[i].slot;
-
-		if (!is_control(slot))
-			slot->pending = false;
-	}
-}
-
 /* A packet access's CHANNEL REQUEST still waiting for its
  * slot when a packet channel is established: the channel ended the access, answered or aborted by
  * a downlink assignment (3.5.2.1.2), and the burst is dropped. Sent after the channel, as it
@@ -791,15 +840,64 @@ static void drop_packet_access(void) {
 		l1_cancel_rach();
 }
 
-/* l1_sched.c: PDCH_REQ and PDCH_UL_REQ. */
+/* An assignment's values wait for its start. A newer order for the channel as it is replaces them,
+ * but for the index: that of the other direction's TBF may end meanwhile. */
+static void param(const struct gsm_l1_pdch_param *p) {
+	if (!p->starts || !l1_pdch_wait_slot(l1.fn, p->start_fn)) {
+		if (p->timing_advance != GSM_L1_PDCH_TA_KEEP)
+			later.timing_advance = GSM_L1_PDCH_TA_KEEP;
+		if (p->tx_power != GSM_L1_PDCH_POWER_KEEP)
+			later.starts = false; /* an access */
+		if (p->has_power && p->power.cell_alpha == GSM_L1_PDCH_POWER_KEEP)
+			later.has_power = false;
+		set_param(p);
+		return;
+	}
+	if (!later.starts)
+		later = (struct gsm_l1_pdch_param){.timing_advance = GSM_L1_PDCH_TA_KEEP};
+	later.tx_power = GSM_L1_PDCH_POWER_KEEP;
+	later.starts = true;
+	later.start_fn = p->start_fn;
+	if (p->timing_advance != GSM_L1_PDCH_TA_KEEP)
+		later.timing_advance = p->timing_advance;
+	if (p->has_ptcch) {
+		later.has_ptcch = true;
+		later.ptcch.index = p->ptcch.index;
+		later.ptcch.tn = p->ptcch.tn;
+		later.ptcch.wide = p->ptcch.wide;
+	}
+	if (p->has_power) {
+		later.has_power = true;
+		later.power = p->power;
+	}
+}
+
+static void hold(const struct gsm_l1_msg *m, uint8_t usf) {
+	again.on = true;
+	again.start_fn = m->pdch_req.start_fn;
+	again.assignment = m->pdch_req.assignment;
+	again.tn = m->pdch_req.tn & 7u;
+	again.tsc = m->pdch_req.tsc;
+	again.ul = m->pdch_req.uplink;
+	again.usf = usf;
+	again.ul_ref = m->pdch_req.ul_ref;
+}
+
+/* l1_sched.c: PDCH_REQ, PDCH_UL_REQ and PDCH_PARAM_REQ. */
 void l1_pdch_apply(const struct gsm_l1_msg *m) {
 	switch (m->type) {
+	case GSM_L1_PDCH_PARAM_REQ:
+		param(&m->pdch_param);
+		break;
 	case GSM_L1_PDCH_REQ: {
 		uint8_t usf = m->pdch_req.usf_assigned ? m->pdch_req.usf : L1_PDCH_NO_USF;
+		uint32_t start_fn = m->pdch_req.start_fn;
+
 		if (m->pdch_req.tn == GSM_L1_PDCH_NONE) {
 			again.on = false;
+			later.starts = false;
 			if (l1.pdch_phase == PHASE_ON) {
-				retire_data();
+				retire_data(l1.fn + GSM_L1_HYPERFRAME / 2u);
 				l1.pdch_release_frames = 0;
 				l1.pdch_phase = PHASE_RELEASE;
 				l1.pdch_ul = false;
@@ -809,42 +907,45 @@ void l1_pdch_apply(const struct gsm_l1_msg *m) {
 			break;
 		}
 		drop_packet_access();
+		if (!m->pdch_req.changes) {
+			if (start_fn >= GSM_L1_HYPERFRAME)
+				later.starts = false;
+		} else if (!l1_pdch_wait_slot(l1.fn, m->pdch_req.change_fn)) {
+			break; /* the change is made already */
+		}
 		/* Return the TPU frame from the old slot before adopting the new one.
 		 * Otherwise both the receive window and the eventual correction use
 		 * a slot number that does not match the hardware frame. */
 		if (l1.pdch_phase == PHASE_BACK || (moved && (m->pdch_req.tn & 7u) != l1.pdch_tn)) {
 			bool wait = l1.pdch_phase == PHASE_ON && l1.pdch_ul &&
-			            l1_pdch_wait_slot(l1.fn + RTS_LEAD, m->pdch_req.start_fn);
+			            l1_pdch_wait_slot(l1.fn + RTS_LEAD, start_fn);
 			if (!wait && l1.pdch_phase != PHASE_BACK && l1.pdch_phase != PHASE_RELEASE) {
 				l1.pdch_phase = PHASE_RELEASE;
 				l1.pdch_release_frames = 0;
 				l1.pdch_ul = false;
 			}
-			again.on = true;
-			again.start_fn = m->pdch_req.start_fn;
-			again.assignment = m->pdch_req.assignment;
-			again.tn = m->pdch_req.tn & 7u;
-			again.tsc = m->pdch_req.tsc;
-			again.ul = m->pdch_req.uplink;
-			again.usf = usf;
-			again.ul_ref = m->pdch_req.ul_ref;
+			hold(m, usf);
 			break;
 		}
-		again.on = false;
+		if (l1.pdch_phase != PHASE_OFF && l1.pdch_phase != PHASE_RELEASE &&
+		    (l1_pdch_wait_slot(l1.fn, start_fn) || (again.on && again.start_fn == start_fn))) {
+			hold(m, usf);
+			break;
+		}
+		if (!m->pdch_req.changes)
+			again.on = false;
 		if (l1.pdch_phase == PHASE_OFF) {
 			l1.pdch_phase = PHASE_STOP;
 			l1_call_gain_start(l1_assigned_carrier(&m->pdch_req.assignment, l1.cell, l1.fn + 1u));
 		} else if (l1.pdch_phase == PHASE_RELEASE) {
 			l1.pdch_phase = PHASE_ON; /* the channel again before it ended: it goes on */
-		} else if (m->pdch_req.tsc != l1.pdch_tsc && moved) {
-			l1.pdch_phase = PHASE_START; /* the command again, on the frame as it runs */
 		}
 		l1.packet = m->pdch_req.assignment;
 		l1.pdch_tn = m->pdch_req.tn & 7u;
 		l1.pdch_tsc = m->pdch_req.tsc;
 		l1.pdch_ul = m->pdch_req.uplink != 0;
 		if (usf != l1.pdch_new_usf || m->pdch_req.ul_ref != l1.pdch_ul_ref)
-			retire_data();
+			retire_data(l1.fn + GSM_L1_HYPERFRAME / 2u);
 		l1.pdch_new_usf = usf;
 		l1.pdch_ul_ref = m->pdch_req.ul_ref;
 		interference_start();
@@ -868,7 +969,8 @@ void l1_pdch_apply(const struct gsm_l1_msg *m) {
 			l1.pdch_stat.tx_dummy++; /* the upper layers' filler on a grant: the network skips it */
 			break;
 		}
-		if (l1.pdch_new_usf == L1_PDCH_NO_USF && !control) {
+		bool changed = again.on && !l1_pdch_wait_slot(local_fn, again.start_fn);
+		if ((changed ? again.usf : l1.pdch_new_usf) == L1_PDCH_NO_USF && !control) {
 			/* A late reply to an RTS cannot reinstate a withdrawn allocation. */
 			l1.pdch_stat.tx_late++;
 			break;
