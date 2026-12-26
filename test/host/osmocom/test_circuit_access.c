@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* RR asks for a circuit-switched channel: what the packet side has going ends, and it stays quiet. */
+/* RR asks for a circuit-switched channel: what the packet side has going ends, and it stays quiet.
+ * And what layer 1 measured reaches the packet reports. */
 #include <osmocom/bb/mobile/vty.h>
 #include <osmocom/bb/modem/vty.h>
 /* As in the phone's build (patches/modem-gprs-in-mobile.patch). */
@@ -18,6 +19,19 @@ static unsigned left;
 bool osmo_l23_rlcmac_network_reselects(void) { return false; }
 void osmo_l23_rlcmac_leave_channel(void) { left++; }
 
+static const struct gsm_l1_pdch_quality measured = {
+        .c_value = 37, .sign_var = 11, .i_level = {0xFF, 3, 0xFF, 0xFF, 0, 0xFF, 0xFF, 15}};
+
+void gsm_l1_pdch_quality(struct gsm_l1_pdch_quality *q) { *q = measured; }
+
+static void test_quality(void) {
+	uint8_t c = 0, var = 0, i_level[8] = {0};
+
+	osmo_l23_packet_quality(&c, &var, i_level);
+	assert(c == measured.c_value && var == measured.sign_var);
+	assert(!memcmp(i_level, measured.i_level, sizeof(i_level)));
+}
+
 int main(void) {
 #define TO(s) {.name = #s, .out_state_mask = 1u << GRR_ST_PACKET_NOT_READY | 1u << s}
 	static const struct osmo_fsm_state states[] = {
@@ -30,6 +44,7 @@ int main(void) {
 	static struct osmocom_ms ms, other;
 	extern const struct log_info log_info;
 
+	test_quality();
 	osmo_init_logging2(NULL, &log_info);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
 	assert(!osmo_fsm_register(&fsm));

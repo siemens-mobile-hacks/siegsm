@@ -116,6 +116,7 @@ void osmo_l23_packet_quality(uint8_t *c_value, uint8_t *sign_var, uint8_t i_leve
 	gsm_l1_pdch_quality(&q);
 	*c_value = q.c_value;
 	*sign_var = q.sign_var;
+	memcpy(i_level, q.i_level, sizeof(q.i_level));
 }
 
 unsigned int osmo_l23_ra_capability(uint8_t *out, unsigned int size) {
