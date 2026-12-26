@@ -501,7 +501,7 @@ if(OSMO_PORT STREQUAL "inproc")
 	target_sources(l23_common PRIVATE "${inproc}/l1ctl_inproc.c" "${inproc}/l23_status.c" "${inproc}/l23_cell.c"
 		"${inproc}/l23_sim.c" "${inproc}/l23_call.c" "${inproc}/l23_time.c" "${inproc}/l23_files.c"
 		"${inproc}/l23_fdn.c" "${inproc}/l23_fdn_edit.c" "${inproc}/l23_waiting.c" "${inproc}/l23_names.c"
-		"${inproc}/l23_network.c" "${inproc}/l23_channels.c")
+		"${inproc}/l23_network.c")
 	target_include_directories(l23_common PUBLIC "${CMAKE_CURRENT_LIST_DIR}/../../include")
 	target_compile_definitions(l23_common PRIVATE SIEGSM_SIM_ECC)
 	# The mobile app's l23_app_info has no TUN callback; the APNs take the modem app's (the one
@@ -534,6 +534,7 @@ endif()
 # mm-no-cell-quiet: MM's "no cell found" while idle at debug, two lines per power scan without it.
 osmo_mobile_patch(l23_mobile mm-no-cell-quiet gsm48_mm.c ${SIEGSM_MM_PATCHES})
 osmo_mobile_patch(l23_mobile plmn-sim-insert gsm322.c ${SIEGSM_CS_PATCHES})
+target_sources(l23_mobile PRIVATE "${inproc}/l23_channels.c")
 osmo_mobile_patch(l23_mobile t310 gsm48_cc.c ${SIEGSM_CC_PATCHES})
 target_link_libraries(l23_mobile PUBLIC l23_common osmo_codec osmo_isdn)
 
