@@ -68,7 +68,7 @@ static void check_record(unsigned index, unsigned mcc, unsigned mnc, bool three)
 	assert(decoded.mcc == mcc && decoded.mnc == mnc && decoded.mnc_3_digits == three);
 }
 
-static const uint8_t imsi[] = {8, 0x09, 0x10, 0x10, 0, 0, 0, 0, 0};
+static uint8_t imsi[] = {8, 0x09, 0x10, 0x10, 0, 0, 0, 0, 0};
 
 static void insert(struct osmocom_ms *ms, uint16_t missing) {
 	static const uint8_t loci[] = {1, 2, 3, 4, 0x00, 0xf1, 0x10, 0, 7, 0xff, 0};
@@ -112,6 +112,22 @@ static void missing_files(struct osmocom_ms *ms) {
 	}
 	insert(ms, 0x6f07);
 	assert(attached == -1 && !sub->sim_valid && asked == 0x6f07);
+}
+
+/* The stock takes any length octet of EF-IMSI (EL71 A0CEBB3A, A0CE96EC). */
+static void imsi_file(struct osmocom_ms *ms, const uint8_t file[9], const char *digits) {
+	memcpy(imsi, file, sizeof(imsi));
+	insert(ms, 0);
+	assert(attached == (digits ? 1 : -1) && !!ms->subscr.sim_valid == !!digits);
+	assert(!digits || !strcmp(ms->subscr.imsi, digits));
+}
+
+static void imsi_lengths(struct osmocom_ms *ms) {
+	imsi_file(ms, (const uint8_t[]){7, 0x29, 0x26, 0x10, 0x21, 0x43, 0x65, 0x87, 0xff}, "2620112345678");
+	imsi_file(ms, (const uint8_t[]){0x20, 0x29, 0x26, 0x10, 0x21, 0x43, 0x65, 0x87, 0x09}, "262011234567890");
+	imsi_file(ms, (const uint8_t[]){0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, NULL);
+	imsi_file(ms, (const uint8_t[]){0, 0x29, 0x26, 0x10, 0x21, 0x43, 0x65, 0x87, 0x09}, NULL);
+	imsi_file(ms, (const uint8_t[]){8, 0x09, 0x10, 0x10, 0, 0, 0, 0, 0}, "001010000000000");
 }
 
 /* EF-FPLMN could not be read: the file keeps its networks, the phone still knows the new one. */
@@ -228,7 +244,7 @@ int main(int argc, char **argv) {
 	assert(!subscr_sim_ecc(ms, data, sizeof(data)));
 	assert(!ecc_bytes);
 	missing_files(ms);
-	void (*const tests[])(struct osmocom_ms *) = {unread_fplmn, locigprs};
+	void (*const tests[])(struct osmocom_ms *) = {imsi_lengths, unread_fplmn, locigprs};
 	for (unsigned i = 0; i < sizeof(tests) / sizeof(tests[0]); i++)
 		if (argc < 2 || i == strtoul(argv[1], NULL, 0))
 			tests[i](ms);

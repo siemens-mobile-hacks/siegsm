@@ -1,0 +1,84 @@
+layer23: an IMSI shorter than its file
+
+The length octet of EF-IMSI had to fill the file, which an IMSI of 13 digits or fewer doesn't; one
+larger than the file was read past its end, and an erased file counted as an IMSI. A card whose IMSI
+makes no sense is now detached like one whose EF-IMSI can't be read, not left between the two.
+
+Against osmocom-bb 168b8c5 after mobile-fplmn-read.patch.
+
+--- a/osmocom-bb/src/host/layer23/src/common/subscriber.c
++++ b/osmocom-bb/src/host/layer23/src/common/subscriber.c
+@@ -768,20 +768,16 @@
+ 	struct gsm_subscriber *subscr = &ms->subscr;
+ 	char *imsi;
+ 
+-	/* get actual length */
++	/* the length octet may be smaller than the file: an IMSI of up to 13 digits */
+ 	if (length < 1)
+ 		return -EINVAL;
+-	if (data[0] + 1 < length) {
+-		LOGP(DMM, LOGL_NOTICE, "invalid length = %d\n", length);
+-		return -EINVAL;
+-	}
+-	length = data[0];
++	length = data[0] < length ? data[0] : length - 1;
+ 
+ 	/* decode IMSI, skip first digit (parity) */
+ 	imsi = sim_decode_bcd(data + 1, length);
+-	if (strlen(imsi) >= OSMO_IMSI_BUF_SIZE  || strlen(imsi) - 1 < 6) {
++	if (strlen(imsi) >= OSMO_IMSI_BUF_SIZE  || strlen(imsi) < 7) {
+ 		LOGP(DMM, LOGL_NOTICE, "IMSI invalid length = %zu\n",
+-			strlen(imsi) - 1);
++			strlen(imsi));
+ 		return -EINVAL;
+ 	}
+ 
+@@ -1181,6 +1177,18 @@
+ 		subscr->sim_pin_required = true;
+ }
+ 
++static void subscr_sim_unusable(struct osmocom_ms *ms)
++{
++	LOGP(DMM, LOGL_NOTICE, "SIM reading failed\n");
++	l23_vty_ms_notify(ms, NULL);
++	l23_vty_ms_notify(ms, "SIM failed, replace SIM!\n");
++	ms->subscr.sim_valid = 0;
++#ifdef SIEGSM_SIM_ECC
++	osmo_l23_call_set_sim_ecc(NULL, 0);
++#endif
++	osmo_signal_dispatch(SS_L23_SUBSCR, S_L23_SUBSCR_SIM_DETACHED, ms);
++}
++
+ static void subscr_sim_query_cb(struct osmocom_ms *ms, struct msgb *msg)
+ {
+ 	struct gsm_subscriber *subscr = &ms->subscr;
+@@ -1235,17 +1243,7 @@
+ 					"ignoring!\n");
+ 				goto ignore;
+ 			}
+-			LOGP(DMM, LOGL_NOTICE, "SIM reading failed\n");
+-
+-			l23_vty_ms_notify(ms, NULL);
+-			l23_vty_ms_notify(ms, "SIM failed, replace SIM!\n");
+-
+-			/* detach simcard */
+-			subscr->sim_valid = 0;
+-#ifdef SIEGSM_SIM_ECC
+-			osmo_l23_call_set_sim_ecc(NULL, 0);
+-#endif
+-			osmo_signal_dispatch(SS_L23_SUBSCR, S_L23_SUBSCR_SIM_DETACHED, ms);
++			subscr_sim_unusable(ms);
+ 		}
+ 		msgb_free(msg);
+ 
+@@ -1271,9 +1269,7 @@
+ 	if (rc) {
+ 		LOGP(DMM, LOGL_NOTICE, "SIM reading failed, file invalid\n");
+ 		if (subscr_sim_files[subscr->sim_file_index].mandatory) {
+-			l23_vty_ms_notify(ms, NULL);
+-			l23_vty_ms_notify(ms, "SIM failed, data invalid, replace "
+-				"SIM!\n");
++			subscr_sim_unusable(ms);
+ 			msgb_free(msg);
+ 
+ 			return;

@@ -430,7 +430,7 @@ add_custom_command(OUTPUT "${plmn_src}/subscriber.c" "${plmn_src}/networks.c"
 		git -C "${plmn_root}" apply -p2 "${plmn_patch}" "${ecc_patch}" "${locigprs_patch}" "${pin_log_patch}"
 	DEPENDS "${l23}/src/common/subscriber.c" "${l23}/src/common/networks.c" "${plmn_patch}" "${ecc_patch}"
 		"${locigprs_patch}" "${pin_log_patch}" VERBATIM)
-foreach(name sim-pin-retry fplmn-read)
+foreach(name sim-pin-retry fplmn-read imsi-length)
 	set(p "${CMAKE_CURRENT_LIST_DIR}/patches/mobile-${name}.patch")
 	add_custom_command(OUTPUT "${plmn_src}/subscriber.c" APPEND
 		COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${gen}"
