@@ -21,7 +21,7 @@ static void record_timer(struct osmo_timer_list *timer, int seconds, int microse
 #include <osmocom/bb/common/l1ctl.h>
 
 static struct {
-	unsigned int dm_est, dm_rel, crypto, rach;
+	unsigned int dm_est, dm_rel, crypto, rach, access_failed;
 	uint16_t arfcn;
 	uint8_t algo;
 	uint8_t key[8];
@@ -57,7 +57,9 @@ static int record_crypto(uint8_t algo, const uint8_t *key, uint8_t len) {
 #define l1ctl_tx_reset_req(ms, type) 0
 #define l1ctl_tx_param_req(ms, ta, power) 0
 #define l1ctl_tx_data_req(ms, msg, chan, link) (msgb_free(msg), 0)
+#define gsm322_access_failed record_access_failed
 #include "gsm48_rr.c"
+#undef gsm322_access_failed
 #undef osmo_timer_schedule
 
 struct l23_global_config l23_cfg;
@@ -73,6 +75,10 @@ int gsm_l1_tch_quality(void) {
 
 int gsm_l1_tch_rxlev(void) {
 	return -1;
+}
+
+void record_access_failed(void) {
+	seen.access_failed++;
 }
 
 static struct osmocom_ms ms;
@@ -310,6 +316,40 @@ static void test_classmark(void) {
 	}
 }
 
+/* A channel request on a cell with the given Tx-integer; `left` more bursts to send. */
+static void request_channel(uint8_t tx_integer, bool combined, unsigned int left) {
+	struct gsm48_rrlayer *rr = &ms.rrlayer;
+
+	dedicated();
+	rr->state = GSM48_RR_ST_CONN_PEND;
+	rr->n_chan_req = left + 1;
+	ms.cellsel.ccch_state = GSM322_CCCH_ST_DATA;
+	ms.cellsel.selected = 1;
+	ms.cellsel.sel_si.si3 = 1;
+	ms.cellsel.sel_si.tx_integer = tx_integer;
+	ms.cellsel.sel_si.ccch_conf = combined;
+	assert(gsm48_rr_tx_rand_acc(&ms, NULL) == 0);
+	assert(seen.prim == RSL_MT_CHAN_RQD);
+}
+
+/* Only silence is a reason to leave the cell. */
+static void test_access_fails(void) {
+	uint8_t reject[23] = {0x4d, 0x06, GSM48_MT_RR_IMM_ASS_REJ, 0x00, 0x11};
+
+	for (unsigned int i = 0; i < 3; i++) {
+		request_channel(10, false, 0);
+		ms.rrlayer.cr_hist[0].valid = 1;
+		ms.rrlayer.cr_hist[0].ref.ra = 0x11;
+		if (i == 1) {
+			receive(gsm48_rr_rx_imm_ass_rej, reject, sizeof(reject));
+			assert(!ms.rrlayer.n_chan_req);
+		}
+		timeout_rr_t3126(&ms.rrlayer);
+		assert(seen.access_failed == (i != 1));
+		assert(ms.rrlayer.state == GSM48_RR_ST_IDLE);
+	}
+}
+
 int main(void) {
 	osmo_init_logging2(NULL, &log_info);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
@@ -318,6 +358,7 @@ int main(void) {
 	test_assignment_fails();
 	test_assignment_refused();
 	test_repetition();
+	test_access_fails();
 	test_handover_refused();
 	test_starting_time();
 	test_cipher();

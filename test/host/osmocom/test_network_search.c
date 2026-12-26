@@ -351,6 +351,54 @@ static void test_equivalents(void) {
 	assert(on(262, 7) || on(262, 5));
 }
 
+static void gsm322(int type, bool same_cell) {
+	struct msgb *msg = gsm322_msgb_alloc(type);
+
+	((struct gsm322_msg *)msg->data)->same_cell = same_cell;
+	gsm322_c_event(phone, msg);
+	msgb_free(msg);
+	if (type == GSM322_EVENT_LEAVE_IDLE)
+		tuned = cs->sync_pending = 0;
+	run();
+}
+
+/* A random access without an answer: another cell, if a usable one is known. */
+static void test_deaf_cell(void) {
+	for (unsigned i = 0; i < 4; i++) {
+		const bool limited = i & 1, other = i < 2;
+		struct gsm322_neighbour *nb;
+
+		start(1, 1);
+		air[0] = (struct air){50, 1, 1, 5};
+		air[1] = (struct air){40, 1, 1, 5};
+		event(GSM322_EVENT_SWITCH_ON);
+		assert(on(1, 1) && cs->sel_arfcn == FIRST);
+		cs->list[FIRST].sysinfo->cell_id = 1;
+		nb = gsm322_nb_alloc(cs, FIRST + 1);
+		nb->suitable_allowable = other;
+		if (limited)
+			cs->state = GSM322_C7_CAMPED_ANY_CELL;
+		/* An access that worked leaves the choice as it was, also after a failed one. */
+		gsm322_access_failed();
+		gsm322(GSM322_EVENT_LEAVE_IDLE, false);
+		assert(cs->state == (limited ? GSM322_CONNECTED_MODE_2 : GSM322_CONNECTED_MODE_1));
+		if (!limited) {
+			gsm322(GSM322_EVENT_RET_IDLE, true);
+			assert(cs->sel_arfcn == FIRST && cs->state == GSM322_C3_CAMPED_NORMALLY);
+			gsm322(GSM322_EVENT_LEAVE_IDLE, false);
+		}
+		gsm322_access_failed();
+		gsm322(GSM322_EVENT_RET_IDLE, true);
+		if (other) {
+			assert(cs->sel_arfcn == FIRST + 1 && cs->last_serving_valid);
+			assert(cs->last_serving_arfcn == FIRST);
+			assert(time(NULL) - cs->resel_when < 5);
+		} else {
+			assert(cs->sel_arfcn == FIRST);
+		}
+	}
+}
+
 int main(void) {
 	osmo_init_logging2(NULL, &log_info);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
@@ -360,5 +408,6 @@ int main(void) {
 	test_better_network();
 	test_limited();
 	test_equivalents();
+	test_deaf_cell();
 	return 0;
 }

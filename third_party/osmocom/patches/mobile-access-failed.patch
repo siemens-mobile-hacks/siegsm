@@ -1,0 +1,43 @@
+mobile: tell the cell selection of a failed random access
+
+The other half of mobile-deaf-cell. A reject is an answer, so the phone
+stays on the cell then.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
+@@ -944,12 +944,19 @@ static void timeout_rr_t3122(void *arg)
+ 	LOGP(DRR, LOGL_INFO, "timer T3122 has fired\n");
+ }
+ 
++void gsm322_access_failed(void);
++
++/* The cell answered with a reject: no reason to leave it */
++static bool access_rejected;
++
+ static void timeout_rr_t3126(void *arg)
+ {
+ 	struct gsm48_rrlayer *rr = arg;
+ 	struct osmocom_ms *ms = rr->ms;
+ 
+ 	LOGP(DRR, LOGL_INFO, "timer T3126 has fired\n");
++	if (!access_rejected)
++		gsm322_access_failed();
+ 	if (rr->rr_est_req) {
+ 		struct msgb *msg = gsm48_rr_msgb_alloc(GSM48_RR_REL_IND);
+ 		struct gsm48_rr_hdr *rrh;
+@@ -2648,6 +2655,7 @@ fail:
+ 		/* first random access, without delay of slots */
+ 		slots = 0;
+ 		rr->wait_assign = 1;
++		access_rejected = false;
+ 	} else {
+ 		/* subsequent random access, with slots from table 3.1 */
+ 		switch(s->tx_integer) {
+@@ -3794,6 +3802,7 @@ static int gsm48_rr_rx_imm_ass_rej(struct osmocom_ms *ms, struct msgb *msg)
+ 		LOGP(DRR, LOGL_INFO, "IMMEDIATE ASSIGNMENT REJECT "
+ 			"(ref 0x%02x)\n", req_ref->ra);
+ 		if (gsm48_match_ra(ms, req_ref, IMM_ASS_HISTORY)) {
++			access_rejected = true;
+ 			/* wait indication */
+ 			t3122_value = *(((uint8_t *)&ia->wait_ind1) + i * 4);
+ 			if (t3122_value)

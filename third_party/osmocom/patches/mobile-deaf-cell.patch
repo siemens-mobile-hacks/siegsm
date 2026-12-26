@@ -1,0 +1,88 @@
+mobile: leave a cell that doesn't answer
+
+After a failed random access the phone stayed on the cell, or took the
+strongest one again. TS 45.008, 6.6.2 asks for another suitable cell if
+there is one. The location update's repetition after T3213 then runs on
+the new cell. RR's part is mobile-access-failed.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
+@@ -3731,12 +3731,52 @@ static int gsm322_cs_choose(struct osmocom_ms *ms)
+ 	return gsm322_cs_powerscan(ms);
+ }
+ 
++/* RR's last random access got no answer */
++static bool access_failed;
++
++void gsm322_access_failed(void)
++{
++	access_failed = true;
++}
++
++/* TS 45.008, 6.6.2: a cell that doesn't answer is left if another suitable one
++ * is known, and not taken again for 5 s. The pause between two reselections,
++ * which starts here, is longer. */
++static bool gsm322_leave_deaf_cell(struct gsm322_cellsel *cs)
++{
++	struct gsm322_neighbour *nb;
++	bool failed = access_failed;
++	int i = 0;
++
++	access_failed = false;
++	if (!failed || !cs->selected || cs->ms->settings.stick)
++		return false;
++	llist_for_each_entry(nb, &cs->nb_list, entry) {
++		if (nb->suitable_allowable && !nb->checked_for_resel) {
++			LOGP(DCS, LOGL_INFO, "No answer from ARFCN %s, "
++				"choose another cell.\n",
++				gsm_print_arfcn(cs->sel_arfcn));
++			time(&cs->resel_when);
++			/* The access cleared the serving cell's C2, but the
++			 * scan only compares the neighbours' values. */
++			cs->c12_valid = 1;
++			return true;
++		}
++		if (++i == GSM58_NB_NUMBER)
++			break;
++	}
++	return false;
++}
++
+ /* start 'Choose cell' after returning to idle mode */
+ static int gsm322_c_choose_cell(struct osmocom_ms *ms, struct msgb *msg)
+ {
+ 	struct gsm322_cellsel *cs = &ms->cellsel;
+ 	struct gsm322_msg *gm = (struct gsm322_msg *) msg->data;
+ 
++	if (gsm322_leave_deaf_cell(cs))
++		return gsm322_c_normal_cell_resel(ms, msg);
++
+ 	/* After location updating, we choose the last cell */
+ 	if (gm->same_cell) {
+ 		struct msgb *nmsg;
+@@ -3782,6 +3822,9 @@ static int gsm322_c_choose_any_cell(struct osmocom_ms *ms, struct msgb *msg)
+ {
+ 	struct gsm322_cellsel *cs = &ms->cellsel;
+ 
++	if (gsm322_leave_deaf_cell(cs))
++		return gsm322_c_any_cell_resel(ms, msg);
++
+ 	new_c_state(cs, GSM322_C9_CHOOSE_ANY_CELL);
+ 
+ 	return gsm322_cs_choose(ms);
+@@ -3847,6 +3890,7 @@ static int gsm322_c_conn_mode_1(struct osmocom_ms *ms, struct msgb *msg)
+ 	/* maybe we are currently syncing to neighbours */
+ 	stop_cs_timer(cs);
+ 
++	access_failed = false;
+ 	new_c_state(cs, GSM322_CONNECTED_MODE_1);
+ 
+ 	/* be sure to go to current camping frequency on return */
+@@ -3878,6 +3922,7 @@ static int gsm322_c_conn_mode_2(struct osmocom_ms *ms, struct msgb *msg)
+ 
+ 	stop_cs_timer(cs);
+ 
++	access_failed = false;
+ 	new_c_state(cs, GSM322_CONNECTED_MODE_2);
+ 
+ 	/* be sure to go to current camping frequency on return */
