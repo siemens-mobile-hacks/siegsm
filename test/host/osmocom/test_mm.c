@@ -263,6 +263,32 @@ static void test_refused_area(void) {
 	assert(sim->tmsi == GSM_RESERVED_TMSI && !sim->lai.lac && sim->key_seq == 7);
 }
 
+static void new_t3212(int rest, uint32_t value, int expected) {
+	mm->t3212_value = 1;
+	cs->sel_si.t3212 = value;
+	if (rest)
+		osmo_timer_schedule(&mm->t3212, rest, 500000);
+	else
+		osmo_timer_del(&mm->t3212);
+	event(GSM48_MM_EVENT_SYSINFO);
+	if (expected) {
+		assert(left(&mm->t3212) == expected);
+		return;
+	}
+	assert(left(&mm->t3212) >= 360 && left(&mm->t3212) <= (int)value);
+	assert(left(&mm->t3212) % 360 == 0);
+}
+
+static void test_new_t3212(void) {
+	start();
+	mm->substate = GSM48_MM_SST_NORMAL_SERVICE;
+	new_t3212(5000, HOUR, 1400);
+	new_t3212(2 * HOUR, HOUR, HOUR);
+	new_t3212(100, HOUR, 100);
+	for (int i = 0; i < 50; i++)
+		new_t3212(0, 720, 0);
+}
+
 int main(void) {
 	osmo_init_logging2(NULL, &log_info);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
@@ -271,5 +297,6 @@ int main(void) {
 	test_user_request();
 	test_periodic();
 	test_refused_area();
+	test_new_t3212();
 	return 0;
 }

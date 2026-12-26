@@ -1,0 +1,45 @@
+mobile: a new T3212 value without an update at once
+
+A rest that divides evenly by the new cell's value became 0, and so did the first
+random value sometimes: the update started at once. The stock takes the whole value,
+and one step of six minutes or more. The timer is scheduled again instead of its
+place in the timer tree being changed.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
+@@ -2340,28 +2340,25 @@ static int gsm48_mm_sysinfo(struct osmocom_ms *ms, struct msgb *msg)
+ 	/* new periodic location update timer timeout */
+ 	if (s->t3212 && s->t3212 != mm->t3212_value) {
+ 		if (osmo_timer_pending(&mm->t3212)) {
++			struct timeval rest;
+ 			int t;
+-			struct timeval current_time;
+ 
+ 			/* get rest time */
+-			gettimeofday(&current_time, NULL);
+-			t = mm->t3212.timeout.tv_sec - current_time.tv_sec;
+-			if (t < 0)
+-				t = 0;
++			t = osmo_timer_remaining(&mm->t3212, NULL, &rest) ? 0 : rest.tv_sec;
+ 			LOGP(DMM, LOGL_INFO, "New T3212 while timer is running "
+ 				"(value %d rest %d)\n", s->t3212, t);
+ 
+-			/* rest time modulo given value */
+-			mm->t3212.timeout.tv_sec = current_time.tv_sec
+-				+ (t % s->t3212);
++			/* rest time modulo given value; without a rest the whole value */
++			t %= s->t3212;
++			start_mm_t3212(mm, t ? t : s->t3212);
+ 		} else {
+ 			uint32_t rand = layer23_random();
+ 
+ 			LOGP(DMM, LOGL_INFO, "New T3212 while timer is not "
+ 				"running (value %d)\n", s->t3212);
+ 
+-			/* value between 0 and given value */
+-			start_mm_t3212(mm, rand % (s->t3212 + 1));
++			/* 1 to all of the value's steps of 6 minutes */
++			start_mm_t3212(mm, (rand % (s->t3212 / 360) + 1) * 360);
+ 		}
+ 		mm->t3212_value = s->t3212;
+ 	}
