@@ -1,0 +1,44 @@
+layer23: the key and its number change together
+
+The new number was stored with the request, so a card that then failed left the old key under the new
+number. A short answer leaked its buffer.
+
+Against osmocom-bb 168b8c5 after mobile-imsi-length.patch.
+
+--- a/osmocom-bb/src/host/layer23/src/common/subscriber.c
++++ b/osmocom-bb/src/host/layer23/src/common/subscriber.c
+@@ -1498,6 +1498,9 @@
+ 	msgb_free(msg);
+ }
+ 
++/* the number of the key that the card is asked for */
++static uint8_t asked_key_seq;
++
+ static int gsm_subscr_generate_kc_simcard(struct osmocom_ms *ms, uint8_t key_seq,
+ 					  const uint8_t *rand, uint8_t no_sim)
+ {
+@@ -1518,8 +1521,7 @@
+ 	/* random */
+ 	memcpy(msgb_put(nmsg, 16), rand, 16);
+ 
+-	/* store sequence */
+-	subscr->key_seq = key_seq;
++	asked_key_seq = key_seq;
+ 
+ 	sim_job(ms, nmsg);
+ 
+@@ -1549,11 +1551,13 @@
+ 
+ 	if (payload_len < 12) {
+ 		LOGP(DMM, LOGL_NOTICE, "response from SIM too short\n");
++		msgb_free(msg);
+ 		return;
+ 	}
+ 
+-	/* store key */
++	/* the key and its number change together */
+ 	memcpy(subscr->key, payload + 4, 8);
++	subscr->key_seq = asked_key_seq;
+ 
+ 	/* write to SIM */
+ 	LOGP(DMM, LOGL_INFO, "Updating KC on SIM\n");

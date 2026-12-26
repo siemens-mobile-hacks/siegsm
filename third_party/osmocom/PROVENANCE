@@ -116,9 +116,10 @@ osmocom-bb src/host/layer23, every build:
   mobile-sim-pin-retry.patch       a PIN or PUK without a verdict keeps the SIM and waits for the next
                                    entry; a card that lost its PIN is asked again (common/subscriber.c)
   mobile-fplmn-read.patch          the forbidden networks are written to the card only when its file was
-                                   read (common/subscriber.c, as the next)
+                                   read (common/subscriber.c, as the next two)
   mobile-imsi-length.patch         an IMSI shorter than its file is accepted, an empty one detaches the
                                    card
+  mobile-key-number.patch          the ciphering key's number changes with the key
   mobile-no-a5-2.patch             no A5/2 (3GPP TS 43.020) and no railway bands in the support
                                    defaults. test/emu/telephony.py --both decodes the classmarks
                                    on the air (common/support.c, as the next three)
@@ -161,7 +162,7 @@ osmocom-bb src/host/layer23, every build:
   mobile-transfer-reselection.patch  another cell during a packet transfer
   mobile-visited-classes.patch     which special access classes count in a network
   mobile-t310.patch                T310 only runs without tones of the network (mobile/gsm48_cc.c,
-                                   as the next)
+                                   as the next two)
   mobile-call-timers.patch         T303, T305 and T308 end a call as TS 24.008 says
   mobile-status-null.patch         a STATUS without a call ends the call
 
@@ -175,7 +176,7 @@ osmocom-bb src/host/layer23, the in-process build (OSMO_PORT=inproc) only:
   mobile-sms-download.patch        a message for the SIM itself is answered with what the card says
                                    (mobile/gsm411_sms.c, after mobile-sms-send.patch)
   mobile-dtmf.patch                keypad tones are queued and recover after a rejection or 10 s without an answer
-                                   (mobile/mnccms.c, as the next)
+                                   (mobile/mnccms.c, as the next two)
   mobile-emergency-bearer.patch    EMERGENCY SETUP with the bearer capability
   mobile-refuse-data-calls.patch   data and fax calls are refused without a data channel
   mobile-rxqual.patch              L1CTL's error counts in the serving cell's report

@@ -142,6 +142,36 @@ static void unread_fplmn(struct osmocom_ms *ms) {
 	reading = true;
 }
 
+static void key_answer(struct osmocom_ms *ms, uint8_t type, size_t n) {
+	struct msgb *msg = msgb_alloc(128, "test-sim");
+	struct sim_hdr *h = (void *)msgb_put(msg, sizeof(*h));
+
+	memset(h, 0, sizeof(*h));
+	h->job_type = type;
+	memset(msgb_put(msg, n), 0x55, n);
+	subscr_sim_key_cb(ms, msg);
+}
+
+/* A key and its number belong together (EL71 A0E36BAE). */
+static void key_number(struct osmocom_ms *ms) {
+	static const uint8_t rand[16], old[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+	struct gsm_subscriber *sub = &ms->subscr;
+	void *ctx = talloc_named_const(NULL, 0, "messages");
+
+	msgb_talloc_ctx_init(ctx, 0);
+	memcpy(sub->key, old, sizeof(old));
+	sub->key_seq = 1;
+	size_t blocks = talloc_total_blocks(ctx);
+	assert(!gsm_subscr_generate_kc_simcard(ms, 5, rand, 0) && sub->key_seq == 1);
+	key_answer(ms, SIM_JOB_ERROR, 1);
+	assert(sub->key_seq == 1 && !memcmp(sub->key, old, sizeof(old)));
+	key_answer(ms, SIM_JOB_OK, 11);
+	assert(sub->key_seq == 1 && !memcmp(sub->key, old, sizeof(old)));
+	assert(talloc_total_blocks(ctx) == blocks);
+	key_answer(ms, SIM_JOB_OK, 12);
+	assert(sub->key_seq == 5 && sub->key[0] == 0x55 && sub->key[7] == 0x55);
+}
+
 static void locigprs(struct osmocom_ms *ms) {
 	uint8_t file[14] = {0xc1, 2, 3, 4, 0xab, 0xcd, 0xef, 0x62, 0xf2, 0x10, 0x12, 0x34, 5, 0};
 	struct gsm_subscriber *sub = &ms->subscr;
@@ -244,7 +274,7 @@ int main(int argc, char **argv) {
 	assert(!subscr_sim_ecc(ms, data, sizeof(data)));
 	assert(!ecc_bytes);
 	missing_files(ms);
-	void (*const tests[])(struct osmocom_ms *) = {imsi_lengths, unread_fplmn, locigprs};
+	void (*const tests[])(struct osmocom_ms *) = {imsi_lengths, unread_fplmn, key_number, locigprs};
 	for (unsigned i = 0; i < sizeof(tests) / sizeof(tests[0]); i++)
 		if (argc < 2 || i == strtoul(argv[1], NULL, 0))
 			tests[i](ms);
