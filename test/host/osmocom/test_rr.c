@@ -271,10 +271,32 @@ static void test_support(void) {
 	assert(!ms.support.half_v1 && !ms.support.half_v3 && ms.support.ch_cap == GSM_CAP_SDCCH_TCHF);
 }
 
+static void test_classmark(void) {
+	static const uint8_t enquiry[] = {0x06, GSM48_MT_RR_CLSM_ENQ};
+	const struct gsm48_classmark2 *cm2 = (const void *)(seen.l3 + 3);
+
+	/* A phone with one band has a classmark 3 as well. */
+	for (int bands = 0; bands < 2; bands++) {
+		dedicated();
+		gsm_support_init(&ms);
+		ms.settings.p_gsm = 1;
+		ms.settings.dcs = ms.settings.e_gsm = bands;
+		receive(gsm48_rr_rx_cm_enq, enquiry, sizeof(enquiry));
+		assert(seen.messages == 1 && seen.l3[1] == GSM48_MT_RR_CLSM_CHG && seen.l3[2] == 3);
+		assert(cm2->cm3 && !cm2->vgcs && !cm2->vbs && !cm2->cmsp && cm2->rev_lev == 1);
+		assert(seen.l3[6] == GSM48_IE_CLASSMARK3 && seen.l3[7] && seen.len == 8 + seen.l3[7]);
+
+		struct gsm48_classmark2 alone = {0};
+		gsm48_rr_enc_cm2(&ms, &alone, 30);
+		assert(!memcmp(&alone, cm2, sizeof(alone)));
+	}
+}
+
 int main(void) {
 	osmo_init_logging2(NULL, &log_info);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
 	test_support();
+	test_classmark();
 	test_assignment_fails();
 	test_assignment_refused();
 	test_handover_refused();

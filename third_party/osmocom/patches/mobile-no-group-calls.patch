@@ -1,0 +1,18 @@
+mobile: no voice group calls
+
+Classmark 2 said that the phone can take them.
+
+--- a/osmocom-bb/src/host/layer23/src/common/support.c
++++ b/osmocom-bb/src/host/layer23/src/common/support.c
+@@ -39,9 +39,9 @@ void gsm_support_init(struct osmocom_ms *ms)
+ 	/* revision level */
+ 	sup->rev_lev = 1; /* phase 2 mobile station */
+ 	/* support of VGCS */
+-	sup->vgcs = true; /* yes */
++	sup->vgcs = false; /* no */
+ 	/* support of VBS */
+-	sup->vbs = true; /* yes */
++	sup->vbs = false; /* no */
+ 	/* support of SMS */
+ 	sup->sms_ptp = 1; /* no */
+ 	/* screening indicator */

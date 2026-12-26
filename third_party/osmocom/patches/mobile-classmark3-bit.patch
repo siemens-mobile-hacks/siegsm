@@ -1,0 +1,47 @@
+mobile: always say that there is a classmark 3
+
+As in the stock. The bit was only set in CLASSMARK CHANGE, so a network could not know
+from the first message that the phone has other bands.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
+@@ -1644,6 +1644,7 @@ int gsm48_rr_enc_cm2(struct osmocom_ms *ms, struct gsm48_classmark2 *cm,
+ 	cm->cmsp = sup->cmsp;
+ 	cm->solsa = sup->solsa;
+ 	cm->lcsva_cap = sup->lcsva;
++	cm->cm3 = 1; /* CLASSMARK CHANGE has it */
+ 
+ 	return 0;
+ }
+@@ -1651,8 +1652,6 @@ int gsm48_rr_enc_cm2(struct osmocom_ms *ms, struct gsm48_classmark2 *cm,
+ /* send classmark change */
+ static int gsm48_rr_tx_cm_change(struct osmocom_ms *ms)
+ {
+-	struct gsm_support *sup = &ms->support;
+-	struct gsm_settings *set = &ms->settings;
+ 	struct gsm48_rrlayer *rr = &ms->rrlayer;
+ 	struct msgb *nmsg;
+ 	struct gsm48_hdr *gh;
+@@ -1675,18 +1674,10 @@ static int gsm48_rr_tx_cm_change(struct osmocom_ms *ms)
+ 	gsm48_rr_enc_cm2(ms, &cc->cm2, rr->cd_now.arfcn);
+ 
+ 	/* classmark 3 */
+-	if (set->dcs || set->pcs || set->e_gsm || set->r_gsm || set->er_gsm || set->gsm_850
+-	 || set->a5_7 || set->a5_6 || set->a5_5 || set->a5_4
+-	 || sup->ms_sup
+-	 || sup->ucs2_treat
+-	 || sup->ext_meas || sup->meas_cap
+-	 || sup->loc_serv) {
+-		cc->cm2.cm3 = 1;
+-		cm3[0] = GSM48_IE_CLASSMARK3;
+-		gsm48_rr_enc_cm3(ms, cm3 + 2, &cm3[1]);
+-		tlv = msgb_put(nmsg, 2 + cm3[1]);
+-		memcpy(tlv, cm3, 2 + cm3[1]);
+-	}
++	cm3[0] = GSM48_IE_CLASSMARK3;
++	gsm48_rr_enc_cm3(ms, cm3 + 2, &cm3[1]);
++	tlv = msgb_put(nmsg, 2 + cm3[1]);
++	memcpy(tlv, cm3, 2 + cm3[1]);
+ 
+ 	return gsm48_send_rsl(ms, RSL_MT_DATA_REQ, nmsg, 0);
+ }

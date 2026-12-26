@@ -432,7 +432,8 @@ target_sources(l23_common PRIVATE "${plmn_src}/subscriber.c" "${plmn_src}/networ
 set_property(TARGET l23_common PROPERTY PLMN_SRC "${plmn_src}")
 
 # support.c is built from a patched copy (what the phone offers); the fetched tree is kept.
-set(support_patches mobile-no-a5-2 mobile-no-data-channels mobile-no-half-rate)
+set(support_patches mobile-no-a5-2 mobile-no-data-channels mobile-no-half-rate
+	mobile-no-group-calls)
 list(TRANSFORM support_patches REPLACE "(.+)" "${CMAKE_CURRENT_LIST_DIR}/patches/\\1.patch")
 set(support_apply)
 foreach(p ${support_patches})
