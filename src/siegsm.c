@@ -43,3 +43,9 @@ void siegsm_event_network_time(const struct siegsm_network_time *t) {
 	if (config.network_time)
 		config.network_time(config.ctx, t);
 }
+
+bool siegsm_event_toolkit(void) {
+	if (config.toolkit)
+		config.toolkit(config.ctx);
+	return config.toolkit;
+}

@@ -24,6 +24,8 @@
 #include "l23_names.h"
 
 struct llist_head ms_list;
+static bool toolkit;
+void toolkit_card(bool has) { toolkit = has; }
 struct l23_global_config l23_cfg;
 void osmo_l23_call_set_sim_ecc(const uint8_t *r, size_t n) { (void)r; (void)n; }
 void l23_vty_ms_notify(struct osmocom_ms *ms, const char *f, ...) { (void)ms; (void)f; }
@@ -72,7 +74,7 @@ static void run(unsigned n) {
 
 static const uint8_t imsi[] = {8, 0x09, 0x10, 0x10, 0x32, 0x54, 0x76, 0x98, 0x10};
 static const uint8_t loci[] = {1, 2, 3, 4, 0, 0xf1, 0x10, 0, 7, 0, 0};
-static const uint8_t phase2 = 2, phase1 = 0;
+static const uint8_t phase3 = 3, phase2 = 2, phase1 = 0;
 static const uint8_t sst_fdn[] = {0xff, 0xff, 0xff}, sst_plain[] = {0xcf, 0xff};
 static uint8_t adn[2][16], fdn[8][16], ext2[2][13];
 
@@ -138,6 +140,8 @@ static void calls(void) {
 	/* Off: anything goes. */
 	insert(-1u);
 	assert(attached == 1 && osmo_l23_fdn_state() == 0 && !osmo_l23_fdn_check("5551234"));
+
+	assert(!toolkit); /* phase 2, not 2+ */
 
 	/* The service isn't there, or not for a phase 1 card: an invalidated phone book means nothing. */
 	card_file(0x6f3a)->invalid = true;
@@ -225,7 +229,9 @@ static void messages(void) {
 	smsp[0][2] = 0xed; /* TP-VP present */
 	smsp[0][29] = 0xa7;
 	card_put(0x7f20, 0x6f38, 0, sst, sizeof(sst));
+	card_put(0x7f20, 0x6fae, 0, &phase3, 1);
 	insert(-1u);
+	assert(toolkit);
 	assert(osmo_l23_sms_last_reference() == -1 && osmo_l23_sms_validity() == 0xff);
 	card_put(0x7f10, 0x6f43, 0, smss, sizeof(smss));
 	card_put(0x7f10, 0x6f42, 30, smsp, sizeof(smsp));
@@ -412,6 +418,7 @@ static void names(void) {
 	insert(-1u);
 	IS(262, 98, 0x100, true, "Cphs One");
 	take_out();
+	assert(!toolkit);
 	IS(262, 98, 7, true, "262-98");
 }
 

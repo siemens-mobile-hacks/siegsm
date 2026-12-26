@@ -149,3 +149,9 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
   alphabet: `siegsm_ussd_encode()`.
 - `osmo_l23_status()`'s operator comes from the SIM first (SPN, PNN with OPL, CPHS), then from the
   network, each name kept for its own network and UCS-2 decoded, then from the built-in table.
+- SIM Toolkit runs from the card's start on: `siegsm_stk_run()`, called for the new callback
+  `toolkit` of `siegsm_config`, sends the profile, does the card's commands and gives it its messages
+  (SMS-PP data download); the application gets the menu, texts and poll interval through
+  `struct siegsm_stk_app`. `siegsm_menu_load()` is gone, and `siegsm_menu_select()` and
+  `siegsm_menu_done()` take that struct. New in the SIM driver: `sim_proactive()`,
+  `sim_take_proactive()`, `sim_activations()`; `sim_apdu()` fetches an ENVELOPE's response itself.

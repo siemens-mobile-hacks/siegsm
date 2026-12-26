@@ -54,6 +54,18 @@ void l23_sms_reference_used(uint8_t reference) {
 	card_ref = reference;
 	card_writes++;
 }
+static bool card_service;
+bool l23_sim_service(unsigned service) { return service == 26 && card_service; }
+static int download_result;
+static unsigned downloads;
+static uint8_t downloaded[200];
+static size_t downloaded_n;
+int toolkit_download(const uint8_t *sca, size_t sca_len, const uint8_t *tpdu, size_t bytes) {
+	assert(sca_len == 2 && !memcmp(sca, "\x91\x21", 2) && bytes <= sizeof(downloaded));
+	memcpy(downloaded, tpdu, downloaded_n = bytes);
+	downloads++;
+	return download_result;
+}
 static const uint8_t deliver[] = {
 	0x09, 1, 23, 1, 0xfe, 2, 0x91, 0x21, 0, 16,
 	4, 4, 0x91, 0x01, 0x10, 0, 0, 0x62, 0x21, 0x61, 0, 0, 0, 0, 1, 'A'
@@ -467,6 +479,134 @@ static void long_message(void) {
 	assert(llist_empty(&phone->trans_list));
 }
 
+static unsigned stored;
+static int store_any(const uint8_t *sca, size_t sca_len, const uint8_t *tpdu, size_t len) {
+	(void)sca; (void)sca_len; (void)tpdu; (void)len;
+	stored++;
+	return 0;
+}
+
+/* A message with this PID and DCS; its RP-MR is n. */
+static void incoming(uint8_t n, uint8_t pid, uint8_t dcs) {
+	uint8_t msg[sizeof(deliver)];
+	memcpy(msg, deliver, sizeof(msg));
+	msg[4] = n;
+	msg[15] = pid;
+	msg[16] = dcs;
+	assert(msg[10] == 4 && msg[11] == 4);
+	ref = 100u + n;
+	ti = 8;
+	stored = downloads = 0;
+	feed(GSM48_MMSMS_EST_IND, msg, sizeof(msg));
+	assert(next_sent(GSM48_MMSMS_DATA_REQ)[1] == 4); /* CP-ACK */
+}
+
+/* What the network gets, then the end of the connection. */
+static void relayed(const char *rp, uint8_t n) {
+	assert(sent[sent_seen].len == 3 + n);
+	const uint8_t *p = next_sent(GSM48_MMSMS_DATA_REQ);
+	assert(p[1] == 1 && p[2] == n && !memcmp(p + 3, rp, n));
+	feed(GSM48_MMSMS_DATA_IND, (uint8_t[]){0x09, 4}, 2);
+	next_sent(GSM48_MMSMS_REL_REQ);
+	nothing_sent();
+	assert(llist_empty(&phone->trans_list));
+}
+
+/* EL71 A0D9F1A4, A09BBFB4: the answer to the network is the card's. */
+static void for_the_card(void) {
+	recording = true;
+	submitting = false;
+	osmo_l23_sms_callbacks(store_any, result, allowed);
+	nothing_sent();
+	/* The service, both PIDs and class 2, or an ordinary message. */
+	static const struct { bool service; uint8_t pid, dcs; bool card; } sorts[] = {
+	        {true, 0x7f, 0xf6, true}, {true, 0x7c, 0x12, true}, {true, 0x7f, 0x56, true},
+	        {false, 0x7f, 0xf6, false}, {true, 0x7f, 0xf5, false}, {true, 0x7f, 0x02, false},
+	        {true, 0x7f, 0xe2, false}, {true, 0x7e, 0xf6, false}, {true, 0, 0xf6, false}};
+	for (unsigned i = 0; i < sizeof(sorts) / sizeof(*sorts); i++) {
+		card_service = sorts[i].service;
+		incoming((uint8_t)i, sorts[i].pid, sorts[i].dcs);
+		assert(downloads == sorts[i].card && stored == !sorts[i].card);
+		if (sorts[i].card) {
+			nothing_sent();
+			assert(downloaded_n == 16 && downloaded[0] == 4 && downloaded[5] == sorts[i].pid);
+			osmo_l23_sms_downloaded(i ? 0x91 : 0x90, NULL, 0);
+			osmo_select_main(1);
+		}
+		relayed((char[]){2, (char)i}, 2);
+	}
+	card_service = true;
+	static const struct { uint8_t sw1, dcs; const char *data; uint8_t n; const char *rp; uint8_t rp_n; } answers[] = {
+	        {0x9f, 0xf6, "\1\2\3", 3, "\2\7\x41\x08\0\7\x7f\xf6\3\1\2\3", 12},
+	        {0x9f, 0xf2, "\x41\xe1\x90\x58\x34\x1e\1", 7,
+	         "\2\7\x41\x0c\0\7\x7f\xf2\x08\x41\xe1\x90\x58\x34\x1e\1", 16},
+	        {0x9e, 0xf6, "\1", 1, "\4\7\1\x6f\x41\7\0\xd5\7\x7f\xf6\1\1", 13},
+	        {0x9e, 0xf6, "", 0, "\4\7\1\x6f\x41\3\0\xd5\0", 9},
+	        {0x93, 0xf6, "", 0, "\4\7\1\x6f\x41\3\0\xd4\0", 9},
+	        {0x6f, 0xf6, "", 0, "\4\7\1\x5f", 4}, {0x98, 0xf6, "x", 1, "\4\7\1\x5f", 4}};
+	for (unsigned i = 0; i < sizeof(answers) / sizeof(*answers); i++) {
+		incoming(7, 0x7f, answers[i].dcs);
+		osmo_l23_sms_downloaded(answers[i].sw1, (const uint8_t *)answers[i].data, answers[i].n);
+		osmo_select_main(1);
+		relayed(answers[i].rp, answers[i].rp_n);
+	}
+	/* 160 octets at most. */
+	static uint8_t lots[250];
+	incoming(7, 0x7f, 0xf6);
+	osmo_l23_sms_downloaded(0x9f, lots, sizeof(lots));
+	osmo_select_main(1);
+	assert(sent[sent_seen].len == 3 + 4 + 5 + 160 && sent[sent_seen].l3[6] == 165 && sent[sent_seen].l3[11] == 160);
+	relayed((const char *)sent[sent_seen].l3 + 3, 4 + 5 + 160);
+
+	/* Not taken: no application, the card busy, too long for it. */
+	download_result = -ENOTSUP;
+	incoming(8, 0x7f, 0xf6);
+	assert(stored == 1);
+	relayed("\2\x08", 2);
+	static const struct { int rc; uint8_t cause; } refused[] = {{-EBUSY, 111}, {-EINVAL, 95}, {-ENOMEM, 22}};
+	for (unsigned i = 0; i < 3; i++) {
+		download_result = refused[i].rc;
+		incoming(9, 0x7f, 0xf6);
+		assert(!stored);
+		relayed((char[]){4, 9, 1, (char)refused[i].cause}, 4);
+	}
+	download_result = 0;
+
+	/* The network left before the card answered; the next message isn't answered with it. */
+	incoming(10, 0x7f, 0xf6);
+	feed(GSM48_MMSMS_REL_IND, NULL, 0);
+	assert(llist_empty(&phone->trans_list));
+	osmo_l23_sms_downloaded(0x90, NULL, 0);
+	osmo_select_main(1);
+	sent_n = sent_seen = 0;
+	incoming(11, 0x7f, 0xf6);
+	osmo_select_main(1);
+	nothing_sent();
+	osmo_l23_sms_downloaded(0x90, NULL, 0);
+	osmo_select_main(1);
+	relayed("\2\x0b", 2);
+	/* TPDUs cut anywhere are the store's, not the card's. */
+	for (uint8_t n = 1; n < 15; n++) {
+		uint8_t *msg = malloc(10u + n);
+		memcpy(msg, deliver, 10u + n);
+		msg[2] = 7 + n;
+		msg[4] = n;
+		msg[9] = n;
+		if (n > 5)
+			msg[15] = 0x7f;
+		if (n > 6)
+			msg[16] = 0xf6;
+		ref = 200u + n;
+		stored = downloads = 0;
+		feed(GSM48_MMSMS_EST_IND, msg, 10u + n);
+		free(msg);
+		assert(!downloads && stored == 1);
+		next_sent(GSM48_MMSMS_DATA_REQ);
+		relayed((char[]){2, (char)n}, 2);
+	}
+	recording = false;
+}
+
 int main(void) {
 	struct log_info log = {0};
 	osmo_init_logging2(NULL, &log);
@@ -490,5 +630,6 @@ int main(void) {
 	submit(0);
 	repeats();
 	long_message();
+	for_the_card();
 	return 0;
 }

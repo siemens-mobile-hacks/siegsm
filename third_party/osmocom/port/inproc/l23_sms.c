@@ -10,6 +10,8 @@
 #include <osmocom/bb/common/osmocom_data.h>
 #include <osmocom/bb/common/vty.h>
 #include <osmocom/bb/mobile/gsm411_sms.h>
+#include <osmocom/bb/mobile/mncc.h>
+#include <osmocom/bb/mobile/transaction.h>
 #include <osmocom/core/linuxlist.h>
 #include <osmocom/core/select.h>
 #include <osmocom/core/timer.h>
@@ -18,6 +20,7 @@
 #include <siegsm/l23/osmo_l23_fdn.h>
 #include <siegsm/l23/osmo_l23_sms.h>
 
+#include "../../../../src/toolkit.h"
 #include "l23_files.h"
 
 #define REPEATS 2
@@ -62,6 +65,118 @@ int osmo_l23_sms_deliver(const uint8_t *sca, size_t sca_len, const uint8_t *tpdu
 	if (rc == -ENOTSUP || rc == -EILSEQ || rc == -EINVAL)
 		return GSM411_RP_CAUSE_SEMANT_INC_MSG;
 	return rc ? GSM411_RP_CAUSE_MT_MEM_EXCEEDED : 0;
+}
+
+/* ---- messages for the card itself (EL71 A0D9F1A4, A09BBFB4) ---- */
+
+#define REPORT_TEXT 160
+
+/* The message that the card has: layer23's thread, but for the answer, which lock guards. */
+static struct {
+	struct gsm_trans *trans;
+	uint8_t ref, pid, dcs;
+	bool answered;
+	uint8_t sw1, n, data[REPORT_TEXT];
+} download;
+
+/* TS 23.040 9.2.3.9 and 9.2.3.10: a data download with class 2. */
+static bool for_card(const uint8_t *tpdu, size_t bytes) {
+	if (bytes < 2 || (tpdu[0] & 3))
+		return false;
+	size_t at = 3u + (tpdu[1] + 1u) / 2;
+	if (tpdu[1] > 20 || bytes < at + 10 || (tpdu[at] != 0x7f && tpdu[at] != 0x7c))
+		return false;
+	uint8_t dcs = tpdu[at + 1], group = dcs >> 4;
+	return (dcs & 3) == 2 && (group == 15 || (group < 8 && (group & 1)));
+}
+
+/* The network's side may have ended while the card worked. */
+static bool waits_for_answer(const struct gsm_trans *trans) {
+	const struct osmocom_ms *ms;
+	const struct gsm_trans *t;
+
+	llist_for_each_entry(ms, &ms_list, entity)
+		llist_for_each_entry(t, &ms->trans_list, entry)
+			if (t == trans)
+				return t->protocol == GSM48_PDISC_SMS &&
+				       t->sms.smr_inst.rp_state == GSM411_RPS_WAIT_TO_TX_RP_ACK;
+	return false;
+}
+
+bool osmo_l23_sms_download(struct gsm_trans *trans, uint8_t ref, const uint8_t *sca, size_t sca_len,
+        const uint8_t *tpdu, size_t bytes) {
+	int rc = -EBUSY;
+
+	if (!l23_sim_service(26) || !for_card(tpdu, bytes))
+		return false;
+	pthread_mutex_lock(&lock);
+	bool busy = download.trans && download.trans != trans && waits_for_answer(download.trans);
+	if (!busy) {
+		size_t at = 3u + (tpdu[1] + 1u) / 2;
+		download.trans = trans;
+		download.ref = ref;
+		download.pid = tpdu[at];
+		download.dcs = tpdu[at + 1];
+		download.answered = false;
+	}
+	pthread_mutex_unlock(&lock);
+	if (!busy) {
+		rc = toolkit_download(sca, sca_len, tpdu, bytes);
+		if (!rc)
+			return true;
+		download.trans = NULL;
+	}
+	if (rc == -ENOTSUP)
+		return false;
+	/* The card is still at the last one, no memory, or too long for it. */
+	osmo_l23_sms_answer(trans, ref, rc == -EBUSY ? GSM411_RP_CAUSE_PROTOCOL_ERR :
+	        rc == -ENOMEM ? GSM411_RP_CAUSE_MT_MEM_EXCEEDED : GSM411_RP_CAUSE_SEMANT_INC_MSG, NULL, 0);
+	return true;
+}
+
+void osmo_l23_sms_downloaded(uint8_t sw1, const uint8_t *data, size_t n) {
+	pthread_mutex_lock(&lock);
+	download.sw1 = sw1;
+	download.n = (uint8_t)(n < REPORT_TEXT ? n : REPORT_TEXT);
+	memcpy(download.data, data, download.n);
+	download.answered = true;
+	if (wake_fd >= 0)
+		(void)eventfd_write(wake_fd, 1);
+	pthread_mutex_unlock(&lock);
+}
+
+/* SMS-DELIVER-REPORT, TS 23.040 9.2.2.1a. */
+static void download_answer(void) {
+	uint8_t report[6 + REPORT_TEXT], at = 1, cause = 0;
+
+	pthread_mutex_lock(&lock);
+	bool due = download.answered && download.trans;
+	struct gsm_trans *trans = download.trans;
+	uint8_t sw1 = download.sw1, n = download.n;
+	if (due) {
+		download.answered = false;
+		download.trans = NULL;
+	}
+	report[0] = 0;
+	if (sw1 == 0x9e || sw1 == 0x93) {
+		cause = GSM411_RP_CAUSE_PROTOCOL_ERR;
+		report[at++] = sw1 == 0x93 ? 0xd4 : 0xd5;
+	} else if (sw1 != 0x90 && sw1 != 0x91 && sw1 != 0x9f) {
+		cause = GSM411_RP_CAUSE_SEMANT_INC_MSG;
+	}
+	report[at++] = 0;
+	if (n && (sw1 == 0x9e || sw1 == 0x9f)) {
+		report[at - 1] = 7; /* PID, DCS and user data follow */
+		report[at++] = download.pid;
+		report[at++] = download.dcs;
+		report[at++] = siegsm_sms_coding(download.dcs) == SIEGSM_SMS_GSM7 ? (uint8_t)(n * 8 / 7) : n;
+		memcpy(report + at, download.data, n);
+		at = (uint8_t)(at + n);
+	}
+	pthread_mutex_unlock(&lock);
+	if (due && waits_for_answer(trans))
+		osmo_l23_sms_answer(trans, download.ref, cause, report,
+		        sw1 == 0x9e || sw1 == 0x93 || at > 2 ? at : 0);
 }
 
 static void finish(int result) {
@@ -209,6 +324,7 @@ static int submit(struct osmo_fd *ofd, unsigned what) {
 	(void)what;
 	if (eventfd_read(ofd->fd, &count) == 0) {
 		waits = 0;
+		download_answer();
 		dispatch(NULL);
 	}
 	return 0;

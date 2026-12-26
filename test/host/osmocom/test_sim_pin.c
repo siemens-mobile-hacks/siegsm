@@ -47,6 +47,8 @@ int osmo_l1ctl_inproc_rx(const uint8_t *msg, size_t len) {
 
 static struct { int events, result, tries, code; } pin, puk, other;
 
+void toolkit_look(void) {}
+
 void siegsm_event_code_result(enum l23_sim_code code, enum siegsm_pin_result result, uint8_t tries) {
 	other.events++;
 	other.code = code;

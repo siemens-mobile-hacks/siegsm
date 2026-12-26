@@ -101,6 +101,7 @@
 #include <siegsm/l1.h>
 #include "events.h"
 #include "cbch.h"
+#include "toolkit.h"
 
 #define MSG_MAX 512
 #define ARFCN_PCS 0x8000u /* layer23's flag on the PCS 1900 channels */
@@ -1637,6 +1638,7 @@ static int request(const uint8_t *msg, size_t len) {
 		}
 		note_pin_tries(p, n, resp, r);
 		chv_result(p, n, resp[r - 2], resp[r - 1]);
+		toolkit_look();
 		/* A command now would drop the response layer23 has yet to fetch. */
 		if (resp[r - 2] != 0x9f && sim_take_pin_lost()) {
 			ask_tries();

@@ -43,3 +43,13 @@ bool osmo_l23_sms_more(const struct gsm_sms *sms);       /* a part of a long mes
 /* The centre has the message from an earlier attempt: TP-FCS C5 for a repeated one. */
 bool osmo_l23_sms_duplicate(const struct gsm_sms *sms, uint8_t fcs);
 int osmo_l23_sms_deliver(const uint8_t *sca, size_t sca_len, const uint8_t *tpdu, size_t bytes);
+/* A message for the SIM itself, before osmo_l23_sms_deliver(). true: it is answered with
+ * osmo_l23_sms_answer(), when the card has answered. */
+struct gsm_trans;
+bool osmo_l23_sms_download(struct gsm_trans *trans, uint8_t ref, const uint8_t *sca, size_t sca_len,
+        const uint8_t *tpdu, size_t bytes);
+/* gsm411_sms.c: RP-ACK (cause 0) or RP-ERROR, with an SMS-DELIVER-REPORT unless n is 0. */
+int osmo_l23_sms_answer(struct gsm_trans *trans, uint8_t ref, uint8_t cause, const uint8_t *report,
+        size_t n);
+/* The card's answer: the ENVELOPE's SW1 and the data of its GET RESPONSE. From any thread. */
+void osmo_l23_sms_downloaded(uint8_t sw1, const uint8_t *data, size_t n);

@@ -156,6 +156,8 @@ osmocom-bb src/host/layer23, the in-process build (OSMO_PORT=inproc) only:
                                    about each file it selects
   mobile-sms-send.patch            validity period, repeats and the connection kept between the parts
                                    of a long message (mobile/gsm411_sms.c, after mobile-sms.patch)
+  mobile-sms-download.patch        a message for the SIM itself is answered with what the card says
+                                   (mobile/gsm411_sms.c, after mobile-sms-send.patch)
   mobile-dtmf.patch                keypad tones are queued and recover after a rejection or 10 s without an answer
                                    (mobile/mnccms.c, as the next two)
   mobile-emergency-bearer.patch    EMERGENCY SETUP with the bearer capability

@@ -20,6 +20,7 @@
 #include <siegsm/l23/osmo_l23_sim.h>
 #include <siegsm/l23/osmo_l23_sms.h>
 
+#include "../../../../src/toolkit.h"
 #include "l23_files.h"
 #include "l23_names.h"
 
@@ -50,6 +51,7 @@ static void on_phase(unsigned record, unsigned count, const uint8_t *data, size_
 	(void)record;
 	(void)count;
 	phase = n ? data[0] : 0;
+	toolkit_card(phase >= 3);
 }
 
 static void on_services(unsigned record, unsigned count, const uint8_t *data, size_t n) {
@@ -265,6 +267,7 @@ static void forget(void) {
 	at.retries = 0;
 	services_n = 0;
 	phase = 0;
+	toolkit_card(false);
 	smss_n = 0;
 	sms_reference = -1;
 	sms_validity = 0xff;

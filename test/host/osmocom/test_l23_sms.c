@@ -20,6 +20,17 @@
 static int fdn;
 int osmo_l23_fdn_check(const char *number) { (void)number; return fdn; }
 void l23_sms_reference_used(uint8_t reference) { (void)reference; }
+bool l23_sim_service(unsigned service) { (void)service; return false; }
+enum siegsm_sms_coding siegsm_sms_coding(uint8_t dcs) { (void)dcs; abort(); }
+int toolkit_download(const uint8_t *sca, size_t sca_len, const uint8_t *tpdu, size_t bytes) {
+	(void)sca; (void)sca_len; (void)tpdu; (void)bytes;
+	abort();
+}
+int osmo_l23_sms_answer(struct gsm_trans *trans, uint8_t ref, uint8_t cause, const uint8_t *report,
+        size_t n) {
+	(void)trans; (void)ref; (void)cause; (void)report; (void)n;
+	abort();
+}
 
 LLIST_HEAD(ms_list);
 static struct osmocom_ms phone;

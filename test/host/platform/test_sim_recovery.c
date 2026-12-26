@@ -22,6 +22,7 @@ static bool locked;
 static uint64_t now, byte_time;
 static const uint8_t *script;
 static void (*on_sleep)(void);
+static bool keep_script; /* one script for a command and its GET RESPONSE */
 
 int simhw_activate(void) {
 	starts++;
@@ -32,12 +33,17 @@ int simhw_activate(void) {
 
 int simhw_send(uint8_t byte, uint32_t timeout_us, bool answered) {
 	(void)timeout_us;
+	if (keep_script) {
+		sent = 1;
+		tx[0] = 0xa0;
+		return 0;
+	}
 	if (sent == sizeof(tx))
 		sent = 0; /* the next command */
 	tx[sent++] = byte;
 	if (answered) {
 		received = 0;
-		if (tx[0] != 0xff && !on_sleep)
+		if (tx[0] != 0xff && !on_sleep && !script)
 			assert(sent == sizeof(read_cmd) && !memcmp(tx, read_cmd, sent));
 	}
 	return 0;
@@ -147,6 +153,43 @@ static void response_kept(void) {
 	script = NULL;
 }
 
+/* 91 xx after any command, and an ENVELOPE's answer with its status word. */
+static void toolkit(void) {
+	static const uint8_t fetch[] = {0x91, 0x2a}, busy[] = {0x93, 0}, down[] = {0x9f, 2, 0xc0, 7, 8, 0x91, 5},
+	        error[] = {0x9e, 1, 0xc0, 7, 0x90, 0}, lost[] = {0x9f, 1, 0x6f, 0}, bare[] = {0x9e, 0};
+	uint8_t cmd[] = {0xa0, 0xc2, 0, 0, 1, 0xd1}, out[8];
+	unsigned before = sim_activations();
+	struct sim_atr a;
+
+	byte_time = 0;
+	assert(command(0xa4, fetch) == 0x91 && sim_proactive() == 0x2a);
+	assert(command(0xa4, response) == 0x9f && command(0xc0, busy) == 0x93 && sim_proactive() == 0x2a);
+	assert(command(0xa4, ok) == 0x90 && !sim_proactive());
+	assert(command(0xa4, fetch) == 0x91 && sim_take_proactive() == 0x2a && !sim_proactive());
+
+	/* The envelope's own procedure byte comes first. */
+	static uint8_t line[12];
+	const struct { const uint8_t *answer; size_t n; int ret; uint8_t want[4]; uint8_t next; } cases[] = {
+	        {down, sizeof(down), 4, {7, 8, 0x9f, 2}, 5}, {error, sizeof(error), 3, {7, 0x9e, 1}, 0},
+	        {lost, sizeof(lost), 2, {0x6f, 0}, 0}, {bare, sizeof(bare), 2, {0x9e, 0}, 0}};
+	for (unsigned i = 0; i < 4; i++) {
+		line[0] = 0xc2;
+		memcpy(line + 1, cases[i].answer, cases[i].n);
+		script = line;
+		received = 0;
+		keep_script = true;
+		int n = sim_apdu(cmd, sizeof(cmd), out, sizeof(out));
+		keep_script = false;
+		assert(n == cases[i].ret && !memcmp(out, cases[i].want, (size_t)n));
+		assert(sim_proactive() == cases[i].next);
+	}
+	/* A start of the card ends what it asked for. */
+	assert(command(0xa4, fetch) == 0x91 && sim_proactive());
+	sim_stop();
+	assert(!sim_start(&a) && !sim_proactive() && sim_activations() == before + 1);
+	script = NULL;
+}
+
 int main(void) {
 	struct sim_atr card;
 	struct sim_status status;
@@ -180,5 +223,6 @@ int main(void) {
 		assert(sim_start(&card) == 0);
 	}
 	response_kept();
+	toolkit();
 	return 0;
 }

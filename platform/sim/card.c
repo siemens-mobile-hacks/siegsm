@@ -9,6 +9,7 @@
  */
 #include <errno.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -54,6 +55,8 @@ static uint8_t pps_tries;
 static volatile bool resetting;
 static unsigned int etu_us;
 static struct sim_status status;
+static atomic_uchar proactive;
+static atomic_uint activations;
 static uint8_t logged_state = SIM_OFF;
 static int logged_err;
 
@@ -354,8 +357,23 @@ static int power_up(struct sim_atr *atr) {
 		simhw_off();
 	status.err = ret;
 	up = ret == 0;
+	proactive = 0;
+	if (up)
+		activations++;
 	log_change();
 	return ret;
+}
+
+uint8_t sim_proactive(void) {
+	return proactive;
+}
+
+uint8_t sim_take_proactive(void) {
+	return atomic_exchange(&proactive, 0);
+}
+
+unsigned sim_activations(void) {
+	return activations;
 }
 
 static int restore(const uint8_t *apdu);
@@ -812,17 +830,43 @@ static int recover(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max, i
 	return ret;
 }
 
+/* 9E and 9F leave what an earlier answer told. */
+static void note_proactive(uint8_t sw1, uint8_t sw2) {
+	if (sw1 == 0x91)
+		proactive = sw2;
+	else if (sw1 == 0x90)
+		proactive = 0;
+}
+
+/* The data of an ENVELOPE's answer, then its status word again. */
+static int envelope_response(uint8_t *resp, size_t max) {
+	uint8_t sw1 = resp[0], sw2 = resp[1];
+	const uint8_t get[] = {0xA0, 0xC0, 0, 0, sw2};
+	int n = max >= sw2 + 2u ? transfer(get, sizeof(get), resp, max) : -ENOSPC;
+
+	if (n != sw2 + 2 || !status_ok(resp[sw2])) {
+		/* "Technical problem": the message is not repeated for its answer. */
+		resp[0] = 0x6F;
+		resp[1] = 0;
+		return 2;
+	}
+	note_proactive(resp[sw2], resp[sw2 + 1]);
+	resp[sw2] = sw1;
+	resp[sw2 + 1] = sw2;
+	return n;
+}
+
 static bool response_due;
 static uint64_t response_us;
 
-/* TERMINAL PROFILE, FETCH, TERMINAL RESPONSE and ENVELOPE: only the SIM menu sends them. */
+/* TERMINAL PROFILE, FETCH, TERMINAL RESPONSE and ENVELOPE: only stk.c sends them. */
 static bool toolkit(uint8_t ins) {
 	return ins == 0x10 || ins == 0x12 || ins == 0x14 || ins == 0xC2;
 }
 
 /* The lock. The card drops a response (9F xx) at any command but GET RESPONSE, so a command of
- * the SIM menu, from its own thread, lets the stack fetch it first: without the lock, so that
- * the stack never waits for the menu. */
+ * the Toolkit, from its own thread, lets the stack fetch it first: without the lock, so that
+ * the stack never waits for the Toolkit. */
 static int lock_for(uint8_t ins) {
 	for (unsigned int waited = 0;; waited += MENU_POLL_MS) {
 		lock_take();
@@ -856,8 +900,15 @@ int sim_apdu(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max) {
 		ret = recover(apdu, len, resp, max, ret);
 	if (chv1_command(apdu) && (ret < 2 || !status_ok(resp[ret - 2])) && !chv1_stands(apdu[1], resp, ret))
 		chv1_forget();
-	if (ret >= 2)
+	if (ret >= 2) {
 		note(apdu, len, resp, ret);
+		if (apdu[1] == 0x12)
+			proactive = 0;
+		else
+			note_proactive(resp[ret - 2], resp[ret - 1]);
+		if (apdu[1] == 0xC2 && ret == 2 && (resp[0] == 0x9E || resp[0] == 0x9F) && resp[1])
+			ret = envelope_response(resp, max);
+	}
 	if (!toolkit(apdu[1])) {
 		response_due = ret == 2 && resp[0] == 0x9F;
 		response_us = siegsm_time_us();
