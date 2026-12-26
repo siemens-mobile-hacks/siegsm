@@ -87,6 +87,19 @@ uint8_t l1_agc_measured(struct gsm_l1_channel c, uint16_t used, int16_t level) {
 	return l1_agc_rxlev(l1_agc_power_x8(&cal, c.band, i, used, level));
 }
 
+uint16_t l1_agc_scanned(struct gsm_l1_channel c, uint16_t used, int16_t level, bool early) {
+	if (level < 0)
+		return L1_SCAN_NONE;
+	if (!AGC_ON || load_result == 1)
+		return (uint16_t)level;
+	(void)l1_agc_measured(c, used, level);
+	return l1_agc_settled(&cal, level, early) ? l1_agc_power(c, used, level) : L1_SCAN_NONE;
+}
+
+uint8_t l1_agc_scan_rxlev(uint16_t mean) {
+	return !AGC_ON || load_result == 1 ? l1_rxlev_of((int16_t)mean) : l1_agc_rxlev(mean);
+}
+
 uint16_t l1_agc_moved(struct gsm_l1_channel c, uint16_t used, int16_t level) {
 	unsigned int i = index_of(c);
 

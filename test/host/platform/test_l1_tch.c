@@ -13,6 +13,7 @@ void l1_cancel_rach(void) {}
 void l1_clear_neighbours(void) {}
 void l1_pdch_reset(void) { assert(0); }
 void l1_flush_scan(void) { assert(0); }
+void l1_sched_scan_start(void) { assert(0); }
 void l1_dsp_mon_index(unsigned int index) { (void)index; assert(l1_agc_on()); }
 void l1_set_neighbours(const struct gsm_l1_msg *m) { (void)m; assert(0); }
 void l1_pdch_apply(const struct gsm_l1_msg *m) { (void)m; assert(0); }

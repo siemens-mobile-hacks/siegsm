@@ -20,6 +20,7 @@
 /* Neighbour measurements: three monitors a frame, one complete L1CTL list. */
 #define L1_NB_MAX       GSM_L1_NEIGH_LIST
 #define L1_NB_PER_FRAME 3u
+#define L1_SCAN_PER_FRAME 4u
 
 /* ---- DSP pipe 0 (gsm-l1-dsp.md) ---- */
 
@@ -174,6 +175,9 @@ bool l1_dsp_pdch_dl(uint8_t block[GSM_L1_PDCH_MAX], uint8_t *len, bool *good, bo
 #define L1_SLOT_TX_POWER    6u /* then R3, three bytes */
 #define L1_SLOT_NB_CHANNEL  7u /* monitors k = 0..2: R1 at 7 + k */
 #define L1_SLOT_NB_GAIN     10u /* and R2 at 10 + k */
+/* The scan's fourth monitor takes the receive's slots, which no scan window uses. */
+#define L1_SLOT_SCAN_CHANNEL(k) ((k) < L1_NB_PER_FRAME ? L1_SLOT_NB_CHANNEL + (k) : L1_SLOT_RX_CHANNEL)
+#define L1_SLOT_SCAN_GAIN(k)    ((k) < L1_NB_PER_FRAME ? L1_SLOT_NB_GAIN + (k) : L1_SLOT_RX_GAIN)
 #define L1_SLOT_TX_R6       13u /* the Bright's R6 = 0 before the transmit's R4 */
 #define L1_SLOT_TX_R4       14u /* R4 = 0 ends a receive and a transmit */
 #define L1_SLOT_RX_END      14u
@@ -238,7 +242,7 @@ void l1_publish_fcch(unsigned int bank, enum l1_fcch_step step);
 void l1_publish_sch(unsigned int bank);
 void l1_publish_rf_init(unsigned int bank, bool first);
 void l1_publish_quiet(unsigned int bank);
-/* The scan's window: three monitors, the same as the camp's neighbour frames. */
+/* The scan's window: four monitors, the first three the camp's neighbour monitors. */
 void l1_publish_scan(unsigned int bank);
 
 /* Telegram slots of a bank. */
@@ -417,10 +421,13 @@ struct l1_sched_state {
 		bool serving;    /* the serving cell's monitor ran (word 192) */
 		bool neighbours; /* or the neighbours of nb_slots (words 192..) */
 		uint8_t nb_slots[L1_NB_PER_FRAME];
-		uint16_t scan_req[L1_NB_PER_FRAME]; /* the scan's channel indices */
-		uint16_t gain[L1_NB_PER_FRAME]; /* the gain state each monitor ran at */
+		uint16_t scan_req[L1_SCAN_PER_FRAME]; /* the scan's channel indices */
+		uint16_t gain[L1_SCAN_PER_FRAME]; /* the gain state each monitor ran at */
 	} hist[3];
-	unsigned int scan_pass;  /* the scan's passes over its channels; only the last one is reported */
+	unsigned int scan_pass;  /* the scan's passes over its channels */
+	unsigned int scan_pass_frame; /* the frame (frames) the pass began in */
+	bool scan_first;         /* a channel of the range was never scanned: all passes */
+	bool scan_measured;      /* the pass had a channel to measure */
 	uint16_t rx_gain;        /* the gain state of the camp's receive windows, set at a block's first */
 	uint16_t afc;            /* AFCVAL as written, bit 15 the output enable */
 
@@ -604,6 +611,8 @@ void l1_sched_stop(void);
 void l1_sched_frame(void);
 
 /* l1_sched_sync.c: the power scan's frame step (false when done) and FCCH/SCH's. */
+void l1_sched_scan_reset(void); /* at the radio's start: every channel's first scan is to come */
+void l1_sched_scan_start(void); /* scan_from, scan_to and scan_bands set */
 bool l1_sched_scan_frame(unsigned int bank);
 /* GSM322 asks for an idle neighbour after selecting its serving cell.
  * Keep first acquisition and all-CCCH cells on the normal search path.
@@ -858,6 +867,11 @@ extern volatile bool l1_tx_allowed;
 int l1_agc_status(unsigned int *bad_block_id);
 uint16_t l1_agc_gain(struct gsm_l1_channel c);
 uint8_t l1_agc_measured(struct gsm_l1_channel c, uint16_t used, int16_t level);
+/* The scan's reading, which moves the gain as well: its share of the channel's mean, or
+ * L1_SCAN_NONE; and the RXLEV of that mean. early: one of the first two passes. */
+#define L1_SCAN_NONE UINT16_MAX
+uint16_t l1_agc_scanned(struct gsm_l1_channel c, uint16_t used, int16_t level, bool early);
+uint8_t l1_agc_scan_rxlev(uint16_t mean);
 /* The state after a level read at used, the state a carrier starts at from another's, and the
  * power (-dBm x 8) of a level: none changes the channel's own state. */
 uint16_t l1_agc_moved(struct gsm_l1_channel c, uint16_t used, int16_t level);

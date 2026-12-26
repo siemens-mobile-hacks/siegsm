@@ -150,13 +150,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 				l1.scan_from = 0;
 				l1.scan_to = L1HW_RF_CHANNELS;
 			}
-			l1.scan_at = l1.scan_from;
-			l1.scan_tail = 0;
-			l1.scan_pass = 0;
-			memset(l1.hist, 0, sizeof(l1.hist));
-			for (unsigned int h = 0; h < 3; h++)
-				for (unsigned int slot = 0; slot < L1_NB_PER_FRAME; slot++)
-					l1.hist[h].scan_req[slot] = UINT16_MAX;
+			l1_sched_scan_start();
 			l1hw_dsp_shared_fill(L1_W_MON_VALUES, UINT16_MAX, 8);
 			l1.scan_ind.type = GSM_L1_PM_IND;
 			l1.scan_ind.flags = 0;
@@ -575,6 +569,7 @@ int l1_sched_start(void) {
 	l1.mode = L1_MODE_OFF;
 	l1.rf_init_sent = false;
 	l1_agc_load();
+	l1_sched_scan_reset();
 	l1_tx_load();
 	ret = l1hw_rf_board_init();
 	if (ret < 0)

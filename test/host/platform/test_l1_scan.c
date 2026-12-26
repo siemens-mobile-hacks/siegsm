@@ -6,8 +6,17 @@
 #include "l1_internal.h"
 
 struct l1_sched_state l1;
-static unsigned int samples, indications, completions, updates;
-static bool missing, calibrated;
+static unsigned int samples, indications, completions;
+
+/* The receiver: per frame the channels of the window published in it, read three frames later. */
+static struct {
+	uint16_t window[4][L1_SCAN_PER_FRAME];
+	unsigned int asked[L1HW_RF_CHANNELS], early[L1HW_RF_CHANNELS];
+	uint8_t rxlev[L1HW_RF_CHANNELS];
+	int dead, fades;   /* a channel without readings, one whose third reading is lost in a fade */
+	bool busy_ring;    /* every other message is refused */
+	unsigned int puts, idle;
+} radio;
 
 static unsigned armed, started, checked, hit, searches, misses, pending, aborted;
 static bool fail_send;
@@ -125,9 +134,11 @@ bool l1_ring_put(struct l1_ring *ring, const struct gsm_l1_msg *m) {
 	}
 	assert(!completions);
 	assert(m->type == GSM_L1_PM_IND && m->pm_ind.n && m->pm_ind.n <= GSM_L1_PM_MAX);
+	if (radio.busy_ring && radio.puts++ % 2 == 0)
+		return false;
 	for (unsigned int i = 0; i < m->pm_ind.n; i++) {
-		assert(m->pm_ind.m[i].c.arfcn == samples++);
-		assert(m->pm_ind.m[i].rxlev == (missing ? 0 : 37));
+		assert(m->pm_ind.m[i].c.arfcn == samples);
+		radio.rxlev[samples++] = m->pm_ind.m[i].rxlev;
 	}
 	indications++;
 	if (m->flags & GSM_L1_F_LAST)
@@ -139,46 +150,90 @@ struct l1hw_rf_channel l1hw_rf_channel(unsigned int index) {
 	return (struct l1hw_rf_channel){.band = L1HW_RF_GSM900, .arfcn = index};
 }
 
-bool l1_agc_on(void) { return calibrated; }
-
-uint8_t l1_agc_measured(struct gsm_l1_channel c, uint16_t used, int16_t level) {
-	(void)c;
-	assert(used == 1 && level == 100);
-	updates++;
-	return 37;
+uint16_t l1_agc_scanned(struct gsm_l1_channel c, uint16_t used, int16_t level, bool early) {
+	assert(used == c.arfcn);
+	radio.asked[c.arfcn]++;
+	radio.early[c.arfcn] += early;
+	return level == L1_LEVEL_NONE ? L1_SCAN_NONE : (uint16_t)level;
 }
 
+uint8_t l1_agc_scan_rxlev(uint16_t mean) { return (uint8_t)mean; }
+
 int16_t l1_dsp_mon_level(unsigned int m) {
-	(void)m;
-	return missing ? L1_LEVEL_NONE : 100;
+	assert(m / 4u == (l1.frames & 1u));
+	uint16_t at = radio.window[(l1.frames - 3u) & 3u][m % 4u];
+
+	if (at == UINT16_MAX || at == radio.dead)
+		return L1_LEVEL_NONE;
+	return at == radio.fades ? (radio.asked[at] == 2 ? 10 : 50) : 40;
 }
 
 uint16_t l1_slots_neighbour(unsigned int bank, unsigned int k, struct gsm_l1_channel c) {
 	(void)bank;
-	(void)k;
-	(void)c;
-	return 1;
+	radio.window[l1.frames & 3u][k] = c.arfcn;
+	return c.arfcn;
 }
 
 void l1_publish_scan(unsigned int bank) { (void)bank; }
-void l1_dsp_mon_index(unsigned int index) { (void)index; }
+void l1_publish_idle(unsigned int bank) { (void)bank; radio.idle++; }
+void l1_dsp_mon_index(unsigned int index) { assert(index == 4u * (l1.frames & 1u)); }
 
-static void scan(unsigned int n) {
+/* The frames a scan of n channels takes. */
+static unsigned int scan_frames(unsigned int n) {
 	memset(&l1, 0, sizeof(l1));
-	for (unsigned int i = 0; i < 3; i++)
-		memset(l1.hist[i].scan_req, 0xff, sizeof(l1.hist[i].scan_req));
+	memset(radio.window, 0xFF, sizeof(radio.window));
+	memset(radio.asked, 0, sizeof(radio.asked));
+	memset(radio.early, 0, sizeof(radio.early));
+	radio.idle = 0;
 	l1.scan_ind.type = GSM_L1_PM_IND;
 	l1.scan_to = n;
-	samples = indications = completions = updates = 0;
+	l1_sched_scan_start();
+	samples = indications = completions = 0;
 	while (l1_sched_scan_frame(0)) {
 		l1.frames++;
-		assert(l1.frames < 200);
+		assert(l1.frames < 2000);
 	}
 	l1_flush_scan();
 	l1_flush_scan();
 	assert(samples == n && completions == 1);
 	assert(indications == (n + GSM_L1_PM_MAX - 1) / GSM_L1_PM_MAX);
-	assert(updates == (missing ? 0 : n * (calibrated ? 4 : 1)));
+	return l1.frames - radio.idle;
+}
+
+static void check_scan(unsigned int n) {
+	l1_sched_scan_reset();
+	radio.dead = radio.fades = -1;
+	/* The first scan: five readings of every channel, two of them while the gain moves. */
+	unsigned int frames = scan_frames(n);
+
+	assert(frames >= (5 * n + 3) / 4 && frames <= (5 * n + 3) / 4 + 24);
+	for (unsigned int i = 0; i < n; i++)
+		assert(radio.asked[i] == 5 && radio.early[i] == 2 && radio.rxlev[i] == 40);
+	/* Later ones: two. */
+	frames = scan_frames(n);
+	assert(frames <= (2 * n + 3) / 4 + 24);
+	for (unsigned int i = 0; i < n; i++)
+		assert(radio.asked[i] >= 2 && radio.asked[i] <= 4 && radio.rxlev[i] == 40);
+}
+
+/* One reading in a fade is a fifth of the mean; a channel without readings has no level, and is
+ * asked for at most ten times more in a later scan. */
+static void check_readings(void) {
+	l1_sched_scan_reset();
+	radio.fades = 3;
+	radio.dead = 5;
+	(void)scan_frames(124);
+	assert(radio.rxlev[3] == (4 * 50 + 10) / 5 && radio.rxlev[5] == 0 && radio.rxlev[4] == 40);
+	(void)scan_frames(124);
+	assert(radio.asked[5] == 11 && radio.rxlev[5] == 0 && radio.asked[4] == 2);
+	/* The radio off and on: from the start again. */
+	l1_sched_scan_reset();
+	(void)scan_frames(124);
+	assert(radio.asked[4] == 5);
+	/* The thread is late: nothing is lost. */
+	radio.busy_ring = true;
+	(void)scan_frames(124);
+	radio.busy_ring = false;
 }
 
 int main(void) {
@@ -194,13 +249,11 @@ int main(void) {
 	assert(!l1_probe_frame() && aborted == 3 && l1.probe.phase == PROBE_OFF);
 	probe(1, 0);
 	probe(12, 1);
-	for (unsigned int mode = 0; mode < 4; mode++) {
-		missing = mode & 1;
-		calibrated = mode & 2;
-		scan(1);
-		scan(GSM_L1_PM_MAX);
-		scan(GSM_L1_PM_MAX + 1);
-		scan(2 * GSM_L1_PM_MAX);
-	}
+	check_scan(1);
+	check_scan(GSM_L1_PM_MAX);
+	check_scan(GSM_L1_PM_MAX + 1);
+	check_scan(2 * GSM_L1_PM_MAX);
+	check_scan(374);
+	check_readings();
 	return 0;
 }

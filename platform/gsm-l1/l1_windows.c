@@ -87,14 +87,14 @@ void l1_win_monitor(struct l1_win *w) {
 	L1_WIN_CLR(w, L1_G_MON, 0x20D0, DEC(L1HW_TPU_RXOFF));
 }
 
-/* Neighbour monitor k at one of the stock's three bases (the scan window's). */
-static const uint16_t NB_BASE[L1_NB_PER_FRAME] = {0x0A10, 0x1000, 0x15F0};
+/* Monitor k at one of the stock's bases: three in the camp, four in the scan. */
+static const uint16_t NB_BASE[L1_SCAN_PER_FRAME] = {0x0A10, 0x1000, 0x15F0, 0x1BE0};
 
 void l1_win_neighbour(struct l1_win *w, unsigned int k) {
 	uint16_t base = NB_BASE[k];
 
-	L1_WIN_SET(w, L1_G_NB, base, RF(L1_SLOT_NB_CHANNEL + k));
-	L1_WIN_SET(w, L1_G_NB, base + 0xAE, RF(L1_SLOT_NB_GAIN + k));
+	L1_WIN_SET(w, L1_G_NB, base, RF(L1_SLOT_SCAN_CHANNEL(k)));
+	L1_WIN_SET(w, L1_G_NB, base + 0xAE, RF(L1_SLOT_SCAN_GAIN(k)));
 	L1_WIN_SET(w, L1_G_NB, base + 0x182, DEC(L1HW_TPU_RXON));
 	L1_WIN_SET(w, L1_G_NB, base + 0x21A, DEC(L1HW_TPU_MONON));
 	L1_WIN_CLR(w, L1_G_NB, base + 0x42A, DEC(L1HW_TPU_RX_CLEAR) | RF(L1_SLOT_RX_END));
@@ -398,8 +398,8 @@ uint16_t l1_slots_neighbour(unsigned int bank, unsigned int k, struct gsm_l1_cha
 	if (!l1_agc_on() && l1.mode == L1_MODE_CAMP)
 		r2 = l1hw_rf_gain_r2(L1_MON_R2);
 
-	l1hw_tpu_slot(bank, L1_SLOT_NB_CHANNEL + k, l1hw_rf_receive(c.band, c.arfcn, L1HW_RF_MODE_MONITOR), 3);
-	l1hw_tpu_slot(bank, L1_SLOT_NB_GAIN + k, r2, 2);
+	l1hw_tpu_slot(bank, L1_SLOT_SCAN_CHANNEL(k), l1hw_rf_receive(c.band, c.arfcn, L1HW_RF_MODE_MONITOR), 3);
+	l1hw_tpu_slot(bank, L1_SLOT_SCAN_GAIN(k), r2, 2);
 	slot_end(bank);
 	return state;
 }
@@ -426,12 +426,12 @@ void l1_slots_rf_init(unsigned int bank) {
 		slot_end(bank);
 }
 
-/* The power scan's window: three monitors a frame (gsm-l1.md fact 16). */
+/* The power scan's window: four monitors a frame (gsm-l1.md fact 13). */
 void l1_publish_scan(unsigned int bank) {
 	struct l1_win *w = l1_win_begin();
 
 	l1_win_frame(w);
-	for (unsigned int k = 0; k < L1_NB_PER_FRAME; k++)
+	for (unsigned int k = 0; k < L1_SCAN_PER_FRAME; k++)
 		l1_win_neighbour(w, k);
 	l1_win_close(w);
 	l1_publish(bank, w);

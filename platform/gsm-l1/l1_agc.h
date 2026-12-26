@@ -71,6 +71,9 @@ int32_t l1_agc_power_x8(const struct l1_agc_cal *cal, uint8_t band, unsigned int
 /* The gain state the stock moves to after a reading at state (A0B220FE). */
 uint16_t l1_agc_next(const struct l1_agc_cal *cal, uint8_t band, unsigned int index, uint16_t state,
                      int16_t level);
+/* Whether a scan's reading counts in its channel's mean (A0B227D6): near the reference, more
+ * strictly in the first two passes, while the gains move. All do without a calibration. */
+bool l1_agc_settled(const struct l1_agc_cal *cal, int16_t level, bool early);
 /* RXLEV (0..63) of a power in -dBm x 8. */
 uint8_t l1_agc_rxlev(int32_t power_x8);
 

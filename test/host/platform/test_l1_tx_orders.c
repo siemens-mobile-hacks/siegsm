@@ -166,6 +166,8 @@ void l1_publish_idle(unsigned int bank) { idles++; idle_bank = bank; }
 void l1_publish_quiet(unsigned int bank) { (void)bank; }
 void l1_publish_rf_init(unsigned int bank, bool first) { (void)bank; (void)first; }
 void l1_sched_fbsb_frame(unsigned int bank) { (void)bank; }
+void l1_sched_scan_start(void) {}
+void l1_sched_scan_reset(void) {}
 bool l1_sched_scan_frame(unsigned int bank) { (void)bank; return false; }
 static struct gsm_l1_channel monitored;
 static uint16_t monitor_gain;

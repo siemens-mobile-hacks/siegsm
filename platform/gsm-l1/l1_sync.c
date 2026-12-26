@@ -15,96 +15,160 @@
 
 static const uint16_t FC_INIT[] = {0, 0x73, 0x23}; /* MODE, THRSH, HYST */
 
-/* ---- the power scan: three channels a frame ---- */
+/* ---- the power scan: four channels a frame (gsm-l1.md fact 32) ---- */
 
-/*
- * The stock measures each channel about four times in its scan (4.4 in T-EL71-IDLE), its gain
- * moving after each (gsm-l1-rf.md fact 13): from the start-up gain an empty channel reaches the
- * highest gain in three readings and a cell's level settles (T-S75-IDLE: R2 0x8F, 0x1A-0x1F,
- * 0x2D). So the scan runs its channels four times and reports the last pass; the S68 keeps one
- * pass at its fixed gain.
- */
-#define SCAN_PASSES  4u
-#define SCAN_REPORT  0x4000u /* in scan_req: a reading of the last pass */
+#define SCAN_PASSES  5u  /* the first scan of a channel since the radio's start */
+#define SCAN_ROUNDS  11u /* a later one: at most, until each has SCAN_ENOUGH readings */
+#define SCAN_ENOUGH  2u
+#define SCAN_SETTLE  2u  /* passes in which the gains still move */
+#define SCAN_LATENCY 4u  /* frames until a window's reading has moved its channel's gain */
+#define SCAN_EARLY   0x4000u /* in scan_req: a reading of the first SCAN_SETTLE passes */
+#define SCAN_MESSAGES 3u /* a frame, once all is measured */
 
-static void scan_measure(unsigned int at, uint16_t used, int16_t level, bool report) {
-	struct l1hw_rf_channel ch = l1hw_rf_channel(at);
-	struct gsm_l1_channel c = {.band = ch.band, .arfcn = ch.arfcn};
-	/* Account for every requested channel, even if the monitor did not
-	 * supply a sample. Never feed a missing value into the gain loop. */
-	uint8_t rxlev = level == L1_LEVEL_NONE ? 0 : l1_agc_measured(c, used, level);
+static struct {
+	uint16_t sum[L1HW_RF_CHANNELS];
+	uint8_t count[L1HW_RF_CHANNELS];
+	uint8_t known[(L1HW_RF_CHANNELS + 7u) / 8u];
+} scan;
 
-	if (!report)
-		return;
-	/* A full batch may be the last. Keep it until the next reading or flush. */
-	if (l1.scan_ind.pm_ind.n == GSM_L1_PM_MAX) {
-		(void)l1_ring_put(&l1.ind, &l1.scan_ind);
-		l1.scan_ind.pm_ind.n = 0;
+static bool scan_wanted(unsigned int at) {
+	return !l1.scan_bands || (l1.scan_bands & (1u << l1hw_rf_channel(at).band));
+}
+
+void l1_sched_scan_reset(void) {
+	memset(scan.known, 0, sizeof(scan.known));
+}
+
+void l1_sched_scan_start(void) {
+	l1.scan_at = l1.scan_from;
+	l1.scan_tail = l1.scan_pass = 0;
+	l1.scan_pass_frame = l1.frames;
+	l1.scan_first = l1.scan_measured = false;
+	for (unsigned int i = l1.scan_from; i < l1.scan_to; i++) {
+		scan.sum[i] = 0;
+		scan.count[i] = 0;
+		if (scan_wanted(i) && !(scan.known[i / 8u] & (1u << (i % 8u))))
+			l1.scan_first = true;
 	}
-	struct gsm_l1_meas *m = &l1.scan_ind.pm_ind.m[l1.scan_ind.pm_ind.n++];
+	memset(l1.hist, 0, sizeof(l1.hist));
+	for (unsigned int h = 0; h < 3; h++)
+		memset(l1.hist[h].scan_req, 0xFF, sizeof(l1.hist[h].scan_req));
+}
 
-	m->c = c;
-	m->rxlev = rxlev;
+/* The next channel to measure; with none, *done tells the end of the scan from a pass that waits
+ * for the readings of the one before. */
+static bool scan_next(unsigned int *at, bool *done) {
+	*done = false;
+	for (;;) {
+		while (l1.scan_at < l1.scan_to) {
+			unsigned int i = l1.scan_at++;
+
+			if (!scan_wanted(i) || (!l1.scan_first && scan.count[i] >= SCAN_ENOUGH))
+				continue;
+			l1.scan_measured = true;
+			*at = i;
+			return true;
+		}
+		if (l1.frames - l1.scan_pass_frame < SCAN_LATENCY)
+			return false;
+		if (!l1.scan_measured || l1.scan_pass + 1u >= (l1.scan_first ? SCAN_PASSES : SCAN_ROUNDS)) {
+			*done = true;
+			return false;
+		}
+		l1.scan_pass++;
+		l1.scan_pass_frame = l1.frames;
+		l1.scan_measured = false;
+		l1.scan_at = l1.scan_from;
+	}
+}
+
+static void scan_measure(uint16_t req, uint16_t used, int16_t level) {
+	unsigned int at = req & (SCAN_EARLY - 1u);
+	struct l1hw_rf_channel ch = l1hw_rf_channel(at);
+	uint16_t value = l1_agc_scanned((struct gsm_l1_channel){.band = ch.band, .arfcn = ch.arfcn}, used,
+	                                level, (req & SCAN_EARLY) != 0);
+
+	if (value == L1_SCAN_NONE)
+		return;
+	scan.sum[at] = (uint16_t)(scan.sum[at] + value);
+	scan.count[at]++;
 }
 
 void l1_flush_scan(void) {
 	if (l1.scan_ind.pm_ind.n == 0)
 		return;
 	l1.scan_ind.flags |= GSM_L1_F_LAST;
-	(void)l1_ring_put(&l1.ind, &l1.scan_ind);
-	l1.scan_ind.pm_ind.n = 0;
+	if (l1_ring_put(&l1.ind, &l1.scan_ind))
+		l1.scan_ind.pm_ind.n = 0;
+}
+
+/* Every channel of the range with its mean, from scan_from on; false once the last ones are
+ * out. A full ring gets them a frame later. */
+static bool scan_report(void) {
+	struct gsm_l1_msg *ind = &l1.scan_ind;
+
+	for (unsigned int k = 0; k < SCAN_MESSAGES; k++) {
+		if (ind->pm_ind.n == GSM_L1_PM_MAX) {
+			if (!l1_ring_put(&l1.ind, ind))
+				return true;
+			ind->pm_ind.n = 0;
+		}
+		for (; l1.scan_from < l1.scan_to; l1.scan_from++) {
+			unsigned int i = l1.scan_from;
+			struct l1hw_rf_channel ch = l1hw_rf_channel(i);
+
+			if (!scan_wanted(i))
+				continue;
+			if (ind->pm_ind.n == GSM_L1_PM_MAX)
+				break;
+			ind->pm_ind.m[ind->pm_ind.n++] = (struct gsm_l1_meas){
+			        .c = {.band = ch.band, .arfcn = ch.arfcn},
+			        .rxlev = scan.count[i] ? l1_agc_scan_rxlev(scan.sum[i] / scan.count[i]) : 0};
+			scan.known[i / 8u] |= (uint8_t)(1u << (i % 8u));
+		}
+		if (l1.scan_from >= l1.scan_to) {
+			l1_flush_scan();
+			return ind->pm_ind.n != 0;
+		}
+	}
+	return true;
 }
 
 /*
- * Three channels a frame, into the result region of the frame's parity. The window published
+ * Four channels a frame, into the result region of the frame's parity. The window published
  * here runs next frame and is read three interrupts on (hist[frames % 3]), so two more windows
- * go out after the last channel: their results are not counted.
+ * go out after the last channel: their results are not counted. Then the report.
  */
 bool l1_sched_scan_frame(unsigned int bank) {
-	struct gsm_l1_channel c[L1_NB_PER_FRAME] = {0};
+	struct gsm_l1_channel c[L1_SCAN_PER_FRAME] = {0};
 	struct l1_mon_hist *read = &l1.hist[l1.frames % 3u];
 	struct l1_mon_hist *pub = read; /* the new window's record takes the read one's place */
-	unsigned int n = 0;
+	unsigned int n = 0, at;
+	bool done = false;
 
-	unsigned int passes = l1_agc_on() ? SCAN_PASSES : 1u;
-
-	for (unsigned int m = 0; m < L1_NB_PER_FRAME; m++) {
+	for (unsigned int m = 0; m < L1_SCAN_PER_FRAME; m++) {
 		int16_t level = l1_dsp_mon_level(L1_MON_REGION + m);
-		uint16_t req = read->scan_req[m];
 
-		/* the uncalibrated (S68) scan skips negative readings, as before */
-		if (req != UINT16_MAX) {
-			if (!l1_agc_on() && level < 0)
-				level = L1_LEVEL_NONE;
-			scan_measure(req & ~SCAN_REPORT, read->gain[m], level, (req & SCAN_REPORT) != 0);
-		}
+		if (read->scan_req[m] != UINT16_MAX)
+			scan_measure(read->scan_req[m], read->gain[m], level);
 		read->scan_req[m] = UINT16_MAX;
 	}
-	while (n < L1_NB_PER_FRAME) {
-		if (l1.scan_at >= l1.scan_to) {
-			if (l1.scan_pass + 1u >= passes)
-				break;
-			l1.scan_pass++;
-			l1.scan_at = l1.scan_from;
-		}
-		struct l1hw_rf_channel ch = l1hw_rf_channel(l1.scan_at);
+	if (l1.scan_tail >= 2u) {
+		if (!scan_report())
+			return false;
+		l1_publish_idle(bank);
+		return true;
+	}
+	while (n < L1_SCAN_PER_FRAME && scan_next(&at, &done)) {
+		struct l1hw_rf_channel ch = l1hw_rf_channel(at);
 
-		l1.scan_at++;
-		if (l1.scan_bands && !(l1.scan_bands & (1u << ch.band)))
-			continue;
 		c[n].band = ch.band;
 		c[n].arfcn = ch.arfcn;
-		pub->scan_req[n] = (uint16_t)((l1.scan_at - 1) | (l1.scan_pass + 1u == passes ? SCAN_REPORT : 0));
-		n++;
+		pub->scan_req[n++] = (uint16_t)(at | (l1.scan_pass < SCAN_SETTLE ? SCAN_EARLY : 0));
 	}
-	if (l1.scan_tail >= 2u)
-		return false;
-	if (n == 0) {
+	if (n == 0 && done)
 		l1.scan_tail++;
-		for (unsigned int m = 0; m < L1_NB_PER_FRAME; m++)
-			pub->scan_req[m] = UINT16_MAX;
-	}
-	for (unsigned int k = 0; k < L1_NB_PER_FRAME; k++)
+	for (unsigned int k = 0; k < L1_SCAN_PER_FRAME; k++)
 		pub->gain[k] = l1_slots_neighbour(bank, k, c[k]);
 	l1_publish_scan(bank);
 	l1_dsp_mon_index(L1_MON_REGION);
