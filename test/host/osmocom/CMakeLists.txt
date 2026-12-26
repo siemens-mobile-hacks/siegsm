@@ -15,6 +15,8 @@ if(TARGET osmo_gprs_gmm)
 	get_target_property(gmm_src osmo_gprs_gmm GMM_PDU_SRC)
 	add_executable(test_gmm_capability test_gmm_capability.c)
 	add_dependencies(test_gmm_capability osmo_gprs_gmm)
+	get_target_property(gmm_inc osmo_gprs_gmm INCLUDE_DIRECTORIES)
+	target_include_directories(test_gmm_capability BEFORE PRIVATE ${gmm_inc})
 	target_include_directories(test_gmm_capability PRIVATE "${gmm_src}" "${siegsm_inc}"
 		"${CMAKE_CURRENT_LIST_DIR}/../../../third_party/osmocom/port/inproc"
 		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include" "${FW89_OSMOCOM_SRC}/osmocom-bb/include")
@@ -55,6 +57,7 @@ if(TARGET osmo_gprs_rlcmac)
 			endforeach()
 		endforeach()
 	endforeach()
+	add_test(NAME osmocom.packet_quality COMMAND test_packet_ack 1 0 quality)
 	# It reads RLC/MAC's structures: the patched headers first, as osmo_gprs_rlcmac sees them.
 	get_target_property(rlcmac_inc osmo_gprs_rlcmac INCLUDE_DIRECTORIES)
 	add_executable(test_packet_retry test_packet_retry.c)
@@ -62,7 +65,7 @@ if(TARGET osmo_gprs_rlcmac)
 	target_link_libraries(test_packet_retry PRIVATE osmo_gprs_rlcmac osmo_flags)
 	target_compile_options(test_packet_retry PRIVATE -UNDEBUG)
 	foreach(mode unanswered window reassigned tbf_est t3164 both_directions downlink_gone downlink_answered t3166 n3104 four_times
-			other_tlli no_slot early_ack endless other_tfi codel countdown_queue order)
+			other_tlli no_slot early_ack endless other_tfi codel countdown_queue order leave)
 		add_test(NAME osmocom.packet_retry_${mode} COMMAND test_packet_retry ${mode})
 	endforeach()
 endif()
@@ -344,10 +347,11 @@ if(TARGET l23_mobile)
 	# LLC to SM, the modem app's glue as the phone's build patches it, and the port's retry policy.
 	get_target_property(gprs_inc osmo_gprs_gmm INCLUDE_DIRECTORIES)
 	set(patches "${sms_root}/third_party/osmocom/patches")
-	add_executable(test_packet_data test_packet_data.c "${inproc}/l23_gprs_retry.c")
+	add_executable(test_packet_data test_packet_data.c "${inproc}/l23_gprs_retry.c"
+		"${inproc}/l23_gprs_area.c" "${inproc}/l23_gprs_sim.c")
 	osmo_l23_patch(test_packet_data modem packet-attach app_modem.c)
-	osmo_l23_patch(test_packet_data modem gmm-results gmm.c)
-	osmo_l23_patch(test_packet_data modem pdp-results sm.c)
+	osmo_l23_patch(test_packet_data modem gmm-results gmm.c "${patches}/modem-registration.patch")
+	osmo_l23_patch(test_packet_data modem pdp-results sm.c "${patches}/modem-pdp-modify.patch")
 	osmo_l23_patch(test_packet_data modem llc-unexpected llc.c)
 	osmo_l23_patch(test_packet_data modem tun-alloc sndcp.c "${patches}/modem-xid-answer.patch")
 	set_source_files_properties(
@@ -355,7 +359,7 @@ if(TARGET l23_mobile)
 		PROPERTIES COMPILE_DEFINITIONS "l23_app_init=modem_app_init")
 	target_include_directories(test_packet_data BEFORE PRIVATE ${gprs_inc})
 	target_include_directories(test_packet_data PRIVATE "${l23}/include" "${siegsm_inc}" "${inproc}"
-		"${FW89_OSMOCOM_SRC}/osmocom-bb/include")
+		"${sms_root}/third_party/osmocom/port" "${FW89_OSMOCOM_SRC}/osmocom-bb/include")
 	target_compile_options(test_packet_data PRIVATE -UNDEBUG)
 	target_link_options(test_packet_data PRIVATE
 		-Wl,--wrap=osmo_gprs_rlcmac_prim_upper_down,--wrap=osmo_netdev_add_addr,--wrap=osmo_netdev_ifupdown
@@ -365,8 +369,13 @@ if(TARGET l23_mobile)
 	add_dependencies(test_packet_data test_packet_attach)
 	foreach(mode sack unknown_sapi xid segments messages unanswered new_area refused_sim refused_plmn
 			refused_area congestion identity accept_repeated detach_reattach detach_loop detach_network radio_off
-			rau_unanswered rau_refused auth_reject pdp_request pdp_unanswered pdp_refused
-			pdp_deactivated pdp_sapi pdp_address sm_messages)
+			rau_unanswered rau_refused cell_update area area_attaching area_updating area_refused area_busy
+			periodic new_cell_retry combined combined_moved combined_partial combined_refused
+			combined_unanswered combined_lost combined_detach si13_late mode_change request_ies equivalent
+			sim_identity sim_key sim_without auth_reject pdp_request pdp_unanswered pdp_refused
+			suspended pdp_deactivated pdp_sapi pdp_address sm_messages deactivate_repeated
+			deactivate_answered deactivate_status deactivate_unknown deactivate_both
+			deactivate_detached modify modify_address modify_wrong modify_early)
 		add_test(NAME osmocom.packet_data_${mode} COMMAND test_packet_data ${mode})
 	endforeach()
 
@@ -378,6 +387,16 @@ if(TARGET l23_mobile)
 	target_link_libraries(test_pdch_msgb PRIVATE l23_common osmo_gprs_rlcmac osmo_gprs_gmm osmo_flags)
 	add_test(NAME osmocom.pdch_msgb COMMAND test_pdch_msgb)
 
+	add_executable(test_circuit_access test_circuit_access.c)
+	target_include_directories(test_circuit_access BEFORE PRIVATE ${gprs_inc})
+	target_include_directories(test_circuit_access PRIVATE "${inproc}" "${siegsm_inc}" "${l23}/include"
+		"${FW89_OSMOCOM_SRC}/osmocom-bb/include")
+	target_compile_options(test_circuit_access PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
+	target_link_options(test_circuit_access PRIVATE -Wl,--gc-sections)
+	target_link_libraries(test_circuit_access PRIVATE l23_common osmo_flags pthread m)
+	add_dependencies(test_circuit_access test_packet_data)
+	add_test(NAME osmocom.circuit_access COMMAND test_circuit_access)
+
 	add_executable(test_rr test_rr.c)
 	add_dependencies(test_rr test_rr_source)
 	target_include_directories(test_rr PRIVATE "${rr_dir}" "${inproc}" "${siegsm_inc}" "${l23}/include"
@@ -386,6 +405,15 @@ if(TARGET l23_mobile)
 	target_link_options(test_rr PRIVATE -Wl,--gc-sections)
 	target_link_libraries(test_rr PRIVATE l23_mobile l23_common osmo_flags pthread m)
 	add_test(NAME osmocom.rr COMMAND test_rr)
+
+	add_executable(test_handover_link test_handover_link.c)
+	add_dependencies(test_handover_link test_rr_source)
+	target_include_directories(test_handover_link PRIVATE "${rr_dir}" "${inproc}" "${siegsm_inc}" "${l23}/include"
+		"${FW89_OSMOCOM_SRC}/osmocom-bb/include")
+	target_compile_options(test_handover_link PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
+	target_link_options(test_handover_link PRIVATE -Wl,--gc-sections)
+	target_link_libraries(test_handover_link PRIVATE l23_mobile l23_common osmo_flags pthread m)
+	add_test(NAME osmocom.handover_link COMMAND test_handover_link)
 
 	add_executable(test_mm_disabled test_mm_disabled.c)
 	osmo_mobile_patch(test_mm_disabled mm-no-cell-quiet gsm48_mm.c ${SIEGSM_MM_PATCHES})
@@ -427,4 +455,15 @@ if(TARGET l23_mobile)
 	target_link_options(test_cc PRIVATE -Wl,--gc-sections)
 	target_link_libraries(test_cc PRIVATE l23_mobile osmo_flags pthread m)
 	add_test(NAME osmocom.cc COMMAND test_cc)
+
+	# MM, CC, the call list and the call glue as the phone has them; RR is played.
+	add_executable(test_reestablish test_reestablish.c call_list.c)
+	add_dependencies(test_reestablish test_dtmf)
+	target_include_directories(test_reestablish PRIVATE "${dtmf_dir}" "${inproc}" "${siegsm_inc}" "${l23}/include"
+		"${FW89_OSMOCOM_SRC}/osmocom-bb/include")
+	target_compile_options(test_reestablish PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
+	target_link_options(test_reestablish PRIVATE -Wl,--gc-sections -Wl,--wrap=gsm48_rr_downmsg
+		-Wl,--wrap=l23_vty_ms_notify -Wl,--wrap=mobile_prim_ntfy_mm_status -Wl,--wrap=gsm_subscr_write_loci)
+	target_link_libraries(test_reestablish PRIVATE l23_mobile l23_common osmo_flags pthread m)
+	add_test(NAME osmocom.reestablish COMMAND test_reestablish)
 endif()

@@ -31,6 +31,7 @@
 
 #include "l1_internal.h"
 #include "l1_level.h"
+#include "l1_pktqual.h"
 
 #define BLOCK 4u
 #define RTS_LEAD 9u /* frames between an RTS_IND's step and the block it names */
@@ -54,7 +55,22 @@ enum l1_pdch_phase {
  * in, though (fact 28): those are claimed from before the PDCH command's words are written until
  * the DSP has taken the BB_OFF. Not in l1, which the start clears. */
 static bool staging_claimed;
+static struct l1_pktqual quality;  /* the frame interrupt's; gsm_l1_pdch_quality() reads its value whole */
+static volatile bool quality_read; /* the mean starts anew */
+static struct l1_interf interf; /* as quality */
+static struct gsm_l1_assignment interf_channel; /* what it was measured on, and until when */
+static uint32_t interf_frame;
+static uint16_t interf_gain;
+static bool interf_gain_set;
 static bool staging_release_due; /* the reset sent a BB_OFF: released once the DSP took it */
+/* A frame of interference monitors under way. */
+static struct {
+	bool on;
+	uint32_t frame; /* the interrupt its window was published at (l1.frames) */
+	struct gsm_l1_channel c;
+	uint16_t gain;
+	uint8_t first; /* the word of its first result, 0: none came */
+} interf_window;
 static bool moved; /* the TPU frame runs on the timeslot */
 static struct {
 	bool on; /* a channel asked for while the frame goes back: it starts after */
@@ -93,8 +109,11 @@ void l1_pdch_reset(void) {
 		l1_frame_shift(L1HW_TPU_FRAME_TICKS + TS_TICKS * (8u - l1.pdch_tn));
 		l1.fn++;
 		moved = false;
+		l1_neighbour_stop();
 	}
 	again.on = false;
+	l1_pktqual_reset(&quality);
+	interf_window.on = false;
 	l1.pdch_tn = GSM_L1_PDCH_NONE;
 	l1.pdch_ul = false;
 	l1.pdch_phase = PHASE_OFF;
@@ -119,6 +138,11 @@ bool l1_pdch_busy(void) {
 
 bool l1_pdch_moved(void) {
 	return moved;
+}
+
+bool l1_pdch_steady(void) {
+	return moved && l1.pdch_phase == PHASE_ON && l1.pdch_cmd_frames == 0 && !again.on &&
+	       l1.pdch_new_usf == l1.pdch_dsp_usf;
 }
 
 bool l1_pdch_block_start(uint32_t fn) {
@@ -201,6 +225,7 @@ static void start(void) {
 	 * timeslot's frame, and the windows keep timeslot 0's places (as the stock's, fact 40). */
 	l1_frame_shift(L1HW_TPU_FRAME_TICKS + TS_TICKS * l1.pdch_tn);
 	moved = true;
+	l1_packet_monitor_start();
 	l1.pdch_on_fn = first;
 }
 
@@ -225,6 +250,119 @@ static void burst_level(void) {
 		levels.burst[levels.n++] = b;
 }
 
+static bool same_channel(const struct gsm_l1_assignment *a, const struct gsm_l1_assignment *b) {
+	return a->fixed == b->fixed && a->count == b->count && a->hsn == b->hsn && a->maio == b->maio &&
+	       a->carrier.band == b->carrier.band && a->carrier.arfcn == b->carrier.arfcn &&
+	       !memcmp(a->ma, b->ma, a->count * sizeof(a->ma[0]));
+}
+
+/* The channel starts or changes. The interference goes on from the last transfer on the same
+ * carriers and timeslot while it is recent (EL71 A0D8FFF4), with the cell's N_AVG_I now. */
+static void interference_start(void) {
+	unsigned int n_avg = l1_tx_pdch_n_avg_i();
+
+	if (interf.n && interf.tn == l1.pdch_tn && interf.n_avg == n_avg &&
+	    same_channel(&interf_channel, &l1.packet) && l1.frames - interf_frame <= l1_interf_age(n_avg))
+		return;
+	interf_window.on = false;
+	l1_interf_reset(&interf, l1.pdch_tn, n_avg);
+	interf_channel = l1.packet;
+	interf_frame = l1.frames;
+	interf_gain_set = false;
+}
+
+/*
+ * The PTCCH's frame, when it has no burst for this phone, and the idle frame of a 26-multiframe, when
+ * the search for neighbours leaves it, measure the interference (EL71 A0BAF732, A0BAF70C, A0B1BF04,
+ * FW89's doc/hw/gsm-l1.md): never the BCCH carrier's, whose timeslots are all sent.
+ */
+static bool interference_frame(uint32_t next, struct gsm_l1_channel c) {
+	unsigned int pos = next % 26u;
+
+	return (pos == 12u || pos == 25u) && l1.pdch_phase == PHASE_ON && l1_agc_on() &&
+	       (c.band != l1.cell.band || c.arfcn != l1.cell.arfcn);
+}
+
+static void interference_window(unsigned int bank, struct l1_win *w, struct gsm_l1_channel c) {
+	if (interf.n_avg != l1_tx_pdch_n_avg_i())
+		l1_interf_reset(&interf, l1.pdch_tn, l1_tx_pdch_n_avg_i());
+	if (!interf_gain_set)
+		interf_gain = l1_call_gain(c);
+	interf_gain_set = true;
+	interf_window.on = true;
+	interf_window.frame = l1.frames;
+	interf_window.c = c;
+	interf_window.gain = interf_gain;
+	interf_window.first = 0;
+	l1_slots_monitor_at(bank, c, interf_gain);
+	l1_win_interference(w);
+}
+
+/*
+ * The results are in five words from 1 on, all in by the second interrupt after the window's. The
+ * serving monitor of the frame before is among them, in the first word, when the DSP hadn't got to it
+ * by the time the index was set: the index one interrupt after the window's tells.
+ */
+static void interference_read(void) {
+	uint16_t power[L1_INTERF_SLOTS];
+	int32_t sum = 0;
+	unsigned int n = 0;
+
+	if (!interf_window.on)
+		return;
+	if (l1.frames - interf_window.frame == 1u) {
+		unsigned int next = l1_dsp_mon_next();
+
+		interf_window.first = next == 1u + L1_INTERF_SLOTS ? 1u : next == 1u || next == 2u ? (uint8_t)next : 0;
+		return;
+	}
+	interf_window.on = false;
+	if (l1.frames - interf_window.frame != 2u || !interf_window.first)
+		return;
+	for (unsigned int i = 0; i < L1_INTERF_SLOTS; i++) {
+		int16_t level = l1_dsp_camp_level(interf_window.first + i);
+
+		if (level == L1_LEVEL_NONE)
+			return;
+		if (i < interf.n) {
+			sum += level;
+			n++;
+		}
+		power[i] = l1_agc_power(interf_window.c, interf_window.gain, level);
+	}
+	interf_gain = l1_agc_moved(interf_window.c, interf_window.gain, (int16_t)(sum / (int32_t)n));
+	interf_frame = l1.frames;
+	(void)l1_interf_frame(&interf, power);
+}
+
+void gsm_l1_pdch_quality(struct gsm_l1_pdch_quality *q) {
+	uint8_t c = l1_tx_pdch_c();
+
+	q->c_value = c != 0xFFu ? c : l1.rxlev;
+	for (unsigned int i = 0; i < 8; i++)
+		q->i_level[i] = l1_interf_level(&interf, i, q->c_value);
+	q->sign_var = quality.sign_var;
+	quality_read = true;
+}
+
+static void block_variance(void) {
+	uint16_t level[BLOCK];
+	unsigned int bcch = 0;
+
+	for (unsigned int i = 0; i < BLOCK; i++) {
+		const struct l1_burst *b = &levels.burst[i];
+
+		level[i] = b->power;
+		if (b->c.arfcn == l1.cell.arfcn && b->c.band == l1.cell.band)
+			bcch |= 1u << i;
+	}
+	if (quality_read) {
+		quality_read = false;
+		l1_pktqual_restart(&quality);
+	}
+	l1_pktqual_block(&quality, level, bcch);
+}
+
 /* A block the DSP decoded was sent, so its bursts say something about the carrier. */
 static void block_level(uint32_t fn) {
 	uint32_t sum = 0;
@@ -236,8 +374,10 @@ static void block_level(uint32_t fn) {
 		sum += levels.burst[i].power;
 	}
 	l1.pdch_rxlev = l1_agc_rxlev((int32_t)(sum / levels.n));
-	if (levels.n == BLOCK)
+	if (levels.n == BLOCK) {
 		l1_tx_pdch_block_level(levels.burst);
+		block_variance();
+	}
 	levels.n = 0;
 }
 
@@ -250,7 +390,7 @@ static void downlink(void) {
 	int16_t level;
 
 	memset(&ind, 0, sizeof(ind));
-	if (!l1_dsp_pdch_dl(ind.pdch_dl.block, &ind.pdch_dl.len, &good, &data))
+	if (!l1_dsp_pdch_dl(ind.pdch_dl.block, &ind.pdch_dl.len, &good, &data, &ind.pdch_dl.num_biterr))
 		return;
 	if (fn < l1.pdch_on_fn)
 		return;
@@ -409,11 +549,24 @@ void l1_pdch_frame_any(void) {
 		pdch_staging(false);
 }
 
+/* EL71 A0B18984. A bad block or a value past 63 is waited out: the next block has all advances again. */
+static void continuous_advance(void) {
+	uint8_t octet;
+
+	if (l1.pdch_phase != PHASE_ON || !l1_ptcch_block_due(&l1.ptcch, l1.fn) ||
+	    !l1_dsp_ptcch_octet(l1.ptcch.index, &octet) || !l1_ptcch_answer(&l1.ptcch, octet))
+		return;
+	l1.pdch_ta = octet & 0x7Fu;
+	l1.pdch_ta_valid = true;
+	l1.pdch_stat.ptcch_ta++;
+}
+
 void l1_pdch_frame_start(void) {
 	/* A missed mid-frame interrupt must leave the candidate pending. */
 	l1.pdch_candidate = 0;
 	if (l1.pdch_phase == PHASE_OFF)
 		return;
+	continuous_advance();
 	if (!command_done())
 		return;
 	/* The assignment poll is acknowledged on the original PACCH. Drain
@@ -478,6 +631,7 @@ void l1_pdch_frame_start(void) {
 			l1.pdch_ul = again.ul != 0;
 			l1.pdch_new_usf = again.usf;
 			l1.pdch_ul_ref = again.ul_ref;
+			interference_start();
 			l1.pdch_phase = PHASE_STOP;
 			l1_call_gain_start(l1_assigned_carrier(&l1.packet, l1.cell, l1.fn + 1u));
 		}
@@ -513,15 +667,40 @@ void l1_pdch_frame_step(uint32_t next) {
 
 	(void)next;
 	select_candidate(); /* A0BAFCC0 schedules the mask read at tick 8000 */
+	/* The frame before was short: its block may have come too late for the frame start. */
+	if (l1_neighbour_idle() && l1.pdch_phase == PHASE_ON)
+		downlink();
 	if (l1.pdch_phase != PHASE_ON || !l1.pdch_ul)
 		return;
 	if (l1_pdch_block_start(from) && from > l1.pdch_rts_fn && from >= l1.pdch_on_fn)
 		request_to_transmit(from);
 }
 
+/* EL71 list 0x10E (A0B188F8, A0B18932): the PTCCH's access burst has the advance 0, for the network to
+ * measure it, and the power of the blocks. */
+static void ptcch_window(unsigned int bank, struct l1_win *w, struct l1_ptcch_frame f) {
+	struct gsm_l1_channel c = l1.pdch_carrier;
+
+	if (f.rx) {
+		uint16_t gain = l1_call_gain(c);
+
+		if (f.first)
+			l1_dsp_ptcch_clear();
+		l1_slots_receive(bank, c, gain);
+		l1_level_window(c, gain);
+		l1_win_rx(w);
+	}
+	if (f.tx && l1_tx_window(c, l1_tx_pdch_pcl(c.band, l1.pdch_tn))) {
+		l1_dsp_ptcch_burst(l1.bsic, l1.ptcch.wide);
+		l1_slots_transmit(bank, c);
+		l1_win_tx(w, l1_high_band(c.band), 0, false);
+		l1.pdch_stat.ptcch_tx++;
+	}
+}
+
 /*
  * The window of the frame published now, while the frame runs on the timeslot: the receive and
- * the serving cell's monitor in every frame (the DSP takes the bursts of its blocks), the transmit
+ * a monitor in every frame (the DSP takes the bursts of its blocks), the transmit
  * in the four frames of a block whose record is set. Ending, the window is empty.
  */
 void l1_pdch_window(unsigned int bank) {
@@ -536,7 +715,9 @@ void l1_pdch_window(unsigned int bank) {
 	(void)l1_cipher_poll();
 	l1_read_monitors(hist);
 	memset(hist, 0, sizeof(*hist));
-	l1_sync_burst(L1_SYNC_PACKET);
+	interference_read();
+	if (!l1_neighbour_idle()) /* another cell's burst */
+		l1_sync_burst(L1_SYNC_PACKET);
 	burst_level();
 	if (l1_pdch_block_start(next))
 		l1_call_gain_move();
@@ -547,8 +728,20 @@ void l1_pdch_window(unsigned int bank) {
 		tx_first = next == l1.pdch_tx[i].fn;
 	}
 	l1_win_frame(w);
-	if (on) {
+	if (on)
 		l1.pdch_carrier = l1_assigned_carrier(&l1.packet, l1.cell, next);
+	if (on && l1_neighbour_window(bank)) {
+		l1_dsp_mon_index(UINT16_MAX);
+		return;
+	}
+	struct l1_ptcch_frame ptcch = {0};
+	if (l1.pdch_phase == PHASE_ON)
+		ptcch = l1_ptcch_frame(&l1.ptcch, next, l1.pdch_tn);
+	if (ptcch.tx || ptcch.rx) {
+		ptcch_window(bank, w, ptcch);
+	} else if (on && interference_frame(next, l1.pdch_carrier)) {
+		interference_window(bank, w, l1.pdch_carrier);
+	} else if (on) {
 		uint16_t gain = l1_call_gain(l1.pdch_carrier);
 
 		l1_slots_receive(bank, l1.pdch_carrier, gain);
@@ -564,16 +757,17 @@ void l1_pdch_window(unsigned int bank) {
 			l1_slots_transmit(bank, l1.pdch_carrier);
 			l1_win_tx(w, l1_high_band(l1.pdch_carrier.band), access ? 0 : l1.pdch_ta, !access);
 		}
-		if (l1_agc_on())
-			l1_slots_monitor_at(bank, l1.pdch_carrier, gain);
-		else
-			(void)l1_slots_monitor(bank, l1.pdch_carrier);
-		l1_win_monitor(w);
-		hist->serving = l1.pdch_carrier.band == l1.cell.band && l1.pdch_carrier.arfcn == l1.cell.arfcn;
-		hist->gain[0] = gain;
+		if (!l1_neighbour_quiet(next)) {
+			l1_packet_slots(bank);
+			l1_win_monitor(w);
+		}
 	}
 	l1_win_close(w);
-	l1_dsp_mon_index(UINT16_MAX);
+	/* The index stays while the interference's results come in. */
+	if (!interf_window.on)
+		l1_dsp_mon_index(UINT16_MAX);
+	else if (interf_window.frame == l1.frames)
+		l1_dsp_mon_index(1);
 	l1_publish(bank, w);
 }
 
@@ -653,6 +847,7 @@ void l1_pdch_apply(const struct gsm_l1_msg *m) {
 			retire_data();
 		l1.pdch_new_usf = usf;
 		l1.pdch_ul_ref = m->pdch_req.ul_ref;
+		interference_start();
 		break;
 	}
 	case GSM_L1_PDCH_UL_REQ: {

@@ -6,6 +6,7 @@
  */
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -43,8 +44,15 @@ int osmo_l1ctl_inproc_pdch_param(struct osmocom_ms *ms, uint8_t ta, uint8_t tx_p
 struct osmo_l1ctl_packet_power {
 	uint8_t alpha;    /* the assignment's, in tenths */
 	uint8_t gamma[8]; /* per timeslot, 2 dB steps */
-	uint8_t cell_alpha, t_avg_w, t_avg_t, pb, pc_meas_chan;
+	uint8_t cell_alpha, t_avg_w, t_avg_t, pb, pc_meas_chan, n_avg_i;
 };
+/* The continuous timing advance (PTCCH), after such a request too: the timing advance index, or
+ * INPROC_TAI_NONE, its timeslot, and whether the cell's access bursts have 11 bits. */
+#define INPROC_TAI_NONE 0xFFu
+struct osmo_l1ctl_packet_ptcch {
+	uint8_t index, tn, wide;
+};
+int osmo_l1ctl_inproc_packet_ptcch(struct osmocom_ms *ms, const struct osmo_l1ctl_packet_ptcch *ptcch);
 int osmo_l1ctl_inproc_packet_power(struct osmocom_ms *ms, const struct osmo_l1ctl_packet_power *power);
 
 /* Derived schedule only. A zero period withdraws permission to use an
@@ -81,6 +89,38 @@ struct osmo_l1ctl_probe_result {
 };
 typedef int (*osmo_probe_sink_t)(uint16_t serving, uint16_t target, uint32_t token);
 void osmo_l1ctl_inproc_set_probe_sink(osmo_probe_sink_t callback);
+
+/* A handover to another cell: GSM_L1_HANDOVER_REQ's steps, with layer23's ARFCNs. The callback runs
+ * on the Layer23 thread. Negative errno: layer 1 didn't take the step. */
+struct osmo_l1ctl_handover {
+	uint8_t step; /* enum gsm_l1_handover_step */
+	uint16_t arfcn;
+	uint8_t bsic;
+	uint16_t timeout_frames;
+	uint8_t reference;
+	bool until_advance;
+	uint8_t timing_advance;
+};
+typedef int (*osmo_l1ctl_handover_sink_t)(const struct osmo_l1ctl_handover *req);
+void osmo_l1ctl_inproc_set_handover_sink(osmo_l1ctl_handover_sink_t sink);
+int osmo_l1ctl_handover(const struct osmo_l1ctl_handover *req);
+
+/* Ring-private GSM_L1_HANDOVER_IND, on an FBSB_CONF. */
+#define INPROC_HANDOVER 0x20u
+struct osmo_l1ctl_handover_ind {
+	uint32_t fn, frames;
+	uint16_t ticks;
+	uint8_t event; /* enum gsm_l1_handover_event */
+};
+void gsm48_rr_handover_ind(struct osmocom_ms *ms, const struct osmo_l1ctl_handover_ind *ind);
+
+/* Ring-private GSM_L1_NEIGH_ID_IND, on an FBSB_CONF. */
+#define INPROC_NEIGHBOUR_ID 0x10u
+struct osmo_l1ctl_neighbour_id {
+	uint16_t arfcn;
+	uint8_t bsic; /* GSM_L1_BSIC_NONE: not found */
+};
+void gsm322_neighbour_id(struct osmocom_ms *ms, uint16_t arfcn, uint8_t bsic);
 
 /* Ring-private RACH_CONF flag, transferred to msgb metadata before LAPDm. */
 #define INPROC_PACKET_RACH 0x80u

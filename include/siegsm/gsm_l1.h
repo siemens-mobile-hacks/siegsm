@@ -34,6 +34,7 @@ static inline int gsm_l1_pdch_coding(size_t len) {
 #define GSM_L1_NEIGH_MAX   12u /* results in one NEIGH_PM_IND */
 #define GSM_L1_NEIGH_LIST  64u /* one complete L1CTL measurement list */
 #define GSM_L1_KEY_BYTES   16u
+#define GSM_L1_BSIC_NONE   0xFFu
 #define GSM_L1_QUEUE_DEPTH 16u /* requests waiting for the scheduler */
 
 /* EELITE 299 monitor ranges (doc/hw/gsm-l1-calibration.md). */
@@ -109,6 +110,7 @@ enum gsm_l1_msg_type {
 	GSM_L1_TCH_MODE_REQ,
 	GSM_L1_DM_FREQ_REQ,
 	GSM_L1_CBCH_REQ,
+	GSM_L1_HANDOVER_REQ,
 	/* confirmations and indications (the scheduler to the thread side) */
 	GSM_L1_RESET_CONF,
 	GSM_L1_PM_IND,
@@ -121,6 +123,29 @@ enum gsm_l1_msg_type {
 	GSM_L1_PDCH_RTS_IND,
 	GSM_L1_PDCH_UL_CONF,
 	GSM_L1_TCH_PERIOD_IND,
+	GSM_L1_HANDOVER_IND,
+	GSM_L1_NEIGH_ID_IND,
+};
+
+/*
+ * A handover to another cell (TS 44.018 3.4.4; doc/hw/gsm-l1.md "Handover"), as steps of
+ * HANDOVER_REQ: SYNC, and on HANDOVER_IND FOUND an ACCESS if the phone may not transmit there
+ * without one, then PARAM_REQ and DM_EST_REQ as for an assignment. KEEP once the new channel's link
+ * is up, or RETURN, from any point in between, and the old channel's DM_EST_REQ.
+ */
+enum gsm_l1_handover_step {
+	GSM_L1_HANDOVER_SYNC,    /* leave the channel and find the cell with bsic, within timeout_frames */
+	GSM_L1_HANDOVER_ACCESS,  /* the channel DM_EST_REQ gives next starts with access bursts and
+	                          * nothing else goes out: four of them, or until ADVANCE */
+	GSM_L1_HANDOVER_ADVANCE, /* the network's timing advance: normal bursts from now on */
+	GSM_L1_HANDOVER_KEEP,    /* the old cell is forgotten */
+	GSM_L1_HANDOVER_RETURN,  /* back on the old cell's frames, no channel */
+};
+enum gsm_l1_handover_event {
+	GSM_L1_HANDOVER_FOUND,
+	GSM_L1_HANDOVER_FAILED,  /* no such cell; layer 1 waits for RETURN */
+	GSM_L1_HANDOVER_STARTED, /* the first access burst goes out */
+	GSM_L1_HANDOVER_SENT,    /* the four did, normal bursts follow */
 };
 
 static inline bool gsm_l1_gsm900_arfcn(uint16_t arfcn) {
@@ -201,6 +226,7 @@ static inline unsigned int gsm_l1_channel_type(uint8_t nr, uint8_t mode) {
 
 #define GSM_L1_PDCH_TA_KEEP    0x7Fu
 #define GSM_L1_PDCH_TA_NONE    0xFFu
+#define GSM_L1_PDCH_TAI_NONE   0xFFu
 #define GSM_L1_PDCH_POWER_KEEP 0xFFu
 
 /* An uplink block this short is no block: its octets go out as four access bursts, eight bits, or
@@ -211,7 +237,7 @@ static inline unsigned int gsm_l1_channel_type(uint8_t nr, uint8_t mode) {
  * GSM_L1_PDCH_POWER_KEEP leaves an alpha or gamma as it is, and in cell_alpha all of the cell's. */
 struct gsm_l1_pdch_power {
 	uint8_t alpha, gamma[8];
-	uint8_t cell_alpha, t_avg_w, t_avg_t, pb, pc_meas_chan;
+	uint8_t cell_alpha, t_avg_w, t_avg_t, pb, pc_meas_chan, n_avg_i;
 };
 
 struct gsm_l1_msg {
@@ -330,6 +356,15 @@ struct gsm_l1_msg {
 			uint8_t tx_power;       /* the level of MS_TXPWR_MAX_CCH, or GSM_L1_PDCH_POWER_KEEP */
 			bool has_power;
 			struct gsm_l1_pdch_power power;
+			/* The continuous timing advance on the PTCCH of timeslot tn: the index the
+			 * network gave (0..15) or GSM_L1_PDCH_TAI_NONE; wide: access bursts of 11 bits.
+			 * It ends with GSM_L1_PDCH_TA_NONE. The advances received replace
+			 * timing_advance. */
+			bool has_ptcch;
+			struct {
+				uint8_t index, tn;
+				bool wide;
+			} ptcch;
 		} pdch_param;
 		/* CRYPTO_REQ: ciphering on the dedicated channel. */
 		struct {
@@ -346,6 +381,12 @@ struct gsm_l1_msg {
 			uint8_t n;
 			struct gsm_l1_neigh cells[GSM_L1_NEIGH_MAX];
 		} neigh_pm_ind;
+		/* NEIGH_ID_IND, on a traffic or packet channel: a cell of the measurement list searched for, one after
+		 * the other of the six strongest; bsic GSM_L1_BSIC_NONE: not found. */
+		struct {
+			struct gsm_l1_channel cell;
+			uint8_t bsic;
+		} neigh_id;
 		/* PDCH_REQ: the packet data channel on tn of the serving cell (tn GSM_L1_PDCH_NONE: off),
 		 * tsc its training sequence. uplink: the upper layers want RTS_INDs (an uplink TBF).
 		 * While it runs, the BCCH and CCCH are not received: the DSP's packet mode carries the
@@ -374,7 +415,7 @@ struct gsm_l1_msg {
 			uint8_t usf;
 			uint8_t rx_level;
 			uint8_t snr;
-			uint8_t num_biterr;
+			uint16_t num_biterr; /* of 456 */
 			uint8_t fire_crc; /* GSM_L1_CRC_* */
 			uint8_t len;
 			uint8_t block[GSM_L1_PDCH_MAX];
@@ -387,6 +428,22 @@ struct gsm_l1_msg {
 			uint32_t fn;
 			uint8_t usf;
 		} pdch_rts;
+		struct {
+			uint8_t step; /* enum gsm_l1_handover_step */
+			struct gsm_l1_channel cell;
+			uint8_t bsic;
+			uint16_t timeout_frames;
+			uint8_t reference;
+			bool until_advance;
+			uint8_t timing_advance;
+		} handover;
+		struct {
+			uint8_t event; /* enum gsm_l1_handover_event */
+			/* FOUND: the frame the new cell is in, and how much later than one of the old cell's
+			 * its frames start (0..9999 eighths of a bit), numbered `frames` further on. */
+			uint32_t fn, frames;
+			uint16_t ticks;
+		} handover_ind;
 		/* PDCH_UL_CONF: the block went out, its four bursts over. */
 		struct {
 			uint8_t tn;
@@ -682,6 +739,7 @@ struct gsm_l1_pdch_trace {
 	unsigned int last_status;
 	uint32_t cell_armed, cell_refused, cell_read, cell_lost;
 	uint32_t rach_sent, rach_on_rx, rach_blocked; /* scheduled, overlapping RX, denied TX window */
+	uint32_t ptcch_tx, ptcch_ta; /* the PTCCH's bursts sent, and advances received */
 };
 void gsm_l1_pdch_trace(struct gsm_l1_pdch_trace *out);
 
@@ -702,6 +760,14 @@ int gsm_l1_tch_quality(void);
 /* RXLEV of the same period, full in bits 5:0 and subset in 13:8, from the calibrated levels of its
  * bursts. -1 without a period, and on a phone without the gain calibration. */
 int gsm_l1_tch_rxlev(void);
+/* What the packet channel's reports to the network carry (TS 45.008 10.2.3), coded as in TS 44.060
+ * 11.2.6. Reading it is the report: SIGN_VAR's mean starts anew. */
+struct gsm_l1_pdch_quality {
+	uint8_t c_value;
+	uint8_t sign_var; /* 63: nothing measured yet, or the largest */
+	uint8_t i_level[8]; /* per timeslot; 0xFF: not measured */
+};
+void gsm_l1_pdch_quality(struct gsm_l1_pdch_quality *q);
 void gsm_l1_tch_trace(struct gsm_l1_tch_trace *out);
 
 /*

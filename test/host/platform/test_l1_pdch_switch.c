@@ -5,6 +5,7 @@
 #include "l1_internal.h"
 #include <errno.h>
 #include "fake_agc.h"
+#include "fake_neighbour.h"
 
 struct l1_sched_state l1;
 static unsigned polls, writes, confirms, starts, staged, committed;
@@ -20,6 +21,16 @@ void l1_cancel_rach(void) { assert(0); }
 bool l1_dsp_pending(void) { return false; }
 int l1_dsp_reply(void) { return 0; }
 uint8_t l1_tx_pdch_pcl(uint8_t band, uint8_t tn) { (void)band; (void)tn; return 0; }
+uint8_t l1_tx_pdch_c(void) { return 0xFF; }
+void l1_dsp_ptcch_burst(uint8_t bsic, bool wide) { (void)bsic; (void)wide; assert(0); }
+void l1_dsp_ptcch_clear(void) { assert(0); }
+bool l1_dsp_ptcch_octet(unsigned int index, uint8_t *octet) { (void)index; (void)octet; return false; }
+uint8_t l1_tx_pdch_n_avg_i(void) { return 0; }
+unsigned int l1_dsp_mon_next(void) { return 0; }
+int16_t l1_dsp_camp_level(unsigned int region) { (void)region; return L1_LEVEL_NONE; }
+void l1_win_interference(struct l1_win *w) { (void)w; }
+void l1_packet_slots(unsigned int bank) { (void)bank; }
+void l1_packet_monitor_start(void) {}
 void l1_tx_pdch_block_level(const struct l1_burst *b) { (void)b; }
 uint8_t l1_rxlev_of(int16_t level) { return level; }
 void l1hw_tpu_frame_ticks(uint32_t n) { ticks = n; }
@@ -39,11 +50,13 @@ int l1_dsp_pdch(unsigned int tsc, unsigned int usf, uint32_t fn) {
 	return 0;
 }
 
-bool l1_dsp_pdch_dl(uint8_t block[GSM_L1_PDCH_MAX], uint8_t *len, bool *good, bool *data) {
+bool l1_dsp_pdch_dl(uint8_t block[GSM_L1_PDCH_MAX], uint8_t *len, bool *good, bool *data,
+                    uint16_t *errors) {
 	(void)block;
 	(void)len;
 	(void)good;
 	(void)data;
+	(void)errors;
 	return false;
 }
 

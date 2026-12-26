@@ -201,7 +201,7 @@ static uint16_t fcch_tick(uint16_t start) {
 /* This frame's length, which the search's clock takes over. */
 static void frame_ticks(uint32_t ticks) {
 	l1.fc_length = ticks;
-	l1hw_tpu_frame_ticks(ticks);
+	l1_frame_length(ticks);
 }
 
 static bool cut_frame(uint32_t tick) {
@@ -214,18 +214,25 @@ static bool cut_frame(uint32_t tick) {
 /*
  * The SCH burst comes a frame after the FCCH, at the same tick of the frame the result interrupt
  * is in -- when the DSP got its result out before that frame began. A burst late in the frame
- * may still be being decoded then, and the interrupt comes a frame later with the SCH gone by:
- * the next one is a FCCH period away. The tries alternate between the two
- * readings of a late result; a burst at the very start of the frame is always gone by.
+ * may still be being decoded then, and the interrupt comes a frame later with the SCH gone by;
+ * one that runs into the next frame, or starts within the cut's advance, always is. The next SCH is
+ * ten frames after that one, eleven after a multiframe's last. The tries take the possibilities
+ * in turn.
  */
 #define L1_SCH_LATE_TICKS 7000u
-#define L1_SCH_WAIT_FRAMES 9u /* interrupts to wait after a late cut */
+#define L1_SCH_WAIT_FRAMES 9u /* interrupts from the cut to the next SCH's window */
+#define L1_BURST_TICKS 1184u
 
-static bool sch_behind(uint16_t start) {
+/* 0: the SCH is in the next frame. */
+static unsigned int sch_wait(uint16_t start) {
 	uint32_t tick = fcch_burst_tick(start);
 
-	return tick + L1_FRAME_ADVANCE < 2u * L1_CUT_MARGIN ||
-	       (tick >= L1_SCH_LATE_TICKS && (l1.fc_tries & 1u) != 0);
+	if (tick >= L1_FRAME_ADVANCE && tick < L1_SCH_LATE_TICKS)
+		return 0;
+	bool gone = tick < L1_FRAME_ADVANCE || tick + L1_BURST_TICKS > L1HW_TPU_FRAME_TICKS;
+	unsigned int way = gone ? 1u + l1.fc_tries % 2u : l1.fc_tries % 3u;
+
+	return way ? L1_SCH_WAIT_FRAMES + way - 1u : 0;
 }
 
 struct sch_info {
@@ -261,6 +268,10 @@ static void fbsb_conf(uint8_t result) {
 
 static void fbsb_fail(uint8_t result) {
 	l1.mode = L1_MODE_IDLE;
+	if (l1.ho.phase == L1_HO_SYNC) {
+		l1_handover_failed();
+		return;
+	}
 	fbsb_conf(result);
 }
 
@@ -381,7 +392,7 @@ void l1_sched_fbsb_frame(unsigned int bank) {
 			if (l1_dsp_fcch_done(l1.fcch) && l1.fcch[0] == 2) {
 				/* This frame ends where the SCH frame starts: the SCH window goes out
 				 * now, for the frame that begins at the correction. */
-				bool behind = sch_behind(l1.fcch[1]);
+				unsigned int wait = sch_wait(l1.fcch[1]);
 
 				l1_fcch_found(&l1.fc_search, l1.fcch[2], (int16_t)l1.fcch[4],
 				              l1.fc_from + (uint32_t)l1.fcch[1] * TICKS_PER_BIT);
@@ -392,11 +403,11 @@ void l1_sched_fbsb_frame(unsigned int bank) {
 					.start = l1.fcch[1], .tick = l1.fc_tick, .counter = l1hw_tpu_counter(),
 					.late = late, .outcome = 0xFF, .gain = l1.fbsb_trace[l1.fc_tries].gain,
 					.fc_quality = l1.fcch[2], .fc_freq = (int16_t)l1.fcch[4] };
-				if (behind || late) {
-					/* The next SCH, a FCCH period on: the tenth frame after a cut in
-					 * place, the ninth after one a frame late. The FCCH job ends here
-					 * so the equaliser's starts clean after the idle frames. */
-					l1.sch_wait = late ? L1_SCH_WAIT_FRAMES : L1_SCH_WAIT_FRAMES + 1u;
+				if (wait || late) {
+					/* After a late cut the one missed started where the cut frame ends, a frame
+					 * later than one gone by: the same wait. The FCCH job ends here so the
+					 * equaliser's starts clean after the idle frames. */
+					l1.sch_wait = wait ? wait : L1_SCH_WAIT_FRAMES;
 					(void)l1_dsp_send(L1_CMD_BB_OFF, NULL, 0);
 					l1.fbsb = L1_FBSB_SCH_WAIT;
 					l1_publish_idle(bank);
@@ -470,14 +481,15 @@ void l1_sched_fbsb_frame(unsigned int bank) {
 				sch_retry(bank, GSM_L1_FBSB_BAD_SCH);
 				return;
 			}
-			if (l1.sch[1] == 0 && l1_fcch_sch(&l1.fc_search, true) != L1_FCCH_CAMP) {
+			struct sch_info s = sch_decode(l1.sch[2] | (uint32_t)l1.sch[3] << 16);
+			bool good = l1.sch[1] == 0 && (l1.ho.phase != L1_HO_SYNC || s.bsic == l1.ho.bsic);
+
+			if (good && l1_fcch_sch(&l1.fc_search, true) != L1_FCCH_CAMP) {
 				l1.fbsb_trace[l1.fc_tries].afc = afc_sync((int16_t)l1.fcch[4]);
 				fbsb_retry(bank, GSM_L1_FBSB_NOT_FOUND, true);
 				return;
 			}
-			if (l1.sch[1] == 0) {
-				struct sch_info s = sch_decode(l1.sch[2] | (uint32_t)l1.sch[3] << 16);
-
+			if (good) {
 				l1.sch_tries++;
 				l1.bsic = s.bsic;
 				/* The frame that starts now is the SCH's (count + 1)th successor; the block
@@ -494,7 +506,10 @@ void l1_sched_fbsb_frame(unsigned int bank) {
 				l1_camp();
 				l1_afc_camp_start(l1.cell.band, l1.si3_period);
 				l1.fbsb_trace[l1.fc_tries].outcome = GSM_L1_FBSB_OK;
-				fbsb_conf(GSM_L1_FBSB_OK);
+				if (l1.ho.phase == L1_HO_SYNC)
+					l1_handover_found();
+				else
+					fbsb_conf(GSM_L1_FBSB_OK);
 				/* The frame after this one is the first the camp's schedule can plan for. */
 				l1_publish_idle(bank);
 				return;

@@ -1,0 +1,86 @@
+mobile: report neighbours by the BSIC read in the call
+
+Layer 1 reads them in the idle frames of a traffic channel. The BSIC read in
+idle mode is used until then, and three searches in vain take a cell out of the
+reports. The cell left out is the one the phone is on, which after a handover
+isn't the one it was selected on.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
+@@ -23,6 +23,7 @@
+ #include <limits.h>
+ #include <time.h>
+ 
++#include <siegsm/l23/l23_neighbours.h>
+ #include <osmocom/core/fsm.h>
+ #include <osmocom/bb/modem/grr.h>
+ #include <osmocom/core/msgb.h>
+@@ -3039,6 +3040,14 @@ static int gsm322_cs_powerscan(struct osmocom_ms *ms)
+ 	return l1ctl_tx_pm_req_range(ms, index2arfcn(s), index2arfcn(e));
+ }
+ 
++static struct l23_neighbours call_neighbours;
++
++void gsm322_neighbour_id(struct osmocom_ms *ms, uint16_t arfcn, uint8_t bsic)
++{
++	if (ms->rrlayer.dm_est)
++		l23_neighbour_searched(&call_neighbours, arfcn, bsic);
++}
++
+ int gsm322_l1_signal(unsigned int subsys, unsigned int signal,
+ 		     void *handler_data, void *signal_data)
+ {
+@@ -3232,23 +3241,28 @@ int gsm322_l1_signal(unsigned int subsys, unsigned int signal,
+ 			struct gsm322_neighbour *cell;
+ 			time_t now = time(NULL);
+ 
+-			if (ni->rx_lev > 63 || ni->band_arfcn == sel->sel_arfcn)
++			uint8_t bsic = 0xff;
++
++			if (ni->rx_lev > 63 || ni->band_arfcn == sel->arfcn)
+ 				break;
+ 			llist_for_each_entry(cell, &sel->nb_list, entry) {
+ 				if (cell->arfcn != ni->band_arfcn || cell->state != GSM322_NB_SYSINFO ||
+ 				    !cell->when || now < cell->when || now - cell->when >= GSM58_TRY_AGAIN)
+ 					continue;
+ 				struct gsm48_sysinfo *si = sel->list[arfcn2index(cell->arfcn)].sysinfo;
+-				if (!si || si->bsic > 63)
+-					break;
+-				for (unsigned i = 0; i < r->nc_num; i++) {
+-					if (r->nc_arfcn[i] != cell->arfcn)
+-						continue;
+-					r->nc_bsic[i] = si->bsic;
+-					r->nc_rxlev_dbm[i] = ni->rx_lev - 110;
+-				}
++				if (si && si->bsic < 64)
++					bsic = si->bsic;
+ 				break;
+ 			}
++			bsic = l23_neighbour_bsic(&call_neighbours, ni->band_arfcn, bsic);
++			if (bsic > 63)
++				break;
++			for (unsigned i = 0; i < r->nc_num; i++) {
++				if (r->nc_arfcn[i] != ni->band_arfcn)
++					continue;
++				r->nc_bsic[i] = bsic;
++				r->nc_rxlev_dbm[i] = ni->rx_lev - 110;
++			}
+ 			break;
+ 		}
+ 		/* in camping mode */
+@@ -3902,6 +3916,7 @@ static int gsm322_c_conn_mode_1(struct osmocom_ms *ms, struct msgb *msg)
+ 	stop_cs_timer(cs);
+ 
+ 	access_failed = false;
++	l23_neighbours_clear(&call_neighbours);
+ 	new_c_state(cs, GSM322_CONNECTED_MODE_1);
+ 
+ 	/* be sure to go to current camping frequency on return */
+@@ -3934,6 +3949,7 @@ static int gsm322_c_conn_mode_2(struct osmocom_ms *ms, struct msgb *msg)
+ 	stop_cs_timer(cs);
+ 
+ 	access_failed = false;
++	l23_neighbours_clear(&call_neighbours);
+ 	new_c_state(cs, GSM322_CONNECTED_MODE_2);
+ 
+ 	/* be sure to go to current camping frequency on return */

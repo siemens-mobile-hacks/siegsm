@@ -90,6 +90,10 @@ void osmo_l1ctl_inproc_set_paging_sink(osmo_l1ctl_paging_sink_t sink) {
 	(void)sink;
 }
 
+void osmo_l1ctl_inproc_set_handover_sink(osmo_l1ctl_handover_sink_t callback) {
+	(void)callback;
+}
+
 void osmo_l1ctl_inproc_set_probe_sink(osmo_probe_sink_t callback) {
 	(void)callback;
 }

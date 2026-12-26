@@ -35,6 +35,8 @@
 static enum { NOT_READY, IDLE, ACCESS, TRANSFER } grr = IDLE;
 static unsigned requests, releases, delivered;
 static double now, grr_until;
+
+void osmo_l23_rlcmac_leave_channel(void);
 static uint8_t block[64], block_len, advance = KEEP;
 static size_t delivered_len;
 
@@ -575,6 +577,38 @@ static void order(void) {
 	assert(gprs_rlcmac_llc_queue_size(q) == 0);
 }
 
+/* A call or another cell ends both directions, with a poll and an assignment outstanding. What
+ * waits goes out after the next access. */
+static void leave(void) {
+	RlcMacDownlink_t msg = {.SP = 1};
+	Packet_Downlink_Assignment_t *a = &msg.u.Packet_Downlink_Assignment;
+
+	send(0x11);
+	assign_uplink();
+	assert(data_sent(DATA));
+	a->ID.UnionType = 1;
+	a->ID.u.TLLI = OUR_TLLI;
+	a->TIMESLOT_ALLOCATION = 0x80 >> TS;
+	a->Exist_DOWNLINK_TFI_ASSIGNMENT = 1;
+	a->DOWNLINK_TFI_ASSIGNMENT = DL_TFI;
+	a->Exist_TBF_Starting_Time = 1;
+	a->TBF_Starting_Time.UnionType = 1;
+	a->TBF_Starting_Time.u.k = 100;
+	pacch(&msg, OSMO_GPRS_RLCMAC_DL_MSGT_PACKET_DOWNLINK_ASSIGNMENT, DATA);
+	assert(gre()->dl_tbf_dl_ass_fsm.fi->state != GPRS_RLCMAC_TBF_DL_ASS_ST_IDLE);
+	send(0x22);
+	osmo_l23_rlcmac_leave_channel();
+	assert(!gre()->ul_tbf && !gre()->dl_tbf && releases == 1 && grr == NOT_READY);
+	assert(!rts(DATA + 13, 7) && !rts(DATA + 13, UL_USF));
+	run(0.1);
+	assert(releases == 1 && requests == 1);
+	assert(gre()->dl_tbf_dl_ass_fsm.fi->state == GPRS_RLCMAC_TBF_DL_ASS_ST_IDLE);
+	run(0.3);
+	assert(!gre()->dl_tbf && requests == 2 && grr == ACCESS);
+	assign_uplink();
+	assert(data_sent(DATA + 520) && memchr(block, 0x22, block_len));
+}
+
 int main(int argc, char **argv) {
 	static const struct log_info_cat cats[] = {{.name = "DRLCMAC", .enabled = 1, .loglevel = LOGL_FATAL}};
 	static const struct log_info logs = {.cat = cats, .num_cat = 1};
@@ -584,7 +618,7 @@ int main(int argc, char **argv) {
 	} tests[] = {
 #define T(name) {#name, name}
 		T(unanswered), T(window), T(reassigned), T(tbf_est), T(t3164), T(both_directions), T(downlink_gone), T(downlink_answered), T(t3166), T(n3104), T(four_times),
-		T(other_tlli), T(no_slot), T(early_ack), T(endless), T(other_tfi), T(codel), T(countdown_queue), T(order),
+		T(other_tlli), T(no_slot), T(early_ack), T(endless), T(other_tfi), T(codel), T(countdown_queue), T(order), T(leave),
 	};
 
 	assert(argc == 2);

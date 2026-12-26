@@ -87,6 +87,18 @@ void l1_win_monitor(struct l1_win *w) {
 	L1_WIN_CLR(w, L1_G_MON, 0x20D0, DEC(L1HW_TPU_RXOFF));
 }
 
+/* EL71 A0CBA324, A0CB9F28: no gap between the timeslots, so the synthesiser keeps its telegrams' slots. */
+void l1_win_interference(struct l1_win *w) {
+	for (uint16_t base = 0x003C; base < 4u * 1250u; base += 1250u) {
+		L1_WIN_SET(w, L1_G_MON, base, RF(L1_SLOT_MON_CHANNEL));
+		L1_WIN_SET(w, L1_G_MON, base + 0xAE, RF(L1_SLOT_MON_GAIN));
+		L1_WIN_SET(w, L1_G_MON, base + 0x182, DEC(L1HW_TPU_RXON));
+		L1_WIN_SET(w, L1_G_MON, base + 0x21A, DEC(L1HW_TPU_MONON));
+		L1_WIN_CLR(w, L1_G_MON, base + 0x42C, DEC(L1HW_TPU_RX_CLEAR) | RF(L1_SLOT_RX_END));
+		L1_WIN_CLR(w, L1_G_MON, base + 0x42E, DEC(L1HW_TPU_RXOFF));
+	}
+}
+
 /* Monitor k at one of the stock's bases: three in the camp, four in the scan. */
 static const uint16_t NB_BASE[L1_SCAN_PER_FRAME] = {0x0A10, 0x1000, 0x15F0, 0x1BE0};
 
@@ -319,6 +331,40 @@ void l1_publish_fcch(unsigned int bank, enum l1_fcch_step step) {
 void l1_publish_sch(unsigned int bank) {
 	win_sch();
 	publish_tger(bank, &win, TGER_SCH);
+}
+
+/* EL71 A0A73C9A: the search window alone, open until its far end in the longer frame. */
+void l1_publish_neighbour_fcch(unsigned int bank) {
+	struct l1_win *w = l1_win_begin();
+
+	l1_win_frame(w);
+	L1_WIN_SET(w, 1, 0x003C, RF(L1_SLOT_RX_CHANNEL));
+	L1_WIN_SET(w, 1, 0x00EA, RF(L1_SLOT_RX_GAIN));
+	L1_WIN_SET(w, 1, 0x01BE, DEC(L1HW_TPU_RXON));
+	L1_WIN_SET(w, 1, 0x0256, DEC(L1HW_TPU_FCON));
+	L1_WIN_CLR(w, 8, 0x2E6C, DEC(L1HW_TPU_RX_CLEAR) | RF(L1_SLOT_RX_END));
+	L1_WIN_CLR(w, 8, 0x2E6E, DEC(L1HW_TPU_RXOFF));
+	l1_win_close(w);
+	l1_publish(bank, w);
+}
+
+/* EL71 A0A73CFC: the SCH window's own events, moved to the burst by the first ADVANCE. */
+void l1_publish_neighbour_sch(unsigned int bank, uint16_t at) {
+	struct l1_win *w = l1_win_begin();
+
+	l1_win_frame(w);
+	l1_win_add(w, L1HW_TPU_ADVANCE, 10, at, 0);
+	L1_WIN_CLR(w, 1, 0x000C, DEC(L1HW_TPU_RX_CLEAR) | RF(L1_SLOT_RX_END));
+	L1_WIN_CLR(w, 1, 0x000E, DEC(L1HW_TPU_RXOFF));
+	L1_WIN_SET(w, 1, 0x003C, RF(L1_SLOT_RX_CHANNEL));
+	L1_WIN_SET(w, 1, 0x00EA, RF(L1_SLOT_RX_GAIN));
+	L1_WIN_SET(w, 1, 0x01BE, DEC(L1HW_TPU_RXON));
+	L1_WIN_SET(w, 1, 0x0256, DEC(L1HW_TPU_SCON));
+	L1_WIN_CLR(w, 1, 0x075C, DEC(L1HW_TPU_RX_CLEAR) | RF(L1_SLOT_RX_END));
+	L1_WIN_CLR(w, 1, 0x075E, DEC(L1HW_TPU_RXOFF));
+	l1_win_add(w, L1HW_TPU_ADVANCE, 10, 0, 0);
+	l1_win_close(w);
+	l1_publish(bank, w);
 }
 
 void l1_publish_rf_init(unsigned int bank, bool first) {

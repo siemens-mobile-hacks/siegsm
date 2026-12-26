@@ -168,6 +168,14 @@ static void notify(int kind, unsigned ref) {
 	CHECK(notifications == before + 1);
 }
 
+/* CC's word on the radio link isn't for the app. */
+static void radio_link(int kind) {
+	struct gsm_mncc m = {0};
+	int before = notifications;
+
+	CHECK(phone.mncc_entity.mncc_recv(&phone, kind, &m) == 0 && notifications == before);
+}
+
 static int state(void) {
 	struct l23_call c;
 	CHECK(osmo_l23_call_status(&c) == 0);
@@ -179,6 +187,18 @@ static void disconnect(unsigned ref, int progress, int cause) {
 	m.cause.value = cause;
 	m.progress.descr = progress;
 	CHECK(phone.mncc_entity.mncc_recv(&phone, MNCC_DISC_IND, &m) == 0);
+}
+
+static void alert(unsigned ref, int progress, int mode) {
+	struct gsm_mncc m = {.callref = ref, .fields = MNCC_F_PROGRESS, .progress.descr = progress};
+	phone.rrlayer.cd_now.mode = mode;
+	CHECK(phone.mncc_entity.mncc_recv(&phone, MNCC_ALERT_IND, &m) == 0);
+}
+
+static bool in_band(void) {
+	struct l23_call c;
+	CHECK(osmo_l23_call_status(&c) == 0);
+	return c.inband;
 }
 
 static bool is(int state, int cause) {
@@ -298,6 +318,15 @@ static void conference(void) {
 	dispatch();
 	join_reply(8, 0xa2, stale);
 	CHECK(state() == L23_CALL_JOINING);
+	/* A lost link takes the network's answer with it; the calls come back as they were. */
+	radio_link(L23_MNCC_LINK_LOST);
+	CHECK(state() == L23_CALL_LOST && !join_deadline);
+	CHECK(osmo_l23_call_join() == -EINVAL && osmo_l23_call_hold() == -EINVAL);
+	CHECK(osmo_l23_call_dtmf("1") == -EINVAL && osmo_l23_call_dial("1002") == -EBUSY);
+	radio_link(L23_MNCC_LINK_BACK);
+	CHECK(state() == L23_CALL_TWO && peer.hold);
+	CHECK(osmo_l23_call_join() == 0);
+	dispatch();
 	join_reply(8, 0xa2, invoke);
 	CHECK(state() == L23_CALL_CONFERENCE && !peer.hold && !join_deadline);
 	CHECK(osmo_l23_call_hold() == -EINVAL);
@@ -548,7 +577,13 @@ int main(void) {
 	notify(MNCC_REL_CNF, 9);
 	CHECK(state() == L23_CALL_DIALING);
 	notify(MNCC_ALERT_IND, 10);
-	CHECK(state() == L23_CALL_ALERTING);
+	CHECK(state() == L23_CALL_ALERTING && !in_band());
+	alert(10, 1, GSM48_CMODE_SPEECH_V1); /* another indicator */
+	CHECK(!in_band());
+	alert(10, 8, GSM48_CMODE_SIGN); /* no channel to hear it on */
+	CHECK(!in_band());
+	alert(10, 8, GSM48_CMODE_SPEECH_V1);
+	CHECK(state() == L23_CALL_ALERTING && in_band());
 	notify(MNCC_SETUP_CNF, 10);
 	CHECK(state() == L23_CALL_ACTIVE);
 	CHECK(osmo_l23_call_dtmf("1") == 0);

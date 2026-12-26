@@ -6,9 +6,14 @@
 #include "l1_internal.h"
 #include <errno.h>
 #include "fake_agc.h"
+#include "fake_neighbour.h"
 #include "l1_level.h"
 
 /* Link the production request dispatch without emulating unrelated hardware. */
+void l1_dsp_rach_words(uint8_t ra, uint8_t bsic) { (void)ra; (void)bsic; assert(0); }
+void l1_dsp_rearm_modulator(unsigned int band) { (void)band; assert(0); }
+uint16_t l1_afc_handover_start(uint8_t band) { (void)band; assert(0); }
+uint16_t l1_afc_handover_return(void) { assert(0); }
 void l1_cancel_rach(void) {}
 void l1_clear_neighbours(void) {}
 void l1_pdch_reset(void) { assert(0); }

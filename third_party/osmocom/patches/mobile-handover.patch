@@ -1,0 +1,934 @@
+mobile: hand over to another cell
+
+The phone looks for the cell, takes its frames and starts the new channel with
+the access bursts of TS 44.018, 3.4.4: until PHYSICAL INFORMATION gives the
+timing advance, or four of them when the command or the cells' own difference
+does. A cell that isn't found, an access without an answer (T3124: 320 ms, on an
+SDCCH 675) and a link that isn't resumed lead back to the old channel, where
+HANDOVER FAILURE has the stock's causes: 0, 3 and 8. The system information of
+the new cell is a record of its own.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
+@@ -128,6 +128,7 @@
+ #include <osmocom/bb/common/settings.h>
+ 
+ #include <osmocom/bb/mobile/vty.h>
++#include <siegsm/l23/osmo_l1ctl_inproc.h>
+ #include <osmocom/bb/mobile/gsm48_rr.h>
+ #include "siegsm_plmn.h"
+ 
+@@ -143,6 +144,10 @@ static int gsm48_rr_activate_channel(struct osmocom_ms *ms, struct gsm48_rr_cd *
+ static void start_rr_t_meas(struct gsm48_rrlayer *rr, int sec, int micro);
+ static void stop_rr_t_starting(struct gsm48_rrlayer *rr);
+ static void stop_rr_t3124(struct gsm48_rrlayer *rr);
++static int gsm48_rr_handover_access(struct osmocom_ms *ms);
++static void gsm48_rr_handover_end(struct osmocom_ms *ms);
++static int gsm48_rr_handover_sync(struct osmocom_ms *ms);
++static int gsm48_rr_handover_fail(struct osmocom_ms *ms, uint8_t cause);
+ static int gsm48_rcv_rsl(struct osmocom_ms *ms, struct msgb *msg);
+ static int gsm48_rr_dl_est(struct osmocom_ms *ms);
+ static int gsm48_rr_tx_meas_rep(struct osmocom_ms *ms);
+@@ -471,6 +476,31 @@ bool osmo_l23_gprs_suspend(struct osmocom_ms *ms, uint8_t request[11]);
+ void osmo_l23_gprs_circuit_over(struct osmocom_ms *ms, bool resumed);
+ static bool gprs_resumed; /* by the network, in the CHANNEL RELEASE */
+ 
++/* The handover under way (TS 44.018, 3.4.4), from the link's suspension to its
++ * resumption on one of the two channels. */
++static struct {
++	enum {
++		HO_NONE,
++		HO_SYNC,	/* layer 1 looks for the cell */
++		HO_WAIT,	/* on its frames, until the starting time */
++		HO_ACCESS,	/* access bursts, until PHYSICAL INFORMATION */
++		HO_LINK,	/* the link is being resumed on the new channel */
++	} step;
++	uint16_t arfcn;
++	uint8_t bsic, reference;
++	int16_t ta;		/* the command's, or -1 */
++	uint32_t time_difference;
++	uint16_t ma[64], ma_before[64];
++	uint8_t ma_len, ma_before_len;
++	/* the old cell */
++	uint16_t old_arfcn;
++	int old_arfci;
++	struct gsm48_sysinfo *old_si;
++} ho;
++
++/* This connection is on another cell than the one it was set up on. */
++static bool ho_moved;
++
+ static void new_rr_state(struct gsm48_rrlayer *rr, int state)
+ {
+ 	struct osmocom_ms *ms = rr->ms;
+@@ -497,6 +527,7 @@ static void new_rr_state(struct gsm48_rrlayer *rr, int state)
+ 		stop_rr_t_starting(rr);
+ 		/* stop handover timer */
+ 		stop_rr_t3124(rr);
++		gsm48_rr_handover_end(ms);
+ 	}
+ 
+ 	rr->state = state;
+@@ -541,11 +572,12 @@ static void new_rr_state(struct gsm48_rrlayer *rr, int state)
+ 		if (!nmsg)
+ 			return;
+ 		/* return to same cell after LOC.UPD. */
+-		if (rr->est_cause == RR_EST_CAUSE_LOC_UPD) {
++		if (rr->est_cause == RR_EST_CAUSE_LOC_UPD && !ho_moved) {
+ 			em = (struct gsm322_msg *) nmsg->data;
+ 			em->same_cell = 1;
+ 		}
+ 		osmo_l23_gprs_circuit_over(rr->ms, gprs_resumed);
++		ho_moved = false;
+ 		gsm322_c_event(rr->ms, nmsg);
+ 		msgb_free(nmsg);
+ 		/* reset any BA range */
+@@ -899,6 +931,11 @@ static void timeout_rr_t_starting(void *arg)
+ 		return;
+ 	}
+ 
++	if (ho.step == HO_WAIT) {
++		gsm48_rr_handover_access(rr->ms);
++		return;
++	}
++
+ 	/* start suspension of current link */
+ 	LOGP(DRR, LOGL_INFO, "request suspension of data link\n");
+ 	nmsg = gsm48_l3_msgb_alloc();
+@@ -5265,7 +5302,14 @@ static int gsm48_rr_tx_hando_cpl(struct osmocom_ms *ms, uint8_t cause)
+ 	/* RR_CAUSE */
+ 	hc->rr_cause = cause;
+ 
+-	// FIXME: mobile observed time
++	/* 10.5.2.21a: 21 bits, from the top */
++	if (ms->rrlayer.hando_rot) {
++		uint32_t v = ho.time_difference << 3;
++		uint8_t difference[] = {v >> 16, v >> 8, v};
++
++		msgb_tlv_put(nmsg, GSM48_IE_MOB_OVSERV_DIF,
++			sizeof(difference), difference);
++	}
+ 
+ 	return gsm48_send_rsl(ms, RSL_MT_RES_REQ, nmsg, 0);
+ }
+@@ -5295,6 +5339,59 @@ static int gsm48_rr_tx_hando_fail(struct osmocom_ms *ms, uint8_t cause,
+ 	return gsm48_send_rsl(ms, rsl_prim, nmsg, 0);
+ }
+ 
++#define HO_NOT_SYNC		0
++#define HO_SYNCHRONISED		1
++#define HO_PRE_SYNC		2
++#define HO_PSEUDO_SYNC		3
++
++/* The elements that give a hopping channel's frequencies: mobile allocation,
++ * frequency list, short list, channel sequence. */
++static bool gsm48_rr_ho_hopping(const struct tlv_parsed *tp,
++	struct gsm48_rr_cd *cd, const uint8_t tags[4])
++{
++	uint8_t *lv[] = {cd->mob_alloc_lv, cd->freq_list_lv, cd->freq_list_lv,
++			 cd->freq_seq_lv};
++	const size_t size[] = {sizeof(cd->mob_alloc_lv),
++			       sizeof(cd->freq_list_lv),
++			       sizeof(cd->freq_list_lv),
++			       sizeof(cd->freq_seq_lv)};
++
++	for (int i = 0; i < 4; i++) {
++		if (!TLVP_PRESENT(tp, tags[i])
++		 || TLVP_LEN(tp, tags[i]) >= size[i])
++			continue;
++		lv[i][0] = TLVP_LEN(tp, tags[i]);
++		memcpy(lv[i] + 1, TLVP_VAL(tp, tags[i]), lv[i][0]);
++		return true;
++	}
++	return false;
++}
++
++static bool gsm48_rr_freq_supported(struct osmocom_ms *ms, uint16_t arfcn)
++{
++	int index = arfcn2index(arfcn);
++
++	return ms->settings.freq_map[index >> 3] & (1 << (index & 7));
++}
++
++/* The channel's frequencies as the new cell counts them. The old cell's own
++ * list stays: the way back needs it. */
++static uint8_t gsm48_rr_render_ho(struct osmocom_ms *ms, struct gsm48_rr_cd *cd,
++	uint16_t arfcn, uint16_t *ma, uint8_t *ma_len)
++{
++	static struct gsm_sysinfo_freq own[1024];
++	struct gsm322_cellsel *cs = &ms->cellsel;
++	uint16_t own_arfcn = cs->arfcn;
++	uint8_t cause;
++
++	memcpy(own, cs->si->freq, sizeof(own));
++	cs->arfcn = arfcn;
++	cause = gsm48_rr_render_ma(ms, cd, ma, ma_len);
++	cs->arfcn = own_arfcn;
++	memcpy(cs->si->freq, own, sizeof(own));
++	return cause;
++}
++
+ /* receiving HANDOVER COMMAND message (9.1.15) */
+ static int gsm48_rr_rx_hando_cmd(struct osmocom_ms *ms, struct msgb *msg)
+ {
+@@ -5302,8 +5399,8 @@ static int gsm48_rr_rx_hando_cmd(struct osmocom_ms *ms, struct msgb *msg)
+ 	struct gsm322_cellsel *cs = &ms->cellsel;
+ 	struct gsm48_sysinfo *s = cs->si;
+ 	struct gsm48_hdr *gh = msgb_l3(msg);
+-	struct gsm48_ho_cmd *ho = (struct gsm48_ho_cmd *)gh->data;
+-	int payload_len = msgb_l3len(msg) - sizeof(*gh) - sizeof(*ho);
++	struct gsm48_ho_cmd *hc = (struct gsm48_ho_cmd *)gh->data;
++	int payload_len = msgb_l3len(msg) - sizeof(*gh) - sizeof(*hc);
+ 	struct tlv_parsed tp;
+ 	struct gsm48_rr_cd *cda = &rr->cd_after;
+ 	struct gsm48_rr_cd *cdb = &rr->cd_before;
+@@ -5311,9 +5408,12 @@ static int gsm48_rr_rx_hando_cmd(struct osmocom_ms *ms, struct msgb *msg)
+ 	uint8_t bcc, ncc;
+ 	uint8_t ch_type, ch_subch, ch_ts;
+ 	uint8_t before_time = 0;
+-	uint16_t ma[64];
+-	uint8_t ma_len;
+-	uint32_t start_mili = 0;
++	static const uint8_t after_tags[] = {GSM48_IE_MA_AFTER,
++		GSM48_IE_FREQ_L_AFTER, GSM48_IE_FRQSHORT_AFTER,
++		GSM48_IE_F_CH_SEQ_AFTER};
++	static const uint8_t before_tags[] = {GSM48_IE_MA_BEFORE,
++		GSM48_IE_FREQ_L_BEFORE, GSM48_IE_FRQSHORT_BEFORE,
++		GSM48_IE_F_CH_SEQ_BEFORE};
+ 	uint8_t cause, cipher_cause;
+ 	struct msgb *nmsg;
+ 
+@@ -5328,22 +5428,22 @@ static int gsm48_rr_rx_hando_cmd(struct osmocom_ms *ms, struct msgb *msg)
+ 		LOGP(DRR, LOGL_NOTICE, "Short read of HANDOVER COMMAND message\n");
+ 		return gsm48_rr_tx_rr_status(ms, GSM48_RR_CAUSE_PROT_ERROR_UNSPC);
+ 	}
+-	if (tlv_parse(&tp, &gsm48_rr_att_tlvdef, ho->data, payload_len, 0, 0) < 0) {
++	if (tlv_parse(&tp, &gsm48_rr_att_tlvdef, hc->data, payload_len, 0, 0) < 0) {
+ 		LOGP(DRR, LOGL_ERROR, "%s(): tlv_parse() failed\n", __func__);
+ 		return gsm48_rr_tx_rr_status(ms, GSM48_RR_CAUSE_PROT_ERROR_UNSPC);
+ 	}
+ 
+ 	/* cell description */
+-	gsm48_decode_cell_desc(&ho->cell_desc, &arfcn, &ncc, &bcc);
+-
+-	/* handover reference */
+-	rr->chan_req_val = ho->ho_ref;
+-	rr->chan_req_mask = 0x00;
+-
+-	/* sync ind */
+-	if (TLVP_PRESENT(&tp, GSM48_IE_SYNC_IND)) {
++	gsm48_decode_cell_desc(&hc->cell_desc, &arfcn, &ncc, &bcc);
++	arfcn = gsm_arfcn_refer_pcs(cs->arfcn, s, arfcn);
++	LOGP(DRR, LOGL_INFO, " (cell %s ncc %u bcc %u)\n",
++		gsm_print_arfcn(arfcn), ncc, bcc);
++
++	/* sync ind: not synchronised without it */
++	rr->hando_sync_ind = rr->hando_rot = rr->hando_nci = 0;
++	if (TLVP_PRESENT(&tp, GSM48_IE_SYNC_IND_HO)) {
+ 		gsm48_decode_sync_ind(rr, (struct gsm48_sync_ind *)
+-			TLVP_VAL(&tp, GSM48_IE_SYNC_IND));
++			TLVP_VAL(&tp, GSM48_IE_SYNC_IND_HO));
+ 		LOGP(DRR, LOGL_INFO, " (sync_ind=%d rot=%d nci=%d)\n",
+ 			rr->hando_sync_ind, rr->hando_rot, rr->hando_nci);
+ 	}
+@@ -5369,7 +5469,7 @@ static int gsm48_rr_rx_hando_cmd(struct osmocom_ms *ms, struct msgb *msg)
+ 		} else {
+ 			cdb->h = 0;
+ 			gsm48_decode_chan_h0(ccd, &cdb->tsc, &cdb->arfcn);
+-			cdb->arfcn = gsm_arfcn_refer_pcs(cs->arfcn, s, cdb->arfcn);
++			cdb->arfcn = gsm_arfcn_refer_pcs(arfcn, s, cdb->arfcn);
+ 			LOGP(DRR, LOGL_INFO, " before: (chan_nr 0x%02x "
+ 				"ARFCN %s TS %u SS %u TSC %u)\n", ccd->chan_nr,
+ 				gsm_print_arfcn(cdb->arfcn),
+@@ -5379,35 +5479,30 @@ static int gsm48_rr_rx_hando_cmd(struct osmocom_ms *ms, struct msgb *msg)
+ 	}
+ 
+ 	/* decode channel description (after time) */
+-	cda->chan_nr = ho->chan_desc.chan_nr;
++	cda->chan_nr = hc->chan_desc.chan_nr;
+ 	if (rsl_dec_chan_nr(cda->chan_nr, &ch_type, &ch_subch, &ch_ts) != 0) {
+ 		LOGP(DRR, LOGL_ERROR,
+ 		     "%s(): rsl_dec_chan_nr(chan_nr=0x%02x) failed\n",
+ 		     __func__, cda->chan_nr);
+ 		return -EINVAL;
+ 	}
+-	if (ho->chan_desc.h0.h) {
++	if (hc->chan_desc.h0.h) {
+ 		cda->h = 1;
+-		gsm48_decode_chan_h1(&ho->chan_desc, &cda->tsc, &cda->maio,
++		gsm48_decode_chan_h1(&hc->chan_desc, &cda->tsc, &cda->maio,
+ 			&cda->hsn);
+ 		LOGP(DRR, LOGL_INFO, " after: (chan_nr 0x%02x MAIO %u HSN %u "
+-			"TS %u SS %u TSC %u)\n", ho->chan_desc.chan_nr,
++			"TS %u SS %u TSC %u)\n", hc->chan_desc.chan_nr,
+ 			cda->maio, cda->hsn, ch_ts, ch_subch, cda->tsc);
+ 	} else {
+ 		cda->h = 0;
+-		gsm48_decode_chan_h0(&ho->chan_desc, &cda->tsc, &cda->arfcn);
+-		cda->arfcn = gsm_arfcn_refer_pcs(cs->arfcn, s, cda->arfcn);
++		gsm48_decode_chan_h0(&hc->chan_desc, &cda->tsc, &cda->arfcn);
++		cda->arfcn = gsm_arfcn_refer_pcs(arfcn, s, cda->arfcn);
+ 		LOGP(DRR, LOGL_INFO, " after: (chan_nr 0x%02x ARFCN %s TS %u "
+-			"SS %u TSC %u)\n", ho->chan_desc.chan_nr,
++			"SS %u TSC %u)\n", hc->chan_desc.chan_nr,
+ 			gsm_print_arfcn(cda->arfcn), ch_ts, ch_subch, cda->tsc);
+ 	}
+ 
+ 	/* starting time */
+-#ifdef TEST_STARTING_TIMER
+-	cda->start = 1;
+-	cda->start_tm.fn = (ms->meas.last_fn + TEST_STARTING_TIMER) % 42432;
+-	LOGP(DRR, LOGL_INFO, " TESTING: starting time ahead\n");
+-#else
+ 	if (TLVP_PRESENT(&tp, GSM48_IE_START_TIME)) {
+ 		gsm48_decode_start_time(cda, (struct gsm48_start_time *)
+ 			TLVP_VAL(&tp, GSM48_IE_START_TIME));
+@@ -5426,96 +5521,16 @@ static int gsm48_rr_rx_hando_cmd(struct osmocom_ms *ms, struct msgb *msg)
+ 				"time, but no starting time, ignoring!\n");
+ 		}
+ 	}
+-#endif
+-
+-	/* mobile allocation / frequency list after time */
+-	if (cda->h) {
+-		if (TLVP_PRESENT(&tp, GSM48_IE_MA_AFTER)) {
+-			const uint8_t *lv =
+-				TLVP_VAL(&tp, GSM48_IE_MA_AFTER) - 1;
+-
+-			LOGP(DRR, LOGL_INFO, " after: hopping required and "
+-				"mobile allocation available\n");
+-			if (*lv + 1 > sizeof(cda->mob_alloc_lv)) {
+-				LOGP(DRR, LOGL_ERROR, "Error: no LV space!\n");
+-				return -ENOMEM;
+-			}
+-			memcpy(cda->mob_alloc_lv, lv, *lv + 1);
+-		} else
+-		if (TLVP_PRESENT(&tp, GSM48_IE_FREQ_L_AFTER)) {
+-			const uint8_t *lv =
+-				TLVP_VAL(&tp, GSM48_IE_FREQ_L_AFTER) - 1;
+-
+-			LOGP(DRR, LOGL_INFO, " after: hopping required and "
+-				"frequency list available\n");
+-			if (*lv + 1 > sizeof(cda->freq_list_lv)) {
+-				LOGP(DRR, LOGL_ERROR, "Error: no LV space!\n");
+-				return -ENOMEM;
+-			}
+-			memcpy(cda->freq_list_lv, lv, *lv + 1);
+-		} else {
+-			LOGP(DRR, LOGL_NOTICE, " after: hopping required, but "
+-				"no mobile allocation / frequency list\n");
+-		}
+-	}
+-
+-	/* mobile allocation / frequency list before time */
+-	if (cdb->h) {
+-		if (TLVP_PRESENT(&tp, GSM48_IE_MA_BEFORE)) {
+-			const uint8_t *lv =
+-				TLVP_VAL(&tp, GSM48_IE_MA_BEFORE) - 1;
+-
+-			LOGP(DRR, LOGL_INFO, " before: hopping required and "
+-				"mobile allocation available\n");
+-			if (*lv + 1 > sizeof(cdb->mob_alloc_lv)) {
+-				LOGP(DRR, LOGL_ERROR, "Error: no LV space!\n");
+-				return -ENOMEM;
+-			}
+-			memcpy(cdb->mob_alloc_lv, lv, *lv + 1);
+-		} else
+-		if (TLVP_PRESENT(&tp, GSM48_IE_FREQ_L_BEFORE)) {
+-			const uint8_t *lv =
+-				TLVP_VAL(&tp, GSM48_IE_FREQ_L_BEFORE) - 1;
+-
+-			LOGP(DRR, LOGL_INFO, " before: hopping required and "
+-				"frequency list available\n");
+-			if (*lv + 1 > sizeof(cdb->freq_list_lv)) {
+-				LOGP(DRR, LOGL_ERROR, "Error: no LV space!\n");
+-				return -ENOMEM;
+-			}
+-			memcpy(cdb->freq_list_lv, lv, *lv + 1);
+-		} else
+-		if (TLVP_PRESENT(&tp, GSM48_IE_F_CH_SEQ_BEFORE)) {
+-			const uint8_t *v =
+-				TLVP_VAL(&tp, GSM48_IE_F_CH_SEQ_BEFORE);
+-			uint8_t len = TLVP_LEN(&tp, GSM48_IE_F_CH_SEQ_BEFORE);
+ 
+-			LOGP(DRR, LOGL_INFO, " before: hopping required and "
+-				"frequency channel sequence available\n");
+-			if (len + 1 > sizeof(cdb->freq_seq_lv)) {
+-				LOGP(DRR, LOGL_ERROR, "Error: no LV space!\n");
+-				return -ENOMEM;
+-			}
+-			cdb->freq_seq_lv[0] = len;
+-			memcpy(cdb->freq_seq_lv, v + 1, *v);
+-		} else
+-		if (cda->mob_alloc_lv[0]) {
+-			LOGP(DRR, LOGL_INFO, " before: hopping required and "
+-				"mobile allocation not available, using "
+-				"mobile allocation after time\n");
+-			memcpy(cdb->mob_alloc_lv, cda->mob_alloc_lv,
+-				sizeof(cdb->mob_alloc_lv));
+-		} else
+-		if (cda->freq_list_lv[0]) {
+-			LOGP(DRR, LOGL_INFO, " before: hopping required and "
+-				"frequency list not available, using "
+-				"frequency list after time\n");
+-			memcpy(cdb->freq_list_lv, cda->freq_list_lv,
+-				sizeof(cdb->freq_list_lv));
+-		} else {
+-			LOGP(DRR, LOGL_NOTICE, " before: hopping required, but "
+-				"no mobile allocation / frequency list\n");
+-		}
++	if (cda->h)
++		gsm48_rr_ho_hopping(&tp, cda, after_tags);
++	if (cdb->h && !gsm48_rr_ho_hopping(&tp, cdb, before_tags)) {
++		memcpy(cdb->mob_alloc_lv, cda->mob_alloc_lv,
++			sizeof(cdb->mob_alloc_lv));
++		memcpy(cdb->freq_list_lv, cda->freq_list_lv,
++			sizeof(cdb->freq_list_lv));
++		memcpy(cdb->freq_seq_lv, cda->freq_seq_lv,
++			sizeof(cdb->freq_seq_lv));
+ 	}
+ 
+ 	/* cell channel description */
+@@ -5555,81 +5570,53 @@ static int gsm48_rr_rx_hando_cmd(struct osmocom_ms *ms, struct msgb *msg)
+ 
+ 	/* power command and TA (before and after time) */
+ 	gsm48_decode_power_cmd_acc(
+-		(struct gsm48_power_cmd *) &ho->power_command,
++		(struct gsm48_power_cmd *) &hc->power_command,
+ 		&cda->ind_tx_power, &rr->hando_act);
+ 	cdb->ind_tx_power = cda->ind_tx_power;
+-	cda->ind_ta = cdb->ind_ta = rr->cd_now.ind_ta; /* same cell */
+-	LOGP(DRR, LOGL_INFO, " both: (tx_power %d TA %d access=%s)\n",
+-		cda->ind_tx_power, cda->ind_ta,
++	LOGP(DRR, LOGL_INFO, " both: (tx_power %d access=%s)\n",
++		cda->ind_tx_power,
+ 		(rr->hando_act) ? "optional" : "mandatory");
+ 
+-	/* check if we have to change channel at starting time */
+-	if (cda->start) {
+-		int32_t now, start, diff;
+-
+-		/* how much time do we have left? */
+-		now = ms->meas.last_fn % 42432;
+-		start = cda->start_tm.fn % 42432;
+-		diff = start - now;
+-		if (diff < 0)
+-			diff += 42432;
+-		LOGP(DRR, LOGL_INFO, " after: (Tnow %d Tstart %d diff %d)\n",
+-			now, start, diff);
+-		start_mili = (uint32_t)diff * 19580 / 42432 * 10;
+-		if (diff >= 32024 || !start_mili) {
+-			LOGP(DRR, LOGL_INFO, " -> Start time already "
+-				"elapsed\n");
+-			before_time = 0;
+-			cda->start = 0;
+-		} else {
+-			LOGP(DRR, LOGL_INFO, " -> Start time is %d ms in the "
+-				"future\n", start_mili);
+-		}
+-	}
+-
+-	/* check if channels are valid */
+-	if (cipher_cause)
+-		return gsm48_rr_tx_hando_fail(ms, cipher_cause, RSL_MT_DATA_REQ);
+-	if (before_time) {
+-		cause = gsm48_rr_render_ma(ms, cdb, ma, &ma_len);
+-		if (cause)
+-			return gsm48_rr_tx_hando_fail(ms, cause, RSL_MT_DATA_REQ);
+-	}
+-	cause = gsm48_rr_render_ma(ms, cda, ma, &ma_len);
++	/* check if the handover and its channels are valid */
++	if (rr->hando_sync_ind == HO_PSEUDO_SYNC)
++		return gsm48_rr_tx_hando_fail(ms, GSM48_RR_CAUSE_SEMANT_INCORR,
++			RSL_MT_DATA_REQ);
++	cause = gsm48_rr_check_mode(ms, cda->chan_nr, cda->mode);
++	if (!cause && before_time)
++		cause = gsm48_rr_check_mode(ms, cdb->chan_nr, cdb->mode);
++	if (!cause)
++		cause = cipher_cause;
++	if (!cause && (!gsm48_rr_freq_supported(ms, arfcn)
++	 || (!cda->h && !gsm48_rr_freq_supported(ms, cda->arfcn))
++	 || (before_time && !cdb->h
++	  && !gsm48_rr_freq_supported(ms, cdb->arfcn))))
++		cause = GSM48_RR_CAUSE_FREQ_NOT_IMPL;
++	if (!cause && before_time)
++		cause = gsm48_rr_render_ho(ms, cdb, arfcn, ho.ma_before,
++			&ho.ma_before_len);
++	if (!cause)
++		cause = gsm48_rr_render_ho(ms, cda, arfcn, ho.ma,
++			&ho.ma_len);
+ 	if (cause)
+ 		return gsm48_rr_tx_hando_fail(ms, cause, RSL_MT_DATA_REQ);
+ 
++	ho.arfcn = arfcn;
++	ho.bsic = ncc << 3 | bcc;
++	ho.reference = hc->ho_ref;
++	ho.ta = TLVP_PRESENT(&tp, GSM48_IE_TIMING_ADVANCE) ?
++		*TLVP_VAL(&tp, GSM48_IE_TIMING_ADVANCE) & 0x3f : -1;
++	if (!before_time)
++		cdb->chan_nr = 0;
+ 
+-#if 0
+-	if (not supported) {
+-		LOGP(DRR, LOGL_NOTICE, "New channel is not supported.\n");
+-		return GSM48_RR_CAUSE_CHAN_MODE_UNACCEPT;
+-	}
+-#endif
+-
+-#ifdef TEST_FREQUENCY_MOD
+-	LOGP(DRR, LOGL_INFO, " TESTING: frequency modify HANDO.CMD\n");
+-	before_time = 1;
+-	memcpy(cdb, cda, sizeof(*cdb));
+-	cdb->h = 0;
+-	cdb->arfcn = 0;
+-#endif
+-
+-	/* schedule start of handover */
++	/* The starting time is the new cell's: it counts once that is found. */
++	stop_rr_t_starting(rr);
+ 	rr->modify_state = GSM48_RR_MOD_HANDO;
+-	if (!before_time && cda->start) {
+-		start_rr_t_starting(rr, start_mili / 1000, (start_mili % 1000) * 1000);
+-		/* when timer fires, start time is already elapsed */
+-		cda->start = 0;
+-
+-		return 0;
+-	}
+-
+-	/* if no starting time, start suspension of current link directly */
+ 	LOGP(DRR, LOGL_INFO, "request suspension of data link\n");
+ 	nmsg = gsm48_l3_msgb_alloc();
+-	if (!nmsg)
++	if (!nmsg) {
++		rr->modify_state = GSM48_RR_MOD_NONE;
+ 		return -ENOMEM;
++	}
+ 	gsm48_send_rsl(ms, RSL_MT_SUSP_REQ, nmsg, 0);
+ 
+ 	/* release SAPI 3 link, if exits
+@@ -5649,6 +5636,266 @@ static int gsm48_rr_tx_rand_acc_dedicated(struct osmocom_ms *ms, uint8_t ref, ui
+ 	return l1ctl_tx_rach_req(ms, rr->cd_now.chan_nr, 0x00, ref, 0, offset, uic);
+ }
+ 
++/*
++ * handover (TS 44.018, 3.4.4)
++ */
++
++/* Layer 1 bounds the search itself; this is for one that says nothing. */
++#define HO_SEARCH_FRAMES	867	/* 4 s */
++#define HO_SEARCH_GUARD_S	5
++/* An access that never starts, on top of T3124. */
++#define HO_ACCESS_GUARD_MS	1000
++
++static void timeout_rr_t3124(void *arg)
++{
++	struct gsm48_rrlayer *rr = arg;
++
++	LOGP(DRR, LOGL_INFO, "timer T3124 has fired\n");
++	if (ho.step == HO_SYNC)
++		gsm48_rr_handover_fail(rr->ms, GSM48_RR_CAUSE_NORMAL);
++	else if (ho.step == HO_ACCESS)
++		gsm48_rr_handover_fail(rr->ms, GSM48_RR_CAUSE_ABNORMAL_TIMER);
++}
++
++static void start_rr_t3124(struct gsm48_rrlayer *rr, int milli)
++{
++	LOGP(DRR, LOGL_INFO, "starting T3124 with %d ms\n", milli);
++	rr->t3124.cb = timeout_rr_t3124;
++	rr->t3124.data = rr;
++	osmo_timer_schedule(&rr->t3124, milli / 1000, milli % 1000 * 1000);
++}
++
++static int gsm48_rr_t3124_value(const struct gsm48_rrlayer *rr)
++{
++	uint8_t type, subch, ts;
++
++	if (rsl_dec_chan_nr(rr->cd_now.chan_nr, &type, &subch, &ts) == 0
++	 && (type == RSL_CHAN_SDCCH4_ACCH || type == RSL_CHAN_SDCCH8_ACCH))
++		return 675;
++	return 320;
++}
++
++/* The channel's system information is the new cell's from now on. */
++static int gsm48_rr_handover_move(struct osmocom_ms *ms)
++{
++	struct gsm322_cellsel *cs = &ms->cellsel;
++	struct gsm48_sysinfo *old = cs->si, *s;
++	int arfci = arfcn2index(ho.arfcn), i;
++
++	if (!cs->list[arfci].sysinfo)
++		cs->list[arfci].sysinfo = talloc_zero(l23_ctx,
++			struct gsm48_sysinfo);
++	s = cs->list[arfci].sysinfo;
++	if (!s)
++		return -ENOMEM;
++	if (s != old && !s->si1) {
++		s->band_ind = old->band_ind;
++		s->si1 = old->si1;
++		for (i = 0; i < 1024; i++) {
++			s->freq[i].mask &= ~FREQ_TYPE_SERV;
++			s->freq[i].mask |= old->freq[i].mask & FREQ_TYPE_SERV;
++		}
++	}
++	/* A cell to look at when the channel is released. */
++	s->freq[ho.arfcn & 1023].mask |= FREQ_TYPE_NCELL;
++	s->bsic = ho.bsic;
++	if (!s->sacch_radio_link_timeout && !s->bcch_radio_link_timeout)
++		s->sacch_radio_link_timeout = old->sacch_radio_link_timeout ?
++			: old->bcch_radio_link_timeout;
++
++	ho.old_arfcn = cs->arfcn;
++	ho.old_arfci = cs->arfci;
++	ho.old_si = old;
++	cs->arfcn = ho.arfcn;
++	cs->arfci = arfci;
++	cs->si = s;
++	return 0;
++}
++
++/* The handover is over without the new cell: the serving one is the old. */
++static void gsm48_rr_handover_end(struct osmocom_ms *ms)
++{
++	struct gsm322_cellsel *cs = &ms->cellsel;
++
++	if (ho.step > HO_SYNC) {
++		cs->arfcn = ho.old_arfcn;
++		cs->arfci = ho.old_arfci;
++		cs->si = ho.old_si;
++	}
++	ho.step = HO_NONE;
++}
++
++static int gsm48_rr_handover_sync(struct osmocom_ms *ms)
++{
++	struct gsm48_rrlayer *rr = &ms->rrlayer;
++	struct osmo_l1ctl_handover req = {
++		.step = GSM_L1_HANDOVER_SYNC,
++		.arfcn = ho.arfcn,
++		.bsic = ho.bsic,
++		.timeout_frames = HO_SEARCH_FRAMES,
++	};
++
++	LOGP(DRR, LOGL_INFO, "leaving the channel for cell %s\n",
++		gsm_print_arfcn(ho.arfcn));
++	ms->meas.rl_fail = 0;
++	rr->dm_est = 0;
++	rr->cd_now.cipher = gsm48_rr_cipher_setting(rr);
++	memcpy(&rr->cd_last, &rr->cd_now, sizeof(rr->cd_last));
++
++	ho.step = HO_SYNC;
++	if (osmo_l1ctl_handover(&req) < 0)
++		return gsm48_rr_handover_fail(ms, GSM48_RR_CAUSE_HNDOVER_IMP);
++	start_rr_t3124(rr, HO_SEARCH_GUARD_S * 1000);
++	return 0;
++}
++
++/* The timing advance from the difference the phone sees: a tick is an eighth
++ * of a bit, and the way there and back counts. False: out of range. A little
++ * under zero is the measurement's error. */
++static bool gsm48_rr_handover_ta(uint8_t old, uint16_t ticks, uint8_t *ta)
++{
++	int later = ticks > 5000 ? ticks - 10000 : ticks;
++	int v = (later + 2) / 4 + old;
++
++	*ta = v < 0 ? 0 : v > 63 ? 63 : v;
++	return v >= -26 && v <= 63;
++}
++
++static int gsm48_rr_handover_found(struct osmocom_ms *ms,
++	const struct osmo_l1ctl_handover_ind *ind)
++{
++	struct gsm48_rrlayer *rr = &ms->rrlayer;
++	struct gsm48_rr_cd *cda = &rr->cd_after;
++	uint8_t old_ta = rr->cd_last.ind_ta, ta = 0;
++	uint32_t behind, wait = 0;
++	bool in_range = true;
++
++	stop_rr_t3124(rr);
++	if (gsm48_rr_handover_move(ms) < 0)
++		return gsm48_rr_handover_fail(ms, GSM48_RR_CAUSE_HNDOVER_IMP);
++	ho.step = HO_WAIT;
++
++	/* old minus new, in half bits, modulo the hyperframe */
++	behind = (GSM_L1_HYPERFRAME - ind->frames) % GSM_L1_HYPERFRAME;
++	ho.time_difference = (behind * 2500 + (ind->ticks + 2) / 4 + old_ta)
++		& 0x1fffff;
++
++	if (rr->hando_sync_ind == HO_SYNCHRONISED)
++		in_range = gsm48_rr_handover_ta(old_ta, ind->ticks, &ta);
++	else if (rr->hando_sync_ind == HO_PRE_SYNC)
++		ta = ho.ta < 0 ? 1 : ho.ta;
++	LOGP(DRR, LOGL_INFO, "cell found, %u frames and %u ticks away, TA %u\n",
++		(unsigned)ind->frames, ind->ticks, ta);
++	if (!in_range && !rr->hando_nci)
++		return gsm48_rr_handover_fail(ms, GSM48_RR_CAUSE_HNDOVER_IMP);
++	cda->ind_ta = rr->cd_before.ind_ta = ta;
++
++	if (cda->start) {
++		wait = (cda->start_tm.fn + 42432 - ind->fn % 42432) % 42432;
++		if (wait >= 32024 || !wait) {
++			LOGP(DRR, LOGL_INFO, " -> Start time already elapsed\n");
++			cda->start = 0;
++		} else if (!rr->cd_before.chan_nr) {
++			uint32_t milli = wait * 60 / 13;
++
++			cda->start = 0;
++			start_rr_t_starting(rr, milli / 1000, milli % 1000 * 1000);
++			return 0;
++		}
++	}
++	return gsm48_rr_handover_access(ms);
++}
++
++static int gsm48_rr_handover_access(struct osmocom_ms *ms)
++{
++	struct gsm48_rrlayer *rr = &ms->rrlayer;
++	bool until_answer = rr->hando_sync_ind == HO_NOT_SYNC;
++	struct osmo_l1ctl_handover req = {
++		.step = GSM_L1_HANDOVER_ACCESS,
++		.reference = ho.reference,
++		.until_advance = until_answer,
++	};
++
++	memcpy(&rr->cd_now, &rr->cd_after, sizeof(rr->cd_now));
++	gsm48_rr_use_cipher(ms, rr->cd_now.cipher);
++	if ((until_answer || !rr->hando_act) && osmo_l1ctl_handover(&req) < 0)
++		return gsm48_rr_handover_fail(ms, GSM48_RR_CAUSE_HNDOVER_IMP);
++
++	if (rr->cd_after.start) {
++		gsm48_rr_activate_channel(ms, &rr->cd_before, ho.ma_before,
++			ho.ma_before_len);
++		gsm48_rr_channel_after_time(ms, &rr->cd_now, ho.ma, ho.ma_len,
++			rr->cd_now.start_tm.fn);
++	} else
++		gsm48_rr_activate_channel(ms, &rr->cd_now, ho.ma, ho.ma_len);
++
++	if (until_answer) {
++		ho.step = HO_ACCESS;
++		start_rr_t3124(rr, gsm48_rr_t3124_value(rr) + HO_ACCESS_GUARD_MS);
++		return 0;
++	}
++	ho.step = HO_LINK;
++	return gsm48_rr_tx_hando_cpl(ms, GSM48_RR_CAUSE_NORMAL);
++}
++
++/* PHYSICAL INFORMATION (9.1.28) */
++static int gsm48_rr_rx_physical_info(struct osmocom_ms *ms, struct msgb *msg)
++{
++	struct gsm48_rrlayer *rr = &ms->rrlayer;
++	struct gsm48_hdr *gh = msgb_l3(msg);
++	struct osmo_l1ctl_handover req = {.step = GSM_L1_HANDOVER_ADVANCE};
++
++	if (ho.step != HO_ACCESS)
++		return 0;
++	if (msgb_l3len(msg) < sizeof(*gh) + 1)
++		return -EINVAL;
++	stop_rr_t3124(rr);
++	rr->cd_now.ind_ta = gh->data[0] & 0x3f;
++	LOGP(DRR, LOGL_INFO, "PHYSICAL INFORMATION (TA %u)\n",
++		rr->cd_now.ind_ta);
++	req.timing_advance = rr->cd_now.ind_ta - ms->settings.alter_delay;
++	if (osmo_l1ctl_handover(&req) < 0)
++		return gsm48_rr_handover_fail(ms, GSM48_RR_CAUSE_HNDOVER_IMP);
++	ho.step = HO_LINK;
++	return gsm48_rr_tx_hando_cpl(ms, GSM48_RR_CAUSE_NORMAL);
++}
++
++/* Back to the old channel (3.4.4.4). */
++static int gsm48_rr_handover_fail(struct osmocom_ms *ms, uint8_t cause)
++{
++	struct gsm48_rrlayer *rr = &ms->rrlayer;
++	struct osmo_l1ctl_handover req = {.step = GSM_L1_HANDOVER_RETURN};
++	uint16_t ma[64];
++	uint8_t ma_len;
++
++	LOGP(DRR, LOGL_INFO, "handover failed, back to the old channel\n");
++	stop_rr_t3124(rr);
++	stop_rr_t_starting(rr);
++	gsm48_rr_handover_end(ms);
++	osmo_l1ctl_handover(&req);
++
++	memcpy(&rr->cd_now, &rr->cd_last, sizeof(rr->cd_now));
++	gsm48_rr_use_cipher(ms, rr->cd_now.cipher);
++	gsm48_rr_render_ma(ms, &rr->cd_now, ma, &ma_len);
++	gsm48_rr_activate_channel(ms, &rr->cd_now, ma, ma_len);
++	rr->modify_state = GSM48_RR_MOD_HANDO_RESUME;
++	return gsm48_rr_tx_hando_fail(ms, cause, RSL_MT_RECON_REQ);
++}
++
++/* What layer 1 says about it */
++void gsm48_rr_handover_ind(struct osmocom_ms *ms,
++	const struct osmo_l1ctl_handover_ind *ind)
++{
++	struct gsm48_rrlayer *rr = &ms->rrlayer;
++
++	if (ho.step == HO_SYNC && ind->event == GSM_L1_HANDOVER_FOUND)
++		gsm48_rr_handover_found(ms, ind);
++	else if (ho.step == HO_SYNC && ind->event == GSM_L1_HANDOVER_FAILED)
++		gsm48_rr_handover_fail(ms, GSM48_RR_CAUSE_NORMAL);
++	else if (ho.step == HO_ACCESS && ind->event == GSM_L1_HANDOVER_STARTED)
++		start_rr_t3124(rr, gsm48_rr_t3124_value(rr));
++}
++
+ /* send all queued messages down to layer 2 */
+ static int gsm48_rr_dequeue_down(struct osmocom_ms *ms)
+ {
+@@ -5687,6 +5934,16 @@ static int gsm48_rr_estab_cnf_dedicated(struct osmocom_ms *ms, struct msgb *msg)
+ 	} else {
+ 		LOGP(DRR, LOGL_INFO, "data link is resumed\n");
+ 
++		if (ho.step == HO_LINK) {
++			struct osmo_l1ctl_handover req = {
++				.step = GSM_L1_HANDOVER_KEEP,
++			};
++
++			osmo_l1ctl_handover(&req);
++			ho.step = HO_NONE;
++			ho_moved = true;
++		}
++
+ 		/* transmit queued frames during ho / ass transition */
+ 		gsm48_rr_dequeue_down(ms);
+ 
+@@ -5701,6 +5958,9 @@ static int gsm48_rr_susp_cnf_dedicated(struct osmocom_ms *ms, struct msgb *msg)
+ {
+ 	struct gsm48_rrlayer *rr = &ms->rrlayer;
+ 
++	if (rr->modify_state == GSM48_RR_MOD_HANDO)
++		return ho.step == HO_NONE ? gsm48_rr_handover_sync(ms) : 0;
++
+ 	if (rr->modify_state) {
+ 		uint16_t ma[64];
+ 		uint8_t ma_len;
+@@ -5745,22 +6005,7 @@ static int gsm48_rr_susp_cnf_dedicated(struct osmocom_ms *ms, struct msgb *msg)
+ 
+ 		/* send DL-RESUME REQUEST */
+ 		LOGP(DRR, LOGL_INFO, "request resume of data link\n");
+-		switch (rr->modify_state) {
+-		case GSM48_RR_MOD_ASSIGN:
+-			gsm48_rr_tx_ass_cpl(ms, GSM48_RR_CAUSE_NORMAL);
+-			break;
+-		case GSM48_RR_MOD_HANDO:
+-			gsm48_rr_tx_hando_cpl(ms, GSM48_RR_CAUSE_NORMAL);
+-			break;
+-		}
+-
+-#ifdef TODO
+-		/* trigger RACH */
+-		if (rr->modify_state == GSM48_RR_MOD_HANDO) {
+-			gsm48_rr_tx_hando_access(ms);
+-			rr->hando_acc_left = 3;
+-		}
+-#endif
++		gsm48_rr_tx_ass_cpl(ms, GSM48_RR_CAUSE_NORMAL);
+ 	}
+ 	return 0;
+ }
+@@ -6437,6 +6682,8 @@ static int gsm48_rr_rx_acch(struct osmocom_ms *ms, struct msgb *msg)
+ 		return gsm48_rr_rx_uplink_busy(ms, msg);
+ 	case GSM48_MT_RR_CHAN_REL:
+ 		return gsm48_rr_rx_chan_rel_ui(ms, msg);
++	case GSM48_MT_RR_HANDO_INFO:
++		return gsm48_rr_rx_physical_info(ms, msg);
+ 	default:
+ 		LOGP(DRR, LOGL_NOTICE, "ACCH message type 0x%02x unknown.\n", gh->msg_type);
+ 		return -EINVAL;
+@@ -6560,6 +6807,8 @@ static int gsm48_rr_abort_req(struct osmocom_ms *ms, struct msgb *msg)
+ 		LOGP(DRR, LOGL_INFO, "Abort in dedicated state, send release "
+ 			"to layer 2.\n");
+ 
++		bool between = ho.step != HO_NONE;
++
+ 		new_rr_state(rr, GSM48_RR_ST_REL_PEND);
+ 
+ 		/* release message */
+@@ -6568,7 +6817,8 @@ static int gsm48_rr_abort_req(struct osmocom_ms *ms, struct msgb *msg)
+ 			return -ENOMEM;
+ 		mode = msgb_put(nmsg, 2);
+ 		mode[0] = RSL_IE_RELEASE_MODE;
+-		mode[1] = 0; /* normal release */
++		/* Nobody answers a DISC in the middle of a handover. */
++		mode[1] = between;
+ 		gsm48_send_rsl_nol3(ms, RSL_MT_REL_REQ, nmsg, 0);
+ 
+ 		/* release SAPI 3 link, if exits */
+@@ -6602,8 +6852,15 @@ static int gsm48_rr_rel_cnf(struct osmocom_ms *ms, struct msgb *msg)
+ 
+ 	/* switch back to old channel, if modify/ho failed */
+ 	switch (rr->modify_state) {
+-	case GSM48_RR_MOD_ASSIGN:
+ 	case GSM48_RR_MOD_HANDO:
++		if (ho.step != HO_NONE)
++			return gsm48_rr_handover_fail(ms,
++				GSM48_RR_CAUSE_HNDOVER_IMP);
++		/* The old channel's link ended before its suspension. */
++		rr->modify_state = GSM48_RR_MOD_NONE;
++		cause = RR_REL_CAUSE_LINK_FAILURE;
++		break;
++	case GSM48_RR_MOD_ASSIGN:
+ 		/* deactivate channel */
+ 		l1ctl_tx_dm_rel_req(ms);
+ 		ms->meas.rl_fail = 0;
+@@ -6622,17 +6879,10 @@ static int gsm48_rr_rel_cnf(struct osmocom_ms *ms, struct msgb *msg)
+ 		nmsg = gsm48_l3_msgb_alloc();
+ 		if (!nmsg)
+ 			return -ENOMEM;
+-		if (rr->modify_state == GSM48_RR_MOD_ASSIGN) {
+-			rr->modify_state = GSM48_RR_MOD_ASSIGN_RESUME;
+-			return gsm48_rr_tx_ass_fail(ms,
+-				GSM48_RR_CAUSE_PROT_ERROR_UNSPC,
+-				RSL_MT_RECON_REQ);
+-		} else {
+-			rr->modify_state = GSM48_RR_MOD_HANDO_RESUME;
+-			return gsm48_rr_tx_hando_fail(ms,
+-				GSM48_RR_CAUSE_HNDOVER_IMP,
+-				RSL_MT_RECON_REQ);
+-		}
++		rr->modify_state = GSM48_RR_MOD_ASSIGN_RESUME;
++		return gsm48_rr_tx_ass_fail(ms,
++			GSM48_RR_CAUSE_PROT_ERROR_UNSPC,
++			RSL_MT_RECON_REQ);
+ 		/* returns above */
+ 	case GSM48_RR_MOD_ASSIGN_RESUME:
+ 	case GSM48_RR_MOD_HANDO_RESUME:
+@@ -7287,40 +7537,6 @@ int gsm48_rr_exit(struct osmocom_ms *ms)
+ todo rr_sync_ind when receiving ciph, re ass, channel mode modify
+ 
+ 
+-static void timeout_rr_t3124(void *arg)
+-{
+-	struct gsm48_rrlayer *rr = arg;
+-	struct msgb *nmsg;
+-
+-	/* stop sending more access bursts when timer expired */
+-	hando_acc_left = 0;
+-
+-	/* get old channel description */
+-	memcpy(&rr->chan_desc, &rr->chan_last, sizeof(rr->chan_desc));
+-
+-	/* change radio to old channel */
+-	tx_ph_dm_est_req(ms, rr->cd_now.arfcn, rr->cd_now.chan_nr,
+-			 rr->cd_now.tsc);
+-	rr->dm_est = 1;
+-
+-	/* re-establish old link */
+-	nmsg = gsm48_l3_msgb_alloc();
+-	if (!nmsg)
+-		return -ENOMEM;
+-	return gsm48_send_rsl(ms, RSL_MT_REEST_REQ, nmsg, 0);
+-
+-	todo
+-}
+-
+-static void start_rr_t3124(struct gsm48_rrlayer *rr, int sec, int micro)
+-{
+-	LOGP(DRR, LOGL_INFO, "starting T3124 with %d.%03d seconds\n", sec,
+-		micro / 1000);
+-	rr->t3124.cb = timeout_rr_t3124;
+-	rr->t3124.data = rr;
+-	osmo_timer_schedule(&rr->t3124, sec, micro);
+-}
+-
+ #endif
+ 
+ int gsm48_rr_tx_traffic(struct osmocom_ms *ms, struct msgb *msg)

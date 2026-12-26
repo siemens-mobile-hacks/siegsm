@@ -285,6 +285,9 @@ void l1_tch_downlink(void) {
 	int result = check ? l1_dsp_tch_dl(block, true, &errors) : 0;
 	int facch = result ? errors : -1;
 	int sacch = -1;
+	/* The frame before was short: its block may have come too late for its own step. */
+	if (l1_neighbour_idle() && !result)
+		result = l1_dsp_tch_dl(block, true, &errors);
 	if (result < 0) {
 		if (!l1.tch_stat.bad) {
 			l1.tch_stat.first_bad = l1.fn;
@@ -366,7 +369,7 @@ void uplink_tch(void) {
 	uint32_t next = l1.fn + 1u;
 
 	if (facch_due(l1.fn)) {
-		if (l1.tx_dcch.pending && !l1.tx_dcch.active) {
+		if (l1.tx_dcch.pending && !l1.tx_dcch.active && !l1.ho.access) {
 			l1_dsp_tch_ul(l1.tx_dcch.block, L1_W_TCH_UL_FACCH);
 			l1_dsp_tch_facch_go();
 			l1_block_started(&l1.tx_dcch, facch_end(next));
@@ -382,7 +385,7 @@ void uplink_tch(void) {
 	/* A0BAE506 starts a complete reception period. SieGSM can have
 	 * no new report queued at this preparation opportunity. */
 	l1.tch_sacch_started = true;
-	if (l1.tx_acch.pending && !l1.tx_acch.active) {
+	if (l1.tx_acch.pending && !l1.tx_acch.active && !l1.ho.access) {
 		l1_tx_sacch_header(l1.tx_acch.block);
 		l1_dsp_tch_ul(l1.tx_acch.block, L1_W_TCH_UL_SACCH);
 		l1_block_started(&l1.tx_acch, next + BLOCK);
@@ -432,6 +435,14 @@ void l1_tch_frame_start(void) {
 	}
 }
 
+/* EL71 A0C80DE2: every traffic frame, not the SACCH's nor the idle one. */
+static void access_burst(struct l1_win *w, uint32_t fn) {
+	unsigned int age = l1_sacch_age(fn, traffic_phase()) % MF;
+
+	if (age != 0 && age != 13u && l1_handover_access() && l1_tx_window(l1.dm_carrier, l1.tx_level))
+		l1_win_tx(w, l1_high_band(l1.dm_carrier.band), 0, false);
+}
+
 /*
  * The mid-frame step, once the frame's bursts are decoded: the downlink blocks, the uplink ones
  * and the next frame's window: the receive, the transmit and the monitor of every traffic frame.
@@ -451,6 +462,10 @@ bool l1_tch_frame_step(unsigned int bank) {
 	(void)l1_cipher_poll();
 	l1_read_monitors(hist);
 	memset(hist, 0, sizeof(*hist));
+	if (on && l1_neighbour_window(bank)) {
+		l1_dsp_mon_index(UINT16_MAX);
+		return true;
+	}
 	l1_win_frame(w);
 	if (on && l1_tch_burst(next, l1.dm_chan_nr)) {
 		/* Retain the carrier of the frame reported to layer 23 across a retune. */
@@ -463,14 +478,18 @@ bool l1_tch_frame_step(unsigned int bank) {
 		l1_level_window(l1.dm_carrier, gain);
 		l1_win_rx(w);
 		l1_slots_transmit(bank, l1.dm_carrier);
-		if (dtx_skip(next))
+		if (l1.ho.access)
+			access_burst(w, next);
+		else if (dtx_skip(next))
 			l1.tch_stat.dtx++;
 		else if (l1_tx_window(l1.dm_carrier, l1.tx_level))
 			l1_win_tx(w, l1_high_band(l1.dm_carrier.band), l1.dm_ta, true);
 	}
 	if (on) {
-		l1_dedicated_slots(bank, false);
-		l1_win_monitor(w);
+		if (!l1_neighbour_quiet(next)) {
+			l1_dedicated_slots(bank, false);
+			l1_win_monitor(w);
+		}
 		l1.tch_stat.ta = l1.dm_ta;
 	}
 	l1_win_close(w);
@@ -497,6 +516,16 @@ void l1_tch_release(void) {
 /* The channel left at once, with the scheduler leaving the camp: IDLE, and the frame back on
  * timeslot 0 in the frame that starts now, whose successor is the frame after the next. */
 void l1_tch_off(void) {
+	bool moved = l1.dm_tch && l1.tch_phase >= 2u;
+
+	l1_tch_cut();
+	if (moved) {
+		l1_frame_shift(L1HW_TPU_FRAME_TICKS + TS_TICKS * (8u - frame_tn));
+		l1.fn++;
+	}
+}
+
+void l1_tch_cut(void) {
 	reset_quality();
 	l1.tch_again = l1.tch_restart = false;
 	tch_xram(false);
@@ -504,10 +533,6 @@ void l1_tch_off(void) {
 		return;
 	if (l1.tch_phase == 2u)
 		(void)l1_dsp_send(L1_CMD_IDLE, NULL, 0);
-	if (l1.tch_phase >= 2u) {
-		l1_frame_shift(L1HW_TPU_FRAME_TICKS + TS_TICKS * (8u - frame_tn));
-		l1.fn++;
-	}
 	l1.dm_tch = false;
 	l1.tch_phase = 0;
 }

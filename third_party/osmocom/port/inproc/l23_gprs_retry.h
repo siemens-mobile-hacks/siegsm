@@ -9,6 +9,8 @@
 
 #include <osmocom/bb/common/ms.h>
 
+struct gprs_gmm_entity;
+
 /* The last check before an attach. False: not now; a timer calls modem_gprs_attach_if_needed()
  * again when it is due. True only inside that call: an attach may end the TLLI's RLC/MAC and LLC
  * entities, so it never starts from within one of their callbacks. */
@@ -22,6 +24,16 @@ void osmo_l23_gprs_detached(struct osmocom_ms *ms, bool reattach, uint8_t cause)
 /* SM's results. A cause is an SM cause (TS 24.008 10.5.6.6), 0 for the phone's own reasons. */
 void osmo_l23_gprs_pdp_active(struct osmocom_ms *ms);
 void osmo_l23_gprs_pdp_failed(struct osmocom_ms *ms, uint8_t cause);
+
+/* For l23_gprs_area.c. Packet service is neither ended for this SIM nor forbidden here. */
+bool osmo_l23_gprs_allowed(const struct osmocom_ms *ms);
+/* The next attach is some seconds away. */
+bool osmo_l23_gprs_attach_waits(void);
+/* No packet service in the serving cell's location area, for a day at most. */
+void osmo_l23_gprs_forbid_area(struct osmocom_ms *ms);
+/* A routing area update was accepted. */
+void osmo_l23_gprs_updated(struct osmocom_ms *ms);
+void osmo_l23_gprs_keep_identity(struct osmocom_ms *ms, const struct gprs_gmm_entity *g);
 
 /* The SIM is gone, or GSM is switched off. */
 void osmo_l23_gprs_sim_removed(struct osmocom_ms *ms);

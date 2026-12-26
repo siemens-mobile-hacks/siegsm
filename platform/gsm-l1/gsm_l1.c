@@ -135,6 +135,9 @@ int gsm_l1_request(const struct gsm_l1_msg *req) {
 	     (req->dm_freq.fn >= 42432u || !valid_assignment(&req->dm_freq.assignment))) ||
 	    (req->type == GSM_L1_PDCH_REQ && !valid_assignment(&req->pdch_req.assignment)))
 		return -EINVAL;
+	if (req->type == GSM_L1_HANDOVER_REQ && req->handover.step == GSM_L1_HANDOVER_SYNC &&
+	    !gsm_l1_pm_channel(&req->handover.cell))
+		return -EINVAL;
 	if (req->type == GSM_L1_TCH_MODE_REQ && !gsm_l1_tch_type(req->tch_mode))
 		return -ENOTSUP;
 	if (req->type == GSM_L1_DM_EST_REQ && gsm_l1_traffic(req->dm_est.chan_nr) &&
@@ -148,6 +151,7 @@ int gsm_l1_request(const struct gsm_l1_msg *req) {
 		case GSM_L1_DATA_REQ:
 		case GSM_L1_PDCH_REQ:
 		case GSM_L1_PDCH_UL_REQ:
+		case GSM_L1_HANDOVER_REQ:
 			if (!l1_tx_allowed)
 				return -EPERM;
 			return l1_ring_put(&l1.req, req) ? 0 : -ENOBUFS;

@@ -34,6 +34,9 @@ void mobile_exit(struct osmocom_ms *ms, int force) { assert(0); }
 struct msgb *gsm48_mmevent_msgb_alloc(int msg_type) { assert(0); }
 int gsm48_mmevent_msg(struct osmocom_ms *ms, struct msgb *msg) { assert(0); }
 int gsm_l1_tch_quality(void) { return 0x32; }
+void osmo_l23_gprs_circuit_access(struct osmocom_ms *m) {}
+bool osmo_l23_gprs_suspend(struct osmocom_ms *m, uint8_t request[11]) { return false; }
+void osmo_l23_gprs_circuit_over(struct osmocom_ms *m, bool resumed) {}
 static int tch_rxlev = -1;
 int gsm_l1_tch_rxlev(void) { return tch_rxlev; }
 
@@ -370,6 +373,7 @@ int main(void) {
 	initial_report(0x20, false);
 	packet_access();
 	camped();
+	cs->arfcn = SERV;
 	ms->rrlayer.dm_est = 1;
 	struct gsm48_rr_meas *r = &ms->rrlayer.meas;
 	r->nc_num = 2;
@@ -386,6 +390,44 @@ int main(void) {
 	assert(r->nc_rxlev_dbm[1] == -55 && r->nc_bsic[1] == 23);
 	r->nc_rxlev_dbm[1] = -128;
 	nb->when -= 31;
+	measure_neighbour();
+	assert(r->nc_rxlev_dbm[1] == -128);
+	/* Read in the call: idle mode need not have known the cell. */
+	gsm322_neighbour_id(ms, NEIGH, 24);
+	llist_del(&nb->entry);
+	measure_neighbour();
+	assert(r->nc_rxlev_dbm[1] == -55 && r->nc_bsic[1] == 24);
+	/* After a handover the cell selected in idle mode is a neighbour like any other. */
+	r->nc_rxlev_dbm[1] = -128;
+	cs->arfcn = NEIGH;
+	cs->sel_arfcn = SERV;
+	measure_neighbour();
+	assert(r->nc_rxlev_dbm[1] == -128);
+	cs->sel_arfcn = NEIGH;
+	cs->arfcn = SERV;
+	measure_neighbour();
+	assert(r->nc_rxlev_dbm[1] == -55);
+	/* Gone after three searches in vain, back with the next result, forgotten with the call. */
+	for (unsigned i = 0; i < 3; i++) {
+		r->nc_rxlev_dbm[1] = -128;
+		measure_neighbour();
+		assert(r->nc_rxlev_dbm[1] == -55 && r->nc_bsic[1] == 24);
+		gsm322_neighbour_id(ms, NEIGH, 0xff);
+	}
+	r->nc_rxlev_dbm[1] = -128;
+	measure_neighbour();
+	assert(r->nc_rxlev_dbm[1] == -128);
+	gsm322_neighbour_id(ms, NEIGH, 25);
+	measure_neighbour();
+	assert(r->nc_rxlev_dbm[1] == -55 && r->nc_bsic[1] == 25);
+	r->nc_rxlev_dbm[1] = -128;
+	cs->sel_arfcn = SERV;
+	leave_idle();
+	measure_neighbour();
+	assert(r->nc_rxlev_dbm[1] == -128);
+	ms->rrlayer.dm_est = 0;
+	gsm322_neighbour_id(ms, NEIGH, 26); /* a late result */
+	ms->rrlayer.dm_est = 1;
 	measure_neighbour();
 	assert(r->nc_rxlev_dbm[1] == -128);
 	talloc_free(ms);

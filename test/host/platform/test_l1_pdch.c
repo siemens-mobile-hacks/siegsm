@@ -107,8 +107,30 @@ static void check_rach(void) {
 	}
 }
 
+/* The PTCCH's burst and the block of advances, the odd indices in the high bytes (EL71 A0B188F8,
+ * A0B206EC, A0B20706). */
+static void check_ptcch(void) {
+	const uint16_t narrow[] = {1, 0, 0, 0x7F, 21}, wide[] = {2, 0, 0, 0x7FF, 21};
+	uint8_t octet = 0;
+
+	l1_dsp_ptcch_burst(21, false);
+	assert(!memcmp(&ram[0xC8], narrow, sizeof(narrow)));
+	l1_dsp_ptcch_burst(21, true);
+	assert(!memcmp(&ram[0xC8], wide, sizeof(wide)));
+	for (unsigned int i = 0; i < 8; i++)
+		ram[0x24E + i] = (uint16_t)((2 * i + 1) << 8 | 2 * i);
+	l1_dsp_ptcch_clear();
+	assert(!l1_dsp_ptcch_octet(5, &octet));
+	for (uint16_t status = 0; status < 4; status++) {
+		ram[0x24D] = status;
+		for (uint8_t i = 0; i < 16; i++)
+			assert(l1_dsp_ptcch_octet(i, &octet) == (status < 2) && (status > 1 || octet == i));
+	}
+}
+
 int main(void) {
 	check_rach();
+	check_ptcch();
 	check_modulator_band();
 	check_monitors();
 	/* Assignment at TN7 polls frame 3193 before the next TBF on TN2. */
@@ -151,6 +173,7 @@ int main(void) {
 				expected = i;
 		assert(gsm_l1_pdch_coding(n) == expected);
 	}
+	uint16_t count;
 	for (unsigned int cs = 0; cs < 4; cs++) {
 		memset(ram, 0xff, sizeof(ram));
 		l1_dsp_pdch_ul(tx, bytes[cs], false);
@@ -167,14 +190,16 @@ int main(void) {
 		ram[DL + 2] = cs;
 		for (unsigned int status = 0; status < 4; status++) {
 			ram[DL + 1] = status;
+			ram[DL] = 0xfe00 | 0x12d;
+			count = 0;
 			memset(rx, 0, sizeof(rx));
-			assert(l1_dsp_pdch_dl(rx, &len, &good, &data));
+			assert(l1_dsp_pdch_dl(rx, &len, &good, &data, &count));
+			assert(count == (cs == 3 ? 60 : 0x12d));
 			assert(len == bytes[cs] && data && !memcmp(tx, rx, len));
 			assert(good == (status == 0 || (cs == 0 && status == 1) || (cs == 3 && status == 2)));
-			assert(!l1_dsp_pdch_dl(rx, &len, &good, &data));
+			assert(!l1_dsp_pdch_dl(rx, &len, &good, &data, &count));
 		}
 	}
-	uint16_t count;
 	/* FACCH has a separate presence word. Both status words accept 0 and 1. */
 	for (unsigned int facch = 0; facch < 2; facch++) {
 		unsigned int word = facch ? 0x143 : 0x151;

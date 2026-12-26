@@ -33,6 +33,15 @@ enum l23_call_state {
 	L23_CALL_TWO,          /* active call with another party held */
 	L23_CALL_JOINING,      /* waiting for a BuildMPTY result */
 	L23_CALL_CONFERENCE,   /* network confirmed both legs joined */
+	L23_CALL_LOST,         /* the radio link of the connected calls failed and a cell is looked
+	                        * for: next the state before, or ENDED. Only hanging up is
+	                        * possible; it ends all calls */
+};
+
+/* From CC to l23_call.c, next to layer23's MNCC messages: the radio link of an active call. */
+enum {
+	L23_MNCC_LINK_LOST = 0x7F01,
+	L23_MNCC_LINK_BACK = 0x7F02,
 };
 
 struct l23_call {
@@ -40,6 +49,7 @@ struct l23_call {
 	uint8_t dir;     /* 0: outgoing, 1: incoming */
 	uint8_t cause;   /* of an ended or ending call: the GSM 04.08 cause value the network or the
 	                  * stack gave, 0 when none */
+	uint8_t inband;  /* ALERTING: the network sends the ringing tone itself, on the open channel */
 	char number[L23_NUMBER_MAX + 1]; /* the other party: "+" or "0-" and the digits; "" when
 	                                  * anonymous or none */
 };

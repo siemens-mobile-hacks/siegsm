@@ -1,0 +1,58 @@
+gsm322: the neighbours' BSICs during a packet transfer
+
+Layer 1 reads them in the idle frames of the packet channel, as in a call. A neighbour that sends another
+BSIC than the one its system information was read with is no candidate any more and is read again once the
+transfer is over; one not found in three searches is none until it is found.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
+@@ -3089,10 +3089,11 @@ static int gsm322_cs_powerscan(struct osmocom_ms *ms)
+ }
+ 
+ static struct l23_neighbours call_neighbours;
++static bool packet_transfer(const struct osmocom_ms *ms);
+ 
+ void gsm322_neighbour_id(struct osmocom_ms *ms, uint16_t arfcn, uint8_t bsic)
+ {
+-	if (ms->rrlayer.dm_est)
++	if (ms->rrlayer.dm_est || packet_transfer(ms))
+ 		l23_neighbour_searched(&call_neighbours, arfcn, bsic);
+ }
+ 
+@@ -4572,6 +4573,20 @@ static int gsm322_nb_check(struct osmocom_ms *ms, int any)
+ 			goto cont;
+ 		}
+ 
++		/* The BSIC read in the transfer's idle frames. Another one is another cell, whose
++		 * system information is read once the transfer is over. */
++		if (packet_transfer(ms) && s->bsic < 64) {
++			uint8_t bsic = l23_neighbour_bsic(&call_neighbours, nb->arfcn, s->bsic);
++
++			if (bsic != s->bsic) {
++				LOGP(DNB, LOGL_INFO, "Skip cell: BSIC %u read before, now %u (255: "
++					"not found).\n", s->bsic, bsic);
++				if (bsic != L23_BSIC_NONE)
++					nb->state = GSM322_NB_NEW;
++				goto cont;
++			}
++		}
++
+ 		/* get prio */
+ 		if (s->sp && s->sp_cbq)
+ 			nb->prio_low = 1;
+@@ -4951,6 +4966,7 @@ static int gsm322_nb_reselect(struct gsm322_cellsel *cs)
+ 	struct msgb *nmsg;
+ 
+ 	time(&cs->resel_when);
++	l23_neighbours_clear(&call_neighbours);
+ 
+ 	/* unset selected cell */
+ 	gsm322_unselect_cell(cs);
+@@ -5001,6 +5017,7 @@ static int gsm322_nb_trigger_event(struct gsm322_cellsel *cs, int detected)
+ 	if (!cs->neighbour && packet_transfer(ms))
+ 		return gsm322_nb_transfer(cs);
+ 	transfer_lost = 0;
++	l23_neighbours_clear(&call_neighbours);
+ 	time(&now);
+ 
+ 	if (gsm322_leave_deaf_cell(cs)) {

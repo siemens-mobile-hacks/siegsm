@@ -12,20 +12,47 @@ static enum siegsm_pin_result told;
 static uint8_t told_tries;
 static struct gsm_l1_channel camped = {.band = GSM_L1_BAND_DCS1800, .arfcn = 600};
 
+static struct osmo_l1ctl_neighbour_id identified;
+
+void cbch_resync(void) {}
+void cbch_si3(const uint8_t block[23]) { (void)block; }
+bool cbch_si4(const uint8_t block[23], uint16_t arfcn, uint8_t *tsc) {
+	(void)block;
+	(void)arfcn;
+	(void)tsc;
+	return false;
+}
+int cbch_block(uint32_t fn, bool good, const uint8_t block[23]) {
+	(void)fn;
+	(void)good;
+	(void)block;
+	return -1;
+}
 int gsm_l1_request(const struct gsm_l1_msg *req) {
 	requests++;
 	last = *req;
 	return refusal;
 }
 
+static unsigned block_ber10k;
 int osmo_l1ctl_inproc_rx(const uint8_t *msg, size_t len) {
 	assert(len >= sizeof(struct l1ctl_hdr));
 	if (msg[0] == L1CTL_DATA_IND) {
 		replayed++;
 		return 0;
 	}
+	if (msg[0] == L1CTL_FBSB_CONF && msg[1] == INPROC_NEIGHBOUR_ID) {
+		assert(len == sizeof(struct l1ctl_hdr) + sizeof(identified));
+		memcpy(&identified, msg + sizeof(struct l1ctl_hdr), sizeof(identified));
+	}
 	if (msg[0] == L1CTL_RESET_CONF || msg[0] == L1CTL_FBSB_CONF)
 		return 0;
+	if (msg[0] == L1CTL_GPRS_DL_BLOCK_IND) {
+		const struct l1ctl_gprs_dl_block_ind *ind = (const void *)(msg + sizeof(struct l1ctl_hdr));
+
+		block_ber10k = ntohs(ind->meas.ber10k);
+		return 0;
+	}
 	assert(msg[0] == L1CTL_CCCH_MODE_CONF || msg[0] == L1CTL_SIM_CONF);
 	if (msg[0] == L1CTL_SIM_CONF)
 		assert(len >= sizeof(struct l1ctl_hdr) + 2); /* layer23 waits for ever without a status */
@@ -259,7 +286,7 @@ static void power_parameters(void) {
 	} __attribute__((packed)) msg = {
 	        .ul.chan_nr = CHAN_PDCH, .req = {.ta = INPROC_TA_KEEP, .tx_power = INPROC_POWER_KEEP},
 	        .power = {.alpha = 5, .gamma = {1, 2, 3, 4, 5, 6, 7, 8}, .cell_alpha = 6, .t_avg_w = 13,
-	                  .t_avg_t = 9, .pb = 3, .pc_meas_chan = 1}};
+	                  .t_avg_t = 9, .pb = 3, .pc_meas_chan = 1, .n_avg_i = 4}};
 	const struct gsm_l1_pdch_power *p = &last.pdch_param.power;
 
 	assert(!submit(L1CTL_PARAM_REQ, &msg, sizeof(msg)));
@@ -267,9 +294,23 @@ static void power_parameters(void) {
 	assert(last.pdch_param.timing_advance == GSM_L1_PDCH_TA_KEEP);
 	assert(last.pdch_param.tx_power == GSM_L1_PDCH_POWER_KEEP);
 	assert(p->alpha == 5 && !memcmp(p->gamma, msg.power.gamma, 8) && p->cell_alpha == 6);
-	assert(p->t_avg_w == 13 && p->t_avg_t == 9 && p->pb == 3 && p->pc_meas_chan == 1);
+	assert(p->t_avg_w == 13 && p->t_avg_t == 9 && p->pb == 3 && p->pc_meas_chan == 1 && p->n_avg_i == 4);
 	assert(!submit(L1CTL_PARAM_REQ, &msg, sizeof(msg) - sizeof(msg.power)));
 	assert(!last.pdch_param.has_power);
+
+	struct {
+		struct l1ctl_info_ul ul;
+		struct l1ctl_par_req req;
+		struct osmo_l1ctl_packet_ptcch ptcch;
+	} __attribute__((packed)) index = {
+	        .ul.chan_nr = CHAN_PDCH, .req = {.ta = INPROC_TA_KEEP, .tx_power = INPROC_POWER_KEEP},
+	        .ptcch = {.index = 9, .tn = 6, .wide = 1}};
+
+	assert(!submit(L1CTL_PARAM_REQ, &index, sizeof(index)));
+	assert(last.type == GSM_L1_PDCH_PARAM_REQ && last.pdch_param.has_ptcch && !last.pdch_param.has_power);
+	assert(last.pdch_param.timing_advance == GSM_L1_PDCH_TA_KEEP);
+	assert(last.pdch_param.tx_power == GSM_L1_PDCH_POWER_KEEP);
+	assert(last.pdch_param.ptcch.index == 9 && last.pdch_param.ptcch.tn == 6 && last.pdch_param.ptcch.wide);
 }
 
 /* An uplink block of the packet channel: a coding scheme's length, or the octets of access bursts. */
@@ -289,6 +330,67 @@ static void uplink_blocks(void) {
 			assert(last.type == GSM_L1_PDCH_UL_REQ && last.pdch_ul.len == len && last.pdch_ul.tn == 2 &&
 			       last.pdch_ul.fn == 3193 && last.pdch_ul.block[0] == 0x7f);
 	}
+}
+
+/* A step reaches layer 1 whole, and on the new cell a reset is a real one: layer 1 hasn't read
+ * that cell's BCCH, so the search that follows can't be answered without one. */
+static void handover(void) {
+	const struct l1ctl_reset full = {.type = L1CTL_RES_T_FULL};
+	struct osmo_l1ctl_handover h = {
+		.step = GSM_L1_HANDOVER_SYNC, .arfcn = 600 | ARFCN_PCS, .bsic = 21, .timeout_frames = 867};
+	const struct gsm_l1_msg found = {.type = GSM_L1_FBSB_CONF};
+
+	assert(!handover_from_l23(&h) && last.type == GSM_L1_HANDOVER_REQ);
+	assert(last.handover.step == GSM_L1_HANDOVER_SYNC && last.handover.cell.band == GSM_L1_BAND_PCS1900);
+	assert(last.handover.cell.arfcn == 600 && last.handover.bsic == 21 && last.handover.timeout_frames == 867);
+	h = (struct osmo_l1ctl_handover){.step = GSM_L1_HANDOVER_ACCESS, .reference = 9, .until_advance = true};
+	assert(!handover_from_l23(&h) && last.handover.reference == 9 && last.handover.until_advance);
+	h = (struct osmo_l1ctl_handover){.step = GSM_L1_HANDOVER_ADVANCE, .timing_advance = 7};
+	assert(!handover_from_l23(&h) && last.handover.timing_advance == 7);
+	assert(!submit(L1CTL_RESET_REQ, &full, sizeof(full)) && last.type == GSM_L1_RESET_REQ && !reset_held);
+
+	h.step = GSM_L1_HANDOVER_RETURN;
+	assert(!handover_from_l23(&h));
+	assert(!submit(L1CTL_RESET_REQ, &full, sizeof(full)) && reset_held);
+	reset_held = false;
+	held_resets = 0;
+
+	h = (struct osmo_l1ctl_handover){.step = GSM_L1_HANDOVER_SYNC, .arfcn = 62};
+	assert(!handover_from_l23(&h));
+	on_ind(NULL, &found);
+	assert(!handed_over);
+	assert(!submit(L1CTL_RESET_REQ, &full, sizeof(full)) && reset_held);
+	reset_held = false;
+	held_resets = 0;
+
+	h.arfcn = 300; /* no such channel */
+	assert(handover_from_l23(&h) == -EINVAL);
+	h.arfcn = 62;
+	refusal = -EPERM;
+	assert(handover_from_l23(&h) == -EPERM && !handed_over);
+	refusal = 0;
+
+	const struct gsm_l1_msg neighbour = {.type = GSM_L1_NEIGH_ID_IND,
+		.neigh_id = {.cell = {.band = GSM_L1_BAND_PCS1900, .arfcn = 600}, .bsic = 33}};
+
+	on_ind(NULL, &neighbour);
+	assert(identified.arfcn == (600 | ARFCN_PCS) && identified.bsic == 33);
+}
+
+/* RLC/MAC gets a block's bit error rate (TS 45.008 8.2.4 grades it) whole, however bad the block. */
+static void downlink_blocks(void) {
+	pdch_tn = 2;
+	static const struct { uint16_t errors, ber10k; } want[] = {{0, 0}, {1, 21}, {5, 109}, {60, 1315}, {456, 10000}};
+
+	for (unsigned i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+		struct gsm_l1_msg ind = {.type = GSM_L1_PDCH_DL_IND,
+		                         .pdch_dl = {.fn = 3180, .tn = 2, .len = 23, .num_biterr = want[i].errors}};
+
+		block_ber10k = 0xffff;
+		on_ind(NULL, &ind);
+		assert(block_ber10k == want[i].ber10k);
+	}
+	pdch_tn = GSM_L1_PDCH_NONE;
 }
 
 int main(void) {
@@ -340,10 +442,12 @@ int main(void) {
 	assert(verified == 1 && confirmations == 2 && told == SIEGSM_PIN_OK && !told_tries);
 	channel_orders();
 	power_parameters();
+	downlink_blocks();
 	pin_counter();
 	puk_counter();
 	pin_gone();
 	system_information();
+	handover();
 	return 0;
 }
 

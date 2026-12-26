@@ -138,6 +138,7 @@ bool osmo_l23_call_emergency(const char *number) {
 static bool busy(void) {
 	return current.state != L23_CALL_NONE && current.state != L23_CALL_ENDED;
 }
+static bool link_lost; /* the calls wait for the radio link to be re-established */
 static bool rejecting; /* we released an incoming call: its REL_CNF is not an ended call */
 static bool hung_up;   /* we sent DISCONNECT for the current call */
 static bool refused;   /* refused_ref is a data call that the app is refusing */
@@ -307,13 +308,17 @@ static bool speech_channel(const struct osmocom_ms *ms) {
 	       mode == GSM48_CMODE_SPEECH_AMR;
 }
 
+/* Progress indicator 8, in-band information, with a speech channel to hear it on. */
+static bool network_sound(const struct osmocom_ms *ms, const struct gsm_mncc *data) {
+	return (data->fields & MNCC_F_PROGRESS) && data->progress.descr == 8 && speech_channel(ms);
+}
+
 /* EL71 A0F0033A and A0D9DE98: the announcement is heard until the user or the network releases
  * the call, without a limit of the phone's own. A call without a speech channel, on hold or in
  * a conference is released at once. So is one with a second caller waiting, who then rings. */
 static bool announcement(const struct osmocom_ms *ms, const struct gsm_mncc *data) {
-	return (data->fields & MNCC_F_PROGRESS) && data->progress.descr == 8 && !hung_up &&
-	       data->callref == callref && other.state == L23_CALL_NONE &&
-	       current.state != L23_CALL_HELD && busy() && speech_channel(ms);
+	return network_sound(ms, data) && !hung_up && data->callref == callref &&
+	       other.state == L23_CALL_NONE && current.state != L23_CALL_HELD && busy();
 }
 
 /* The app refuses data and fax calls; the phone must not ring for them. */
@@ -329,6 +334,16 @@ static int call_recv(struct osmocom_ms *ms, int msg_type, void *arg) {
 	uint32_t retrieve_ref = 0;
 
 	pthread_mutex_lock(&mutex);
+	if (msg_type == L23_MNCC_LINK_LOST || msg_type == L23_MNCC_LINK_BACK) {
+		link_lost = msg_type == L23_MNCC_LINK_LOST && busy();
+		/* Their answers were lost too. */
+		cancel_join();
+		hold_done();
+		answer_after_hold = swap_after_hold = false;
+		pthread_mutex_unlock(&mutex);
+		printf("telephony: call %s\n", msg_type == L23_MNCC_LINK_LOST ? "lost its radio link" : "re-established");
+		return 0;
+	}
 	/* The app releases a disconnected call by itself unless it sees the progress indicator. */
 	if (msg_type == MNCC_DISC_IND && !announcement(ms, data))
 		data->fields &= ~MNCC_F_PROGRESS;
@@ -397,7 +412,7 @@ static int call_recv(struct osmocom_ms *ms, int msg_type, void *arg) {
 		callref = data->callref;
 		current.state = L23_CALL_INCOMING;
 		current.dir = 1;
-		current.cause = 0;
+		current.cause = current.inband = 0;
 		number_from(current.number, &data->calling);
 		break;
 	case MNCC_CALL_PROC_IND:
@@ -409,8 +424,10 @@ static int call_recv(struct osmocom_ms *ms, int msg_type, void *arg) {
 	case MNCC_ALERT_IND:
 		have_ref = true;
 		callref = data->callref;
-		if (current.state != L23_CALL_INCOMING)
+		if (current.state != L23_CALL_INCOMING) {
 			current.state = L23_CALL_ALERTING;
+			current.inband = network_sound(ms, data);
+		}
 		break;
 	case MNCC_SETUP_COMPL_IND: /* Incoming CONNECT ACKNOWLEDGE. */
 		if (current.state == L23_CALL_INCOMING) {
@@ -488,6 +505,8 @@ static int call_recv(struct osmocom_ms *ms, int msg_type, void *arg) {
 		break;
 	}
 forward:
+	if (!busy())
+		link_lost = false;
 	pthread_mutex_unlock(&mutex);
 	/* mncc_answer checks the MNCC list. Its HOLD_CNF must run first. */
 	int result = app_recv ? app_recv(ms, msg_type, arg) : 0;
@@ -545,7 +564,7 @@ static void run_request(const struct req *r) {
 			have_ref = rejecting = hung_up = false;
 			current.state = L23_CALL_DIALING;
 			current.dir = 0;
-			current.cause = 0;
+			current.cause = current.inband = 0;
 			memcpy(current.number, r->text, sizeof(current.number));
 			pthread_mutex_unlock(&mutex);
 		}
@@ -617,7 +636,7 @@ static void run_request(const struct req *r) {
 			break;
 		}
 		hung_up = true;
-		if (other.state == L23_CALL_ACTIVE) {
+		if (other.state == L23_CALL_ACTIVE || (link_lost && other.state)) {
 			uint32_t refs[] = {callref, other_ref};
 			for (unsigned i = 0; i < 2; i++) {
 				memset(&rel, 0, sizeof(rel));
@@ -734,7 +753,10 @@ int osmo_l23_call_status(struct l23_call *out) {
 	pthread_mutex_lock(&mutex);
 	if (app_recv) {
 		*out = current;
-		if (other.state == L23_CALL_INCOMING) {
+		if (link_lost) {
+			out->state = L23_CALL_LOST;
+			out->cause = 0;
+		} else if (other.state == L23_CALL_INCOMING) {
 			*out = other;
 			out->state = current.state == L23_CALL_HELD ? L23_CALL_WAITING_HELD : L23_CALL_WAITING;
 		} else if (other.state == L23_CALL_HELD && current.state == L23_CALL_ACTIVE) {
@@ -756,7 +778,8 @@ static int submit(uint8_t op, const char *text) {
 	pthread_mutex_lock(&mutex);
 	if (is_dial(op) && !dial_allowed_locked(first_ms(), op, text)) {
 		ret = -ENETUNREACH;
-	} else if ((op == REQ_JOIN && (current.state != L23_CALL_ACTIVE || other.state != L23_CALL_HELD)) ||
+	} else if ((link_lost && (op == REQ_JOIN || op == REQ_HOLD || op == REQ_RETRIEVE || op == REQ_DTMF)) ||
+	    (op == REQ_JOIN && (current.state != L23_CALL_ACTIVE || other.state != L23_CALL_HELD)) ||
 	    (op == REQ_HOLD && other.state == L23_CALL_ACTIVE) ||
 	    ((op == REQ_HOLD || op == REQ_DTMF) &&
 	     (current.state != L23_CALL_ACTIVE || other.state == L23_CALL_INCOMING || announcing())) ||

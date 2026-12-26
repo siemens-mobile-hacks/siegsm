@@ -75,6 +75,11 @@ uint16_t gsm_arfcn_refer_pcs(uint16_t cell, const struct gsm48_sysinfo *si, uint
 	return cell & ARFCN_PCS && arfcn >= 512 && arfcn <= 810 ? arfcn | ARFCN_PCS : arfcn;
 }
 int modem_gprs_attach_if_needed(struct osmocom_ms *ms) { return 0; }
+static unsigned left; /* cells */
+void gsm322_packet_access_failed(struct osmocom_ms *ms) {
+	assert(ms->grr_fi->state == GRR_ST_PACKET_NOT_READY);
+	left++;
+}
 int modem_sync_to_cell(struct osmocom_ms *ms) { return 0; }
 int gsm48_decode_sysinfo1(struct gsm48_sysinfo *s, const struct gsm48_system_information_type_1 *si, int len) { return 0; }
 int gsm48_decode_sysinfo3(struct gsm48_sysinfo *s, const struct gsm48_system_information_type_3 *si, int len) { return 0; }
@@ -326,6 +331,40 @@ static void check_access(void) {
 	osmo_fsm_inst_free(ms.grr_fi);
 }
 
+static void unanswered(void) {
+	bcch();
+	request();
+	pass(14);
+	while (ms.grr_fi->state == GRR_ST_PACKET_ACCESS)
+		pass(0.001);
+	assert(requests);
+}
+
+/* The second access in a row without an answer is a reason to leave the cell. */
+static void check_deaf_cell(void) {
+	struct osmo_gprs_rlcmac_l1ctl_prim lp = {.pdch_est_req = {.ts_nr = 7, .arfcn = 30}};
+
+	ms.grr_fi = osmo_fsm_inst_alloc(&grr_fsm_def, NULL, &ms, LOGL_DEBUG, NULL);
+	ms.cellsel.sel_si.max_retrans = 1;
+	grr_ra.failures = left = 0;
+	unanswered();
+	assert(!left);
+	unanswered();
+	assert(left == 1);
+	unanswered();
+	assert(left == 1);
+	/* a channel in between */
+	bcch();
+	assert(!osmo_fsm_inst_dispatch(ms.grr_fi, GRR_EV_PDCH_ESTABLISH_REQ, &lp));
+	assert(!osmo_fsm_inst_dispatch(ms.grr_fi, GRR_EV_PDCH_RELEASE_REQ, NULL));
+	unanswered();
+	assert(left == 1);
+	unanswered();
+	assert(left == 2);
+	osmo_timer_del(&grr_ra.pause);
+	osmo_fsm_inst_free(ms.grr_fi);
+}
+
 int main(void) {
 	static const struct log_info_cat cats[64] = {[DRR] = {.name = "DRR", .loglevel = LOGL_FATAL}};
 	static const struct log_info logs = {.cat = cats, .num_cat = 64};
@@ -335,5 +374,6 @@ int main(void) {
 	check_allocations();
 	check_assignments();
 	check_access();
+	check_deaf_cell();
 	return 0;
 }

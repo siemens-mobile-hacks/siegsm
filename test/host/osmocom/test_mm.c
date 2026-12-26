@@ -26,7 +26,16 @@ void l23_vty_ms_notify(struct osmocom_ms *ms, const char *fmt, ...) {}
 int gsm48_rr_enc_cm2(struct osmocom_ms *ms, struct gsm48_classmark2 *cm, uint16_t arfcn) { return 0; }
 static unsigned loci_writes;
 static int count_loci(struct osmocom_ms *ms) { loci_writes++; return 0; }
-void osmo_l23_sim_detached(void) {}
+static unsigned sim_detached;
+void osmo_l23_sim_detached(void) { sim_detached++; }
+/* GMM's answers: does it register the MS for MM too? */
+static bool gmm_updates, gmm_detaches;
+static unsigned asked_periodic;
+bool osmo_l23_gprs_updates_mm(struct osmocom_ms *ms, bool periodic) {
+	asked_periodic += periodic;
+	return gmm_updates;
+}
+bool osmo_l23_gprs_detaches_mm(struct osmocom_ms *ms) { return gmm_detaches; }
 void osmo_l23_time_rx(const uint8_t *ies, size_t len) { (void)ies; (void)len; }
 
 static struct osmocom_ms *phone;
@@ -314,6 +323,79 @@ static void test_equivalent_networks(void) {
 	}
 }
 
+/* Network mode I: GMM's combined procedures instead of MM's own (TS 24.008 4.7.3.2, 4.7.5.2). */
+static void left_to_gmm(void) {
+	start();
+	gmm_updates = true;
+	event(GSM48_MM_EVENT_CELL_SELECTED);
+	assert(!requests && mm->state == GSM48_MM_ST_MM_IDLE && !mm->lupd_pending);
+}
+
+static void test_combined_update(void) {
+	const struct osmo_mobile_identity tmsi = {.type = GSM_MI_TYPE_TMSI, .tmsi = 0x55667788};
+	const struct osmo_mobile_identity imsi = {.type = GSM_MI_TYPE_IMSI};
+
+	left_to_gmm();
+	assert(mm->substate == GSM48_MM_SST_ATTEMPT_UPDATE);
+	siegsm_mm_gprs_updated(phone, &cs->sel_cgi.lai, &tmsi);
+	assert(sim->ustate == GSM_SIM_U1_UPDATED && sim->imsi_attached && sim->tmsi == 0x55667788);
+	assert(sim->lai.lac == 1 && loci_writes == 1 && mm->substate == GSM48_MM_SST_NORMAL_SERVICE);
+	assert(selection_event() == GSM322_EVENT_REG_SUCCESS && !requests);
+	/* a periodic one: T3212 begins again */
+	osmo_timer_del(&mm->t3212);
+	asked_periodic = 0;
+	event(GSM48_MM_EVENT_TIMEOUT_T3212);
+	assert(asked_periodic == 1 && !requests && left(&mm->t3212) == HOUR);
+	assert(mm->substate == GSM48_MM_SST_NORMAL_SERVICE);
+	siegsm_mm_gprs_updated(phone, &cs->sel_cgi.lai, &imsi);
+	assert(sim->tmsi == GSM_RESERVED_TMSI);
+	msgb_free(msgb_dequeue(&phone->plmn.event_queue));
+	/* lost: MM's own, at once */
+	gmm_updates = false;
+	siegsm_mm_gprs_update_due(phone, true);
+	assert(requests == 1 && lupd_type == 0 && sim->ustate == GSM_SIM_U2_NOT_UPDATED);
+}
+
+static void test_combined_failed(void) {
+	left_to_gmm();
+	gmm_updates = false;
+	siegsm_mm_gprs_update_due(phone, false);
+	assert(requests == 1);
+	/* during a connection it waits */
+	left_to_gmm();
+	gmm_updates = false;
+	mm->state = GSM48_MM_ST_MM_CONN_ACTIVE;
+	siegsm_mm_gprs_update_due(phone, true);
+	assert(!requests && mm->lupd_pending);
+}
+
+static void test_combined_refused(void) {
+	left_to_gmm();
+	siegsm_mm_gprs_refused(phone, 13);
+	assert(selection_event() == GSM322_EVENT_ROAMING_NA && sim->ustate == GSM_SIM_U3_ROAMING_NA);
+	assert(gsm322_is_forbidden_la(phone, &cs->sel_cgi.lai) && sim->tmsi == 0x12345678);
+	left_to_gmm();
+	siegsm_mm_gprs_refused(phone, 2);
+	assert(!sim->sim_valid && sim->tmsi == GSM_RESERVED_TMSI);
+	gmm_updates = false;
+}
+
+static void test_combined_detach(void) {
+	start();
+	sim->imsi_attached = 1;
+	cs->sel_si.att_allowed = 1;
+	gmm_detaches = true;
+	sim_detached = 0;
+	mm->substate = GSM48_MM_SST_NORMAL_SERVICE;
+	event(GSM48_MM_EVENT_IMSI_DETACH);
+	assert(mm->state == GSM48_MM_ST_IMSI_DETACH_INIT && osmo_timer_pending(&mm->t3220) && !sim_detached);
+	siegsm_mm_gprs_detached(phone);
+	assert(sim_detached == 1 && !osmo_timer_pending(&mm->t3220));
+	siegsm_mm_gprs_detached(phone);
+	assert(sim_detached == 1);
+	gmm_detaches = false;
+}
+
 int main(void) {
 	osmo_init_logging2(NULL, &log_info);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
@@ -324,5 +406,9 @@ int main(void) {
 	test_refused_area();
 	test_new_t3212();
 	test_equivalent_networks();
+	test_combined_update();
+	test_combined_failed();
+	test_combined_refused();
+	test_combined_detach();
 	return 0;
 }
