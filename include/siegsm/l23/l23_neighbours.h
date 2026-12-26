@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* What layer 1 found out in a call about the neighbours' identities (GSM_L1_NEIGH_ID_IND). */
+/* What layer 1 found out in a call or a packet transfer about the neighbours' identities
+ * (GSM_L1_NEIGH_ID_IND). */
 #pragma once
 
 #include <stdbool.h>
@@ -45,7 +46,7 @@ static inline void l23_neighbour_searched(struct l23_neighbours *t, uint16_t arf
 	}
 }
 
-/* The cell's BSIC, or L23_BSIC_NONE. idle: the one read before the call, or L23_BSIC_NONE. */
+/* The cell's BSIC, or L23_BSIC_NONE. idle: the one read in idle, or L23_BSIC_NONE. */
 static inline uint8_t l23_neighbour_bsic(const struct l23_neighbours *t, uint16_t arfcn, uint8_t idle) {
 	for (unsigned int i = 0; i < L23_NEIGHBOURS; i++) {
 		if (!t->cell[i].used || t->cell[i].arfcn != arfcn)

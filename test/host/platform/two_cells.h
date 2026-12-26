@@ -35,7 +35,7 @@ struct window {
 	uint8_t tx, ta, pcl;
 	bool rx, sch, rf_init, rf_reset;
 	uint16_t tx_arfcn, rx_arfcn, mon_arfcn;
-	bool neighbour_fcch, neighbour_sch;
+	bool neighbour_fcch, neighbour_sch, interference;
 	uint16_t neighbour_at;
 };
 static struct window made, next, run;
@@ -55,7 +55,9 @@ static struct {
 	uint16_t measured; /* the carrier of the last frame's monitor */
 	int64_t window; /* the start of the last neighbour search's frame */
 	uint16_t window_at;
-	bool fc_init;
+	bool fc_init, in_mid;
+	bool fcch; /* the last search's */
+	unsigned searches, interference[26];
 } air;
 
 static struct {
@@ -71,6 +73,7 @@ static struct channel {
 	uint8_t tn, sub;
 	uint8_t ta, pcl; /* the network's orders */
 	bool half;
+	uint16_t carrier; /* 0: the cell's BCCH carrier */
 } channel;
 
 static uint32_t frame_of(const struct cell *c, int64_t at, unsigned int tn) {
@@ -81,7 +84,8 @@ static uint32_t frame_of(const struct cell *c, int64_t at, unsigned int tn) {
 }
 
 static void burst(void) {
-	assert(channel.cell && run.tx_arfcn == channel.cell->arfcn && !run.rf_init);
+	assert(channel.cell && !run.rf_init);
+	assert(run.tx_arfcn == (channel.carrier ? channel.carrier : channel.cell->arfcn));
 	assert(air.initialised);
 	uint32_t fn = frame_of(channel.cell, air.start, channel.tch ? channel.tn : 0);
 
@@ -201,8 +205,11 @@ int l1_dsp_send(uint16_t id, const uint16_t *p, size_t n) {
 	(void)p; (void)n;
 	if (air.pending)
 		return -EBUSY;
-	if (id == L1_CMD_BB_OFF)
+	if (id == L1_CMD_BB_OFF) {
 		air.bb_off++;
+		if (l1_pdch_moved())
+			channel.tch = false;
+	}
 	if (id == L1_CMD_IDLE)
 		air.idle++;
 	if (id == L1_CMD_FC_INIT)
@@ -407,13 +414,17 @@ void l1hw_sleep_client(uint32_t (*f)(void), void (*s)(uint32_t)) { (void)f; (voi
 void l1hw_cpu_request(enum l1hw_cpu_client c, enum l1hw_cpu_level l) { (void)c; (void)l; }
 void siegsm_sem_post(siegsm_sem_t *s) { (void)s; }
 volatile bool l1_tx_allowed = true;
+/* The packet channel's tests have the real one. */
+#ifndef PACKET_CHANNEL
 void l1_pdch_reset(void) { l1.pdch_tn = GSM_L1_PDCH_NONE; }
 void l1_pdch_apply(const struct gsm_l1_msg *m) { (void)m; assert(0); }
 bool l1_pdch_busy(void) { return false; }
 bool l1_pdch_moved(void) { return false; }
+bool l1_pdch_steady(void) { return false; }
 void l1_pdch_window(unsigned int bank) { (void)bank; }
 void l1_pdch_frame_start(void) {}
 void l1_pdch_frame_any(void) {}
+#endif
 
 /* ---- the upper layers ---- */
 
@@ -438,19 +449,29 @@ static void frame(void) {
 		burst();
 	if (run.neighbour_fcch || run.neighbour_sch) {
 		assert(air.pending == run.neighbour_fcch && air.tch);
+		air.searches++;
+		air.fcch = run.neighbour_fcch;
 		air.window = air.start;
 		air.window_at = run.neighbour_at;
+	}
+	if (run.interference) {
+		unsigned int f26 = frame_of(channel.cell, air.start, channel.tn) % 26;
+
+		assert(f26 == 12 || f26 == 25);
+		air.interference[f26]++;
 	}
 	bool pending = air.pending;
 	on_frame(0, NULL);
 	if (pending)
 		air.pending = 0;
 	/* Time enough to publish the next window, and none of this one's bursts cut off. */
-	assert(!l1.dm_tch || l1.tch_phase != 2 || air.mid + 1000 <= air.length);
+	assert(!(l1_pdch_moved() || (l1.dm_tch && l1.tch_phase == 2)) || air.mid + 1000 <= air.length);
 	assert(run.tx == NOTHING || air.length > 5600);
 	assert(!run.mon_arfcn || air.length > 0x20D0);
 	assert(air.length >= 11886 || !(run.neighbour_fcch || run.neighbour_sch));
+	air.in_mid = true;
 	on_mid(0, NULL);
+	air.in_mid = false;
 	struct gsm_l1_msg m;
 
 	while (l1_ring_get(&l1.ind, &m)) {
@@ -491,6 +512,7 @@ static void establish(const struct cell *c, bool tch, uint8_t tn, uint8_t sub, u
 	channel.cell = c;
 	channel.tch = tch;
 	channel.half = false;
+	channel.carrier = 0;
 	channel.tn = tn;
 	channel.sub = sub;
 	channel.ta = ta;

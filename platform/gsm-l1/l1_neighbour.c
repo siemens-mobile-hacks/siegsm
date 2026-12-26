@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * The identities of the neighbours during a call (doc/hw/gsm-l1.md "Neighbours during a call"): the
- * idle frame of the traffic channel is made longer at the cost of the one before it, so that a
+ * The identities of the neighbours during a call (doc/hw/gsm-l1.md "Neighbours during a call") and a
+ * packet transfer ("Another cell during a packet transfer"): the idle frame of the channel is made
+ * longer at the cost of the one before it, so that a
  * whole FCCH period of a cell with other frame times fits into it. The SCH is there two idle
  * frames on, 52 frames, at the same place.
  */
@@ -44,6 +45,11 @@ void l1_neighbour_reset(void) {
 	}
 }
 
+void l1_neighbour_stop(void) {
+	search.phase = SEARCH_OFF;
+	search.cut = search.result = false;
+}
+
 void l1_neighbour_level(unsigned int i, uint8_t rxlev) {
 	search.level[i] = rxlev;
 }
@@ -78,18 +84,19 @@ static bool choose(void) {
 }
 
 /* Frames until the channel's idle frame, 0..25. Those of a half-rate channel leave the frame before
- * theirs free too. */
+ * theirs free too. The packet channel's frame 12 is the PTCCH's. */
 static unsigned int to_idle(uint32_t fn) {
-	unsigned int idle = l1.dm_tn & 1u ? 12u : 25u;
+	unsigned int idle = l1.dm && l1.dm_tn & 1u ? 12u : 25u;
 
-	if (gsm_l1_half_rate(l1.dm_chan_nr))
+	if (l1.dm && gsm_l1_half_rate(l1.dm_chan_nr))
 		idle = l1.dm_chan_nr & 8u ? 13u : 25u;
 	return (idle + 26u - fn % 26u) % 26u;
 }
 
 static bool wanted(void) {
-	return l1.mode == L1_MODE_CAMP && l1.dm && l1.dm_tch && l1.tch_phase == 2u && !l1.tch_restart &&
-	       !l1.freq_pending && !l1.reset_wait && l1.ho.phase == L1_HO_OFF && l1.nb_n != 0;
+	bool channel = l1.dm ? l1.dm_tch && l1.tch_phase == 2u && !l1.tch_restart && !l1.freq_pending : l1_pdch_steady();
+
+	return l1.mode == L1_MODE_CAMP && channel && !l1.reset_wait && l1.ho.phase == L1_HO_OFF && l1.nb_n != 0;
 }
 
 bool l1_neighbour_quiet(uint32_t next) {

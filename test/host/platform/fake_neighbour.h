@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT */
-/* No search for neighbours in a call's idle frames, in place of l1_neighbour.c. */
+/* No search for neighbours in a channel's idle frames, in place of l1_neighbour.c. */
 #include "l1_internal.h"
 
 void l1_neighbour_reset(void) {}
+void l1_neighbour_stop(void) {}
 void l1_neighbour_level(unsigned int i, uint8_t rxlev) { (void)i; (void)rxlev; }
 void l1_neighbour_frame(void) {}
 bool l1_neighbour_waits(void) { return false; }

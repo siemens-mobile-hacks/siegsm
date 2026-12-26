@@ -663,6 +663,56 @@ static void test_transfer(void) {
 	phone->grr_fi = NULL;
 }
 
+/* The BSICs layer 1 reads in the transfer's idle frames. */
+static void test_transfer_bsic(void) {
+	struct gsm322_neighbour *nb = transfer(GRR_ST_PACKET_TRANSFER);
+
+	/* Another cell on the neighbour's carrier: its levels aren't those of the cell read before, and in
+	 * idle it is read anew. */
+	cs->list[FIRST + 1].sysinfo->bsic = 20;
+	for (unsigned i = 0; i < 4; i++)
+		second(30, 60);
+	gsm322_neighbour_id(phone, FIRST + 1, 21);
+	for (unsigned i = 0; i < 20; i++)
+		second(30, 60);
+	assert(cs->sel_arfcn == FIRST && !left_channel && nb->state == GSM322_NB_RLA_C && !cs->neighbour);
+
+	/* The same cell, also after two searches in vain. */
+	transfer(GRR_ST_PACKET_TRANSFER);
+	cs->list[FIRST + 1].sysinfo->bsic = 20;
+	gsm322_neighbour_id(phone, FIRST + 1, 20);
+	gsm322_neighbour_id(phone, FIRST + 1, L23_BSIC_NONE);
+	gsm322_neighbour_id(phone, FIRST + 1, L23_BSIC_NONE);
+	for (unsigned i = 0; i < 4; i++)
+		second(30, 60);
+	assert(!left_channel);
+	second(30, 60);
+	assert(left_channel == 1 && cs->sel_arfcn == FIRST + 1);
+
+	/* The third one takes it out until it is found again. What the last transfer found is forgotten. */
+	nb = transfer(GRR_ST_PACKET_TRANSFER);
+	cs->list[FIRST + 1].sysinfo->bsic = 20;
+	for (unsigned i = 0; i < 3; i++)
+		gsm322_neighbour_id(phone, FIRST + 1, L23_BSIC_NONE);
+	for (unsigned i = 0; i < 20; i++)
+		second(30, 60);
+	assert(cs->sel_arfcn == FIRST && !left_channel && nb->state == GSM322_NB_SYSINFO);
+	gsm322_neighbour_id(phone, FIRST + 1, 20);
+	for (unsigned i = 0; i < 4; i++)
+		second(30, 60);
+	assert(!left_channel);
+	second(30, 60);
+	assert(left_channel == 1 && cs->sel_arfcn == FIRST + 1);
+
+	/* Idle, the search's results don't count. */
+	nb = transfer(GRR_ST_PACKET_IDLE);
+	cs->list[FIRST + 1].sysinfo->bsic = 20;
+	gsm322_neighbour_id(phone, FIRST + 1, 21);
+	second(30, 31);
+	assert(nb->state == GSM322_NB_SYSINFO && nb->c12_valid);
+	phone->grr_fi = NULL;
+}
+
 int main(void) {
 	osmo_init_logging2(NULL, &log_info);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
@@ -676,5 +726,6 @@ int main(void) {
 	test_reestablishment();
 	test_deaf_packet_cell();
 	test_transfer();
+	test_transfer_bsic();
 	return 0;
 }

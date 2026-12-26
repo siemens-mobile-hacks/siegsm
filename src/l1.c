@@ -112,7 +112,7 @@ static pthread_cond_t ready = PTHREAD_COND_INITIALIZER;
 static int started; /* 0 booting, 1 up, negative errno when the boot failed */
 static uint32_t unsupported[64 / 32];
 static uint32_t dropped;
-static uint32_t neighbours_read, neighbour_searches; /* in this call */
+static uint32_t neighbours_read, neighbour_searches; /* in this call or packet transfer */
 static uint8_t dm_chan_nr; /* the dedicated channel, for the requests that don't name it */
 /* Layer 1 left the cell the upper layers searched for, or may have: only a search tells again. */
 static bool handed_over;
@@ -669,14 +669,15 @@ static void pdch_end_report(void) {
 	gsm_l1_pdch_trace(&t);
 	printf("telephony: pdch end armed=%lu read=%lu lost=%lu rts=%lu ul_req=%lu tx=%lu control=%lu "
 	       "tx_late=%lu tx_full=%lu refused=%lu/%lu/%lu rejected=%lu tx_busy=%lu tx_fail=%lu "
-	       "last fn=%lu+%lu status=%04x selected=%lu/%lu ptcch=%lu/%lu\n", (unsigned long)t.armed, (unsigned long)t.read,
+	       "last fn=%lu+%lu status=%04x selected=%lu/%lu ptcch=%lu/%lu neighbours=%lu/%lu\n", (unsigned long)t.armed, (unsigned long)t.read,
 	       (unsigned long)t.lost, (unsigned long)t.rts, (unsigned long)t.ul_req, (unsigned long)t.tx,
 	       (unsigned long)t.tx_control, (unsigned long)t.tx_late, (unsigned long)t.tx_full,
 	       (unsigned long)t.arm_busy, (unsigned long)t.arm_setup, (unsigned long)t.arm_refused,
 	       (unsigned long)t.rejected, (unsigned long)t.tx_busy, (unsigned long)t.tx_fail,
 	       (unsigned long)t.last_fn, (unsigned long)t.read_offset, t.last_status,
 	       (unsigned long)(t.tx - t.tx_control), (unsigned long)t.tx_staged, (unsigned long)t.ptcch_ta,
-	       (unsigned long)t.ptcch_tx);
+	       (unsigned long)t.ptcch_tx, (unsigned long)neighbours_read, (unsigned long)neighbour_searches);
+	neighbours_read = neighbour_searches = 0;
 }
 
 static int queue(const struct gsm_l1_msg *req);

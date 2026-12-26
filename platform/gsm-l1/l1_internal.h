@@ -732,8 +732,10 @@ static inline uint8_t l1_sch_bsic(const uint16_t sch[4]) {
 	return (uint8_t)(sch[2] >> 2 & 0x3Fu);
 }
 
-/* l1_neighbour.c: the neighbours' identities, searched for in a traffic channel's idle frame. */
+/* l1_neighbour.c: the neighbours' identities, searched for in the idle frame of a traffic or packet
+ * channel. */
 void l1_neighbour_reset(void);
+void l1_neighbour_stop(void);                  /* the channel's frames are others now */
 void l1_neighbour_level(unsigned int i, uint8_t rxlev); /* of l1.nb[i], 0xFF: not measured */
 void l1_neighbour_frame(void);                 /* the frame start's step */
 bool l1_neighbour_waits(void);                 /* the search's frame starts: requests stay queued */
@@ -862,6 +864,8 @@ bool l1_pdch_busy(void);
 /* Whether the TPU frame runs on the channel's timeslot; then l1_pdch_window() is the mid-frame
  * step's window instead of the camp's. */
 bool l1_pdch_moved(void);
+/* It runs as asked for, with no command, change or end under way. */
+bool l1_pdch_steady(void);
 void l1_pdch_window(unsigned int bank);
 /* l1_sched.c's PDCH_REQ and PDCH_UL_REQ; the channel off (at the start, back in idle). */
 void l1_pdch_apply(const struct gsm_l1_msg *m);

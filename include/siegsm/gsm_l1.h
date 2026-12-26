@@ -381,7 +381,7 @@ struct gsm_l1_msg {
 			uint8_t n;
 			struct gsm_l1_neigh cells[GSM_L1_NEIGH_MAX];
 		} neigh_pm_ind;
-		/* NEIGH_ID_IND, on a traffic channel: a cell of the measurement list searched for, one after
+		/* NEIGH_ID_IND, on a traffic or packet channel: a cell of the measurement list searched for, one after
 		 * the other of the six strongest; bsic GSM_L1_BSIC_NONE: not found. */
 		struct {
 			struct gsm_l1_channel cell;
