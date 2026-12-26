@@ -69,6 +69,7 @@
 #include <osmocom/gsm/rsl.h>
 #include <osmocom/vty/command.h>
 #include <osmocom/vty/vty.h>
+#include <siegsm/gsm_l1.h>
 
 #include "l23_gprs_area.h"
 #include "l23_apn.h"
@@ -83,10 +84,18 @@ int osmo_l23_rr_packet_page(struct osmocom_ms *ms, uint8_t need, uint8_t type);
 bool osmo_l23_packet_access_blocked(void);
 bool osmo_l23_packet_page(const Packet_Paging_Request_t *req);
 void osmo_l23_packet_ta(uint8_t ta);
+void osmo_l23_packet_ta_index(uint8_t index, uint8_t tn, bool wide);
+/* patches/rlcmac-channel-quality.patch */
+void osmo_l23_packet_quality(uint8_t *c_value, uint8_t *sign_var, uint8_t i_level[8]);
 /* patches/mobile-packet-suspend.patch, patches/rlcmac-leave-channel.patch */
 void osmo_l23_gprs_circuit_access(struct osmocom_ms *ms);
 void osmo_l23_rlcmac_leave_channel(void);
-void osmo_l23_gprs_leave_cell(struct osmocom_ms *ms); /* l23_network.c */
+void osmo_l23_gprs_leave_channel(struct osmocom_ms *ms); /* l23_network.c */
+/* patches/mobile-transfer-reselection.patch, patches/rlcmac-network-order.patch */
+bool osmo_l23_gprs_ready(const struct osmocom_ms *ms);
+bool osmo_l23_gprs_cell_change_allowed(void);
+void osmo_l23_gprs_leave_cell(struct osmocom_ms *ms);
+bool osmo_l23_rlcmac_network_reselects(void);
 
 /* The APN node comes after the mobile app's last one (MODEM_APN_NODE, third_party/osmocom/
  * CMakeLists.txt): both apps' own first node is layer23's last plus one. */
@@ -101,6 +110,14 @@ static lapdm_cb_t rr_rcv[2]; /* the mobile RR's L3 callback, by LAPDm entity */
 
 int osmo_l23_packet_capability(MS_RA_capability_value_t *cap) {
 	return l23_packet_capability(gprs_ms, cap);
+}
+
+void osmo_l23_packet_quality(uint8_t *c_value, uint8_t *sign_var, uint8_t i_level[8]) {
+	struct gsm_l1_pdch_quality q;
+
+	gsm_l1_pdch_quality(&q);
+	*c_value = q.c_value;
+	*sign_var = q.sign_var;
 }
 
 unsigned int osmo_l23_ra_capability(uint8_t *out, unsigned int size) {
@@ -196,6 +213,14 @@ void osmo_l23_packet_ta(uint8_t ta) {
 		(void)osmo_l1ctl_inproc_pdch_param(gprs_ms, ta, INPROC_POWER_KEEP);
 }
 
+/* RLC/MAC's (patches/rlcmac-ta-index.patch): the continuous timing advance, index 0xff for none. */
+void osmo_l23_packet_ta_index(uint8_t index, uint8_t tn, bool wide) {
+	struct osmo_l1ctl_packet_ptcch ptcch = {.index = index, .tn = tn, .wide = wide};
+
+	if (gprs_ms)
+		(void)osmo_l1ctl_inproc_packet_ptcch(gprs_ms, &ptcch);
+}
+
 /* RLC/MAC's (patches/rlcmac-power-control.patch): the uplink's power parameters. */
 void osmo_l23_packet_power(uint8_t alpha, const uint8_t gamma[8]) {
 	struct osmo_l1ctl_packet_power p = {.alpha = alpha, .cell_alpha = INPROC_POWER_KEEP};
@@ -206,10 +231,10 @@ void osmo_l23_packet_power(uint8_t alpha, const uint8_t gamma[8]) {
 }
 
 void osmo_l23_packet_cell_power(uint8_t alpha, uint8_t t_avg_w, uint8_t t_avg_t, uint8_t pb,
-                                uint8_t pc_meas_chan) {
+                                uint8_t pc_meas_chan, uint8_t n_avg_i) {
 	struct osmo_l1ctl_packet_power p = {.alpha = INPROC_POWER_KEEP, .cell_alpha = alpha,
 	                                    .t_avg_w = t_avg_w, .t_avg_t = t_avg_t, .pb = pb,
-	                                    .pc_meas_chan = pc_meas_chan};
+	                                    .pc_meas_chan = pc_meas_chan, .n_avg_i = n_avg_i};
 
 	memset(p.gamma, INPROC_POWER_KEEP, sizeof(p.gamma));
 	if (gprs_ms)
@@ -250,17 +275,38 @@ void osmo_l23_gprs_circuit_access(struct osmocom_ms *ms) {
 	if (ms != gprs_ms)
 		return;
 	circuit_priority = true;
-	osmo_l23_gprs_leave_cell(ms);
+	osmo_l23_gprs_leave_channel(ms);
 }
 
 /* The user looks for another network. */
-void osmo_l23_gprs_leave_cell(struct osmocom_ms *ms) {
+void osmo_l23_gprs_leave_channel(struct osmocom_ms *ms) {
 	if (ms != gprs_ms)
 		return;
 	if (grr_transfer(ms))
 		osmo_l23_rlcmac_leave_channel();
 	else if (grr_access(ms))
 		osmo_fsm_inst_state_chg(ms->grr_fi, GRR_ST_PACKET_NOT_READY, 0, 0);
+}
+
+bool osmo_l23_gprs_ready(const struct osmocom_ms *ms) {
+	const struct gprs_gmm_entity *g;
+
+	if (ms != gprs_ms || !g_gmm_ctx)
+		return false;
+	llist_for_each_entry(g, &g_gmm_ctx->gmme_list, list)
+		if (gprs_gmm_gmme_ready_timer_running(g))
+			return true;
+	return false;
+}
+
+bool osmo_l23_gprs_cell_change_allowed(void) {
+	return !osmo_l23_rlcmac_network_reselects();
+}
+
+/* GSM322 goes to another cell. The LLC frames waiting go on there. */
+void osmo_l23_gprs_leave_cell(struct osmocom_ms *ms) {
+	if (ms == gprs_ms && grr_transfer(ms))
+		osmo_l23_rlcmac_leave_channel();
 }
 
 /* A copy of an RSLms message to the packet FSM's callback (modem_grr_rslms_cb), which frees it. */

@@ -43,8 +43,15 @@ int osmo_l1ctl_inproc_pdch_param(struct osmocom_ms *ms, uint8_t ta, uint8_t tx_p
 struct osmo_l1ctl_packet_power {
 	uint8_t alpha;    /* the assignment's, in tenths */
 	uint8_t gamma[8]; /* per timeslot, 2 dB steps */
-	uint8_t cell_alpha, t_avg_w, t_avg_t, pb, pc_meas_chan;
+	uint8_t cell_alpha, t_avg_w, t_avg_t, pb, pc_meas_chan, n_avg_i;
 };
+/* The continuous timing advance (PTCCH), after such a request too: the timing advance index, or
+ * INPROC_TAI_NONE, its timeslot, and whether the cell's access bursts have 11 bits. */
+#define INPROC_TAI_NONE 0xFFu
+struct osmo_l1ctl_packet_ptcch {
+	uint8_t index, tn, wide;
+};
+int osmo_l1ctl_inproc_packet_ptcch(struct osmocom_ms *ms, const struct osmo_l1ctl_packet_ptcch *ptcch);
 int osmo_l1ctl_inproc_packet_power(struct osmocom_ms *ms, const struct osmo_l1ctl_packet_power *power);
 
 /* Derived schedule only. A zero period withdraws permission to use an

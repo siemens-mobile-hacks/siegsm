@@ -46,6 +46,7 @@ void l1_pktpwr_orders(struct l1_pktpwr *p, const struct gsm_l1_pdch_power *o) {
 	p->t_avg_t = at_most(o->t_avg_t, T_AVG_MAX);
 	p->pb = o->pb & 0x0Fu;
 	p->pc_meas_chan = o->pc_meas_chan & 1u;
+	p->n_avg_i = at_most(o->n_avg_i, 15);
 }
 
 /* EL71 A0B1BB78, A0B1B75C: a running average over T_AVG_W, 2^(k/2)/6 multiframes, at least five. */

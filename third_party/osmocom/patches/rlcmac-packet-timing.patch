@@ -11,8 +11,8 @@ supported.
   CONTROL/TIMING ADVANCE for this MS give their TIMING_ADVANCE_VALUE to osmo_l23_packet_ta() (weak:
   port/inproc/l23_gprs.c). One without a value changes nothing.
 
-Not used: the timing advance index (the continuous procedure on the PTCCH). The power control
-parameters are rlcmac-power-control.patch's.
+The timing advance index is rlcmac-ta-index.patch's, the power control parameters are
+rlcmac-power-control.patch's.
 
 --- a/src/rlcmac/rlcmac.c
 +++ b/src/rlcmac/rlcmac.c

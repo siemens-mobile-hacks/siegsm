@@ -35,7 +35,7 @@
 #define TRY_S    180
 
 /* l23_gprs.c: a packet transfer or access ends, for another cell. */
-__attribute__((weak)) void osmo_l23_gprs_leave_cell(struct osmocom_ms *ms);
+__attribute__((weak)) void osmo_l23_gprs_leave_channel(struct osmocom_ms *ms);
 
 enum op { OP_NONE, OP_SEARCH, OP_CHOOSE, OP_AUTOMATIC, OP_CANCEL };
 
@@ -286,8 +286,8 @@ static void run(uint8_t op, const struct osmo_plmn_id *plmn) {
 		return;
 	}
 	remember(ms);
-	if (osmo_l23_gprs_leave_cell)
-		osmo_l23_gprs_leave_cell(ms);
+	if (osmo_l23_gprs_leave_channel)
+		osmo_l23_gprs_leave_channel(ms);
 	manual_mode(ms);
 	if (op == OP_SEARCH) {
 		/* Also while a chosen network is tried: its place is among the found ones. */

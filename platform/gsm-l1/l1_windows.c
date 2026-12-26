@@ -87,6 +87,18 @@ void l1_win_monitor(struct l1_win *w) {
 	L1_WIN_CLR(w, L1_G_MON, 0x20D0, DEC(L1HW_TPU_RXOFF));
 }
 
+/* EL71 A0CBA324, A0CB9F28: no gap between the timeslots, so the synthesiser keeps its telegrams' slots. */
+void l1_win_interference(struct l1_win *w) {
+	for (uint16_t base = 0x003C; base < 4u * 1250u; base += 1250u) {
+		L1_WIN_SET(w, L1_G_MON, base, RF(L1_SLOT_MON_CHANNEL));
+		L1_WIN_SET(w, L1_G_MON, base + 0xAE, RF(L1_SLOT_MON_GAIN));
+		L1_WIN_SET(w, L1_G_MON, base + 0x182, DEC(L1HW_TPU_RXON));
+		L1_WIN_SET(w, L1_G_MON, base + 0x21A, DEC(L1HW_TPU_MONON));
+		L1_WIN_CLR(w, L1_G_MON, base + 0x42C, DEC(L1HW_TPU_RX_CLEAR) | RF(L1_SLOT_RX_END));
+		L1_WIN_CLR(w, L1_G_MON, base + 0x42E, DEC(L1HW_TPU_RXOFF));
+	}
+}
+
 /* Monitor k at one of the stock's bases: three in the camp, four in the scan. */
 static const uint16_t NB_BASE[L1_SCAN_PER_FRAME] = {0x0A10, 0x1000, 0x15F0, 0x1BE0};
 

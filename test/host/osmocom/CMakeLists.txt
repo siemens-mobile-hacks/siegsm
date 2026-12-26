@@ -57,6 +57,7 @@ if(TARGET osmo_gprs_rlcmac)
 			endforeach()
 		endforeach()
 	endforeach()
+	add_test(NAME osmocom.packet_quality COMMAND test_packet_ack 1 0 quality)
 	# It reads RLC/MAC's structures: the patched headers first, as osmo_gprs_rlcmac sees them.
 	get_target_property(rlcmac_inc osmo_gprs_rlcmac INCLUDE_DIRECTORIES)
 	add_executable(test_packet_retry test_packet_retry.c)

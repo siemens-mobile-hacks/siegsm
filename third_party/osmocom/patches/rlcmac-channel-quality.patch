@@ -1,0 +1,116 @@
+The Channel Quality Report of the PACKET DOWNLINK ACK/NACK and the C_VALUE, SIGN_VAR and I_LEVEL of the
+PACKET RESOURCE REQUEST (TS 44.060 11.2.6, 11.2.16) carry what was measured: layer 1 gives the level, its
+variance and the interference (osmo_l23_packet_quality()), RXQUAL comes from the bit errors of this mobile's
+own data blocks since the last report.
+
+--- a/include/osmocom/gprs/rlcmac/gre.h
++++ b/include/osmocom/gprs/rlcmac/gre.h
+@@ -36,6 +36,12 @@ struct gprs_rlcmac_entity {
+ 	struct gprs_rlcmac_dl_tbf *dl_tbf;
+ 	struct gprs_rlcmac_ul_tbf *ul_tbf;
+ 
++	/* The bit errors of the MS's own downlink data blocks since the last quality report */
++	struct {
++		uint32_t ber10k; /* sum */
++		uint32_t blocks;
++	} dl_errors;
++
+ 	bool freeing; /* Set to true during destructor */
+ 	struct osmo_timer_list defer_pkt_idle_timer;
+ };
+--- a/src/rlcmac/rlcmac.c
++++ b/src/rlcmac/rlcmac.c
+@@ -1110,6 +1110,8 @@ static int gprs_rlcmac_handle_gprs_dl_data_block(const struct osmo_gprs_rlcmac_p
+ 		return -ENOENT;
+ 	}
+ 	LOGPTBFDL(dl_tbf, LOGL_DEBUG, "Rx new DL data\n");
++	dl_tbf->tbf.gre->dl_errors.ber10k += rlcmac_prim->l1ctl.pdch_data_ind.ber10k;
++	dl_tbf->tbf.gre->dl_errors.blocks++;
+ 	rc = gprs_rlcmac_dl_tbf_rcv_data_block(dl_tbf, &rlc_dec, rlcmac_prim->l1ctl.pdch_data_ind.data,
+ 					       rlcmac_prim->l1ctl.pdch_data_ind.fn, rlcmac_prim->l1ctl.pdch_data_ind.ts_nr);
+ 	return rc;
+--- a/src/rlcmac/rlcmac_enc.c
++++ b/src/rlcmac/rlcmac_enc.c
+@@ -292,6 +292,19 @@ void gprs_rlcmac_enc_prepare_pkt_ul_dummy_block(RlcMacUplink_t *block, uint32_t
+ }
+ 
+ /* 11.2.16 Packet Resource Request */
++/* What layer 1 measured for the reports: C_VALUE and SIGN_VAR as TS 44.060 11.2.6 codes them, and
++ * the I_LEVEL of each timeslot, 0xff where none was measured. */
++extern void osmo_l23_packet_quality(uint8_t *c_value, uint8_t *sign_var, uint8_t i_level[8]) __attribute__((weak));
++
++static void packet_quality(uint8_t *c_value, uint8_t *sign_var, uint8_t i_level[8])
++{
++	*c_value = 0;
++	*sign_var = 63;
++	memset(i_level, 0xff, 8);
++	if (osmo_l23_packet_quality)
++		osmo_l23_packet_quality(c_value, sign_var, i_level);
++}
++
+ void gprs_rlcmac_enc_prepare_pkt_resource_req(RlcMacUplink_t *block,
+ 					      struct gprs_rlcmac_ul_tbf *ul_tbf,
+ 					      enum gprs_rlcmac_access_type acc_type)
+@@ -333,18 +346,21 @@ void gprs_rlcmac_enc_prepare_pkt_resource_req(RlcMacUplink_t *block,
+ 	req->Exist_CHANGE_MARK = 0;
+ 	/* req->CHANGE_MARK; */
+ 
+-	/* TODO: binary representation of the C value as specified in 3GPP TS 45.008. */
+-	req->C_VALUE = 0;
++	uint8_t sign_var, i_level[8];
++	packet_quality(&req->C_VALUE, &sign_var, i_level);
+ 
+ 	/* SIGN_VAR: "This field is not present for TBF establishment using two phase access or for
+ 	 *	      a TBF in EGPRS mode" (see 3GPP TS 45.008) */
+ 	if (acc_type != GPRS_RLCMAC_ACCESS_TYPE_2PHASE_ACC_REQ) {
+ 		req->Exist_SIGN_VAR = 1;
+-		req->SIGN_VAR = 0; /* TODO: calculate */
++		req->SIGN_VAR = sign_var;
+ 	}
+ 
+ 	/* For element definition see sub-clause 11.2.6 - Packet Downlink Ack/Nack.  */
+-	/* TODO: req->I_LEVEL_TN[8]; */
++	for (unsigned int i = 0; i < 8; i++) {
++		req->I_LEVEL_TN[i].Exist = i_level[i] != 0xff;
++		req->I_LEVEL_TN[i].I_LEVEL = i_level[i] & 0x0f;
++	}
+ 
+ 	req->Exist_AdditionsR99 = 0;
+ 	/* TODO: no req->AdditionsR99 yet */
+@@ -377,7 +393,25 @@ static void gprs_rlcmac_enc_prepare_pkt_ack_nack_desc_gprs(Ack_Nack_Description_
+ /* Channel Quality Report struct, TS 44.060 Table 11.2.6. */
+ static void gprs_rlcmac_enc_prepare_channel_quality_report(Channel_Quality_Report_t *cqr, const struct gprs_rlcmac_dl_tbf *dl_tbf)
+ {
+-	/* TODO: fill cqr from info stored probably in the gre object. */
++	struct gprs_rlcmac_entity *gre = dl_tbf->tbf.gre;
++	uint8_t i_level[8];
++
++	packet_quality(&cqr->C_VALUE, &cqr->SIGN_VAR, i_level);
++	for (unsigned int i = 0; i < 8; i++) {
++		cqr->Slot[i].Exist = i_level[i] != 0xff;
++		cqr->Slot[i].I_LEVEL_TN = i_level[i] & 0x0f;
++	}
++
++	/* TS 45.008 8.2.4: 0.2 % and its doubles up to 12.8 %; no block at all counts as the worst. */
++	cqr->RXQUAL = 7;
++	if (gre->dl_errors.blocks) {
++		uint32_t mean = gre->dl_errors.ber10k / gre->dl_errors.blocks;
++
++		cqr->RXQUAL = 0;
++		for (uint32_t limit = 20; cqr->RXQUAL < 7 && mean >= limit; limit *= 2)
++			cqr->RXQUAL++;
++	}
++	memset(&gre->dl_errors, 0, sizeof(gre->dl_errors));
+ }
+ 
+ void gprs_rlcmac_enc_prepare_pkt_downlink_ack_nack(RlcMacUplink_t *block, const struct gprs_rlcmac_dl_tbf *dl_tbf, bool chan_req)
+--- a/src/rlcmac/tbf_dl.c
++++ b/src/rlcmac/tbf_dl.c
+@@ -48,6 +48,7 @@ struct gprs_rlcmac_dl_tbf *gprs_rlcmac_dl_tbf_alloc(struct gprs_rlcmac_entity *g
+ 		goto err_tbf_destruct;
+ 
+ 	dl_tbf->tbf.nr = g_rlcmac_ctx->next_dl_tbf_nr++;
++	memset(&gre->dl_errors, 0, sizeof(gre->dl_errors));
+ 
+ 	/* Without the window or the block store (14 KB) there is no TBF: the assignment is not
+ 	 * taken up, and the network assigns again. */

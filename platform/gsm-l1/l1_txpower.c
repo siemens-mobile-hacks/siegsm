@@ -105,6 +105,8 @@ void l1_tx_pdch_param(uint8_t pcl, uint8_t ta) {
 	if (ta == GSM_L1_PDCH_TA_KEEP)
 		return;
 	l1.pdch_ta_valid = ta != GSM_L1_PDCH_TA_NONE;
+	if (!l1.pdch_ta_valid)
+		l1_ptcch_set(&l1.ptcch, GSM_L1_PDCH_TAI_NONE, 0, false);
 	l1.pdch_ta = !l1.pdch_ta_valid ? 0 : ta > 63 ? 63 : ta;
 }
 
@@ -144,6 +146,14 @@ void l1_tx_pdch_block_level(const struct l1_burst *bursts) {
 			return;
 	}
 	l1_pktpwr_block(&packet, (uint16_t)(sum / 4u));
+}
+
+uint8_t l1_tx_pdch_n_avg_i(void) {
+	return packet.n_avg_i;
+}
+
+uint8_t l1_tx_pdch_c(void) {
+	return packet.samples ? l1_agc_rxlev(packet.c >> 16) : 0xFFu;
 }
 
 void l1_tx_sacch_header(uint8_t block[GSM_L1_BLOCK_BYTES]) {

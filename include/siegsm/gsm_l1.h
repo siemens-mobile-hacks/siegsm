@@ -201,6 +201,7 @@ static inline unsigned int gsm_l1_channel_type(uint8_t nr, uint8_t mode) {
 
 #define GSM_L1_PDCH_TA_KEEP    0x7Fu
 #define GSM_L1_PDCH_TA_NONE    0xFFu
+#define GSM_L1_PDCH_TAI_NONE   0xFFu
 #define GSM_L1_PDCH_POWER_KEEP 0xFFu
 
 /* An uplink block this short is no block: its octets go out as four access bursts, eight bits, or
@@ -211,7 +212,7 @@ static inline unsigned int gsm_l1_channel_type(uint8_t nr, uint8_t mode) {
  * GSM_L1_PDCH_POWER_KEEP leaves an alpha or gamma as it is, and in cell_alpha all of the cell's. */
 struct gsm_l1_pdch_power {
 	uint8_t alpha, gamma[8];
-	uint8_t cell_alpha, t_avg_w, t_avg_t, pb, pc_meas_chan;
+	uint8_t cell_alpha, t_avg_w, t_avg_t, pb, pc_meas_chan, n_avg_i;
 };
 
 struct gsm_l1_msg {
@@ -330,6 +331,15 @@ struct gsm_l1_msg {
 			uint8_t tx_power;       /* the level of MS_TXPWR_MAX_CCH, or GSM_L1_PDCH_POWER_KEEP */
 			bool has_power;
 			struct gsm_l1_pdch_power power;
+			/* The continuous timing advance on the PTCCH of timeslot tn: the index the
+			 * network gave (0..15) or GSM_L1_PDCH_TAI_NONE; wide: access bursts of 11 bits.
+			 * It ends with GSM_L1_PDCH_TA_NONE. The advances received replace
+			 * timing_advance. */
+			bool has_ptcch;
+			struct {
+				uint8_t index, tn;
+				bool wide;
+			} ptcch;
 		} pdch_param;
 		/* CRYPTO_REQ: ciphering on the dedicated channel. */
 		struct {
@@ -374,7 +384,7 @@ struct gsm_l1_msg {
 			uint8_t usf;
 			uint8_t rx_level;
 			uint8_t snr;
-			uint8_t num_biterr;
+			uint16_t num_biterr; /* of 456 */
 			uint8_t fire_crc; /* GSM_L1_CRC_* */
 			uint8_t len;
 			uint8_t block[GSM_L1_PDCH_MAX];
@@ -682,6 +692,7 @@ struct gsm_l1_pdch_trace {
 	unsigned int last_status;
 	uint32_t cell_armed, cell_refused, cell_read, cell_lost;
 	uint32_t rach_sent, rach_on_rx, rach_blocked; /* scheduled, overlapping RX, denied TX window */
+	uint32_t ptcch_tx, ptcch_ta; /* the PTCCH's bursts sent, and advances received */
 };
 void gsm_l1_pdch_trace(struct gsm_l1_pdch_trace *out);
 
@@ -702,6 +713,14 @@ int gsm_l1_tch_quality(void);
 /* RXLEV of the same period, full in bits 5:0 and subset in 13:8, from the calibrated levels of its
  * bursts. -1 without a period, and on a phone without the gain calibration. */
 int gsm_l1_tch_rxlev(void);
+/* What the packet channel's reports to the network carry (TS 45.008 10.2.3), coded as in TS 44.060
+ * 11.2.6. Reading it is the report: SIGN_VAR's mean starts anew. */
+struct gsm_l1_pdch_quality {
+	uint8_t c_value;
+	uint8_t sign_var; /* 63: nothing measured yet, or the largest */
+	uint8_t i_level[8]; /* per timeslot; 0xFF: not measured */
+};
+void gsm_l1_pdch_quality(struct gsm_l1_pdch_quality *q);
 void gsm_l1_tch_trace(struct gsm_l1_tch_trace *out);
 
 /*
