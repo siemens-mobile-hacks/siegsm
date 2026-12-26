@@ -401,7 +401,7 @@ target_link_libraries(osmo_gprs_sm PUBLIC osmo_gprs_common osmo_gsm)
 
 # --- layer23 (GPL-2.0-or-later; modem/ and a few files AGPL-3.0-or-later) ---------------------
 set(l23_common_src apn.c gps.c l1ctl_lapdm_glue.c logging.c ms.c
-	sap_fsm.c sap_proto.c sap_interface.c settings.c sysinfo.c
+	sap_fsm.c sap_proto.c sap_interface.c sysinfo.c
 	utils.c vty.c)
 if(NOT OSMO_PORT STREQUAL "inproc")
 	# On FW89 the in-process transport (port/inproc/l1ctl_inproc.c) replaces the Unix socket.
@@ -501,6 +501,8 @@ endif()
 include(mobile-patch.cmake)
 # patches/common-apn-fsm.patch: an APN that is no longer active takes its interface down.
 osmo_l23_patch(l23_common common apn-fsm apn_fsm.c)
+# patches/common-pcs-default.patch: the settings take the 1900 band from the support.
+osmo_l23_patch(l23_common common pcs-default settings.c)
 osmo_lib(l23_mobile "${l23}/src/mobile"
 	gsm44068_gcc_bcc.c gsm414.c mnccms.c mncc_sock.c primitives.c tch.c
 	tch_data.c tch_data_sock.c tch_voice.c transaction.c vty_interface.c script_nolua.c

@@ -1,0 +1,14 @@
+layer23: search the 1900 band
+
+The support has it, the settings did not take it over. GSM 850 stays off.
+
+--- a/osmocom-bb/src/host/layer23/src/common/settings.c
++++ b/osmocom-bb/src/host/layer23/src/common/settings.c
+@@ -97,6 +97,7 @@ int gsm_settings_init(struct osmocom_ms *ms)
+ 	set->r_gsm = sup->r_gsm;
+ 	set->er_gsm = sup->er_gsm;
+ 	set->dcs = sup->dcs;
++	set->pcs = sup->pcs;
+ 	set->class_900 = sup->class_900;
+ 	set->class_dcs = sup->class_dcs;
+ 	set->class_850 = sup->class_850;

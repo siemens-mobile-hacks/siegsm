@@ -15,7 +15,9 @@ if(TARGET osmo_gprs_gmm)
 	get_target_property(gmm_src osmo_gprs_gmm GMM_PDU_SRC)
 	add_executable(test_gmm_capability test_gmm_capability.c)
 	add_dependencies(test_gmm_capability osmo_gprs_gmm)
-	target_include_directories(test_gmm_capability PRIVATE "${gmm_src}")
+	target_include_directories(test_gmm_capability PRIVATE "${gmm_src}" "${siegsm_inc}"
+		"${CMAKE_CURRENT_LIST_DIR}/../../../third_party/osmocom/port/inproc"
+		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include" "${FW89_OSMOCOM_SRC}/osmocom-bb/include")
 	target_compile_options(test_gmm_capability PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
 	target_link_options(test_gmm_capability PRIVATE -Wl,--gc-sections)
 	target_link_libraries(test_gmm_capability PRIVATE osmo_gprs_gmm osmo_flags)

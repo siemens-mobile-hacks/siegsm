@@ -6,27 +6,6 @@ its test network (uplink silence after a TBF release, reselection and GMM, half 
 are in [FW89's list][fw89open]. Host tests and virtual cells do not show how a real network, a real
 SIM or the RF hardware behaves.
 
-## Packet capability uses a fixed band list
-
-**Confirmed in the compiled GMM encoder.** Attach and Routing Area Update send a fixed MS Radio
-Access Capability: E-GSM as the full entry and DCS1800 as an additional access technology. It stays
-the same when the serving band is PCS1900 or GSM850, and when calibration or settings disable one of
-the encoded bands. The circuit classmarks, the scan ranges and the two-phase Packet Resource Request
-do follow the effective bands or the serving band, so the phone can claim different bands and power
-classes during GMM attach and RLC/MAC access. The capability tests assert the fixed bytes and pass.
-
-This matters on real hardware: stock E71 and S68 registered on both DCS1800 and PCS1900 virtual
-cells. TS 24.008 §10.5.5.12a requires the serving band in the first full entry for an ordinary
-attach or update. The decoded stock samples are from a DCS1800 cell only. See the [GMM encoder
-patch](../third_party/osmocom/patches/gmm-ms-capabilities.patch) (`encode_ms_ra_acc_cap`), the
-[effective bands](../third_party/osmocom/port/inproc/l23_bands.h), the [Packet Resource Request
-encoder](../third_party/osmocom/port/inproc/l23_packet_access.h), the [stock band
-trials](stock-gsm.md#band-checks-and-at-forms) and [TS 24.008][24.008].
-
-**Done when:** with only PCS, DCS, P-GSM or GSM850 enabled, the decoded Attach, RA Update and Packet
-Resource Request have the serving cell's band and power class in the first full entry and the
-effective bands in the additional ones. The GPRS class stays 1 until the scheduler runs more slots.
-
 ## Radio lifecycle: what is not verified
 
 `gsm_l1_stop()` and every failed start give up the mixed-signal clock (`l1hw_clock_ms_pll(false)`),
@@ -90,7 +69,6 @@ measured. See [l1_afc.c](../platform/gsm-l1/l1_afc.c) and [the stock's loop][sto
 [Microphone routing](microphone.md#siegsm-port-behavior-and-gaps) has the open points of the voice
 input and the recorder, including FW89's missing S68 handset call route.
 
-[24.008]: https://www.etsi.org/deliver/etsi_ts/124000_124099/124008/17.09.00_60/ts_124008v170900p.pdf
 [23.038]: https://www.etsi.org/deliver/etsi_ts/123000_123099/123038/18.00.00_60/ts_123038v180000p.pdf#page=13
 [fw89open]: https://github.com/siemens-mobile-hacks/FW89/blob/main/doc/gsm.md#open
 [stockcbch]: https://github.com/siemens-mobile-hacks/FW89/blob/main/doc/hw/gsm-l1.md#block-and-subscription-checks

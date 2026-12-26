@@ -54,5 +54,14 @@ int main(void) {
 	l23_apply_bands(&ms, 0x3b);
 	assert(!enabled(512) && ms.support.dcs);
 	check_classmark();
+
+	/* What a phone without calibrated bands scans with the settings' defaults. */
+	static struct osmocom_ms fresh;
+	gsm_support_init(&fresh);
+	gsm_settings_init(&fresh);
+	assert(fresh.settings.pcs && !fresh.settings.gsm_850);
+	memcpy(&ms, &fresh, sizeof(ms));
+	l23_apply_bands(&ms, 0x1b);
+	assert(enabled(975) && enabled(1) && enabled(512) && enabled(1024) && enabled(1322) && !enabled(128));
 	return 0;
 }

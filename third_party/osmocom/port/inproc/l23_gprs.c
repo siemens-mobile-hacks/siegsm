@@ -69,6 +69,7 @@
 
 #include "l23_gprs_retry.h"
 #include "l23_packet_access.h"
+#include "l23_ra_capability.h"
 #include <stdio.h>
 #include "l23_packet_page.h"
 
@@ -91,6 +92,10 @@ static lapdm_cb_t rr_rcv[2]; /* the mobile RR's L3 callback, by LAPDm entity */
 
 int osmo_l23_packet_capability(MS_RA_capability_value_t *cap) {
 	return l23_packet_capability(gprs_ms, cap);
+}
+
+unsigned int osmo_l23_ra_capability(uint8_t *out, unsigned int size) {
+	return gprs_ms ? l23_ra_capability(gprs_ms, out, size) : 0;
 }
 
 /* ---- the SIM's signals: upstream's modem_l23_subscr_signal_cb ---- */

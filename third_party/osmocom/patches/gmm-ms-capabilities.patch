@@ -23,7 +23,8 @@ Now (TS 24.008 10.5.5.12, 10.5.5.12a):
   be 0), ES IND, GPRS multislot class 1 without extended dynamic
   allocation, Release 99 with the Release 4 fields all off and nothing
   later ("struct too short: features do not exist"); GSM 1800, power
-  class 1, no 8PSK, as an additional access technology.
+  class 1, no 8PSK, as an additional access technology. An application gives its own bands
+  through osmo_l23_ra_capability().
 
 Against libosmo-gprs 47b03fe.
 
@@ -126,7 +127,7 @@ Against libosmo-gprs 47b03fe.
  
  /* 10.5.1.2 Ciphering Key Sequence Number */
  #define CIPH_CKSN_UNAVAIL 0x03
-@@ -176,38 +107,25 @@
+@@ -176,38 +107,29 @@
  
  static int encode_ms_net_cap(struct gprs_gmm_entity *gmme, struct msgb *msg)
  {
@@ -172,11 +173,15 @@ Against libosmo-gprs 47b03fe.
 +	 * multislot class 1, Release 99 and nothing later; GSM 1800, power class 1, as an additional
 +	 * access technology. Decoded in test/host/osmocom/test_ms_capability.py. */
 +	static const uint8_t ra[] = { 0x14, 0xd3, 0x02, 0x28, 0x40, 0x40, 0x7c, 0x5c, 0xc8, 0x00 };
++	/* The application knows the serving band and the bands in use. */
++	extern unsigned int osmo_l23_ra_capability(uint8_t *out, unsigned int size) __attribute__((weak));
++	uint8_t own[16];
++	unsigned int len = osmo_l23_ra_capability ? osmo_l23_ra_capability(own, sizeof(own)) : 0;
 +
-+	msgb_lv_put(msg, sizeof(ra), ra);
++	msgb_lv_put(msg, len ? len : sizeof(ra), len ? own : ra);
 +	return 0;
  }
-@@ -231,7 +149,7 @@
+@@ -231,7 +153,7 @@
  	gh->msg_type = GSM48_MT_GMM_ATTACH_REQ;
  
  	/* 10.5.5.12 MS network capability */

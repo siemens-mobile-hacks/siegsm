@@ -12,7 +12,7 @@
 
 static char order[64]; /* what layer 1 was asked for, in order */
 static uint8_t ta, power;
-static uint16_t hop[64];
+static uint16_t hop[64], channel;
 static uint8_t hops;
 static unsigned forwarded, ready, requests;
 static double now, requested; /* the time, and the last channel request's */
@@ -41,6 +41,7 @@ int l1ctl_tx_rach_req(struct osmocom_ms *ms, uint8_t chan_nr, uint8_t link_id, u
 
 int l1ctl_tx_dm_est_req_h0(struct osmocom_ms *ms, uint16_t arfcn, uint8_t chan_nr, uint8_t tsc,
                            uint8_t tch_mode, uint8_t audio_mode, uint8_t flags) {
+	channel = arfcn;
 	note('e');
 	return 0;
 }
@@ -69,6 +70,10 @@ int l1ctl_tx_ccch_mode_req(struct osmocom_ms *ms, uint8_t mode) { return 0; }
 int l1ctl_tx_gprs_dl_tbf_cfg_req(struct osmocom_ms *ms, uint8_t ref, uint8_t mask, uint32_t fn, uint8_t tfi) { return 0; }
 int l1ctl_tx_gprs_ul_block_req(struct osmocom_ms *ms, uint32_t fn, uint8_t tn, const uint8_t *data, size_t len) { return 0; }
 int osmo_l1ctl_inproc_ul_tbf(struct osmocom_ms *ms, uint8_t ref, uint8_t mask, uint32_t fn, const uint8_t usf[8]) { return 0; }
+uint16_t gsm_arfcn_refer_pcs(uint16_t cell, const struct gsm48_sysinfo *si, uint16_t arfcn) {
+	assert(si);
+	return cell & ARFCN_PCS && arfcn >= 512 && arfcn <= 810 ? arfcn | ARFCN_PCS : arfcn;
+}
 int modem_gprs_attach_if_needed(struct osmocom_ms *ms) { return 0; }
 int modem_sync_to_cell(struct osmocom_ms *ms) { return 0; }
 int gsm48_decode_sysinfo1(struct gsm48_sysinfo *s, const struct gsm48_system_information_type_1 *si, int len) { return 0; }
@@ -111,6 +116,23 @@ static void check_orders(void) {
 	        .fhp = {.ma_len = 2, .ma = {0x06, 0x01}}}};
 	osmo_fsm_inst_dispatch(fi, GRR_EV_PDCH_ESTABLISH_REQ, &lp);
 	assert(!strcmp(order, "ph") && hops == 3 && hop[0] == 10 && hop[1] == 19 && hop[2] == 0);
+
+	/* A packet channel of a PCS 1900 cell, whose number DCS 1800 has too. */
+	for (unsigned pcs = 0; pcs < 2; pcs++) {
+		fi->state = GRR_ST_PACKET_IDLE;
+		ms.cellsel.sel_arfcn = pcs ? 600 | ARFCN_PCS : 600;
+		lp = (struct osmo_gprs_rlcmac_l1ctl_prim){.pdch_est_req = {.ts_nr = 7, .arfcn = 610}};
+		osmo_fsm_inst_dispatch(fi, GRR_EV_PDCH_ESTABLISH_REQ, &lp);
+		assert(channel == (pcs ? 610 | ARFCN_PCS : 610));
+		memset(ms.cellsel.sel_si.freq, 0, sizeof(ms.cellsel.sel_si.freq));
+		ms.cellsel.sel_si.freq[620].mask = 1;
+		fi->state = GRR_ST_PACKET_IDLE;
+		lp = (struct osmo_gprs_rlcmac_l1ctl_prim){.pdch_est_req = {.fh = true,
+		        .fhp = {.ma_len = 1, .ma = {0x01}}}};
+		osmo_fsm_inst_dispatch(fi, GRR_EV_PDCH_ESTABLISH_REQ, &lp);
+		assert(hops == 1 && hop[0] == (pcs ? 620 | ARFCN_PCS : 620));
+	}
+	ms.cellsel.sel_arfcn = 0;
 	osmo_fsm_inst_free(fi);
 }
 
