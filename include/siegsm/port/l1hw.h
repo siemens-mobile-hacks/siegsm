@@ -260,6 +260,12 @@ unsigned int l1hw_rf_init_telegrams(struct l1hw_rf_init_telegram slots[L1HW_RF_I
  */
 int l1hw_rf_board_init(void);
 void l1hw_rf_board_stop(void);
+/*
+ * The receiver's supply between two paging blocks and while no channel is worked, from the frame
+ * interrupts: false: this phone keeps it on (its stock does), and nothing has changed. Switched
+ * on, the transceiver needs a frame before its init telegrams.
+ */
+bool l1hw_rf_board_power(bool on);
 
 /* ---- AFC --------------------------------------------------------------------------------------- */
 /* The stock's value before its AFC loop runs (gsm-l1-dsp.md fact 18). */

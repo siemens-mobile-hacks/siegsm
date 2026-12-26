@@ -536,3 +536,7 @@ void l1_afc_info(int16_t *dc, int32_t *f, uint8_t *st, uint8_t *mode) {
 	*st = status;
 	*mode = cal.mode;
 }
+
+bool l1_afc_level_varies(void) {
+	return lrn.var > 0x138u;
+}

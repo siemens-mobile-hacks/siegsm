@@ -126,16 +126,14 @@ static void read_page_mode(const uint8_t *b) {
 	}
 }
 
-uint32_t gsm_l1_sleep_frames(void) {
+/* The frames from the next one on in which nothing is received. */
+static uint32_t drx_rest(void) {
 	if (!drx_active() || l1.drx_wake || l1.drx_monitors || l1.rx_bursts || !l1.drx_win_empty ||
-	        l1.drx_win_fn != l1.fn + 1u || l1_dsp_pending())
+	        l1.drx_win_fn != l1.fn + 1u)
 		return 0;
 	/* Only the frame interrupt drains the requests: one just queued must not sleep. */
 	if (l1.req.head != l1.req.tail)
 		return 0;
-	for (unsigned int i = 0; i < 3; i++)
-		if (l1.hist[i].serving || l1.hist[i].neighbours)
-			return 0;
 	uint32_t from = l1.fn + 1u;
 	uint32_t block = drx_next(from);
 
@@ -143,12 +141,64 @@ uint32_t gsm_l1_sleep_frames(void) {
 	return block == UINT32_MAX || block - from <= DRX_WAKE ? 0 : block - DRX_WAKE - from;
 }
 
+uint32_t gsm_l1_sleep_frames(void) {
+	if (l1.drx_dsp || l1_dsp_pending())
+		return 0;
+	for (unsigned int i = 0; i < 3; i++)
+		if (l1.hist[i].serving || l1.hist[i].neighbours)
+			return 0;
+	return drx_rest();
+}
+
+void l1_rf_power(bool on) {
+	if (on != l1.rf_off || !l1hw_rf_board_power(on))
+		return;
+	l1.rf_off = !on;
+	if (on) {
+		l1.drx_info.rf_off_frames += l1.frames - l1.rf_off_at;
+	} else {
+		l1.drx_info.rf_off++;
+		l1.rf_off_at = l1.frames;
+	}
+}
+
+/* The receiver on again in time for the next block (doc/hw/clocks.md fact 39), or at once for
+ * anything else to do. */
+static void drx_wake_up(void) {
+	uint32_t next = l1.fn + 1u;
+
+	if (l1.rf_off && !l1.drx_wake &&
+	    (!drx_active() || l1.req.head != l1.req.tail || drx_next(next) - next < DRX_WAKE))
+		l1.drx_wake = 2;
+}
+
+/* EL71 A0A6F874: BB_OFF and IDLE once a block is read, where they are safe (gsm-l1-dsp.md fact 30). */
+static void drx_dsp_idle(void) {
+	if (!drx_active())
+		l1.drx_dsp = 0;
+	if (!l1.drx_dsp || l1_dsp_pending())
+		return;
+	if (l1_dsp_send(l1.drx_dsp == 1u ? L1_CMD_BB_OFF : L1_CMD_IDLE, NULL, 0) == 0)
+		l1.drx_dsp = l1.drx_dsp == 1u ? 2 : 0;
+}
+
+/* EL71 A0A6FBA4: the neighbours at every other wake-up, or at each while the level varies. */
+static void drx_measure(void) {
+	l1.drx_measured = !l1.drx_measured || l1_afc_level_varies();
+	if (l1.drx_measured) {
+		l1.drx_monitors = DRX_MONITORS;
+		l1.drx_info.rounds++;
+	}
+}
+
 void gsm_l1_slept(uint32_t frames) {
 	if (l1.have_fn)
 		l1.fn += frames;
 	for (unsigned int i = 0; i < 3; i++)
 		l1.hist[i].serving = l1.hist[i].neighbours = false;
-	l1.drx_wake = 2;
+	l1.rf_off_at -= frames;
+	if (!l1.rf_off) /* otherwise drx_wake_up() finds the block */
+		l1.drx_wake = 2;
 	l1_timing_slept(frames);
 	l1_afc_slept(frames);
 	l1.drx_info.sleeps++;
@@ -370,7 +420,7 @@ static void drx_early_block(void) {
 	poll_dl_block(true);
 	if (l1.rx_bursts)
 		return;
-	l1.drx_monitors = DRX_MONITORS;
+	drx_measure();
 	l1.drx_info.early[k]++;
 }
 
@@ -470,6 +520,7 @@ static void poll_dl_block(bool early) {
 		l1.rx_bursts = 0;
 		l1.pdch_stat.cell_read++;
 		l1.block_read = true; /* the DSP is in its receive state, just after a block (l1_sched.c) */
+		l1.drx_dsp = drx_active();
 		l1hw_dsp_flags_clear(0x0002u); /* the stock's "block taken" (w8 = 2 after each CCH_RX) */
 	} else if (l1.fn >= l1.rx_fn + 2u * BLOCK) {
 		if (l1.rx_chan_nr == GSM_L1_CHAN_CCCH && drx_plan() && paging_start(l1.rx_fn, false))
@@ -840,6 +891,7 @@ void l1_camp_frame_start(void) {
 	next = l1.fn + 1u;
 	t3 = next % MF;
 	c102 = next % SACCH_MF;
+	drx_wake_up();
 
 	if (!l1.dm_tch)
 		confirm_blocks();
@@ -928,6 +980,7 @@ void l1_sched_camp_frame(unsigned int bank) {
 		/* After a sleep (doc/hw/clocks.md fact 39): an empty window, then the RF init. */
 		memset(hist, 0, sizeof(*hist));
 		if (l1.drx_wake-- == 2u) {
+			l1_rf_power(true);
 			l1_win_frame(w);
 			l1_win_close(w);
 			l1_publish(bank, w);
@@ -1007,7 +1060,7 @@ void l1_sched_camp_frame(unsigned int bank) {
 		else if (rx && pos == 0)
 			l1.drx_info.bcch++;
 		if (rx && pos == BLOCK - 1u)
-			l1.drx_monitors = DRX_MONITORS;
+			drx_measure();
 	}
 	if (!drx)
 		l1.drx_monitors = 0;
@@ -1031,6 +1084,7 @@ void l1_sched_camp_frame(unsigned int bank) {
 	if (l1.dm)
 		dedicated_level();
 	poll_dl_block(false);
+	drx_dsp_idle();
 	memset(hist, 0, sizeof(*hist));
 
 	/* ---- the next frame's transmit: decided at the frame start (l1_camp_frame_start) ---- */
@@ -1123,4 +1177,7 @@ void l1_sched_camp_frame(unsigned int bank) {
 	l1.drx_win_fn = next;
 	l1.drx_win_empty = !rx && !tx && !rach && !hist->serving && !hist->neighbours;
 	l1_publish(bank, w);
+	/* This frame's windows are over at the mid-frame interrupt (L1_MID_FRAME_TICKS). */
+	if (drx_rest() > DRX_WAKE)
+		l1_rf_power(false);
 }

@@ -124,7 +124,8 @@ int l1_dsp_cch_tx(unsigned int tsc, uint32_t fn) {
 	}
 	return ret;
 }
-bool l1_dsp_dl_early(unsigned int bursts) { (void)bursts; return false; }
+static bool early_there;
+bool l1_dsp_dl_early(unsigned int bursts) { return early_there && bursts == 2; }
 void l1_dsp_frame_ack(void) {}
 void l1_dsp_mon_index(unsigned int index) { (void)index; }
 static uint32_t pdch_fn;
@@ -151,7 +152,36 @@ bool l1_dsp_pdch_ul_selected(void) { return false; }
 bool l1_dsp_pending(void) { return false; }
 void l1_dsp_rach_words(uint8_t ra, uint8_t bsic) { (void)ra; (void)bsic; }
 int l1_dsp_reply(void) { return 0; }
-int l1_dsp_send(uint16_t id, const uint16_t *p, size_t n) { (void)id; (void)p; (void)n; return pipe_send(); }
+static uint16_t dsp_sent[64];
+static unsigned dsp_sends;
+int l1_dsp_send(uint16_t id, const uint16_t *p, size_t n) {
+	(void)p;
+	(void)n;
+	dsp_sent[dsp_sends++ % 64u] = id;
+	return pipe_send();
+}
+
+/* The receiver's supply: a window that uses the receiver needs it on and its init telegrams sent,
+ * and those a whole frame of supply first. */
+static struct {
+	bool switched, fixed, initialised, used, checked;
+	uint32_t since;
+	unsigned offs, rf_inits, windows, rounds;
+} supply;
+bool l1hw_rf_board_power(bool on) {
+	if (supply.fixed)
+		return false;
+	assert(on != supply.switched);
+	supply.switched = on;
+	supply.since = l1.frames;
+	supply.offs += !on;
+	if (!on)
+		supply.initialised = false;
+	return true;
+}
+static bool varying;
+void l1_afc_slept(uint32_t frames) { (void)frames; }
+bool l1_afc_level_varies(void) { return varying; }
 static unsigned int modulator_band;
 void l1_dsp_modulator_band(unsigned int band) { modulator_band = band; }
 bool l1_dsp_setup_poll(void) { return true; }
@@ -162,15 +192,34 @@ void l1_dsp_tch_ul(const uint8_t b[GSM_L1_BLOCK_BYTES], unsigned base) { (void)b
 void l1_dsp_ul_block(const uint8_t b[GSM_L1_BLOCK_BYTES]) { (void)b; }
 void l1_flush_scan(void) {}
 bool l1_probe_frame(void) { return false; }
-void l1_publish(unsigned int bank, const struct l1_win *w) { (void)bank; (void)w; }
+void l1_publish(unsigned int bank, const struct l1_win *w) {
+	(void)bank;
+	(void)w;
+	if (supply.checked && supply.used)
+		assert(supply.switched && supply.initialised);
+	supply.windows += supply.used;
+	supply.used = false;
+}
 static unsigned idles, idle_bank;
 void l1_publish_idle(unsigned int bank) { idles++; idle_bank = bank; }
 void l1_publish_quiet(unsigned int bank) { (void)bank; }
-void l1_publish_rf_init(unsigned int bank, bool first) { (void)bank; (void)first; }
+void l1_publish_rf_init(unsigned int bank, bool first) {
+	(void)bank;
+	(void)first;
+	assert(!supply.checked || (supply.switched && l1.frames - supply.since >= 1));
+	supply.initialised = true;
+	supply.rf_inits++;
+}
 void l1_sched_fbsb_frame(unsigned int bank) { (void)bank; }
 void l1_sched_scan_start(void) {}
 void l1_sched_scan_reset(void) {}
-bool l1_sched_scan_frame(unsigned int bank) { (void)bank; return false; }
+static unsigned scans;
+bool l1_sched_scan_frame(unsigned int bank) {
+	(void)bank;
+	assert(!supply.checked || (supply.switched && supply.initialised));
+	scans++;
+	return false;
+}
 static struct gsm_l1_channel monitored;
 static uint16_t monitor_gain;
 void l1_slots_monitor_at(unsigned int bank, struct gsm_l1_channel c, uint16_t state) { (void)bank; monitored = c; monitor_gain = state; }
@@ -192,9 +241,9 @@ void l1_slots_transmit(unsigned int bank, struct gsm_l1_channel c) { (void)bank;
 struct l1_win *l1_win_begin(void) { return NULL; }
 void l1_win_close(struct l1_win *w) { (void)w; }
 void l1_win_frame(struct l1_win *w) { (void)w; }
-void l1_win_monitor(struct l1_win *w) { (void)w; }
-void l1_win_neighbour(struct l1_win *w, unsigned int k) { (void)w; (void)k; }
-void l1_win_rx(struct l1_win *w) { (void)w; }
+void l1_win_monitor(struct l1_win *w) { (void)w; supply.used = true; }
+void l1_win_neighbour(struct l1_win *w, unsigned int k) { (void)w; (void)k; supply.used = true; }
+void l1_win_rx(struct l1_win *w) { (void)w; supply.used = true; }
 void l1hw_afc_set(uint16_t value, bool enable) { (void)value; (void)enable; }
 bool l1hw_antenna_detect(void) { return false; }
 bool l1hw_tx_second_set(void) { return false; }
@@ -1040,6 +1089,121 @@ static void check_modulator(void) {
 	assert(modulator_band == GSM_L1_BAND_GSM900);
 }
 
+/* Whole frames, both interrupts; the frames with the receiver's supply on. */
+static unsigned rest_frames(unsigned n) {
+	struct gsm_l1_msg ind;
+	unsigned on = 0;
+
+	for (unsigned i = 0; i < n; i++) {
+		l1_sched_frame();
+		block_there = l1.rx_bursts && l1.fn > l1.rx_fn;
+		if (l1.mode == L1_MODE_CAMP) {
+			l1_camp_frame_start();
+			l1_sched_camp_frame(0);
+		}
+		on += supply.switched;
+		while (l1_ring_get(&l1.ind, &ind))
+			;
+	}
+	return on;
+}
+
+static struct gsm_l1_msg requests[8];
+
+static void camp_at_rest(bool fixed) {
+	camp(GSM_L1_BAND_GSM900, 30);
+	l1.req = (struct l1_ring){.slot = requests, .size = 8};
+	l1.ccch_mode = GSM_L1_CCCH_NON_COMBINED;
+	l1.cbch_period = l1.si3_period = 2;
+	l1.paging_block = 5;
+	l1.drx_bcch_fn = l1.fn; /* read just now */
+	memset(&supply, 0, sizeof(supply));
+	supply.switched = supply.initialised = supply.checked = true;
+	supply.fixed = fixed;
+	early_there = true;
+	dsp_sends = 0;
+	level_word = 0x100;
+}
+
+/* EL71 A0A6F874, A0A6F9FA, A0A6FBA4: between two paging blocks the receiver and the DSP rest, the
+ * neighbours are measured at every other wake-up, and whatever comes finds the receiver ready. */
+static void check_rest(void) {
+	camp_at_rest(false);
+	(void)rest_frames(204);
+	uint32_t blocks = l1.drx_info.blocks, rounds = l1.drx_info.rounds;
+	dsp_sends = supply.offs = 0;
+	unsigned on = rest_frames(1020);
+	assert(l1.drx_info.blocks - blocks == 10 && l1.drx_info.early[1] == l1.drx_info.blocks);
+	assert(l1.drx_info.rounds - rounds == 5 && supply.offs == 10);
+	/* two frames before the block, its two, and three more for the neighbours every other time */
+	assert(on <= 5 * 5 + 5 * 8);
+	assert(dsp_sends == 20);
+	for (unsigned i = 0; i < dsp_sends; i++)
+		assert(dsp_sent[i] == (i & 1u ? L1_CMD_IDLE : L1_CMD_BB_OFF));
+	varying = true;
+	rounds = l1.drx_info.rounds;
+	(void)rest_frames(1020);
+	varying = false;
+	assert(l1.drx_info.rounds - rounds == 10);
+
+	/* An access at any point of the period, also as the receiver goes off or comes on. */
+	for (unsigned at = 0; at < 102; at++) {
+		struct gsm_l1_msg m = {.type = GSM_L1_RACH_REQ, .rach_req.ra = 0xE0};
+		unsigned frames = 0;
+
+		camp_at_rest(false);
+		(void)rest_frames(204 + at);
+		assert(l1_ring_put(&l1.req, &m));
+		unsigned before = l1.pdch_stat.rach_sent;
+		while (l1.pdch_stat.rach_sent == before)
+			assert(rest_frames(1) <= 1 && ++frames < 12);
+		assert(supply.switched && supply.initialised);
+	}
+
+	/* Over a sleep, and one a key ended early: the block is still met, and the receiver stays off
+	 * until it is due. */
+	camp_at_rest(false);
+	(void)rest_frames(204);
+	for (unsigned i = 0; i < 40; i++) {
+		uint32_t left;
+
+		blocks = l1.drx_info.blocks;
+		while (!(left = gsm_l1_sleep_frames()))
+			(void)rest_frames(1);
+		assert(!supply.switched);
+		gsm_l1_slept(i & 1u ? left / 2u + 1u : left);
+		(void)rest_frames(1);
+		assert(supply.switched == false || !(i & 1u) || left < 8);
+		while (l1.drx_info.blocks == blocks)
+			(void)rest_frames(1);
+		assert(l1.rx_fn % 51u == 32u && l1.rx_fn / 51u % 2u == 0);
+	}
+
+	/* A phone whose receiver stays on: initialised again after a sleep, as its stock does. */
+	camp_at_rest(true);
+	(void)rest_frames(204);
+	assert(supply.switched && !l1.rf_off && !supply.rf_inits);
+	while (!gsm_l1_sleep_frames())
+		(void)rest_frames(1);
+	blocks = l1.drx_info.blocks;
+	gsm_l1_slept(gsm_l1_sleep_frames());
+	(void)rest_frames(5);
+	assert(supply.rf_inits == 1 && l1.drx_info.blocks == blocks + 1u);
+
+	/* No cell: off between two searches, on before the next. */
+	camp_at_rest(false);
+	struct gsm_l1_msg scan = {.type = GSM_L1_PM_REQ, .pm_req.band = GSM_L1_BAND_ANY};
+	l1.mode = L1_MODE_IDLE;
+	(void)rest_frames(20);
+	assert(!supply.switched);
+	scans = 0;
+	assert(l1_ring_put(&l1.req, &scan));
+	(void)rest_frames(4);
+	assert(scans == 1 && supply.switched && supply.rf_inits == 1);
+	memset(&supply, 0, sizeof(supply));
+	early_there = block_there = false;
+}
+
 int main(void) {
 	fake_agc_on = true;
 	check_orders();
@@ -1066,5 +1230,6 @@ int main(void) {
 	check_sync_uses();
 	check_channel_timing();
 	check_modulator();
+	check_rest();
 	return 0;
 }

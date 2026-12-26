@@ -475,7 +475,12 @@ struct l1_sched_state {
 	 * between. */
 	uint16_t paging_block, paging_extended;
 	uint8_t page_mode;    /* enum l1_page_mode, as the own paging block last gave it */
-	uint8_t drx_wake;     /* windows still to go after a sleep: 2 the empty one, 1 the RF init */
+	uint8_t drx_wake;     /* windows still to go before a receive: 2 the empty one, 1 the RF init */
+	uint8_t drx_dsp;      /* after a block: 1 BB_OFF still to go, 2 IDLE */
+	bool drx_measured;    /* the last wake-up measured the neighbours */
+	bool rf_off;          /* the receiver's supply is off: no window until drx_wake has run */
+	uint32_t rf_off_at;
+	uint8_t idle_frames;
 	uint8_t drx_monitors; /* monitor windows still to go after a block */
 	uint32_t drx_win_fn;  /* the frame the window published last runs in */
 	bool drx_win_empty;   /* and whether it carries nothing */
@@ -617,6 +622,13 @@ static inline void l1_sacch_options(const uint8_t block[GSM_L1_BLOCK_BYTES]) {
  * channel's others, so that the reported level leaves them out. */
 static inline bool l1_level_counts(struct gsm_l1_channel c) {
 	return !l1.pwrc || l1.dedicated.count < 2 || c.arfcn != l1.cell.arfcn || c.band != l1.cell.band;
+}
+
+void l1_rf_power(bool on);
+
+/* No request is taken while the receiver is off or starting: each finds it ready. */
+static inline bool l1_rf_waking(void) {
+	return (l1.mode == L1_MODE_CAMP || l1.mode == L1_MODE_IDLE) && (l1.rf_off || l1.drx_wake);
 }
 
 /* Another length for this frame, to move the frame start to or from a timeslot. CORRECTION holds
@@ -830,6 +842,8 @@ int32_t l1_afc_trial_get(void);
  * Those returning an AFCVAL return it with the output enable, 0 when there is none to write.
  */
 void l1_afc_radio_start(void);
+/* EL71 A0B22A50: the serving cell's level varies. */
+bool l1_afc_level_varies(void);
 void l1_afc_search_start(uint8_t band);
 uint16_t l1_afc_sync(int16_t freq);
 void l1_afc_camp_start(uint8_t band, uint8_t n);
