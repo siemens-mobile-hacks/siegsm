@@ -24,7 +24,9 @@
  *   the area   l23_gprs_area.c tells the network where the phone is, for calls too where the network
  *              wants both together. l23_gprs_sim.c keeps the identity and the key on the SIM.
  *
- * Not done: a transfer cut by a dedicated channel or by a cell change ends by its timers.
+ *   calls      one side at a time (class B): a circuit-switched connection ends a packet transfer or
+ *              access, tells the network to suspend the packet service, and packets wait until it is
+ *              over (patches/mobile-packet-suspend.patch).
  *
  * The VTY: the modem app's APN commands are installed beside the mobile app's, which are
  * the app's own (l23_vty_init is linked to __wrap_l23_vty_init), before the configuration is
@@ -80,6 +82,9 @@ int osmo_l23_rr_packet_page(struct osmocom_ms *ms, uint8_t need, uint8_t type);
 bool osmo_l23_packet_access_blocked(void);
 bool osmo_l23_packet_page(const Packet_Paging_Request_t *req);
 void osmo_l23_packet_ta(uint8_t ta);
+/* patches/mobile-packet-suspend.patch, patches/rlcmac-leave-channel.patch */
+void osmo_l23_gprs_circuit_access(struct osmocom_ms *ms);
+void osmo_l23_rlcmac_leave_channel(void);
 
 /* The APN node comes after the mobile app's last one (MODEM_APN_NODE, third_party/osmocom/
  * CMakeLists.txt): both apps' own first node is layer23's last plus one. */
@@ -236,6 +241,17 @@ bool osmo_l23_packet_page(const Packet_Paging_Request_t *req) {
 	} else
 		LOGP(DRR, LOGL_DEBUG, "No matching idle circuit subscriber for PACCH page\n");
 	return matched;
+}
+
+/* RR is about to request a channel. RLC/MAC keeps its frames, and rsl_tap() lets it go on. */
+void osmo_l23_gprs_circuit_access(struct osmocom_ms *ms) {
+	if (ms != gprs_ms)
+		return;
+	circuit_priority = true;
+	if (grr_transfer(ms))
+		osmo_l23_rlcmac_leave_channel();
+	else if (grr_access(ms))
+		osmo_fsm_inst_state_chg(ms->grr_fi, GRR_ST_PACKET_NOT_READY, 0, 0);
 }
 
 /* A copy of an RSLms message to the packet FSM's callback (modem_grr_rslms_cb), which frees it. */

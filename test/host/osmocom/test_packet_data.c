@@ -41,6 +41,8 @@
 #include "l23_gprs_retry.h"
 #include "l23_gprs_sim.h"
 
+bool osmo_l23_gprs_suspend(struct osmocom_ms *ms, uint8_t request[11]);
+void osmo_l23_gprs_circuit_over(struct osmocom_ms *ms, bool resumed);
 uint32_t gprs_llc_fcs(const uint8_t *data, size_t len);
 
 bool gsm_l1_transmit_on(void) { return true; }
@@ -783,6 +785,56 @@ static void t_area_busy(void) {
 	assert(sent[RAU_REQ] == 2);
 }
 
+/* A circuit-switched connection for `cause`; returns the suspension's cause. */
+static uint8_t circuit(uint8_t cause) {
+	static const uint8_t area[] = {0x62, 0xf2, 0x10, 0, 1, 1};
+	uint8_t request[11];
+
+	ms->rrlayer.state = GSM48_RR_ST_DEDICATED;
+	ms->rrlayer.est_cause = cause;
+	assert(osmo_l23_gprs_suspend(ms, request));
+	assert(osmo_load32be(request) == gmme()->tlli && !memcmp(request + 4, area, sizeof(area)));
+	return request[10];
+}
+
+static void circuit_over(bool resumed) {
+	ms->rrlayer.state = GSM48_RR_ST_IDLE;
+	osmo_l23_gprs_circuit_over(ms, resumed);
+	osmo_l23_gprs_cell(ms);
+	wait_s(0);
+}
+
+static void t_suspended(void) {
+	uint8_t request[11];
+
+	assert(!osmo_l23_gprs_suspend(ms, request)); /* not registered yet */
+	circuit_over(false);
+	online();
+	assert(circuit(RR_EST_CAUSE_LOC_UPD) == 1);
+	circuit_over(true);
+	assert(circuit(RR_EST_CAUSE_ORIG_TCHF) == 0);
+	circuit_over(true);
+	assert(circuit(RR_EST_CAUSE_ANS_PAG_ANY) == 5);
+	circuit_over(true);
+	assert(circuit(RR_EST_CAUSE_OTHER_SDCCH) == 3);
+	circuit_over(true);
+	assert(!sent[RAU_REQ] && up && ip() == 1);
+
+	struct gsm48_mm_conn conn = {.protocol = GSM48_PDISC_SMS};
+	llist_add(&conn.list, &ms->mmlayer.mm_conn);
+	assert(circuit(RR_EST_CAUSE_OTHER_SDCCH) == 2);
+	wait_s(60);
+	assert(!sent[RAU_REQ]);
+	circuit_over(false); /* the network has not resumed the service */
+	assert(sent[RAU_REQ] == 1 && (last[RAU_REQ][2] & 7) == 0);
+	assert(ip() == 0);
+	RAU_ACCEPT(0, 1);
+	assert(up && ip() == 1);
+	/* a connection that was never up says nothing */
+	circuit_over(false);
+	assert(sent[RAU_REQ] == 1);
+}
+
 static void t_periodic(void) {
 	cell(1, 1, 1);
 	online();
@@ -1419,6 +1471,7 @@ static const struct {
 	{"rau_unanswered", t_rau_unanswered}, {"rau_refused", t_rau_refused},
 	{"cell_update", t_cell_update}, {"area", t_area}, {"area_attaching", t_area_attaching},
 	{"area_updating", t_area_updating}, {"area_refused", t_area_refused}, {"area_busy", t_area_busy},
+	{"suspended", t_suspended},
 	{"periodic", t_periodic}, {"new_cell_retry", t_new_cell_retry}, {"combined", t_combined},
 	{"combined_moved", t_combined_moved}, {"combined_partial", t_combined_partial},
 	{"combined_refused", t_combined_refused}, {"combined_unanswered", t_combined_unanswered},
@@ -1452,6 +1505,7 @@ int main(int argc, char **argv) {
 	ms = talloc_zero(l23_ctx, struct osmocom_ms);
 	ms->name = "1";
 	INIT_LLIST_HEAD(&ms->gprs.apn_list);
+	INIT_LLIST_HEAD(&ms->mmlayer.mm_conn);
 	llist_add(&ms->entity, &ms_list);
 	ms->grr_fi = &grr;
 	ms->subscr.ms = ms;

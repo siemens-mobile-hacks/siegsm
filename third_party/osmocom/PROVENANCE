@@ -94,6 +94,7 @@ libosmo-gprs, every build (src/rlcmac, src/gmm, src/llc, src/sndcp and rlcmac's 
                                    procedures, the requests' elements (gmm/)
   sm-deactivate.patch              the end of a PDP context repeated until the answer (T3390, sm/)
   sm-modify.patch                  the network changes a running PDP context (sm/, sndcp/)
+  rlcmac-leave-channel.patch       the packet channel is left at once, the LLC queues stay (rlcmac/)
 port/rlcmac_size.c fails the build if the RLC/MAC entity or the block store grows back. The three
 alloc-fail patches are for memory running out (FW89's doc/gsm.md, "When memory runs out");
 test/host/osmocom/test_gprs_alloc_fail.c runs them without memory.
@@ -185,6 +186,8 @@ osmocom-bb src/host/layer23, the in-process build (OSMO_PORT=inproc) only:
   mobile-first-burst.patch         the first access burst in one of at least eight slots
   mobile-t3122-cell.patch          T3122 ends on another cell
   mobile-visited-classes-rr.patch  the access classes of mobile-visited-classes.patch for requests
+  mobile-packet-suspend.patch      a connection ends the packet channel and suspends the packet
+                                   service
   mobile-sms.patch                 a received TPDU goes to storage before the RP-ACK, and the result
                                    of a submission is reported (mobile/gsm411_sms.c)
   mobile-ussd.patch                phone USSD sessions are bound to their own SS transaction and get

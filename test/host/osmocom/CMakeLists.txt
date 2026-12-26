@@ -64,7 +64,7 @@ if(TARGET osmo_gprs_rlcmac)
 	target_link_libraries(test_packet_retry PRIVATE osmo_gprs_rlcmac osmo_flags)
 	target_compile_options(test_packet_retry PRIVATE -UNDEBUG)
 	foreach(mode unanswered window reassigned tbf_est t3164 both_directions downlink_gone downlink_answered t3166 n3104 four_times
-			other_tlli no_slot early_ack endless other_tfi codel countdown_queue order)
+			other_tlli no_slot early_ack endless other_tfi codel countdown_queue order leave)
 		add_test(NAME osmocom.packet_retry_${mode} COMMAND test_packet_retry ${mode})
 	endforeach()
 endif()
@@ -372,7 +372,7 @@ if(TARGET l23_mobile)
 			periodic new_cell_retry combined combined_moved combined_partial combined_refused
 			combined_unanswered combined_lost combined_detach si13_late mode_change request_ies equivalent
 			sim_identity sim_key sim_without auth_reject pdp_request pdp_unanswered pdp_refused
-			pdp_deactivated pdp_sapi pdp_address sm_messages deactivate_repeated
+			suspended pdp_deactivated pdp_sapi pdp_address sm_messages deactivate_repeated
 			deactivate_answered deactivate_status deactivate_unknown deactivate_both
 			deactivate_detached modify modify_address modify_wrong modify_early)
 		add_test(NAME osmocom.packet_data_${mode} COMMAND test_packet_data ${mode})
@@ -385,6 +385,16 @@ if(TARGET l23_mobile)
 	target_link_options(test_pdch_msgb PRIVATE -Wl,--gc-sections)
 	target_link_libraries(test_pdch_msgb PRIVATE l23_common osmo_gprs_rlcmac osmo_gprs_gmm osmo_flags)
 	add_test(NAME osmocom.pdch_msgb COMMAND test_pdch_msgb)
+
+	add_executable(test_circuit_access test_circuit_access.c)
+	target_include_directories(test_circuit_access BEFORE PRIVATE ${gprs_inc})
+	target_include_directories(test_circuit_access PRIVATE "${inproc}" "${siegsm_inc}" "${l23}/include"
+		"${FW89_OSMOCOM_SRC}/osmocom-bb/include")
+	target_compile_options(test_circuit_access PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
+	target_link_options(test_circuit_access PRIVATE -Wl,--gc-sections)
+	target_link_libraries(test_circuit_access PRIVATE l23_common osmo_flags pthread m)
+	add_dependencies(test_circuit_access test_packet_data)
+	add_test(NAME osmocom.circuit_access COMMAND test_circuit_access)
 
 	add_executable(test_rr test_rr.c)
 	add_dependencies(test_rr test_rr_source)

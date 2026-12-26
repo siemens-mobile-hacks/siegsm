@@ -7,6 +7,8 @@
  *   another cell of it     an LLC frame, but only from a phone that is READY or waits for an answer
  *   T3312                  a periodic update
  *
+ *   after a call           an update, when the network did not resume the packet service itself
+ *
  * An update that cannot start now (a call, no normal service, a forbidden area) is due until it can.
  *
  * In network mode I one procedure registers the phone for calls as well: a combined attach or update
@@ -22,6 +24,7 @@
 #include <osmocom/bb/common/ms.h>
 #include <osmocom/bb/common/settings.h>
 #include <osmocom/bb/mobile/gsm322.h>
+#include <osmocom/bb/mobile/gsm48_mm.h>
 #include <osmocom/bb/mobile/gsm48_rr.h>
 #include <osmocom/bb/modem/modem.h>
 #include <osmocom/core/timer.h>
@@ -52,6 +55,9 @@ void siegsm_mm_gprs_updated(struct osmocom_ms *ms, const struct osmo_location_ar
 void siegsm_mm_gprs_refused(struct osmocom_ms *ms, uint8_t cause);
 void siegsm_mm_gprs_update_due(struct osmocom_ms *ms, bool lost);
 void siegsm_mm_gprs_detached(struct osmocom_ms *ms);
+/* gsm48_rr.c's (patches/mobile-packet-suspend.patch) */
+bool osmo_l23_gprs_suspend(struct osmocom_ms *ms, uint8_t request[11]);
+void osmo_l23_gprs_circuit_over(struct osmocom_ms *ms, bool resumed);
 
 static struct {
 	struct osmocom_ms *ms;
@@ -63,6 +69,7 @@ static struct {
 	bool cell_retry;  /* the network wants no other attempt in this cell */
 	bool congested;   /* nor before T3346 */
 	bool detaching;
+	bool suspended;   /* the network was told so for a circuit-switched connection */
 	enum { MM_SERVED, MM_WAITS_FOR_SI13, MM_WAITS_FOR_GMM } mm;
 	struct osmo_timer_list timer; /* MM's wait, or the combined detach's end */
 	bool no_si13;     /* waited for in vain in this cell */
@@ -427,6 +434,52 @@ void osmo_l23_gprs_area_cell(struct osmocom_ms *ms) {
 			(void)modem_gprs_attach_if_needed(ms);
 		break;
 	}
+}
+
+/* ---- a circuit-switched connection ---- */
+
+/* TS 44.018 10.5.2.47, chosen as the stock does */
+static uint8_t suspension_cause(const struct osmocom_ms *ms) {
+	const struct gsm48_mm_conn *conn;
+
+	switch (ms->rrlayer.est_cause) {
+	case RR_EST_CAUSE_LOC_UPD:
+		return 1;
+	case RR_EST_CAUSE_OTHER_SDCCH:
+		llist_for_each_entry(conn, &ms->mmlayer.mm_conn, list) {
+			if (conn->protocol == GSM48_PDISC_SMS)
+				return 2;
+		}
+		return 3;
+	case RR_EST_CAUSE_ANS_PAG_ANY:
+	case RR_EST_CAUSE_ANS_PAG_SDCCH:
+	case RR_EST_CAUSE_ANS_PAG_TCH_F:
+	case RR_EST_CAUSE_ANS_PAG_TCH_ANY:
+		return 5;
+	default:
+		return 0;
+	}
+}
+
+bool osmo_l23_gprs_suspend(struct osmocom_ms *ms, uint8_t request[11]) {
+	const struct gprs_gmm_entity *g = entity(ms);
+
+	a.suspended = registered(g);
+	if (!a.suspended)
+		return false;
+	osmo_store32be(g->tlli, request);
+	gsm48_encode_ra((struct gsm48_ra_id *)(request + 4), &g->ra);
+	request[10] = suspension_cause(ms);
+	return true;
+}
+
+void osmo_l23_gprs_circuit_over(struct osmocom_ms *ms, bool resumed) {
+	(void)ms;
+	if (a.suspended && !resumed) {
+		a.due = true;
+		a.periodic = false;
+	}
+	a.suspended = false;
 }
 
 /* ---- the SIM and the detach ---- */
