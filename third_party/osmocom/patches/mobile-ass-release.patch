@@ -1,0 +1,39 @@
+mobile: the link ends while an assignment waits for its starting time
+
+Until layer 2 is suspended the old channel's link is the connection's. When it failed, or
+the network released it, RR went back to the channel of an earlier assignment, or to none,
+as after a failed new one. cd_last has a channel only once the phone has left it.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
+@@ -4587,6 +4587,10 @@ static int gsm48_rr_rel_ind(struct osmocom_ms *ms, struct msgb *msg)
+ 	/* switch back to old channel, if modify/ho failed */
+ 	switch (rr->modify_state) {
+ 	case GSM48_RR_MOD_ASSIGN:
++		/* The old channel's link: a release like any other. */
++		if (!rr->cd_last.chan_nr)
++			break;
++		/* fall through */
+ 	case GSM48_RR_MOD_HANDO:
+ 		/* channel is deactivate there */
+ 		return gsm48_rr_rel_cnf(ms, msg);
+@@ -5201,6 +5205,7 @@ static int gsm48_rr_rx_ass_cmd(struct osmocom_ms *ms, struct msgb *msg)
+ #endif
+ 
+ 	/* schedule start of assignment */
++	rr->cd_last.chan_nr = 0;
+ 	rr->modify_state = GSM48_RR_MOD_ASSIGN;
+ 	if (!before_time && cda->start) {
+ 		start_rr_t_starting(rr, start_mili / 1000, (start_mili % 1000) * 1000);
+@@ -6809,6 +6814,11 @@ static int gsm48_rr_rel_cnf(struct osmocom_ms *ms, struct msgb *msg)
+ 		cause = RR_REL_CAUSE_LINK_FAILURE;
+ 		break;
+ 	case GSM48_RR_MOD_ASSIGN:
++		if (!rr->cd_last.chan_nr) {
++			rr->modify_state = GSM48_RR_MOD_NONE;
++			cause = RR_REL_CAUSE_LINK_FAILURE;
++			break;
++		}
+ 		/* deactivate channel */
+ 		l1ctl_tx_dm_rel_req(ms);
+ 		ms->meas.rl_fail = 0;
