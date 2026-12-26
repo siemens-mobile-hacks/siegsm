@@ -113,6 +113,8 @@ libosmo-gprs, every build (src/rlcmac, src/gmm, src/llc, src/sndcp and rlcmac's 
                                    TBF together at their start (rlcmac/)
   rlcmac-n3102.patch               N3102: after too many expiries of T3182 the MS leaves the cell
                                    (the hook osmo_l23_packet_cell_lost)
+  rlcmac-finished-downlink.patch   a downlink TBF whose last block was received is reassigned as any
+                                   other (CONTROL_ACK 0)
 port/rlcmac_size.c fails the build if the RLC/MAC entity or the block store grows back. The three
 alloc-fail patches are for memory running out (FW89's doc/gsm.md, "When memory runs out");
 test/host/osmocom/test_gprs_alloc_fail.c runs them without memory.

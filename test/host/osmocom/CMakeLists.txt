@@ -80,7 +80,8 @@ if(TARGET osmo_gprs_rlcmac)
 			reject_request reject_without_wait reject_new_cell reject_in_downlink reject_others
 			uplink_moves uplink_new_usf uplink_starts_later uplink_polls_left uplink_finishing uplink_keeps_rest
 			uplink_twice uplink_refused uplink_other_slot uplink_others request_answered request_refused
-			downlink_keeps_window downlink_moves downlink_successor downlink_refused downlink_without_tfi
+			downlink_keeps_window downlink_moves downlink_successor downlink_refused downlink_finished
+			downlink_finished_silence downlink_without_tfi
 			index_waits index_waited_for released_before_start
 			reconfigure_moves reconfigure_usf reconfigure_request reconfigure_new_downlink
 			reconfigure_no_downlink_slot reconfigure_no_downlink_tfi reconfigure_no_uplink_slot

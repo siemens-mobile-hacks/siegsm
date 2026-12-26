@@ -289,6 +289,7 @@ target_link_libraries(osmo_gprs_rlcmac PUBLIC osmo_gprs_csn1 osmo_gsm)
 #   rlcmac-assignment-in-transfer.patch packet assignments change a running TBF and the carriers, at their start
 #   rlcmac-timeslot-reconfigure.patch PACKET TIMESLOT RECONFIGURE changes the TBFs of both directions together
 #   rlcmac-n3102.patch              N3102: a cell that keeps losing the uplink's acknowledgements is left
+#   rlcmac-finished-downlink.patch  a downlink TBF whose last block was received is reassigned as any other
 set(rlcmac_patched "${gen}/patched-gprs")
 set(rlcmac_patched_inc "${rlcmac_patched}/include/osmocom/gprs/rlcmac")
 set(rlcmac_patched_files "${rlcmac_patched}/src/rlcmac/gre.c"
@@ -336,7 +337,8 @@ foreach(p rlcmac-n3104-freed-tbf rlcmac-t3168-single-block rlcmac-starting-time 
 		gmm-mobility sm-deactivate sm-modify rlcmac-leave-channel
 		rlcmac-channel-quality rlcmac-interference rlcmac-network-order rlcmac-ta-index
 		rlcmac-ta-index-ended rlcmac-network-release rlcmac-window-stall rlcmac-access-reject
-		rlcmac-assignment-in-transfer rlcmac-timeslot-reconfigure rlcmac-n3102)
+		rlcmac-assignment-in-transfer rlcmac-timeslot-reconfigure rlcmac-n3102
+		rlcmac-finished-downlink)
 	set(patch "${CMAKE_CURRENT_LIST_DIR}/patches/${p}.patch")
 	list(APPEND rlcmac_patches "${patch}")
 	list(APPEND rlcmac_patch_cmds

@@ -1301,6 +1301,42 @@ static void downlink_successor(void) {
 	assert(rts_on(NEW_TS, start + 13, 7) == DL_ACK);
 }
 
+/* RAD2-2: CONTROL_ACK 0 after the last block. The network missed the final acknowledgement and asks for it
+ * again on the new channel, later than T3192. */
+static uint32_t finished_moves(void) {
+	uint32_t fn = downlink_runs(), start = fn - fn % 13 + 260;
+
+	downlink_data(fn, 3, true);
+	assert(rts(fn + 13, 7) == DL_ACK && gre()->dl_tbf->dlw->v_r == 4);
+	downlink_assignment(NEW_TS);
+	dla->Exist_TBF_Starting_Time = 1;
+	dla->TBF_Starting_Time = at(start);
+	send_downlink_assignment(fn + 13, 0);
+	assert(rts(fn + 26, 7) == CTRL_ACK);
+	run(1);
+	assert(gre()->dl_tbf && !releases);
+	return start;
+}
+
+static void downlink_finished(void) {
+	uint32_t start = finished_moves();
+
+	downlink_block(NEW_TS, start + 13, NEW_TFI, 3, true);
+	assert(gre()->dl_tbf->dlw->v_r == 4);
+	assert(rts_on(NEW_TS, start + 26, 7) == DL_ACK);
+	assert(osmo_timer_pending(&gre()->dl_tbf->t3192) && !osmo_timer_pending(&gre()->dl_tbf->t3190));
+	run(1);
+	assert(!gre()->dl_tbf && releases == 1);
+}
+
+static void downlink_finished_silence(void) {
+	silent_on(NEW_TS, finished_moves(), 5);
+	run(4.8);
+	assert(gre()->dl_tbf);
+	run(0.3);
+	assert(!gre()->dl_tbf && releases == 1);
+}
+
 static void downlink_refused(void) {
 	uint32_t fn = both_run(3, 12);
 
@@ -1582,6 +1618,7 @@ int main(int argc, char **argv) {
 		T(uplink_finishing), T(uplink_keeps_rest), T(uplink_twice), T(uplink_refused),
 		T(uplink_other_slot), T(uplink_others), T(request_answered), T(request_refused),
 		T(downlink_keeps_window), T(downlink_moves), T(downlink_successor), T(downlink_refused),
+		T(downlink_finished), T(downlink_finished_silence),
 		T(downlink_without_tfi), T(index_waits), T(index_waited_for), T(released_before_start),
 		T(reconfigure_moves), T(reconfigure_usf), T(reconfigure_request), T(reconfigure_new_downlink),
 		T(reconfigure_no_downlink_slot), T(reconfigure_no_downlink_tfi), T(reconfigure_no_uplink_slot),
