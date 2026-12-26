@@ -431,9 +431,15 @@ add_custom_command(OUTPUT "${plmn_src}/subscriber.c" APPEND
 target_sources(l23_common PRIVATE "${plmn_src}/subscriber.c" "${plmn_src}/networks.c")
 set_property(TARGET l23_common PROPERTY PLMN_SRC "${plmn_src}")
 
-# support.c is built from a patched copy (patches/mobile-no-a5-2.patch: no A5/2 in the
-# classmark); the fetched tree is kept.
-set(support_patch "${CMAKE_CURRENT_LIST_DIR}/patches/mobile-no-a5-2.patch")
+# support.c is built from a patched copy (what the phone offers); the fetched tree is kept.
+set(support_patches mobile-no-a5-2 mobile-no-data-channels)
+list(TRANSFORM support_patches REPLACE "(.+)" "${CMAKE_CURRENT_LIST_DIR}/patches/\\1.patch")
+set(support_apply)
+foreach(p ${support_patches})
+	list(APPEND support_apply
+		COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${gen}"
+			git -C "${gen}/patched-support" apply -p2 "${p}")
+endforeach()
 set(support_patched "${gen}/patched-support")
 set(support_patched_file "${support_patched}/src/host/layer23/src/common/support.c")
 add_custom_command(OUTPUT "${support_patched_file}"
@@ -441,11 +447,8 @@ add_custom_command(OUTPUT "${support_patched_file}"
 	COMMAND ${CMAKE_COMMAND} -E make_directory "${support_patched}/src/host/layer23/src/common"
 	COMMAND ${CMAKE_COMMAND} -E copy "${l23}/src/common/support.c"
 		"${support_patched}/src/host/layer23/src/common"
-	COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${gen}" git -C "${support_patched}"
-		apply -p2 --check "${support_patch}"
-	COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${gen}" git -C "${support_patched}"
-		apply -p2 "${support_patch}"
-	DEPENDS "${l23}/src/common/support.c" "${support_patch}" VERBATIM)
+	${support_apply}
+	DEPENDS "${l23}/src/common/support.c" ${support_patches} VERBATIM)
 target_sources(l23_common PRIVATE "${support_patched_file}")
 # l1ctl.c likewise (patches/l1ctl-fbsb-fail-info.patch: a cell search that finds nothing is
 # logged at info, not as an error).

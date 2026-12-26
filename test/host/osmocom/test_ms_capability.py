@@ -22,6 +22,7 @@ from pycrate_csn1dir.ms_ra_capability_value_part import ms_ra_capability_value_p
 PATCHES = Path(__file__).resolve().parents[3] / 'third_party/osmocom/patches'
 PATCH = PATCHES / 'gmm-ms-capabilities.patch'
 SUPPORT_PATCH = PATCHES / 'mobile-no-a5-2.patch'
+DATA_PATCH = PATCHES / 'mobile-no-data-channels.patch'
 
 
 def leaves(node, out):
@@ -100,6 +101,9 @@ def main():
         expect(name, flags.get(name), '0')
     expect('GSM HR', flags.get('half_v1'), '1')
     expect('E-GSM', flags.get('e_gsm'), '1')
+
+    data = re.findall(r'^\+.*sup->csd_tch_(\w+) = (\d);', DATA_PATCH.read_text(), re.M)
+    expect('data channels', data, [(rate, '0') for rate in ('f96', 'f48', 'h48', 'f24', 'h24')])
 
     for f in failures:
         print(f'FAIL {f}')

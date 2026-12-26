@@ -1,0 +1,18 @@
+mobile: refuse data and fax calls without a data channel
+
+With cause 88, incompatible destination, instead of a call that rings and cannot work.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/mnccms.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/mnccms.c
+@@ -526,7 +526,10 @@ static int mncc_handle_bcap(struct gsm_mncc *mncc_out,		/* CC Call Confirmed */
+ 	case GSM48_BCAP_ITCAP_UNR_DIG_INF:
+ 	case GSM48_BCAP_ITCAP_3k1_AUDIO:
+ 	case GSM48_BCAP_ITCAP_FAX_G3:
+-		return mncc_handle_bcap_data(bcap, set);
++		if (set->csd_tch_f96 || set->csd_tch_f48 || set->csd_tch_f24)
++			return mncc_handle_bcap_data(bcap, set);
++		LOGP(DMNCC, LOGL_NOTICE, "Data and fax calls are not supported\n");
++		return -ENOTSUP;
+ 	default:
+ 		LOGP(DMNCC, LOGL_ERROR,
+ 		     "%s(): Information transfer capability 0x%02x is not supported\n",

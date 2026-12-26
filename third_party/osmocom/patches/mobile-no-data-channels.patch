@@ -1,0 +1,26 @@
+mobile: no data service in the channel modes
+
+Layer 1 refuses the channels, which the support list offered.
+
+--- a/osmocom-bb/src/host/layer23/src/common/support.c
++++ b/osmocom-bb/src/host/layer23/src/common/support.c
+@@ -99,13 +99,13 @@ void gsm_support_init(struct osmocom_ms *ms)
+ 	sup->half_v1 = 1; /* GSM HR, DSP TCH_26 channel type 9 */
+ 	sup->half_v3 = 0;
+ 
+-	/* CSD modes */
++	/* CSD modes: layer 1 has speech and signalling only */
+ 	sup->csd_tch_f144 = 0;
+-	sup->csd_tch_f96 = 1;
+-	sup->csd_tch_f48 = 1;
+-	sup->csd_tch_h48 = 1;
+-	sup->csd_tch_f24 = 1;
+-	sup->csd_tch_h24 = 1;
++	sup->csd_tch_f96 = 0;
++	sup->csd_tch_f48 = 0;
++	sup->csd_tch_h48 = 0;
++	sup->csd_tch_f24 = 0;
++	sup->csd_tch_h24 = 0;
+ }
+ 
+ /* (3.2.1) maximum channels to scan within each band */

@@ -353,6 +353,18 @@ static void waiting_calls(void) {
 	notify(MNCC_RETRIEVE_CNF, 7);
 }
 
+/* The app refuses a data call: no ringing, and a call that is being dialled goes on. */
+static void data_call(void) {
+	struct gsm_mncc offer = {.callref = 60, .fields = MNCC_F_BEARER_CAP};
+	int before = state();
+
+	offer.bearer_cap.transfer = GSM48_BCAP_ITCAP_FAX_G3;
+	CHECK(phone.mncc_entity.mncc_recv(&phone, MNCC_SETUP_IND, &offer) == 0);
+	CHECK(state() == before);
+	notify(MNCC_REL_CNF, 60);
+	CHECK(state() == before);
+}
+
 int main(void) {
 	struct l23_call status;
 	CHECK(osmo_l23_call_answer() == -ENOTCONN);
@@ -536,6 +548,22 @@ int main(void) {
 		notify(MNCC_CALL_PROC_IND, 16 + i);
 		notify(MNCC_REL_CNF, 16 + i);
 	}
+	phone.subscr.sim_valid = true;
+	CHECK(osmo_l23_call_clear() == 0);
+	dispatch();
+	CHECK(state() == L23_CALL_NONE);
+	data_call();
+	expected_dial = "1002";
+	CHECK(osmo_l23_call_dial("1002") == 0);
+	dispatch();
+	CHECK(state() == L23_CALL_DIALING);
+	data_call();
+	struct gsm_mncc speech = {.callref = 62, .fields = MNCC_F_BEARER_CAP};
+	notify(MNCC_CALL_PROC_IND, 61);
+	notify(MNCC_REL_CNF, 61);
+	speech.bearer_cap.transfer = GSM48_BCAP_ITCAP_SPEECH;
+	CHECK(phone.mncc_entity.mncc_recv(&phone, MNCC_SETUP_IND, &speech) == 0);
+	CHECK(state() == L23_CALL_INCOMING);
 	close(wake->fd);
 	return errors ? 1 : 0;
 }

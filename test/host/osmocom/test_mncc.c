@@ -48,7 +48,40 @@ static void test_emergency(void) {
 	assert(last.bearer_cap.speech_ver[1] == GSM48_BCAP_SV_FR && last.bearer_cap.speech_ver[2] == -1);
 }
 
+static void offer(int transfer) {
+	struct gsm_mncc setup = {.callref = 0x80000001, .fields = MNCC_F_BEARER_CAP};
+
+	setup.bearer_cap.coding = GSM48_BCAP_CODING_GSM_STD;
+	setup.bearer_cap.mode = GSM48_BCAP_TMOD_CIRCUIT;
+	setup.bearer_cap.transfer = transfer;
+	setup.bearer_cap.speech_ver[0] = -1;
+	/* 9.6 kbit/s in V.110 frames */
+	setup.bearer_cap.data.sig_access = GSM48_BCAP_SA_I440_I450;
+	if (transfer == GSM48_BCAP_ITCAP_UNR_DIG_INF)
+		setup.bearer_cap.data.rate_adaption = GSM48_BCAP_RA_V110_X30;
+	setup.bearer_cap.data.interm_rate = GSM48_BCAP_IR_16k;
+	setup.bearer_cap.data.user_rate = GSM48_BCAP_UR_9600;
+	setup.bearer_cap.data.transp = GSM48_BCAP_TR_TRANSP;
+	start();
+	mncc_recv_internal(phone, MNCC_SETUP_IND, &setup);
+}
+
+/* A data or fax call is refused with cause 88 and never confirmed. */
+static void test_data_call(void) {
+	static const uint8_t data[] = {GSM48_BCAP_ITCAP_UNR_DIG_INF, GSM48_BCAP_ITCAP_3k1_AUDIO,
+	                               GSM48_BCAP_ITCAP_FAX_G3};
+
+	for (unsigned i = 0; i < ARRAY_SIZE(data); i++) {
+		offer(data[i]);
+		assert(count == 1 && last.msg_type == MNCC_REL_REQ);
+		assert(last.cause.value == GSM48_CC_CAUSE_INCOMPAT_DEST);
+	}
+	offer(GSM48_BCAP_ITCAP_SPEECH);
+	assert(count == 2 && last.msg_type == MNCC_ALERT_REQ);
+}
+
 int main(void) {
+	test_data_call();
 	test_emergency();
 	return 0;
 }

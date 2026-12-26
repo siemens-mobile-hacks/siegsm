@@ -135,6 +135,8 @@ static bool busy(void) {
 }
 static bool rejecting; /* we released an incoming call: its REL_CNF is not an ended call */
 static bool hung_up;   /* we sent DISCONNECT for the current call */
+static bool refused;   /* refused_ref is a data call that the app is refusing */
+static unsigned refused_ref;
 
 /* The network has disconnected the call and plays its announcement (progress indicator 8): the
  * call stays ACTIVE, for its audio, with the DISCONNECT's cause. */
@@ -271,6 +273,11 @@ static bool announcement(const struct osmocom_ms *ms, const struct gsm_mncc *dat
 	       current.state != L23_CALL_HELD && busy() && speech_channel(ms);
 }
 
+/* The app refuses data and fax calls; the phone must not ring for them. */
+static bool speech_offer(const struct gsm_mncc *data) {
+	return !(data->fields & MNCC_F_BEARER_CAP) || data->bearer_cap.transfer == GSM48_BCAP_ITCAP_SPEECH;
+}
+
 static int call_recv(struct osmocom_ms *ms, int msg_type, void *arg) {
 	struct gsm_mncc *data = arg;
 	uint8_t cause = data->cause.value;
@@ -282,6 +289,15 @@ static int call_recv(struct osmocom_ms *ms, int msg_type, void *arg) {
 	/* The app releases a disconnected call by itself unless it sees the progress indicator. */
 	if (msg_type == MNCC_DISC_IND && !announcement(ms, data))
 		data->fields &= ~MNCC_F_PROGRESS;
+	if (msg_type == MNCC_SETUP_IND && !speech_offer(data)) {
+		refused = true;
+		refused_ref = data->callref;
+	}
+	if (refused && data->callref == refused_ref) {
+		if (msg_type == MNCC_REL_CNF || msg_type == MNCC_REL_IND)
+			refused = false;
+		goto forward;
+	}
 	if (msg_type == MNCC_SETUP_IND && busy()) {
 		/* The internal MNCC handler sends USER BUSY when cw is clear. */
 		ms->settings.cw = have_ref && data->callref != callref &&
