@@ -122,7 +122,8 @@ def run(board, inst, no_build):
 			return failures
 		mem = MEMORY.search(m.group(0))
 		print(f"{board}: short: {strip(m.group(0).decode()).strip()}")
-		if not mem or mem.group(7) != b"1" or int(mem.group(4)) == 0:
+		# What the stack frees itself may end an episode before the release.
+		if not mem or int(mem.group(4)) == 0:
 			failures.append("the stack was not on its reserve while the heap was empty")
 
 		start = phone.size()
@@ -146,10 +147,13 @@ def run(board, inst, no_build):
 				failures.append(f"after the release: {strip(m.group(0).decode()).strip()}")
 			else:
 				print(f"{board}: {strip(m.group(0).decode()).strip()[:110]}")
-		m = await_(rb"telephony: memory back[^\r\n]*\r?\n", 'no "telephony: memory back"', 120,
-		           start)
+		m = await_(rb"telephony: memory back[^\r\n]*\r?\n", 'no "telephony: memory back"', 120)
 		if m:
 			print(f"{board}: {strip(m.group(0).decode()).strip()}")
+		m = command("telephony report", r"telephony: memory reserve=[^\r\n]*\r?\n")
+		mem = MEMORY.search(m.group(0)) if m else None
+		if m and (not mem or mem.group(7) != b"0"):
+			failures.append("memory is still short after the release")
 		crashed()
 		return failures
 	finally:
