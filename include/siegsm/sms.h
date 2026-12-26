@@ -12,6 +12,7 @@ struct siegsm_sms_data {
 	uint8_t udhi;
 	uint8_t reference; /* TP-MR assigned by the sender */
 	uint8_t request_report; /* TP-SRR */
+	uint8_t validity; /* TP-VP, relative; the longest after encoding: osmo_l23_sms_validity() */
 };
 
 #define SIEGSM_SMS_TEXT 481

@@ -5,6 +5,7 @@
  * the card, file after file in the queue that everyone's SIM jobs share, and again with each card.
  */
 #include <errno.h>
+#include <stdatomic.h>
 #include <string.h>
 
 #include <osmocom/bb/common/ms.h>
@@ -17,6 +18,7 @@
 #include <osmocom/core/timer.h>
 
 #include <siegsm/l23/osmo_l23_sim.h>
+#include <siegsm/l23/osmo_l23_sms.h>
 
 #include "l23_files.h"
 
@@ -24,6 +26,12 @@
 #define RETRIES    5
 #define DF_GSM     0x7f20
 #define DF_TELECOM 0x7f10
+
+/* EF-SMSS: byte 0 is the TP-MR used last. Read by any thread. */
+static uint8_t smss[16];
+static size_t smss_n;
+static atomic_int sms_reference = -1;
+static atomic_int sms_validity = 0xff;
 
 static uint8_t services[32];
 static size_t services_n;
@@ -65,6 +73,61 @@ unsigned l23_sim_phase(void) {
 	return phase;
 }
 
+static bool sms_service(void) {
+	return l23_sim_service(4);
+}
+
+/* GSM 11.11 10.5.7. A longer file is written back only as far as it is known. */
+static void on_smss(unsigned record, unsigned count, const uint8_t *data, size_t n) {
+	(void)record;
+	(void)count;
+	if (n < 2)
+		return;
+	smss_n = n < sizeof(smss) ? n : sizeof(smss);
+	memcpy(smss, data, smss_n);
+	sms_reference = smss[0];
+}
+
+/* GSM 11.11 10.5.6: the last 28 bytes begin with what is present, 0 for yes, and end with TP-VP. */
+static void on_smsp(unsigned record, unsigned count, const uint8_t *data, size_t n) {
+	(void)record;
+	(void)count;
+	if (n >= 28 && n <= 80 && !(data[n - 28] & 0x10))
+		sms_validity = data[n - 1];
+}
+
+int osmo_l23_sms_last_reference(void) {
+	return sms_reference;
+}
+
+uint8_t osmo_l23_sms_validity(void) {
+	return (uint8_t)sms_validity;
+}
+
+static void written(struct osmocom_ms *ms, struct msgb *msg) {
+	sim_close(ms, ((const struct sim_hdr *)msg->data)->handle);
+	msgb_free(msg);
+}
+
+void l23_sms_reference_used(struct osmocom_ms *ms, uint8_t reference) {
+	if (sms_reference < 0 || smss[0] == reference)
+		return;
+	sms_reference = smss[0] = reference;
+	uint32_t handle = sim_open(ms, written);
+	struct msgb *msg = handle ? gsm_sim_msgb_alloc(handle, SIM_JOB_UPDATE_BINARY) : NULL;
+	if (!msg) {
+		if (handle)
+			sim_close(ms, handle);
+		return;
+	}
+	struct sim_hdr *sh = (struct sim_hdr *)msg->data;
+	sh->path[0] = DF_TELECOM;
+	sh->path[1] = 0;
+	sh->file = 0x6f43;
+	memcpy(msgb_put(msg, smss_n), smss, smss_n);
+	sim_job(ms, msg);
+}
+
 static const struct l23_file files[] = {
 	{DF_GSM, 0x6fae, false, 0, NULL, on_phase, NULL},
 	{DF_GSM, 0x6f38, false, 0, NULL, on_services, NULL},
@@ -72,6 +135,8 @@ static const struct l23_file files[] = {
 	{DF_TELECOM, 0x6f3a, true, 1, l23_fdn_wanted, NULL, l23_fdn_phonebook},
 	{DF_TELECOM, 0x6f3b, true, 0, l23_fdn_on, l23_fdn_record, l23_fdn_records_end},
 	{DF_TELECOM, 0x6f4b, true, 0, l23_fdn_extended, l23_fdn_extension, l23_fdn_extensions_end},
+	{DF_TELECOM, 0x6f43, false, 0, sms_service, on_smss, NULL},
+	{DF_TELECOM, 0x6f42, true, 1, NULL, on_smsp, NULL},
 };
 #define FILES (sizeof(files) / sizeof(files[0]))
 
@@ -184,6 +249,9 @@ static void forget(void) {
 	at.retries = 0;
 	services_n = 0;
 	phase = 0;
+	smss_n = 0;
+	sms_reference = -1;
+	sms_validity = 0xff;
 	l23_fdn_forget();
 }
 

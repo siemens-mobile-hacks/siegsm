@@ -134,3 +134,10 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
   `osmo_l23_call_dial()`, `osmo_l23_sms_send()` and `osmo_l23_ussd_send()` return its -EACCES and
   -EAGAIN. Such a card registers: its EF-IMSI and EF-LOCI are rehabilitated when they are read or
   written.
+- Sending messages: a relative validity period (`struct siegsm_sms_data` has `validity`,
+  `osmo_l23_sms_validity()` the SIM's); a failed one is sent up to twice more with TP-RD, unless the
+  cause is final; the parts of a long one keep the connection; `osmo_l23_sms_last_reference()` is
+  EF-SMSS's TP-MR, which each new one updates. A message that got no answer ends with cause 41, no
+  longer 21.
+- The IMEISV is the IMEI's first 14 digits and two of the firmware's version, which
+  `osmo_l1ctl_inproc_set_software_version()` sets.

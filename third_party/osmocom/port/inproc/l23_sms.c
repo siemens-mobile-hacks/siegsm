@@ -18,6 +18,10 @@
 #include <siegsm/l23/osmo_l23_fdn.h>
 #include <siegsm/l23/osmo_l23_sms.h>
 
+#include "l23_files.h"
+
+#define REPEATS 2
+
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static struct osmo_fd wake;
 static int wake_fd = -1;
@@ -25,6 +29,8 @@ static uint32_t pending;
 static char address[sizeof(((struct gsm_sms *)0)->address)];
 static struct siegsm_sms_data payload;
 static struct gsm_sms *active;
+static unsigned repeats; /* of the pending message so far */
+static uint8_t rp_ref;   /* of the message in transfer */
 static l23_sms_receive_fn receive_fn;
 static l23_sms_result_fn result_fn;
 static l23_sms_allowed_fn allowed_fn;
@@ -35,7 +41,6 @@ static unsigned waits;
 #define MEMORY_RETRY_S 30 /* TRAM, TS 24.011 section 10: 25 to 35 seconds */
 static bool memory_due, memory_repeated;
 static struct gsm_sms *notice;
-static uint8_t notice_ref;
 static struct osmo_timer_list memory_timer;
 
 void osmo_l23_sms_callbacks(l23_sms_receive_fn receive, l23_sms_result_fn result,
@@ -85,8 +90,41 @@ static void memory_done(int result) {
 	pthread_mutex_unlock(&lock);
 }
 
+/* The causes after which the stock gives up (EL71 A0E2ED96): the number, the subscription or the
+ * message is wrong, and stays so. */
+static bool final(uint8_t cause) {
+	static const uint8_t causes[] = {1, 8, 10, 21, 28, 30, 95, 96, 97, 99};
+	return memchr(causes, cause, sizeof(causes)) != NULL;
+}
+
+bool osmo_l23_sms_repeated(const struct gsm_sms *sms) {
+	return sms == active && repeats;
+}
+
+uint8_t osmo_l23_sms_rp_ref(const struct gsm_sms *sms) {
+	return sms == active || sms == notice ? rp_ref : sms->msg_ref;
+}
+
+bool osmo_l23_sms_more(const struct gsm_sms *sms) {
+	return sms == active && payload.udhi && payload.data[6] < payload.data[5];
+}
+
+bool osmo_l23_sms_duplicate(const struct gsm_sms *sms, uint8_t fcs) {
+	return osmo_l23_sms_repeated(sms) && fcs == 0xc5;
+}
+
+static void repeat(void) {
+	pthread_mutex_lock(&lock);
+	active = NULL;
+	repeats++;
+	(void)eventfd_write(wake_fd, 1);
+	pthread_mutex_unlock(&lock);
+}
+
 void osmo_l23_sms_report(struct gsm_sms *sms, uint8_t cause) {
-	if (sms && sms == active)
+	if (sms && sms == active && cause && !final(cause) && repeats < REPEATS)
+		repeat();
+	else if (sms && sms == active)
 		finish(cause);
 	else if (sms && sms == notice)
 		memory_done(cause);
@@ -117,7 +155,7 @@ static void dispatch(void *unused) {
 	}
 	struct osmocom_ms *ms = llist_first_entry(&ms_list, struct osmocom_ms, entity);
 	/* Layer23 rejects MMSMS_EST_REQ during WAIT_NETWORK_CMD. Allow
-	 * T3240 (10 seconds) to finish. Never retry a submitted TPDU. */
+	 * T3240 (10 seconds) to finish. */
 	if (ms->mmlayer.state == GSM48_MM_ST_WAIT_NETWORK_CMD) {
 		if (++waits > 120)
 			failed(-ETIMEDOUT);
@@ -131,7 +169,7 @@ static void dispatch(void *unused) {
 			memory_done(-ENOMEM);
 			return;
 		}
-		sms->msg_ref = notice_ref++;
+		sms->msg_ref = ++rp_ref;
 		notice = sms;
 		if (gsm411_tx_sms_submit(ms, NULL, sms) < 0 && notice)
 			memory_done(-EIO);
@@ -150,13 +188,17 @@ static void dispatch(void *unused) {
 	pthread_mutex_lock(&lock);
 	memcpy(sms->address, address, sizeof(address));
 	sms->msg_ref = payload.reference;
+	sms->validity_minutes = payload.validity;
 	sms->status_rep_req = payload.request_report;
 	sms->ud_hdr_ind = payload.udhi;
 	sms->data_coding_scheme = payload.dcs;
 	sms->user_data_len = payload.udl;
 	memcpy(sms->user_data, payload.data, sizeof(payload.data));
 	active = sms;
+	rp_ref++;
 	pthread_mutex_unlock(&lock);
+	if (!repeats)
+		l23_sms_reference_used(ms, payload.reference);
 	int rc = gsm411_tx_sms_submit(ms, sca, sms);
 	if (rc < 0 && active)
 		finish(rc);
@@ -231,6 +273,7 @@ int osmo_l23_sms_send(uint32_t id, const char *number, const struct siegsm_sms_d
 		ret = -EBUSY;
 	} else {
 		pending = id;
+		repeats = 0;
 		strcpy(address, number);
 		payload = *data;
 		if (eventfd_write(wake_fd, 1) != 0) {

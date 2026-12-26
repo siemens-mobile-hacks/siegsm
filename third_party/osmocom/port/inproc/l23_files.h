@@ -26,6 +26,10 @@ unsigned l23_sim_phase(void);
 
 void l23_files_init(void);
 
+/* Keeps the TP-MR about to be sent in the card's EF-SMSS, if it has one. */
+struct osmocom_ms;
+void l23_sms_reference_used(struct osmocom_ms *ms, uint8_t reference);
+
 /* l23_fdn.c */
 bool l23_fdn_wanted(void);
 bool l23_fdn_on(void);

@@ -25,6 +25,10 @@ static struct {
 	struct card_file *ef;
 	uint8_t response[22];
 	unsigned commands, rehabilitated;
+	/* The last UPDATE: its file, record (0: transparent) and data. */
+	uint16_t updated;
+	uint8_t updated_record, written[255], written_n;
+	unsigned updates;
 	uint16_t silent; /* no answer once this file is selected */
 	bool no_rehabilitation;
 } card;
@@ -124,7 +128,14 @@ static size_t card_answer(const uint8_t *c, size_t n, uint8_t *out) {
 		if (card.ef->invalid) {
 			sw1 = 0x98;
 			sw2 = 0x10;
+			break;
 		}
+		assert(n == 5u + c[4]);
+		card.updated = card.ef->id;
+		card.updated_record = c[1] == 0xdc ? c[2] : 0;
+		card.written_n = c[4];
+		memcpy(card.written, c + 5, c[4]);
+		card.updates++;
 		break;
 	default:
 		sw1 = 0x6d;

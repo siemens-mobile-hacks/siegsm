@@ -3,6 +3,7 @@
 #undef NDEBUG
 #include <assert.h>
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 #include <osmocom/core/application.h>
 #include <osmocom/core/logging.h>
@@ -34,7 +35,26 @@ static uint8_t ti = 8;
 static bool submitting, notifying;
 static unsigned unrelated;
 static uint8_t memory_ref;
-static int interrupted;
+static uint8_t rp_ref; /* of the message in transfer */
+
+/* What layer 3 gave MM, for the tests that look at whole exchanges. */
+static struct {
+	int type;
+	uint32_t ref;
+	uint8_t ti, len, l3[200];
+} sent[16];
+static unsigned sent_n, sent_seen;
+static bool recording;
+static uint8_t card_ref;
+static unsigned card_writes;
+
+int osmo_l23_sms_last_reference(void) { return -1; }
+uint8_t osmo_l23_sms_validity(void) { return 0xff; }
+void l23_sms_reference_used(struct osmocom_ms *ms, uint8_t reference) {
+	assert(ms == phone);
+	card_ref = reference;
+	card_writes++;
+}
 static const uint8_t deliver[] = {
 	0x09, 1, 23, 1, 0xfe, 2, 0x91, 0x21, 0, 16,
 	4, 4, 0x91, 0x01, 0x10, 0, 0, 0x62, 0x21, 0x61, 0, 0, 0, 0, 1, 'A'
@@ -49,8 +69,8 @@ const char *get_mmxx_name(int value) { return "test"; }
 
 void mobile_prim_ntfy_sms_new(struct osmocom_ms *ms, struct gsm_sms *sms) { assert(0); }
 void mobile_prim_ntfy_sms_status(struct osmocom_ms *ms, struct gsm_sms *sms, uint8_t rc) {
-	assert(submitting && ms == phone && rc == cause);
-	assert(sms->msg_ref == (notifying ? memory_ref : 23));
+	assert(submitting && ms == phone && (recording || rc == cause));
+	assert(recording || sms->msg_ref == (notifying ? memory_ref : 23));
 }
 
 struct msgb *gsm48_mmxx_msgb_alloc(int type, uint32_t ref, uint8_t ti, uint8_t sapi) {
@@ -70,6 +90,18 @@ static int store(const uint8_t *sca, size_t sca_len, const uint8_t *tpdu, size_t
 int gsm48_mmxx_downmsg(struct osmocom_ms *ms, struct msgb *msg) {
 	const struct gsm48_mmxx_hdr *h = (void *)msg->data;
 	assert(ms == phone && h->sapi == 3);
+	if (recording) {
+		assert(sent_n < sizeof(sent) / sizeof(*sent));
+		size_t n = h->msg_type == GSM48_MMSMS_DATA_REQ ? (size_t)(msg->tail - msg->l3h) : 0;
+		assert(n <= sizeof(sent->l3));
+		sent[sent_n].type = h->msg_type;
+		sent[sent_n].ref = h->ref;
+		sent[sent_n].ti = h->transaction_id;
+		sent[sent_n].len = (uint8_t)n;
+		memcpy(sent[sent_n++].l3, msg->l3h, n);
+		msgb_free(msg);
+		return 0;
+	}
 	if (submitting && h->msg_type == GSM48_MMSMS_EST_REQ) {
 		assert(events++ == 0);
 		ti = h->transaction_id;
@@ -99,9 +131,11 @@ int gsm48_mmxx_downmsg(struct osmocom_ms *ms, struct msgb *msg) {
 				assert(msgb_l3len(msg) == 5 && p[1] == 1 && p[2] == 2 && p[3] == 6);
 				memory_ref = p[4];
 			} else if (events == 1) {
-				assert(msgb_l3len(msg) == 21 && p[1] == 1 && p[2] == 18);
-				assert(p[3] == 0 && p[4] == 23 && p[10] == 10);
-				assert(p[11] == 0x21 && p[12] == 23 && p[19] == 1 && p[20] == 'A');
+				assert(msgb_l3len(msg) == 22 && p[1] == 1 && p[2] == 19);
+				assert(p[3] == 0 && p[10] == 11);
+				rp_ref = p[4];
+				/* relative validity, the longest; asks for a report */
+				assert(p[11] == 0x31 && p[12] == 23 && p[19] == 0xff && p[20] == 1 && p[21] == 'A');
 			} else {
 				assert(events == 2 && msgb_l3len(msg) == 2 && p[1] == 4);
 			}
@@ -147,14 +181,14 @@ static void receive(int rc, uint8_t expected) {
 static bool allowed(void) { return true; }
 
 static void done(uint32_t id, int rc) {
-	assert(id == 17 && events++ == (interrupted ? 2 : 3) && rc == cause);
+	assert(id == 17 && events++ == 3 && rc == cause);
 }
 
-static void submit(uint8_t expected, int failure) {
-	const struct siegsm_sms_data part = {.reference = 23, .request_report = true, .udl = 1, .data = {'A'}};
+static void submit(uint8_t expected) {
+	const struct siegsm_sms_data part = {.reference = 23, .request_report = true,
+	        .validity = 0xff, .udl = 1, .data = {'A'}};
 	events = 0;
 	submitting = true;
-	interrupted = failure;
 	cause = expected;
 	assert(!osmo_l23_sms_send(17, "+1001", &part));
 	osmo_select_main(1);
@@ -171,7 +205,7 @@ static void submit(uint8_t expected, int failure) {
 	/* CP acknowledges all three unrelated messages. DATA and ACK
 	 * elicit an RP error. None can complete reference 23. */
 	unrelated = 3;
-	feed(GSM48_MMSMS_DATA_IND, (uint8_t[]){pd, 1, 4, 5, 22, 1, 21}, 7);
+	feed(GSM48_MMSMS_DATA_IND, (uint8_t[]){pd, 1, 4, 5, rp_ref ^ 1, 1, 21}, 7);
 	assert(events == 2 && unrelated == 2);
 	feed(GSM48_MMSMS_DATA_IND, (uint8_t[]){pd, 1, 2, 3, 22}, 5);
 	assert(events == 2 && unrelated == 0);
@@ -189,15 +223,10 @@ static void submit(uint8_t expected, int failure) {
 	assert(relay->rp_state == GSM411_RPS_WAIT_FOR_RP_ACK && osmo_timer_pending(&relay->rp_timer));
 	assert(expiry.tv_sec == relay->rp_timer.timeout.tv_sec &&
 	        expiry.tv_usec == relay->rp_timer.timeout.tv_usec);
-	if (failure) {
-		feed(failure, NULL, 0);
-		assert(events == 3 && llist_empty(&phone->trans_list));
-		return;
-	}
 	if (cause)
-		feed(GSM48_MMSMS_DATA_IND, (uint8_t[]){pd, 1, 4, 5, 23, 1, cause}, 7);
+		feed(GSM48_MMSMS_DATA_IND, (uint8_t[]){pd, 1, 4, 5, rp_ref, 1, cause}, 7);
 	else
-		feed(GSM48_MMSMS_DATA_IND, (uint8_t[]){pd, 1, 2, 3, 23}, 5);
+		feed(GSM48_MMSMS_DATA_IND, (uint8_t[]){pd, 1, 2, 3, rp_ref}, 5);
 	assert(events == 5 && llist_empty(&phone->trans_list));
 }
 
@@ -221,9 +250,228 @@ static void memory(uint8_t error) {
 	notifying = false;
 }
 
+/* Past the five seconds that a connection is kept. */
+static void wait_kept(void) {
+	osmo_gettimeofday_override_add(6, 0);
+	osmo_select_main(1);
+	osmo_select_main(1);
+}
+
+static unsigned results;
+static int last_result;
+static const struct siegsm_sms_data *next_part;
+
+static void result(uint32_t id, int rc) {
+	assert(id == 17);
+	results++;
+	last_result = rc;
+	if (!rc && next_part) {
+		const struct siegsm_sms_data *part = next_part;
+		next_part = NULL;
+		assert(!osmo_l23_sms_send(17, "+1001", part));
+	}
+}
+
+/* The next thing that went to MM, of this type. */
+static const uint8_t *next_sent(int type) {
+	assert(sent_seen < sent_n && sent[sent_seen].type == type);
+	ref = sent[sent_seen].ref;
+	ti = sent[sent_seen].ti;
+	return sent[sent_seen++].l3;
+}
+
+static void nothing_sent(void) {
+	assert(sent_seen == sent_n);
+	sent_n = sent_seen = 0;
+}
+
+/* One attempt up to the acknowledged CP-DATA. Its TPDU from TP-MTI on. */
+static const uint8_t *attempt(void) {
+	osmo_select_main(1);
+	next_sent(GSM48_MMSMS_EST_REQ);
+	feed(GSM48_MMSMS_EST_CNF, NULL, 0);
+	const uint8_t *p = next_sent(GSM48_MMSMS_DATA_REQ);
+	assert(p[0] == ((ti << 4) | 9) && p[1] == 1 && p[3] == 0);
+	assert(p[4] != rp_ref);
+	rp_ref = p[4];
+	feed(GSM48_MMSMS_DATA_IND, (uint8_t[]){0x89 | ti << 4, 4}, 2);
+	return p + 11;
+}
+
+static void answer(uint8_t rp_cause) {
+	uint8_t pd = 0x89 | ti << 4;
+	if (rp_cause)
+		feed(GSM48_MMSMS_DATA_IND, (uint8_t[]){pd, 1, 4, 5, rp_ref, 1, rp_cause}, 7);
+	else
+		feed(GSM48_MMSMS_DATA_IND, (uint8_t[]){pd, 1, 2, 3, rp_ref}, 5);
+}
+
+static void closed(void) {
+	const uint8_t *p = next_sent(GSM48_MMSMS_DATA_REQ);
+	assert(p[0] == ((ti << 4) | 9) && p[1] == 4);
+	next_sent(GSM48_MMSMS_REL_REQ);
+}
+
+static void begin(const struct siegsm_sms_data *part) {
+	nothing_sent();
+	results = 0;
+	card_writes = 0;
+	assert(!osmo_l23_sms_send(17, "+1001", part));
+}
+
+/* EL71 A0E2EC2E, A0E2ED96: up to two more, at once, the same TP-MR, marked as a repeat. */
+static void repeats(void) {
+	static const struct siegsm_sms_data part = {.reference = 9, .validity = 0xa7, .udl = 1, .data = {'A'}};
+
+	recording = submitting = true;
+	osmo_l23_sms_callbacks(store, result, allowed);
+	begin(&part);
+	for (unsigned i = 0; i < 3; i++) {
+		const uint8_t *tpdu = attempt();
+		assert(tpdu[0] == (i ? 0x15 : 0x11) && tpdu[1] == 9 && tpdu[8] == 0xa7);
+		assert(!results && card_writes == 1 && card_ref == 9);
+		if (i == 1) {
+			feed(GSM48_MMSMS_ERR_IND, NULL, 0); /* the connection was lost */
+		} else {
+			answer(GSM411_RP_CAUSE_MO_TEMP_FAIL);
+			closed();
+		}
+	}
+	osmo_select_main(1);
+	assert(results == 1 && last_result == GSM411_RP_CAUSE_MO_TEMP_FAIL);
+	nothing_sent();
+
+	/* The causes that end it at once. */
+	static const uint8_t final[] = {1, 8, 10, 21, 28, 30, 95, 96, 97, 99};
+	for (unsigned i = 0; i < sizeof(final); i++) {
+		begin(&part);
+		attempt();
+		answer(final[i]);
+		closed();
+		osmo_select_main(1);
+		assert(results == 1 && last_result == final[i]);
+	}
+
+	/* The centre has it from the first attempt: C5 counts then, not on the first. */
+	begin(&part);
+	for (unsigned i = 0; i < 2; i++) {
+		attempt();
+		uint8_t pd = 0x89 | ti << 4;
+		feed(GSM48_MMSMS_DATA_IND, (uint8_t[]){pd, 1, 8, 5, rp_ref, 1, 41, 0x41, 2, 1, 0xc5}, 11);
+		closed();
+		assert(results == i);
+	}
+	assert(!last_result);
+
+	/* Answers cut short fail, and are not read past their end. */
+	static const uint8_t whole[] = {1, 41, 0x41, 2, 1, 0xc5};
+	for (unsigned n = 0; n < sizeof(whole); n++) {
+		begin(&part);
+		for (unsigned i = 0; i < 3 && !results; i++) {
+			attempt();
+			uint8_t *error = malloc(5 + n);
+			memcpy(error, (uint8_t[]){0x89 | ti << 4, 1, 2 + n, 5, rp_ref}, 5);
+			memcpy(error + 5, whole, n);
+			feed(GSM48_MMSMS_DATA_IND, error, 5 + n);
+			free(error);
+			while (sent_seen < sent_n && sent[sent_seen].type != GSM48_MMSMS_EST_REQ)
+				sent_seen++;
+		}
+		assert(results == 1 && last_result > 0);
+		sent_n = sent_seen = 0;
+		assert(llist_empty(&phone->trans_list));
+	}
+}
+
+/* The connection kept for the part before went, without a word on it. */
+static void old_gone(uint32_t old_ref) {
+	assert(sent_seen < sent_n && sent[sent_seen].type == GSM48_MMSMS_REL_REQ);
+	assert(sent[sent_seen++].ref == old_ref && old_ref != ref);
+	nothing_sent();
+}
+
+/* TS 24.011 5.4: the connection of a part ends with the CP-DATA of the next. */
+static void long_message(void) {
+	static const struct siegsm_sms_data parts[3] = {
+		{.udhi = 1, .reference = 1, .validity = 255, .udl = 9, .data = {6, 8, 4, 0, 1, 3, 1, 'A'}},
+		{.udhi = 1, .reference = 2, .validity = 255, .udl = 9, .data = {6, 8, 4, 0, 1, 3, 2, 'B'}},
+		{.udhi = 1, .reference = 3, .validity = 255, .udl = 9, .data = {6, 8, 4, 0, 1, 3, 3, 'C'}},
+	};
+
+	/* Kept after the first, after the second's failure and its repeat; closed after the third. */
+	begin(&parts[0]);
+	assert(attempt()[1] == 1);
+	next_part = &parts[1];
+	answer(0);
+	nothing_sent(); /* neither CP-ACK nor release */
+	assert(results == 1);
+	uint32_t old = ref;
+	uint8_t old_ti = ti;
+	assert(attempt()[1] == 2 && ti == (old_ti + 1) % 7);
+	old_gone(old);
+	old = ref;
+	answer(GSM411_RP_CAUSE_MO_TEMP_FAIL);
+	nothing_sent();
+	const uint8_t *tpdu = attempt();
+	assert(tpdu[0] == 0x55 && tpdu[1] == 2 && results == 1);
+	old_gone(old);
+	old = ref;
+	next_part = &parts[2];
+	answer(0);
+	assert(attempt()[1] == 3);
+	old_gone(old);
+	answer(0);
+	closed();
+	assert(results == 3 && !last_result);
+	nothing_sent();
+
+	/* The next part doesn't come: the CP-ACK, late, and the release. The network's repeated
+	 * CP-DATA meanwhile gets no answer of its own. */
+	begin(&parts[0]);
+	attempt();
+	answer(0);
+	old = ref;
+	answer(0);
+	nothing_sent();
+	wait_kept();
+	closed();
+	assert(ref == old);
+	nothing_sent();
+
+	/* The new connection is refused: the old one ends as ever, and the part is sent again. */
+	begin(&parts[0]);
+	attempt();
+	next_part = &parts[1];
+	answer(0);
+	old = ref;
+	osmo_select_main(1);
+	next_sent(GSM48_MMSMS_EST_REQ);
+	feed(GSM48_MMSMS_REL_IND, NULL, 0);
+	closed();
+	assert(ref == old);
+	nothing_sent();
+	assert(attempt()[0] == 0x55);
+	nothing_sent();
+	answer(GSM411_RP_CAUSE_MO_SMS_REJECTED); /* final: the third is never given */
+	assert(results == 2 && last_result == GSM411_RP_CAUSE_MO_SMS_REJECTED);
+	wait_kept();
+	closed();
+	nothing_sent();
+
+	/* The link is lost while it is kept: nothing is left to release. */
+	begin(&parts[0]);
+	attempt();
+	answer(0);
+	feed(GSM48_MMSMS_ERR_IND, NULL, 0);
+	wait_kept();
+	nothing_sent();
+	assert(llist_empty(&phone->trans_list));
+}
+
 int main(void) {
 	struct log_info log = {0};
 	osmo_init_logging2(NULL, &log);
+	osmo_gettimeofday_override = true;
 	osmo_select_init();
 	phone = talloc_zero(NULL, struct osmocom_ms);
 	phone->started = true;
@@ -236,12 +484,12 @@ int main(void) {
 	receive(0, 0);
 	receive(-ENOSPC, GSM411_RP_CAUSE_MT_MEM_EXCEEDED);
 	receive(-ENOTSUP, GSM411_RP_CAUSE_SEMANT_INC_MSG);
-	submit(GSM411_RP_CAUSE_MO_SMS_REJECTED, GSM48_MMSMS_ERR_IND);
-	submit(GSM411_RP_CAUSE_MO_SMS_REJECTED, GSM48_MMSMS_REL_IND);
-	submit(GSM411_RP_CAUSE_MO_TEMP_FAIL, 0);
-	submit(0, 0);
+	submit(GSM411_RP_CAUSE_MO_SMS_REJECTED);
+	submit(0);
 	memory(0);
 	memory(GSM411_RP_CAUSE_MO_TEMP_FAIL);
-	submit(0, 0);
+	submit(0);
+	repeats();
+	long_message();
 	return 0;
 }

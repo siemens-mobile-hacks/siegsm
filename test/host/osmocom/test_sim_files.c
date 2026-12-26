@@ -17,6 +17,7 @@
 #include <osmocom/bb/common/sim.h>
 #include <siegsm/l23/osmo_l23_fdn.h>
 #include <siegsm/l23/osmo_l23_sim.h>
+#include <siegsm/l23/osmo_l23_sms.h>
 
 #include "l23_files.h"
 
@@ -212,6 +213,44 @@ static void unknown(void) {
 	assert(!ms->subscr.sim_valid || !ms->subscr.imsi[0]);
 }
 
+/* EF-SMSS keeps the reference, EF-SMSP the validity period. */
+static void messages(void) {
+	static const uint8_t sst[] = {0xff, 0x3f, 0xff, 0x0f}, sst_none[] = {0x3f, 0x3f};
+	static uint8_t smss[2] = {41, 0xfe}, smsp[2][30];
+
+	begin();
+	memset(smsp, 0xff, sizeof(smsp));
+	smsp[0][2] = 0xed; /* TP-VP present */
+	smsp[0][29] = 0xa7;
+	card_put(0x7f20, 0x6f38, 0, sst, sizeof(sst));
+	insert(-1u);
+	assert(osmo_l23_sms_last_reference() == -1 && osmo_l23_sms_validity() == 0xff);
+	card_put(0x7f10, 0x6f43, 0, smss, sizeof(smss));
+	card_put(0x7f10, 0x6f42, 30, smsp, sizeof(smsp));
+	insert(-1u);
+	assert(osmo_l23_sms_last_reference() == 41 && osmo_l23_sms_validity() == 0xa7);
+	card.updates = 0;
+	l23_sms_reference_used(ms, 42);
+	run(-1u);
+	assert(osmo_l23_sms_last_reference() == 42 && card.updates == 1 && card.updated == 0x6f43);
+	assert(card.written_n == 2 && card.written[0] == 42 && card.written[1] == 0xfe);
+	/* A record too short, a period not present, a card without the service. */
+	smsp[0][2] = 0xff;
+	insert(-1u);
+	assert(osmo_l23_sms_validity() == 0xff);
+	card_put(0x7f10, 0x6f42, 27, smsp, 27);
+	card_put(0x7f10, 0x6f43, 0, smss, 1);
+	insert(-1u);
+	assert(osmo_l23_sms_validity() == 0xff && osmo_l23_sms_last_reference() == -1);
+	card_put(0x7f10, 0x6f43, 0, smss, 2);
+	card_put(0x7f20, 0x6f38, 0, sst_none, sizeof(sst_none));
+	insert(-1u);
+	card.updates = 0;
+	l23_sms_reference_used(ms, 7);
+	run(-1u);
+	assert(osmo_l23_sms_last_reference() == -1 && !card.updates);
+}
+
 int main(void) {
 	struct log_info log = {0};
 
@@ -227,5 +266,6 @@ int main(void) {
 	l23_files_init();
 	calls();
 	unknown();
+	messages();
 	return 0;
 }

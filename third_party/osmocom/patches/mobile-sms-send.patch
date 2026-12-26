@@ -1,0 +1,245 @@
+mobile: a sent message's validity period, its mark as a repeat with a new RP-MR, the centre's "duplicate"
+as a success, and TS 24.011 5.4: between the messages of a long one the last CP-ACK waits for the
+next message's CP-DATA, on a connection asked for at once
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm411_sms.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm411_sms.c
+@@ -46,4 +46,15 @@
+ 
+ extern void *l23_ctx;
++/* The connection of a message that another one follows (TS 24.011 5.4): its last CP-ACK waits, and
++ * the next message's CP-DATA on a connection of its own, asked for at once, takes its place. */
++#define KEEP_S 5
++static struct {
++	struct osmocom_ms *ms; /* NULL: none */
++	uint32_t ref;
++	uint8_t ti, sapi;
++	struct osmo_timer_list timer;
++} kept;
++static struct gsm_trans *keep; /* its RP answer is being received */
++
+ static uint32_t new_callref = 0x40000001;
+ 
+@@ -73,4 +84,9 @@
+ 	LOGP(DLSMS, LOGL_INFO, "exit SMS processes for %s\n", ms->name);
+ 
++	if (kept.ms == ms) {
++		kept.ms = NULL;
++		osmo_timer_del(&kept.timer);
++	}
++
+ 	llist_for_each_entry_safe(trans, trans2, &ms->trans_list, entry) {
+ 		if (trans->protocol == GSM48_PDISC_SMS) {
+@@ -149,6 +165,7 @@
+ 	if (trans->sms.sms) {
+ 		LOGP(DLSMS, LOGL_ERROR, "Transaction contains SMS.\n");
++		/* No answer: not the network's cause 21, which ends the attempts. */
+ 		gsm411_sms_report(trans->ms, trans->sms.sms,
+-			GSM411_RP_CAUSE_MO_SMS_REJECTED);
++			GSM411_RP_CAUSE_MO_TEMP_FAIL);
+ 		sms_free(trans->sms.sms);
+ 		trans->sms.sms = NULL;
+@@ -175,4 +192,37 @@
+ }
+ 
++/* The kept connection ends, with its CP-ACK unless a CP-DATA has taken its place. */
++static void gsm411_release_kept(bool ack)
++{
++	struct osmocom_ms *ms = kept.ms;
++	struct gsm48_mmxx_hdr *mmh;
++	struct msgb *msg;
++
++	if (!ms)
++		return;
++	kept.ms = NULL;
++	osmo_timer_del(&kept.timer);
++	if (ack) {
++		msg = gsm411_msgb_alloc();
++		gsm411_push_cp_header(msg, GSM48_PDISC_SMS, kept.ti, GSM411_MT_CP_ACK);
++		msg->l3h = msg->data;
++		mmh = (struct gsm48_mmxx_hdr *)msgb_push(msg, sizeof(*mmh));
++		memset(mmh, 0, sizeof(*mmh));
++		mmh->msg_type = GSM48_MMSMS_DATA_REQ;
++		mmh->ref = kept.ref;
++		mmh->transaction_id = kept.ti;
++		mmh->sapi = kept.sapi;
++		gsm48_mmxx_downmsg(ms, msg);
++	}
++	msg = gsm48_mmxx_msgb_alloc(GSM48_MMSMS_REL_REQ, kept.ref, kept.ti, kept.sapi);
++	if (msg)
++		gsm48_mmxx_downmsg(ms, msg);
++}
++
++static void gsm411_kept_timeout(void *unused)
++{
++	gsm411_release_kept(true);
++}
++
+ /*
+  * receive SMS
+@@ -492,6 +542,15 @@
+ 	struct osmocom_ms *ms = trans->ms;
+ 	struct gsm_sms *sms = trans->sms.sms;
+-	uint8_t cause_len = rph->data[0];
+-	uint8_t cause = rph->data[1];
++	const uint8_t *end = msg->tail;
++	uint8_t cause_len = end > rph->data ? rph->data[0] : 0;
++	uint8_t cause = GSM411_RP_CAUSE_PROTOCOL_ERR;
++	const uint8_t *ud = rph->data + 1 + cause_len;
++
++	if (cause_len && end - rph->data > 1)
++		cause = rph->data[1] & 0x7f;
++	/* RP-User-Data: an SMS-SUBMIT-REPORT, whose second octet is TP-FCS (TS 23.040 9.2.2.2a) */
++	if (cause_len && end - ud >= 4 && ud[0] == GSM411_IE_RP_USER_DATA && ud[1] >= 2 &&
++	    (ud[2] & 3) == 1 && sms && osmo_l23_sms_duplicate(sms, ud[3]))
++		cause = 0;
+ 
+ 	/* Error in response to MT RP_DATA, i.e. the MS did not
+@@ -557,6 +616,5 @@
+ 	uint8_t octet_len;
+ 	unsigned int old_msg_len = msg->len;
+-	uint8_t sms_vpf = GSM340_TP_VPF_NONE;
+-	uint8_t sms_vp;
++	uint8_t sms_vpf = GSM340_TP_VPF_RELATIVE;
+ 
+ 	/* generate first octet with masked bits */
+@@ -565,5 +623,5 @@
+ 	*smsp = GSM340_SMS_SUBMIT_MS2SC;
+ 	/* TP-RD */
+-	if (0 /* FIXME */)
++	if (osmo_l23_sms_repeated(sms))
+ 		*smsp |= 0x04;
+ 	/* TP-VPF */
+@@ -603,14 +661,7 @@
+ 	*smsp = sms->data_coding_scheme;
+ 
+-	/* generate TP-VP */
+-	switch (sms_vpf) {
+-	case GSM340_TP_VPF_NONE:
+-		sms_vp = 0;
+-		break;
+-	default:
+-		fprintf(stderr, "VPF unsupported, please fix!\n");
+-		exit(0);
+-	}
+-	smsp = msgb_put(msg, sms_vp);
++	/* TP-VP, one octet: here the code itself */
++	smsp = msgb_put(msg, 1);
++	*smsp = sms->validity_minutes;
+ 
+ 	/* generate TP-UDL */
+@@ -673,5 +724,7 @@
+ 
+ 	/* allocate transaction with dummy reference */
+-	transaction_id = trans_assign_trans_id(ms, GSM48_PDISC_SMS, 0);
++	transaction_id = kept.ms == ms ? (kept.ti + 1) % 7 : -1;
++	if (transaction_id < 0 || trans_find_by_id(ms, GSM48_PDISC_SMS, transaction_id))
++		transaction_id = trans_assign_trans_id(ms, GSM48_PDISC_SMS, 0);
+ 	if (transaction_id < 0) {
+ 		LOGP(DLSMS, LOGL_ERROR, "No transaction ID available\n");
+@@ -693,4 +746,5 @@
+ 	trans->sms.sms = sms;
+ 	trans->sms.sapi = UM_SAPI_SMS;
++	osmo_timer_del(&kept.timer);
+ 
+ 	msg = gsm411_msgb_alloc();
+@@ -698,5 +752,5 @@
+ 	/* RP-SMMA has no addresses and no TPDU. */
+ 	if (!sms_sca) {
+-		gsm411_push_rp_header(msg, GSM411_MT_RP_SMMA_MO, sms->msg_ref);
++		gsm411_push_rp_header(msg, GSM411_MT_RP_SMMA_MO, osmo_l23_sms_rp_ref(sms));
+ 		return gsm411_smr_send(&trans->sms.smr_inst, GSM411_SM_RL_DATA_REQ, msg);
+ 	}
+@@ -734,5 +788,5 @@
+ 	LOGP(DLSMS, LOGL_INFO, "TX: SMS DELIVER\n");
+ 
+-	gsm411_push_rp_header(msg, GSM411_MT_RP_DATA_MO, sms->msg_ref);
++	gsm411_push_rp_header(msg, GSM411_MT_RP_DATA_MO, osmo_l23_sms_rp_ref(sms));
+ 	return gsm411_smr_send(&trans->sms.smr_inst, GSM411_SM_RL_DATA_REQ,
+ 		msg);
+@@ -791,4 +845,8 @@
+ 		break;
+ 	case GSM411_MMSMS_DATA_REQ:
++		if (trans == keep && cp_msg_type == GSM411_MT_CP_ACK) {
++			msgb_free(msg);
++			break;
++		}
+ 		gsm411_push_cp_header(msg, trans->protocol,
+ 			trans->transaction_id, cp_msg_type);
+@@ -801,4 +859,17 @@
+ 		LOGP(DLSMS, LOGL_INFO, "Got MMSMS_REL_REQ, destroying "
+ 			"transaction.\n");
++		if (trans == keep) {
++			gsm411_release_kept(true);
++			kept.ms = trans->ms;
++			kept.ref = trans->callref;
++			kept.ti = trans->transaction_id;
++			kept.sapi = trans->sms.sapi;
++			osmo_timer_setup(&kept.timer, gsm411_kept_timeout, NULL);
++			osmo_timer_schedule(&kept.timer, KEEP_S, 0);
++			msgb_free(msg);
++			trans->callref = 0;
++			trans_free(trans);
++			break;
++		}
+ 		/* The SMC provided the release. gsm411_trans_free sends another. */
+ 		rc = gsm411_to_mm(msg, trans, msg_type);
+@@ -878,5 +949,5 @@
+ 		    msgb_l3len(msg) >= sizeof(*gh) + sizeof(struct gsm411_rp_hdr)) {
+ 			const struct gsm411_rp_hdr *rp = (const void *)gh->data;
+-			if (rp->msg_ref != trans->sms.sms->msg_ref) {
++			if (rp->msg_ref != osmo_l23_sms_rp_ref(trans->sms.sms)) {
+ 				switch (rp->msg_type & 7) {
+ 				case GSM411_MT_RP_ERROR_MT:
+@@ -917,5 +988,6 @@
+ 	struct osmocom_ms *ms = trans->ms;
+ 	struct gsm48_hdr *gh = msgb_l3(msg);
+-	int msg_type = gh->msg_type & 0xbf;
++	const struct gsm411_rp_hdr *rp = (const struct gsm411_rp_hdr *)gh->data;
++	int rc, msg_type = gh->msg_type & 0xbf;
+ 	uint8_t transaction_id = ((gh->proto_discr & 0xf0) ^ 0x80) >> 4;
+ 		/* flip */
+@@ -951,5 +1023,15 @@
+ 		}
+ 	}
+-	return gsm411_smc_recv(&trans->sms.smc_inst, mmsms_msg, msg, msg_type);
++	if (msg_type == GSM411_MT_CP_DATA && trans->sms.sms &&
++	    trans->sms.smc_inst.cp_state == GSM411_CPS_MM_ESTABLISHED &&
++	    trans->sms.smr_inst.rp_state == GSM411_RPS_WAIT_FOR_RP_ACK &&
++	    msgb_l3len(msg) >= sizeof(*gh) + sizeof(*rp) &&
++	    rp->msg_ref == osmo_l23_sms_rp_ref(trans->sms.sms) &&
++	    ((rp->msg_type & 7) == GSM411_MT_RP_ACK_MT || (rp->msg_type & 7) == GSM411_MT_RP_ERROR_MT) &&
++	    osmo_l23_sms_more(trans->sms.sms))
++		keep = trans;
++	rc = gsm411_smc_recv(&trans->sms.smc_inst, mmsms_msg, msg, msg_type);
++	keep = NULL;
++	return rc;
+ }
+ 
+@@ -963,4 +1045,13 @@
+ 	int rc = 0;
+ 
++	if (kept.ms == ms && mmh->ref == kept.ref) {
++		/* Lost, or the network repeats its CP-DATA: the next message answers it. */
++		if (msg_type == GSM48_MMSMS_REL_IND || msg_type == GSM48_MMSMS_ERR_IND) {
++			kept.ms = NULL;
++			osmo_timer_del(&kept.timer);
++		}
++		return 0;
++	}
++
+ 	trans = trans_find_by_callref(ms, GSM48_PDISC_SMS, mmh->ref);
+ 	if (!trans) {
+@@ -984,4 +1075,5 @@
+ 		rc = gsm411_smc_recv(&trans->sms.smc_inst, GSM411_MMSMS_EST_CNF,
+ 			msg, 0);
++		gsm411_release_kept(false);
+ 		break;
+ 	case GSM48_MMSMS_EST_IND:
+@@ -992,4 +1084,6 @@
+ 	case GSM48_MMSMS_ERR_IND:
+ 		LOGP(DLSMS, LOGL_INFO, "MM connection released.\n");
++		if (trans->sms.sms)
++			gsm411_release_kept(true);
+ 		trans_free(trans);
+ 		break;

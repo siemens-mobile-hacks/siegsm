@@ -94,6 +94,7 @@ int siegsm_sms_encode(const char *text, struct siegsm_sms_data *out) {
 	if (!out || !used)
 		return -EINVAL;
 	memset(out, 0, sizeof(*out));
+	out->validity = 0xff;
 	out->dcs = limit == 70 ? 8 : 0;
 	const unsigned char *p = (const unsigned char *)text;
 	while (*p) {
@@ -142,7 +143,7 @@ int siegsm_sms_split(const char *text, uint16_t ref, struct siegsm_sms_data *out
 			left = ucs ? 133 : 152;
 			if (out) {
 				part = out + count - 1;
-				*part = (struct siegsm_sms_data){.udhi = 1, .dcs = ucs ? 8 : 0,
+				*part = (struct siegsm_sms_data){.udhi = 1, .validity = 0xff, .dcs = ucs ? 8 : 0,
 				        .udl = ucs ? 7 : 8, .data = {6, 8, 4, ref >> 8, ref & 255, 0, count}};
 			}
 		}

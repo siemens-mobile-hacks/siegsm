@@ -154,6 +154,8 @@ osmocom-bb src/host/layer23, the in-process build (OSMO_PORT=inproc) only:
                                    (common/sim.c, as the next one)
   sim-files.patch                  brings an invalidated EF-IMSI and EF-LOCI back, and tells the port
                                    about each file it selects
+  mobile-sms-send.patch            validity period, repeats and the connection kept between the parts
+                                   of a long message (mobile/gsm411_sms.c, after mobile-sms.patch)
   mobile-dtmf.patch                keypad tones are queued and recover after a rejection
                                    (mobile/mnccms.c, as the next two)
   mobile-emergency-bearer.patch    EMERGENCY SETUP with the bearer capability

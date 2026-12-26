@@ -289,7 +289,7 @@ if(TARGET l23_common)
 	add_test(NAME osmocom.mncc COMMAND test_mncc)
 
 	add_executable(test_sms_rp test_sms_rp.c "${inproc}/l23_sms.c" "${l23}/src/mobile/transaction.c")
-	osmo_mobile_patch(test_sms_rp sms gsm411_sms.c)
+	osmo_mobile_patch(test_sms_rp sms gsm411_sms.c ${SIEGSM_SMS_PATCHES})
 	target_include_directories(test_sms_rp PRIVATE "${siegsm_inc}" "${sms_root}/include" "${l23}/include")
 	target_link_libraries(test_sms_rp PRIVATE osmo_flags osmo_gsm pthread)
 	add_test(NAME osmocom.sms_rp COMMAND test_sms_rp)
