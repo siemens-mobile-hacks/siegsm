@@ -293,6 +293,17 @@ static void test_better_network(void) {
 	assert(on(1, 2) && !osmo_timer_pending(&plmn->timer));
 }
 
+static void test_limited(void) {
+	start(0, 0);
+	event(GSM322_EVENT_SWITCH_ON);
+	assert(plmn->state == GSM322_A4_WAIT_FOR_PLMN);
+	assert(plmn->plmn.mcc == 1 && plmn->plmn.mnc == 1 && !plmn->plmn.mnc_3_digits);
+	assert(gsm322_home_plmn("310260123456789").mnc == 260);
+	air[0] = (struct air){30, 1, 1, 5};
+	fire(&cs->timer);
+	assert(on(1, 1));
+}
+
 int main(void) {
 	osmo_init_logging2(NULL, &log_info);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
@@ -300,5 +311,6 @@ int main(void) {
 	test_pause();
 	test_refused_area();
 	test_better_network();
+	test_limited();
 	return 0;
 }

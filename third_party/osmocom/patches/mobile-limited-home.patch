@@ -1,0 +1,47 @@
+mobile: without a last network, wait for the home network
+
+The empty last network was copied instead.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
+@@ -1115,6 +1115,22 @@ static int gsm322_a_go_wait_for_plmns(struct osmocom_ms *ms, struct msgb *msg)
+ 	return 0;
+ }
+ 
++/* The length of the MNC isn't known: three digits in the USA only, like siegsm_plmn_match(). */
++static struct osmo_plmn_id gsm322_home_plmn(const char *imsi)
++{
++	struct osmo_plmn_id home = {};
++
++	if (strlen(imsi) < 6)
++		return home;
++	home.mcc = (imsi[0] - '0') * 100 + (imsi[1] - '0') * 10 + imsi[2] - '0';
++	home.mnc = (imsi[3] - '0') * 10 + imsi[4] - '0';
++	home.mnc_3_digits = home.mcc >= 310 && home.mcc <= 316;
++	if (home.mnc_3_digits)
++		home.mnc = home.mnc * 10 + imsi[5] - '0';
++
++	return home;
++}
++
+ /* no (more) PLMN in list */
+ static int gsm322_a_no_more_plmn(struct osmocom_ms *ms, struct msgb *msg)
+ {
+@@ -1139,7 +1155,7 @@ static int gsm322_a_no_more_plmn(struct osmocom_ms *ms, struct msgb *msg)
+ 		if (subscr->sim_valid) {
+ 			LOGP(DPLMN, LOGL_INFO, "Not any PLMN allowable. "
+ 				"Do limited search with HPLMN.\n");
+-			memcpy(&plmn->plmn, &subscr->plmn, sizeof(struct osmo_plmn_id));
++			plmn->plmn = gsm322_home_plmn(subscr->imsi);
+ 		} else {
+ 			LOGP(DPLMN, LOGL_INFO, "Not any PLMN allowable. "
+ 				"Do limited search with no PLMN.\n");
+@@ -2393,7 +2409,7 @@ static int gsm322_cs_store(struct osmocom_ms *ms)
+ 	  || cs->state == GSM322_C8_ANY_CELL_RESEL
+ 	  || cs->state == GSM322_C9_CHOOSE_ANY_CELL)
+ 	 && plmn->state == GSM322_A4_WAIT_FOR_PLMN
+-	 && (osmo_plmn_cmp(&s->lai.plmn, &plmn->plmn) == 0)) {
++	 && siegsm_plmn_match(&s->lai.plmn, &plmn->plmn)) {
+ 		LOGP(DCS, LOGL_INFO, "Candidate network to become available "
+ 			"again\n");
+ 		found = gsm322_cs_select(ms, cs->arfci, &s->lai.plmn, 0);
