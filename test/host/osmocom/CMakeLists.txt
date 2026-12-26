@@ -76,7 +76,11 @@ if(TARGET osmo_gprs_rlcmac)
 			release_uplink release_uplink_polled release_poll_lost release_uplink_of_both release_downlink
 			release_downlink_alone release_uplink_normal release_uplink_at_once release_others slot_released slot_kept
 			window_lost window_acknowledged window_lost_both
-			reject_request reject_without_wait reject_new_cell reject_in_downlink reject_others)
+			reject_request reject_without_wait reject_new_cell reject_in_downlink reject_others
+			uplink_moves uplink_new_usf uplink_starts_later uplink_polls_left uplink_finishing uplink_keeps_rest
+			uplink_twice uplink_refused uplink_other_slot uplink_others request_answered request_refused
+			downlink_keeps_window downlink_moves downlink_successor downlink_refused downlink_without_tfi
+			index_waits index_waited_for released_before_start)
 		add_test(NAME osmocom.packet_order_${mode} COMMAND test_packet_order ${mode})
 	endforeach()
 endif()
@@ -407,6 +411,17 @@ if(TARGET l23_mobile)
 	target_link_libraries(test_circuit_access PRIVATE l23_common osmo_flags pthread m)
 	add_dependencies(test_circuit_access test_packet_data)
 	add_test(NAME osmocom.circuit_access COMMAND test_circuit_access)
+
+	add_executable(test_packet_carriers test_packet_carriers.c "${inproc}/l23_packet_carriers.c"
+		"${inproc}/l1ctl_inproc.c")
+	target_include_directories(test_packet_carriers BEFORE PRIVATE ${gprs_inc})
+	target_include_directories(test_packet_carriers PRIVATE "${inproc}" "${siegsm_inc}" "${l23}/include"
+		"${FW89_OSMOCOM_SRC}/osmocom-bb/include")
+	target_compile_options(test_packet_carriers PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
+	target_link_options(test_packet_carriers PRIVATE -Wl,--gc-sections)
+	target_link_libraries(test_packet_carriers PRIVATE osmo_gprs_rlcmac l23_common osmo_flags pthread m)
+	add_dependencies(test_packet_carriers test_packet_data)
+	add_test(NAME osmocom.packet_carriers COMMAND test_packet_carriers)
 
 	add_executable(test_rr test_rr.c)
 	add_dependencies(test_rr test_rr_source)

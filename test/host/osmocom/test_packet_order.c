@@ -5,6 +5,7 @@
  * coded on the air. Layer 1's side of a change is in test_l1_bridge.c and test_l1_pdch_switch.c.
  */
 #include <assert.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -15,6 +16,7 @@
 #include <osmocom/core/timer_compat.h>
 #include <osmocom/gprs/rlcmac/csn1_defs.h>
 #include <osmocom/gprs/rlcmac/gre.h>
+#include <osmocom/gprs/rlcmac/rlc_window_dl.h>
 #include <osmocom/gprs/rlcmac/rlc_window_ul.h>
 #include <osmocom/gprs/rlcmac/rlcmac.h>
 #include <osmocom/gprs/rlcmac/rlcmac_dec.h>
@@ -51,9 +53,59 @@ static struct {
 	uint32_t start;
 } ul_cfg, dl_cfg;
 
+/* The frame from which the orders hold, and an index that waits for it. */
+static uint32_t param_start = UINT32_MAX;
+static struct {
+	bool waits;
+	uint8_t index, tn;
+	uint32_t start;
+} later;
+static uint8_t advance = NONE;
+static uint32_t advance_start;
+
+void osmo_l23_packet_param_start(uint32_t start_fn) { param_start = start_fn; }
+
+void osmo_l23_packet_ta(uint8_t ta) {
+	advance = ta;
+	advance_start = param_start;
+}
+
 void osmo_l23_packet_ta_index(uint8_t index, uint8_t tn, bool wide) {
+	if (param_start != UINT32_MAX) {
+		later.waits = true;
+		later.index = index;
+		later.tn = tn;
+		later.start = param_start;
+		return;
+	}
 	ta_index = index;
 	ta_index_tn = tn;
+}
+
+static void frame(uint32_t fn) {
+	if (!later.waits || fn < later.start)
+		return;
+	ta_index = later.index;
+	ta_index_tn = later.tn;
+	later.waits = false;
+}
+
+/* The assignments' channels, as port/inproc/l23_gprs.c gets them, and what it says to them. */
+static struct {
+	unsigned n;
+	uint32_t start;
+	uint8_t slots;
+	bool moves, carriers;
+} asked;
+static int carriers_answer;
+
+int osmo_l23_packet_assignment(uint32_t start_fn, uint8_t slots, bool moves, const Frequency_Parameters_t *freq) {
+	asked.n++;
+	asked.start = start_fn;
+	asked.slots = slots;
+	asked.moves = moves;
+	asked.carriers = freq && freq->UnionType == 0 && freq->u.ARFCN == 77 && freq->TSC == 3;
+	return carriers_answer;
 }
 
 static struct gprs_rlcmac_entity *gre(void) {
@@ -137,7 +189,9 @@ static void run(double seconds) {
 /* What goes out in the uplink block at fn, when the last block received named this USF. */
 static int rts_on(uint8_t tn, uint32_t fn, uint8_t usf) {
 	block_len = 0;
+	frame(fn - 9);
 	osmo_gprs_rlcmac_prim_lower_up(osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_rts_ind(tn, fn, usf));
+	frame(fn);
 	if (!block_len)
 		return NOTHING;
 	if (block_len < 23)
@@ -155,11 +209,13 @@ static uint32_t next_block(uint32_t fn) {
 }
 
 /* Nothing goes out in any of these blocks, whoever they are given to. */
-static void silent(uint32_t fn, unsigned blocks) {
+static void silent_on(uint8_t tn, uint32_t fn, unsigned blocks) {
 	for (; blocks; blocks--, fn = next_block(fn))
 		for (uint8_t usf = 0; usf < 8; usf++)
-			assert(rts(fn, usf) == NOTHING);
+			assert(rts_on(tn, fn, usf) == NOTHING);
 }
+
+static void silent(uint32_t fn, unsigned blocks) { silent_on(TS, fn, blocks); }
 
 static void send_len(uint8_t mark, size_t len) {
 	uint8_t llc[1500] = {0x01, 0xc0, mark};
@@ -212,6 +268,13 @@ static void assign_uplink(uint8_t index) {
 	assert(grr == TRANSFER && gre()->ul_tbf && gre()->ul_tbf->cur_alloc.ul_tfi == UL_TFI);
 }
 
+/* A block at fn, which layer 1 has four frames later. */
+static void receive(uint8_t tn, uint32_t fn, uint8_t data[23]) {
+	frame(fn + 4);
+	osmo_gprs_rlcmac_prim_lower_up(osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_data_ind(tn, fn, 0, 0, 0, data, 23));
+	frame(fn + 4);
+}
+
 static void pacch_on(uint8_t tn, RlcMacDownlink_t *msg, uint8_t type, uint32_t fn) {
 	uint8_t data[23];
 	struct bitvec v = {.data = data, .data_len = sizeof(data)};
@@ -221,8 +284,7 @@ static void pacch_on(uint8_t tn, RlcMacDownlink_t *msg, uint8_t type, uint32_t f
 	msg->USF = 7;
 	msg->u.MESSAGE_TYPE = type;
 	assert(osmo_gprs_rlcmac_encode_downlink(&v, msg) == 0);
-	osmo_gprs_rlcmac_prim_lower_up(
-	        osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_data_ind(tn, fn, 0, 0, 0, data, sizeof(data)));
+	receive(tn, fn, data);
 }
 
 static void pacch(RlcMacDownlink_t *msg, uint8_t type, uint32_t fn) { pacch_on(TS, msg, type, fn); }
@@ -269,7 +331,7 @@ static void downlink_data(uint32_t fn, unsigned bsn, bool last) {
 	d[1] = (uint8_t)(DL_TFI << 1 | last);
 	d[2] = (uint8_t)(bsn << 1);
 	d[3] = 5 << 2 | 1;
-	osmo_gprs_rlcmac_prim_lower_up(osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_data_ind(TS, fn, 0, 0, 0, d, sizeof(d)));
+	receive(TS, fn, d);
 }
 
 /* One in the middle that asks for an acknowledgement 13 frames later. */
@@ -281,7 +343,7 @@ static void downlink_data_polled(uint32_t fn, unsigned bsn) {
 	d[1] = DL_TFI << 1;
 	d[2] = (uint8_t)(bsn << 1);
 	d[3] = 5 << 2 | 1;
-	osmo_gprs_rlcmac_prim_lower_up(osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_data_ind(TS, fn, 0, 0, 0, d, sizeof(d)));
+	receive(TS, fn, d);
 }
 
 /* An uplink TBF past its contention resolution, that has more to send than the test needs. */
@@ -364,9 +426,10 @@ static void index_downlink_again(void) {
 	uint32_t fn = both_run(3, 12);
 
 	assign_downlink_pacch(fn, 7);
-	run(0.1);
+	assert(rts(fn + 13, 7) == NOTHING);
 	assert(gre()->dl_tbf && ta_index == 7);
 	assign_downlink_pacch(fn + 13, NONE);
+	assert(rts(fn + 26, 7) == NOTHING);
 	assert(ta_index == 3);
 }
 
@@ -714,8 +777,7 @@ static void reject_others(void) {
 	memset(garbage, 0xff, sizeof(garbage));
 	garbage[0] = 0x47;
 	garbage[1] = OSMO_GPRS_RLCMAC_DL_MSGT_PACKET_ACCESS_REJECT << 2;
-	osmo_gprs_rlcmac_prim_lower_up(
-	        osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_data_ind(TS, fn, 0, 0, 0, garbage, sizeof(garbage)));
+	receive(TS, fn, garbage);
 	assert(gre()->ul_tbf);
 	reject(fn, BY_TLLI, 0, false);
 	assert(!gre()->ul_tbf);
@@ -727,6 +789,526 @@ static void reject_others(void) {
 	pacch(uplink_ack(1, true), ACK_NACK, DATA + 1304);
 	run(0.5);
 	assert(requests == 3);
+}
+
+/* RAD2-2, RAD2-4, TS 44.060 8.1.1.1.2, 8.1.2.1, 11.2.7 and 11.2.29: assignments during a transfer. */
+#define NEW_TS  4u
+#define NEW_TFI 12u
+#define NEW_USF 5u
+
+/* The start as the message has it: absolute (k < 0, TS 44.018 10.5.2.38) or k blocks after the message. */
+static Starting_Frame_Number_t at(uint32_t fn) {
+	Starting_Frame_Number_t s = {.UnionType = 0};
+
+	s.u.StartingTime.N32 = fn / 1326 % 32;
+	s.u.StartingTime.N51 = fn % 51;
+	s.u.StartingTime.N26 = fn % 26;
+	return s;
+}
+
+#define CARRIER ((Frequency_Parameters_t){.TSC = 3, .UnionType = 0, .u.ARFCN = 77})
+
+static struct ulass {
+	RlcMacDownlink_t msg;
+	PUA_GPRS_t *g;
+	Dynamic_Allocation_t *da;
+} ul;
+
+/* For our TFI: another USF and TFI on this timeslot, CS-2. */
+static void uplink_assignment(uint8_t tn) {
+	memset(&ul, 0, sizeof(ul));
+	ul.msg.u.Packet_Uplink_Assignment.ID.u.Global_TFI.u.UPLINK_TFI = UL_TFI;
+	ul.g = &ul.msg.u.Packet_Uplink_Assignment.u.PUA_GPRS_Struct;
+	ul.g->CHANNEL_CODING_COMMAND = 1;
+	ul.g->UnionType = 1;
+	ul.da = &ul.g->u.Dynamic_Allocation;
+	ul.da->Exist_UPLINK_TFI_ASSIGNMENT = 1;
+	ul.da->UPLINK_TFI_ASSIGNMENT = NEW_TFI;
+	ul.da->u.Timeslot_Allocation[tn].Exist = 1;
+	ul.da->u.Timeslot_Allocation[tn].USF_TN = NEW_USF;
+}
+
+static void uplink_index(uint8_t index) {
+	ul.g->Packet_Timing_Advance = (Packet_Timing_Advance_t){.Exist_TIMING_ADVANCE_VALUE = 1,
+	                                                         .TIMING_ADVANCE_VALUE = 21,
+	                                                         .Exist_IndexAndtimeSlot = 1,
+	                                                         .TIMING_ADVANCE_INDEX = index,
+	                                                         .TIMING_ADVANCE_TIMESLOT_NUMBER = TS};
+}
+
+static void send_uplink_assignment(uint32_t fn, int rrbp) {
+	ul.msg.SP = rrbp >= 0;
+	ul.msg.RRBP = (uint8_t)(rrbp < 0 ? 0 : rrbp);
+	pacch(&ul.msg, OSMO_GPRS_RLCMAC_DL_MSGT_PACKET_UPLINK_ASSIGNMENT, fn);
+}
+
+static uint8_t data_tfi(void) { return block[1] >> 1 & 31; }
+static uint8_t data_bsn(void) { return block[2] >> 1; }
+
+/* The uplink block at fn with the old USF, and with the new one. */
+static void old_sends(uint32_t fn, uint8_t bsn) {
+	assert(rts(fn, NEW_USF) == NOTHING);
+	assert(rts(fn, UL_USF) == A_DATA && data_tfi() == UL_TFI && data_bsn() == bsn && block_len == 23);
+}
+
+static void new_sends(uint8_t tn, uint32_t fn, uint8_t bsn) {
+	assert(rts_on(tn, fn, UL_USF) == NOTHING);
+	assert(rts_on(tn, fn, NEW_USF) == A_DATA && data_tfi() == NEW_TFI && data_bsn() == bsn && block_len > 23);
+}
+
+/* The poll's answer and one more old block, and then the other timeslot. */
+static void uplink_moves(void) {
+	uint32_t fn = uplink_runs(3), start = next_block(next_block(fn + 13));
+
+	uplink_assignment(NEW_TS);
+	uplink_index(6);
+	send_uplink_assignment(fn, 0);
+	assert(asked.n == 1 && asked.start == start && asked.slots == 0x80 >> NEW_TS && asked.moves && !asked.carriers);
+	assert(ul_cfg.start == start && ul_cfg.mask == 1 << NEW_TS && ul_cfg.usf == NEW_USF);
+	assert(advance == 21 && advance_start == start);
+	assert(rts(fn + 13, 7) == CTRL_ACK);
+	old_sends(next_block(fn + 13), 2);
+	assert(ta_index == 3);
+	silent(start, 3);
+	assert(ta_index == 6);
+	new_sends(NEW_TS, next_block(start), 3);
+	silent(next_block(start), 5);
+	silent_on(NEW_TS - 1, next_block(start), 5);
+	run(0.3);
+	assert(!releases && requests == 1);
+}
+
+/* Not polled for, on the same timeslot: the new USF from the third block on. */
+static void uplink_new_usf(void) {
+	uint32_t fn = uplink_runs(3);
+
+	uplink_assignment(TS);
+	send_uplink_assignment(fn, 1);
+	assert(ul_cfg.start == fn + 13 && ul_cfg.usf == NEW_USF && ul_cfg.mask == 1 << TS);
+	new_sends(TS, fn + 13, 2);
+	assert(rts(fn + 17 + (fn % 13 > 7), 7) == CTRL_ACK);
+	assert(ta_index == NONE); /* the assignment has none */
+	/* What the network acknowledges under the new TFI */
+	pacch(uplink_ack(3, false), ACK_NACK, fn + 26); /* another phone's now */
+	assert(gre()->ul_tbf->ulw->v_a == 1);
+	RlcMacDownlink_t *ack = uplink_ack(3, false);
+	ack->u.Packet_Uplink_Ack_Nack.UPLINK_TFI = NEW_TFI;
+	pacch(ack, ACK_NACK, fn + 30);
+	assert(gre()->ul_tbf->ulw->v_a == 3);
+}
+
+/* 12.21: both codings of the starting time. The old resources until there, and other carriers after it. */
+static void uplink_starts_later(void) {
+	uint32_t fn = uplink_runs(3), start = fn - fn % 13 + 65;
+	uint8_t bsn = 2;
+
+	uplink_assignment(TS);
+	uplink_index(6);
+	ul.g->Exist_Frequency_Parameters = 1;
+	ul.g->Frequency_Parameters = CARRIER;
+	ul.da->Exist_TBF_Starting_Time = 1;
+	ul.da->TBF_Starting_Time = at(start);
+	send_uplink_assignment(fn, -1);
+	assert(asked.start == start && asked.moves && asked.carriers && ul_cfg.start == start);
+	for (uint32_t b = next_block(fn + 12); b < start; b = next_block(b))
+		old_sends(b, bsn++);
+	assert(ta_index == 3 && data_tfi() == UL_TFI);
+	new_sends(TS, start, bsn++);
+	fn = start + 4;
+	uplink_assignment(TS);
+	ul.msg.u.Packet_Uplink_Assignment.ID.u.Global_TFI.u.UPLINK_TFI = NEW_TFI;
+	ul.da->UPLINK_TFI_ASSIGNMENT = UL_TFI;
+	ul.da->u.Timeslot_Allocation[TS].USF_TN = UL_USF;
+	ul.g->CHANNEL_CODING_COMMAND = 0;
+	ul.da->Exist_TBF_Starting_Time = 1;
+	ul.da->TBF_Starting_Time = (Starting_Frame_Number_t){.UnionType = 1, .u.k = 9};
+	send_uplink_assignment(fn, -1);
+	assert(asked.start > fn + 13 && asked.start == ul_cfg.start);
+	for (uint32_t b = fn + 13; b < asked.start; b = next_block(b))
+		new_sends(TS, b, bsn++);
+	old_sends(asked.start, bsn);
+}
+
+/* The old carrier's polls for blocks after the change: another phone's there. */
+static void uplink_polls_left(void) {
+	uint32_t fn = uplink_runs(3), start = fn - fn % 13 + 65;
+	RlcMacDownlink_t *ack;
+
+	uplink_assignment(TS);
+	ul.g->Exist_Frequency_Parameters = 1;
+	ul.g->Frequency_Parameters = CARRIER;
+	ul.da->Exist_TBF_Starting_Time = 1;
+	ul.da->TBF_Starting_Time = at(start);
+	send_uplink_assignment(fn, 0);
+	assert(rts(fn + 13, 7) == CTRL_ACK);
+	ack = uplink_ack(2, false);
+	ack->SP = 1;
+	pacch(ack, ACK_NACK, start - 18); /* its poll is the last block before the change */
+	assert(rts(start - 5, 7) == CTRL_ACK);
+	ack = uplink_ack(2, false);
+	ack->SP = 1;
+	pacch(ack, ACK_NACK, start - 5);
+	assert(rts(start, 7) == NOTHING && rts(start + 8, 7) == NOTHING);
+	new_sends(TS, start + 13, 2);
+	/* and the new one's are answered */
+	ack = uplink_ack(2, false);
+	ack->SP = 1;
+	ack->u.Packet_Uplink_Ack_Nack.UPLINK_TFI = NEW_TFI;
+	pacch(ack, ACK_NACK, start + 13);
+	assert(rts(start + 26, 7) == CTRL_ACK);
+}
+
+/* Everything sent, not yet acknowledged: its blocks go on being repeated with the new USF. */
+static void uplink_finishing(void) {
+	uint32_t fn = DATA;
+
+	send(0x11);
+	assign_uplink(NONE);
+	assert(rts(fn, UL_USF) == A_DATA && (block[0] >> 2 & 15) == 0);
+	assert(gprs_rlcmac_tbf_ul_state(gre()->ul_tbf) == GPRS_RLCMAC_TBF_UL_ST_FINISHED);
+	uplink_assignment(TS);
+	send_uplink_assignment(fn + 4, -1);
+	assert(rts(fn + 17, UL_USF) == NOTHING);
+	assert(rts(fn + 17, NEW_USF) == A_DATA && data_tfi() == NEW_TFI && data_bsn() == 0);
+	run(0.3);
+	assert(gre()->ul_tbf && !releases);
+	RlcMacDownlink_t *ack = uplink_ack(1, true);
+	ack->u.Packet_Uplink_Ack_Nack.UPLINK_TFI = NEW_TFI;
+	pacch(ack, ACK_NACK, fn + 30);
+	assert(!gre()->ul_tbf);
+	silent(fn + 43, 10);
+	/* One that ends gets no new resources. */
+	send_uplink_assignment(fn + 43, 0);
+	silent(fn + 56, 10);
+}
+
+/* EL71 A0E0E622: what is left out stays. */
+static void uplink_keeps_rest(void) {
+	uint32_t fn = uplink_runs(3);
+
+	uplink_assignment(TS);
+	ul.da->Exist_UPLINK_TFI_ASSIGNMENT = 0;
+	ul.da->u.Timeslot_Allocation[TS].Exist = 0;
+	send_uplink_assignment(fn, -1);
+	assert(asked.slots == 0x80 >> TS);
+	assert(rts(fn + 13, NEW_USF) == NOTHING);
+	assert(rts(fn + 13, UL_USF) == A_DATA && data_tfi() == UL_TFI && block_len > 23);
+}
+
+/* Of two assignments the second counts, also when the first hasn't started. */
+static void uplink_twice(void) {
+	uint32_t fn = uplink_runs(3), start = fn - fn % 13 + 65;
+
+	uplink_assignment(NEW_TS);
+	ul.da->Exist_TBF_Starting_Time = 1;
+	ul.da->TBF_Starting_Time = at(start);
+	send_uplink_assignment(fn, -1);
+	uplink_assignment(NEW_TS - 1);
+	ul.da->Exist_TBF_Starting_Time = 1;
+	ul.da->TBF_Starting_Time = at(start + 13);
+	send_uplink_assignment(fn + 13, -1);
+	old_sends(start, 2);
+	silent(start + 13, 2);
+	silent_on(NEW_TS, start + 13, 2);
+	new_sends(NEW_TS - 1, start + 17, 3);
+}
+
+/* Refused by the port: nothing of the message is used, and its poll isn't answered. */
+static void uplink_refused(void) {
+	uint32_t fn = both_run(3, 12);
+
+	uplink_assignment(TS);
+	uplink_index(6);
+	ul.g->Exist_Frequency_Parameters = 1;
+	ul.g->Frequency_Parameters = CARRIER;
+	carriers_answer = -EBUSY; /* not the downlink TBF's carriers */
+	send_uplink_assignment(fn, 0);
+	assert(asked.n == 2 && !asked.moves && asked.carriers);
+	assert(rts(fn + 13, 7) == NOTHING);
+	old_sends(fn + 17, 2);
+	assert(ta_index == 12 && advance == NONE && !later.waits);
+	carriers_answer = -EINVAL;
+	send_uplink_assignment(fn + 26, 0);
+	assert(!gre()->ul_tbf && !gre()->dl_tbf && ta_index == NONE);
+	silent(fn + 39, 20);
+	run(0.1);
+	assert(releases == 1);
+}
+
+/* Two timeslots with the downlink's: the MS has one. */
+static void uplink_other_slot(void) {
+	uint32_t fn = both_run(3, 12);
+
+	uplink_assignment(NEW_TS);
+	carriers_answer = -ENOTSUP;
+	send_uplink_assignment(fn, 0);
+	assert(asked.slots == (0x80 >> TS | 0x80 >> NEW_TS) && !asked.moves);
+	assert(!gre()->ul_tbf && !gre()->dl_tbf);
+	silent(fn + 13, 20);
+	silent_on(NEW_TS, fn + 13, 20);
+}
+
+/* Another phone's, other allocations, and one that isn't one. */
+static void uplink_others(void) {
+	uint32_t fn = uplink_runs(3);
+	uint8_t garbage[23];
+
+	uplink_assignment(TS);
+	uplink_index(6);
+	ul.msg.u.Packet_Uplink_Assignment.ID.u.Global_TFI.u.UPLINK_TFI = UL_TFI + 1;
+	send_uplink_assignment(fn, 0);
+	ul.msg.u.Packet_Uplink_Assignment.ID.UnionType = 1;
+	ul.msg.u.Packet_Uplink_Assignment.ID.u.TLLI = OUR_TLLI ^ 1;
+	send_uplink_assignment(fn, 0);
+	uplink_assignment(TS);
+	uplink_index(6);
+	ul.g->UnionType = 2;
+	memset(&ul.g->u, 0, sizeof(ul.g->u));
+	ul.g->u.Single_Block_Allocation.TIMESLOT_NUMBER = TS;
+	send_uplink_assignment(fn, 0);
+	memset(garbage, 0xff, sizeof(garbage));
+	garbage[0] = 0x47;
+	garbage[1] = OSMO_GPRS_RLCMAC_DL_MSGT_PACKET_UPLINK_ASSIGNMENT << 2;
+	receive(TS, fn, garbage);
+	assert(!asked.n && advance == NONE && ta_index == 3 && !later.waits);
+	assert(rts(fn + 13, 7) == NOTHING);
+	old_sends(fn + 17, 2);
+}
+
+/* The answer to a PACKET RESOURCE REQUEST with carriers: nothing before its start, all of it there. */
+static void request_answered(void) {
+	uint32_t fn = request_uplink(), start = next_block(next_block(fn + 13));
+
+	uplink_assignment(NEW_TS);
+	ul.msg.u.Packet_Uplink_Assignment.ID.UnionType = 1;
+	ul.msg.u.Packet_Uplink_Assignment.ID.u.TLLI = OUR_TLLI;
+	ul.g->Exist_Frequency_Parameters = 1;
+	ul.g->Frequency_Parameters = CARRIER;
+	send_uplink_assignment(fn, 0);
+	assert(asked.start == start && asked.moves && asked.carriers && ul_cfg.start == start);
+	assert(rts(fn + 13, 7) == CTRL_ACK);
+	silent(next_block(fn + 13), 4);
+	new_sends(NEW_TS, start + 13, 0);
+	assert(memchr(block, 0x22, block_len));
+}
+
+static void request_refused(void) {
+	uint32_t fn = request_uplink();
+
+	uplink_assignment(TS);
+	ul.msg.u.Packet_Uplink_Assignment.ID.UnionType = 1;
+	ul.msg.u.Packet_Uplink_Assignment.ID.u.TLLI = OUR_TLLI;
+	ul.da->Exist_UPLINK_TFI_ASSIGNMENT = 0;
+	send_uplink_assignment(fn, 0);
+	assert(!gre()->ul_tbf);
+	silent(fn + 13, 20);
+	access_again(0x22, DATA + 1300);
+}
+
+static RlcMacDownlink_t dl;
+static Packet_Downlink_Assignment_t *dla;
+
+static void downlink_assignment(uint8_t tn) {
+	memset(&dl, 0, sizeof(dl));
+	dla = &dl.u.Packet_Downlink_Assignment;
+	dla->ID.u.Global_TFI.UnionType = 1;
+	dla->ID.u.Global_TFI.u.DOWNLINK_TFI = DL_TFI;
+	dla->TIMESLOT_ALLOCATION = 0x80 >> tn;
+	dla->Exist_DOWNLINK_TFI_ASSIGNMENT = 1;
+	dla->DOWNLINK_TFI_ASSIGNMENT = NEW_TFI;
+}
+
+static void send_downlink_assignment(uint32_t fn, int rrbp) {
+	dl.SP = rrbp >= 0;
+	dl.RRBP = (uint8_t)(rrbp < 0 ? 0 : rrbp);
+	pacch(&dl, OSMO_GPRS_RLCMAC_DL_MSGT_PACKET_DOWNLINK_ASSIGNMENT, fn);
+}
+
+static void downlink_block(uint8_t tn, uint32_t fn, uint8_t tfi, uint8_t bsn, bool poll) {
+	uint8_t d[23];
+
+	memset(d, 0x2b, sizeof(d));
+	d[0] = poll ? 0x0f : 0x07;
+	d[1] = (uint8_t)(tfi << 1);
+	d[2] = (uint8_t)(bsn << 1);
+	d[3] = 5 << 2 | 1;
+	receive(tn, fn, d);
+}
+
+#define DL_ACK OSMO_GPRS_RLCMAC_UL_MSGT_PACKET_DOWNLINK_ACK_NACK
+
+/* The downlink TBF alone, after an uplink one that ended. Three blocks received. */
+static uint32_t downlink_runs(void) {
+	uint32_t fn = DATA;
+
+	send(0x11);
+	assign_uplink(NONE);
+	assign_downlink_pacch(fn - 26, 12);
+	assert(rts(fn, UL_USF) == A_DATA);
+	pacch(uplink_ack(1, true), ACK_NACK, fn + 4);
+	assert(!gre()->ul_tbf && gre()->dl_tbf);
+	for (uint8_t i = 0; i < 3; i++)
+		downlink_block(TS, fn + 13 + 13 * i, DL_TFI, i, false);
+	return fn + 52;
+}
+
+/* 11.2.7, EL71 A0E0F394: with CONTROL_ACK 0 the TBF goes on, its blocks before the start included. */
+static void downlink_keeps_window(void) {
+	uint32_t fn = both_run(3, 12);
+
+	downlink_block(TS, fn, DL_TFI, 1, false);
+	downlink_assignment(TS);
+	send_downlink_assignment(fn, 0);
+	assert(asked.start == fn + 13 && asked.slots == 0x80 >> TS && !asked.moves);
+	assert(rts(fn + 13, 7) == CTRL_ACK);
+	downlink_block(TS, next_block(fn), DL_TFI, 2, false);
+	assert(gre()->dl_tbf->dlw->v_r == 3);
+	old_sends(fn + 17, 2);
+	downlink_block(TS, fn + 13, NEW_TFI, 3, true);
+	assert(gre()->dl_tbf->dlw->v_r == 4 && dl_cfg.start == fn + 13);
+	assert(rts(fn + 26, 7) == DL_ACK);
+	downlink_block(TS, fn + 26, DL_TFI, 4, true); /* another phone's */
+	assert(rts(fn + 39, 7) == NOTHING);
+	run(0.3);
+	assert(gre()->dl_tbf && !releases);
+}
+
+/* To another timeslot and carrier: the polls before the start are answered on the old one. */
+static void downlink_moves(void) {
+	uint32_t fn = downlink_runs(), start = fn - fn % 13 + 65;
+
+	downlink_assignment(NEW_TS);
+	dla->Exist_Frequency_Parameters = 1;
+	dla->Frequency_Parameters = CARRIER;
+	dla->Exist_TBF_Starting_Time = 1;
+	dla->TBF_Starting_Time = at(start);
+	send_downlink_assignment(fn, 3);
+	assert(asked.start == start && asked.moves && asked.carriers && asked.slots == 0x80 >> NEW_TS);
+	assert(dl_cfg.start == start && dl_cfg.mask == 1 << NEW_TS);
+	downlink_block(TS, fn + 4, DL_TFI, 3, true);
+	assert(rts(fn + 17, 7) == DL_ACK && rts(fn + 26, 7) == CTRL_ACK);
+	downlink_block(TS, start - 5, DL_TFI, 4, true); /* its poll is after the change */
+	assert(rts(start + 8, 7) == NOTHING);
+	silent(start, 5);
+	silent_on(NEW_TS, start, 5);
+	downlink_block(NEW_TS, start + 13, NEW_TFI, 5, true);
+	assert(gre()->dl_tbf->dlw->v_r == 6);
+	silent(start + 26, 1);
+	assert(rts_on(NEW_TS, start + 26, 7) == DL_ACK);
+}
+
+/* The TBF ends while its successor waits: the channel stays, and the successor starts with its own window. */
+static void downlink_successor(void) {
+	uint32_t fn = downlink_runs(), start = fn - fn % 13 + 65;
+
+	downlink_data(fn, 3, true);
+	assert(rts(fn + 13, 7) == DL_ACK);
+	downlink_assignment(NEW_TS);
+	dla->CONTROL_ACK = 1;
+	dla->Exist_TBF_Starting_Time = 1;
+	dla->TBF_Starting_Time = at(start);
+	send_downlink_assignment(fn + 13, 0);
+	assert(rts(fn + 26, 7) == CTRL_ACK);
+	run(0.15);
+	assert(!gre()->dl_tbf && !releases);
+	downlink_block(NEW_TS, start, NEW_TFI, 0, true);
+	assert(gre()->dl_tbf && gre()->dl_tbf->dlw->v_r == 1);
+	assert(rts_on(NEW_TS, start + 13, 7) == DL_ACK);
+}
+
+static void downlink_refused(void) {
+	uint32_t fn = both_run(3, 12);
+
+	downlink_assignment(TS); /* another phone's */
+	dla->ID.u.Global_TFI.u.DOWNLINK_TFI = DL_TFI + 1;
+	send_downlink_assignment(fn, 0);
+	downlink_assignment(TS);
+	dla->TIMESLOT_ALLOCATION = 0;
+	send_downlink_assignment(fn, 0);
+	assert(asked.n == 1);
+	downlink_assignment(TS);
+	dla->Exist_Frequency_Parameters = 1;
+	dla->Frequency_Parameters = CARRIER;
+	carriers_answer = -EBUSY;
+	send_downlink_assignment(fn, 0);
+	assert(asked.n == 2 && !asked.moves && asked.carriers);
+	assert(rts(fn + 13, 7) == NOTHING && gre()->dl_tbf && gre()->ul_tbf && ta_index == 12);
+	carriers_answer = -ENOTSUP;
+	send_downlink_assignment(fn + 13, 0);
+	assert(!gre()->dl_tbf && gre()->ul_tbf && ta_index == 3);
+	assert(rts(fn + 26, 7) == NOTHING);
+	old_sends(fn + 30, 2);
+}
+
+static void downlink_without_tfi(void) {
+	uint32_t fn = both_run(3, 12);
+
+	downlink_assignment(TS);
+	dla->Exist_DOWNLINK_TFI_ASSIGNMENT = 0;
+	send_downlink_assignment(fn, 0);
+	assert(!gre()->dl_tbf && gre()->ul_tbf && ta_index == 3);
+	assert(rts(fn + 13, 7) == NOTHING);
+	old_sends(fn + 17, 2);
+}
+
+/* Indexes of both assignments: each waits, the old ones count until then, and a newer one goes before. */
+static void index_waits(void) {
+	uint32_t fn = both_run(3, 12), start = fn - fn % 13 + 65;
+
+	uplink_assignment(TS);
+	uplink_index(6);
+	ul.da->Exist_TBF_Starting_Time = 1;
+	ul.da->TBF_Starting_Time = at(start);
+	send_uplink_assignment(fn, -1);
+	assert(ta_index == 12 && later.waits && later.index == 12 && later.start == start);
+	downlink_assignment(TS);
+	dla->Exist_TBF_Starting_Time = 1;
+	dla->TBF_Starting_Time = at(start);
+	send_downlink_assignment(fn + 13, -1);
+	assert(ta_index == 12 && later.waits && later.index == 6 && later.start == start);
+	old_sends(start - 13, 2);
+	assert(ta_index == 12);
+	new_sends(TS, start, 3);
+	assert(ta_index == 6);
+	/* The downlink TBF ends with its index: the uplink's stays. */
+	tbf_release(start + 4, UL_TFI, true, true, ABNORMAL, -1); /* another phone's by now */
+	assert(gre()->ul_tbf && gre()->dl_tbf && ta_index == 6);
+}
+
+/* The downlink TBF ends before its assignment starts, and the uplink one goes on. */
+static void index_waited_for(void) {
+	uint32_t fn = both_run(3, 12), start = fn - fn % 13 + 65;
+
+	downlink_assignment(TS);
+	dla->Packet_Timing_Advance = (Packet_Timing_Advance_t){
+	        .Exist_IndexAndtimeSlot = 1, .TIMING_ADVANCE_INDEX = 9, .TIMING_ADVANCE_TIMESLOT_NUMBER = TS};
+	dla->Exist_TBF_Starting_Time = 1;
+	dla->TBF_Starting_Time = at(start);
+	send_downlink_assignment(fn, -1);
+	assert(ta_index == 12 && later.waits && later.index == 9);
+	tbf_release(fn + 13, NONE, false, true, ABNORMAL, -1);
+	assert(!gre()->dl_tbf && gre()->ul_tbf && ta_index == 3);
+	old_sends(start, 2);
+	old_sends(start + 13, 3);
+	assert(ta_index == 3);
+}
+
+/* Released before the assignment starts: nothing of it is left. */
+static void released_before_start(void) {
+	uint32_t fn = uplink_runs(3), start = fn - fn % 13 + 65;
+
+	uplink_assignment(NEW_TS);
+	uplink_index(6);
+	ul.da->Exist_TBF_Starting_Time = 1;
+	ul.da->TBF_Starting_Time = at(start);
+	send_uplink_assignment(fn, -1);
+	tbf_release(fn + 13, UL_TFI, true, false, ABNORMAL, 0);
+	assert(rts(fn + 26, 7) == CTRL_ACK);
+	assert(!gre()->ul_tbf && ta_index == NONE && (!later.waits || later.index == NONE));
+	silent_on(NEW_TS, start, 5);
+	silent(start, 5);
+	run(0.3);
+	assert(releases == 1);
 }
 
 int main(int argc, char **argv) {
@@ -746,6 +1328,11 @@ int main(int argc, char **argv) {
 		T(window_lost), T(window_acknowledged), T(window_lost_both),
 		T(reject_request), T(reject_without_wait), T(reject_new_cell),
 		T(reject_in_downlink), T(reject_others),
+		T(uplink_moves), T(uplink_new_usf), T(uplink_starts_later), T(uplink_polls_left),
+		T(uplink_finishing), T(uplink_keeps_rest), T(uplink_twice), T(uplink_refused),
+		T(uplink_other_slot), T(uplink_others), T(request_answered), T(request_refused),
+		T(downlink_keeps_window), T(downlink_moves), T(downlink_successor), T(downlink_refused),
+		T(downlink_without_tfi), T(index_waits), T(index_waited_for), T(released_before_start),
 	};
 
 	assert(argc == 2);

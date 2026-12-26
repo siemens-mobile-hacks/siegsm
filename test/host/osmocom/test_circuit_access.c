@@ -18,6 +18,7 @@ static unsigned left;
 
 bool osmo_l23_rlcmac_network_reselects(void) { return false; }
 void osmo_l23_rlcmac_leave_channel(void) { left++; }
+struct gprs_rlcmac_ctx *g_rlcmac_ctx;
 
 static const struct gsm_l1_pdch_quality measured = {
         .c_value = 37, .sign_var = 11, .i_level = {0xFF, 3, 0xFF, 0xFF, 0, 0xFF, 0xFF, 15}};
