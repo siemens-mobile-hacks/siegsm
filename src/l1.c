@@ -113,6 +113,8 @@ static int started; /* 0 booting, 1 up, negative errno when the boot failed */
 static uint32_t unsupported[64 / 32];
 static uint32_t dropped;
 static uint8_t dm_chan_nr; /* the dedicated channel, for the requests that don't name it */
+/* Layer 1 left the cell the upper layers searched for, or may have: only a search tells again. */
+static bool handed_over;
 static struct gsm_l1_assignment packet_assignment;
 static uint8_t packet_tsc;
 static struct osmo_l1ctl_usf ul_usf;
@@ -769,6 +771,7 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 			break;
 		}
 		/* A new search: another cell may use the same channel. */
+		handed_over = false;
 		si_forget();
 		cbch_active = false;
 		cbch_resync();
@@ -947,6 +950,18 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 		if (ul_confs++ == 0 || (ul_confs & 0xFu) == 0 ||
 		    resource_request(ind->pdch_conf.block, ind->pdch_conf.len))
 			printf("telephony: gprs ul block cnf fn %u tn %u\n", (unsigned)ind->pdch_conf.fn, ind->pdch_conf.tn);
+		break;
+	}
+	case GSM_L1_HANDOVER_IND: {
+		struct osmo_l1ctl_handover_ind r = {
+			.event = ind->handover_ind.event,
+			.fn = ind->handover_ind.fn,
+			.frames = ind->handover_ind.frames,
+			.ticks = ind->handover_ind.ticks,
+		};
+
+		printf("telephony: handover event %u fn %lu\n", r.event, (unsigned long)r.fn);
+		send_l23(L1CTL_FBSB_CONF, INPROC_HANDOVER, &r, sizeof(r));
 		break;
 	}
 	case GSM_L1_NEIGH_PM_IND:
@@ -1276,6 +1291,27 @@ static int probe_from_l23(uint16_t serving, uint16_t target, uint32_t token) {
 	return rc;
 }
 
+static int handover_from_l23(const struct osmo_l1ctl_handover *h) {
+	struct gsm_l1_msg m = {.type = GSM_L1_HANDOVER_REQ};
+
+	m.handover.step = h->step;
+	if (h->step == GSM_L1_HANDOVER_SYNC && !channel_of(h->arfcn, &m.handover.cell))
+		return -EINVAL;
+	m.handover.bsic = h->bsic;
+	m.handover.timeout_frames = h->timeout_frames;
+	m.handover.reference = h->reference;
+	m.handover.until_advance = h->until_advance;
+	m.handover.timing_advance = h->timing_advance;
+	pthread_mutex_lock(&radio_lock);
+	int rc = radio_up ? queue(&m) : -ENOTCONN;
+	if (!rc && h->step == GSM_L1_HANDOVER_SYNC)
+		handed_over = true;
+	else if (!rc && h->step == GSM_L1_HANDOVER_RETURN)
+		handed_over = false;
+	pthread_mutex_unlock(&radio_lock);
+	return rc;
+}
+
 static int paging_from_l23(const struct osmo_l1ctl_paging *p) {
 	struct gsm_l1_msg m = {.type = GSM_L1_CBCH_REQ};
 	if (!channel_of(p->arfcn, &m.cbch.cell))
@@ -1407,7 +1443,7 @@ static int request(const uint8_t *msg, size_t len) {
 		 * search of half a second and more, for a cell the layer never lost. While camped the
 		 * reset is held and the FBSB_REQ that follows, for the same cell, is answered at once
 		 * (l1_fbsb_shortcut). */
-		if (gsm_l1_camped(&held_cell, &held_bsic, NULL, &held_freq_err)) {
+		if (!handed_over && gsm_l1_camped(&held_cell, &held_bsic, NULL, &held_freq_err)) {
 			reset_held = true;
 			held_resets = 1;
 			return 0;
@@ -1880,6 +1916,7 @@ static void session_forget(void) {
 	pdch_tn = GSM_L1_PDCH_NONE;
 	ul_slotmask = dl_slotmask = 0;
 	dm_chan_nr = 0;
+	handed_over = false;
 	pthread_mutex_unlock(&radio_lock);
 	si_forget();
 }
@@ -1994,6 +2031,7 @@ int l1_start(void) {
 	osmo_l1ctl_inproc_set_bands(gsm_l1_band_mask());
 	osmo_l1ctl_inproc_set_sink(from_l23, NULL);
 	osmo_l1ctl_inproc_set_probe_sink(probe_from_l23);
+	osmo_l1ctl_inproc_set_handover_sink(handover_from_l23);
 	osmo_l1ctl_inproc_set_paging_sink(paging_from_l23);
 	/* The worker carries layer 1's requests to the stack as they come: the stack answers them
 	 * within ten frames, so the worker must not wait behind an app (traced: the browser's TLS

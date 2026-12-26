@@ -387,6 +387,15 @@ if(TARGET l23_mobile)
 	target_link_libraries(test_rr PRIVATE l23_mobile l23_common osmo_flags pthread m)
 	add_test(NAME osmocom.rr COMMAND test_rr)
 
+	add_executable(test_handover_link test_handover_link.c)
+	add_dependencies(test_handover_link test_rr_source)
+	target_include_directories(test_handover_link PRIVATE "${rr_dir}" "${inproc}" "${siegsm_inc}" "${l23}/include"
+		"${FW89_OSMOCOM_SRC}/osmocom-bb/include")
+	target_compile_options(test_handover_link PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
+	target_link_options(test_handover_link PRIVATE -Wl,--gc-sections)
+	target_link_libraries(test_handover_link PRIVATE l23_mobile l23_common osmo_flags pthread m)
+	add_test(NAME osmocom.handover_link COMMAND test_handover_link)
+
 	add_executable(test_mm_disabled test_mm_disabled.c)
 	osmo_mobile_patch(test_mm_disabled mm-no-cell-quiet gsm48_mm.c ${SIEGSM_MM_PATCHES})
 	set(mm_dir "${CMAKE_CURRENT_BINARY_DIR}/gen/patched-mm-no-cell-quiet/src/host/layer23/src/mobile")

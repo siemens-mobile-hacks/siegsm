@@ -19,6 +19,8 @@ static void record_timer(struct osmo_timer_list *timer, int seconds, int microse
 /* Declared before the renaming, so that only RR's calls are taken. */
 #include <osmocom/core/timer.h>
 #include <osmocom/bb/common/l1ctl.h>
+#include <siegsm/gsm_l1.h>
+#include <siegsm/l23/osmo_l1ctl_inproc.h>
 
 static struct {
 	unsigned int dm_est, dm_rel, crypto, rach, access_failed;
@@ -31,7 +33,26 @@ static struct {
 	uint8_t prim, len, l3[64];
 	unsigned int slots; /* of the last access burst */
 	unsigned int order, est_at, crypto_at;
+	unsigned int steps[5], hopping, freq;
+	struct osmo_l1ctl_handover step;
+	uint16_t ma[64], freq_fn;
+	uint8_t ma_len, ta;
+	int t3124_ms;
 } seen;
+
+static int record_hopping(const uint16_t *ma, uint8_t len) {
+	seen.dm_est++;
+	seen.hopping++;
+	seen.ma_len = len;
+	memcpy(seen.ma, ma, len * sizeof(*ma));
+	return 0;
+}
+
+static int record_freq(uint16_t fn) {
+	seen.freq++;
+	seen.freq_fn = fn;
+	return 0;
+}
 
 static int record_dm_est(uint16_t arfcn) {
 	seen.dm_est++;
@@ -53,10 +74,12 @@ static int record_crypto(uint8_t algo, const uint8_t *key, uint8_t len) {
 #define lapdm_rslms_recvmsg record_rslms
 #define osmo_timer_schedule record_timer
 #define l1ctl_tx_dm_est_req_h0(ms, arfcn, ...) record_dm_est(arfcn)
+#define l1ctl_tx_dm_est_req_h1(ms, maio, hsn, ma, len, ...) record_hopping(ma, len)
+#define l1ctl_tx_dm_freq_req_h0(ms, arfcn, tsc, fn) record_freq(fn)
 #define l1ctl_tx_crypto_req(ms, chan, algo, key, len) record_crypto(algo, key, len)
 #define l1ctl_tx_dm_rel_req(ms) ((void)seen.dm_rel++, 0)
 #define l1ctl_tx_reset_req(ms, type) 0
-#define l1ctl_tx_param_req(ms, ta, power) 0
+#define l1ctl_tx_param_req(ms, advance, power) (seen.ta = (advance), 0)
 #define l1ctl_tx_data_req(ms, msg, chan, link) (msgb_free(msg), 0)
 #define gsm322_access_failed record_access_failed
 #include "gsm48_rr.c"
@@ -83,6 +106,14 @@ void record_access_failed(void) {
 }
 
 static struct osmocom_ms ms;
+static int handover_result;
+
+int osmo_l1ctl_handover(const struct osmo_l1ctl_handover *req) {
+	seen.steps[req->step]++;
+	seen.step = *req;
+	return handover_result;
+}
+
 static struct gsm48_sysinfo si;
 
 static int record_rslms(struct msgb *msg, struct lapdm_channel *lc) {
@@ -107,6 +138,8 @@ static int record_rslms(struct msgb *msg, struct lapdm_channel *lc) {
 }
 
 static void record_timer(struct osmo_timer_list *timer, int seconds, int microseconds) {
+	if (timer == &ms.rrlayer.t3124)
+		seen.t3124_ms = seconds * 1000 + microseconds / 1000;
 	if (timer == &ms.rrlayer.t3122) /* it has to run */
 		osmo_timer_schedule(timer, seconds, microseconds);
 	if (timer != &ms.rrlayer.t_starting && timer != &ms.rrlayer.t3126)
@@ -131,7 +164,13 @@ static void dedicated(void) {
 	rr->cd_now.chan_nr = 0x41;
 	rr->cd_now.arfcn = 30;
 	ms.cellsel.si = &si;
-	ms.cellsel.arfcn = 30;
+	ms.cellsel.arfcn = ms.cellsel.arfci = 30;
+	ms.cellsel.list[30].sysinfo = &si;
+	ho.step = HO_NONE;
+	ho_moved = false;
+	handover_result = 0;
+	rr->cd_now.ind_ta = 5;
+	rr->cd_now.ind_tx_power = 7;
 	memset(ms.settings.freq_map, 0xff, sizeof(ms.settings.freq_map));
 	ms.settings.full_v1 = 1;
 	ms.settings.a5_1 = 1;
@@ -210,16 +249,306 @@ static void test_assignment_refused(void) {
 	assert(!seen.dm_rel && ms.rrlayer.modify_state == GSM48_RR_MOD_NONE);
 }
 
-static void test_handover_refused(void) {
-	/* Cell 62, colour code 0; TCH/F on timeslot 2; reference; power command. */
-	static const uint8_t data[] = {0x06, GSM48_MT_RR_HANDO_CMD, 0x00, 62, 0x0a, 0x00, 62, 0x77, 0x05};
+/* To cell 62 with the colour codes 2 and 5: `chan` on carrier 63 with TSC 3, power 5; `more` follows. */
+static void command(uint8_t chan, const uint8_t *more, size_t len) {
+	uint8_t data[64] = {0x06, GSM48_MT_RR_HANDO_CMD, 0, 62, chan, 3 << 5, 63, 0x77, 0x05};
+
+	((struct gsm48_ho_cmd *)(data + 2))->cell_desc = (struct gsm48_cell_desc){.ncc = 2, .bcc = 5, .arfcn_lo = 62};
+	memcpy(data + 9, more, len);
+	receive(gsm48_rr_rx_hando_cmd, data, 9 + len);
+}
+
+static void event(uint8_t type, uint32_t fn, uint32_t frames, uint16_t ticks) {
+	const struct osmo_l1ctl_handover_ind ind = {.event = type, .fn = fn, .frames = frames, .ticks = ticks};
+
+	gsm48_rr_handover_ind(&ms, &ind);
+}
+
+/* The command up to the point where layer 1 looks for the cell. */
+static void leave(uint8_t chan, const uint8_t *more, size_t len) {
+	command(chan, more, len);
+	assert(seen.prim == RSL_MT_SUSP_REQ && ms.rrlayer.modify_state == GSM48_RR_MOD_HANDO);
+	confirm(gsm48_rr_susp_cnf_dedicated);
+	confirm(gsm48_rr_susp_cnf_dedicated); /* a second command's: nothing new */
+	assert(seen.steps[GSM_L1_HANDOVER_SYNC] == 1 && seen.step.arfcn == 62 && seen.step.bsic == 0x15);
+	assert(!seen.dm_rel && !seen.dm_est && !ms.rrlayer.dm_est && seen.t3124_ms >= 4000);
+	assert(ms.cellsel.si == &si);
+}
+
+static void complete(uint8_t ta) {
+	assert(seen.prim == RSL_MT_RES_REQ && seen.l3[1] == GSM48_MT_RR_HANDO_COMPL && seen.l3[2] == 0);
+	assert(ms.rrlayer.cd_now.ind_ta == ta && ms.rrlayer.cd_now.arfcn == 63);
+	assert(!seen.steps[GSM_L1_HANDOVER_KEEP]);
+	confirm(gsm48_rr_estab_cnf_dedicated);
+	assert(seen.steps[GSM_L1_HANDOVER_KEEP] == 1 && ms.rrlayer.modify_state == GSM48_RR_MOD_NONE);
+	assert(ms.cellsel.arfcn == 62 && ms.cellsel.arfci == 62 && ms.cellsel.si == ms.cellsel.list[62].sysinfo);
+	assert(ms.cellsel.si->bsic == 0x15 && !seen.steps[GSM_L1_HANDOVER_RETURN]);
+}
+
+/* Everything of the old channel is back, and the failure goes out on it. */
+static void returned(uint8_t cause) {
+	assert(seen.steps[GSM_L1_HANDOVER_RETURN] == 1 && !seen.steps[GSM_L1_HANDOVER_KEEP] && !seen.dm_rel);
+	assert(seen.arfcn == 30 && seen.ta == 5 && ms.rrlayer.dm_est);
+	failure(RSL_MT_RECON_REQ, 0x28, cause);
+	assert(ms.rrlayer.state == GSM48_RR_ST_DEDICATED && ms.rrlayer.cd_now.chan_nr == 0x41);
+	assert(ms.rrlayer.cd_now.arfcn == 30 && ms.rrlayer.cd_now.ind_tx_power == 7);
+	assert(ms.cellsel.arfcn == 30 && ms.cellsel.arfci == 30 && ms.cellsel.si == &si);
+	unsigned int messages = seen.messages;
+
+	/* What comes late changes nothing. */
+	event(GSM_L1_HANDOVER_FOUND, 1, 0, 0);
+	event(GSM_L1_HANDOVER_STARTED, 1, 0, 0);
+	timeout_rr_t3124(&ms.rrlayer);
+	receive(gsm48_rr_rx_acch, (const uint8_t[]){0x06, GSM48_MT_RR_HANDO_INFO, 9}, 3);
+	assert(seen.messages == messages && seen.steps[GSM_L1_HANDOVER_RETURN] == 1);
+	confirm(gsm48_rr_estab_cnf_dedicated);
+	assert(ms.rrlayer.modify_state == GSM48_RR_MOD_NONE && ms.cellsel.si == &si && !ho_moved);
+}
+
+static void test_handover_not_synchronised(void) {
+	for (int tch = 0; tch < 2; tch++) {
+		dedicated();
+		leave(tch ? 0x0a : 0x49, NULL, 0);
+		event(GSM_L1_HANDOVER_FOUND, 5000, 10, 100);
+		assert(seen.steps[GSM_L1_HANDOVER_ACCESS] == 1 && seen.step.until_advance && seen.step.reference == 0x77);
+		assert(seen.dm_est == 1 && seen.arfcn == 63 && ms.rrlayer.cd_now.ind_tx_power == 5);
+		assert(seen.prim != RSL_MT_RES_REQ); /* layer 2 waits for the answer */
+		/* The time runs from the first burst. */
+		assert(seen.t3124_ms >= 1300);
+		event(GSM_L1_HANDOVER_STARTED, 5003, 0, 0);
+		assert(seen.t3124_ms == (tch ? 320 : 675));
+		receive(gsm48_rr_rx_acch, (const uint8_t[]){0x06, GSM48_MT_RR_HANDO_INFO, 9}, 3);
+		assert(seen.steps[GSM_L1_HANDOVER_ADVANCE] == 1 && seen.step.timing_advance == 9);
+		receive(gsm48_rr_rx_acch, (const uint8_t[]){0x06, GSM48_MT_RR_HANDO_INFO, 9}, 3); /* repeated */
+		assert(seen.steps[GSM_L1_HANDOVER_ADVANCE] == 1);
+		complete(9);
+	}
+}
+
+static uint8_t synchronised(uint16_t ticks) {
+	static const uint8_t sync[] = {GSM48_IE_SYNC_IND_HO << 4 | 1};
 
 	dedicated();
+	leave(0x0a, sync, sizeof(sync));
+	event(GSM_L1_HANDOVER_FOUND, 5000, 0, ticks);
+	return seen.steps[GSM_L1_HANDOVER_RETURN] ? 0xff : ms.rrlayer.cd_now.ind_ta;
+}
+
+static void test_handover_synchronised(void) {
+	/* Four ticks of difference are a step of the advance; the old channel has 5. */
+	assert(synchronised(40) == 15);
+	assert(seen.steps[GSM_L1_HANDOVER_ACCESS] == 1 && !seen.step.until_advance && seen.ta == 15);
+	complete(15);
+	assert(synchronised(10000 - 14) == 2);
+	assert(synchronised(10000 - 40) == 0 && synchronised(58 * 4) == 63);
+	assert(synchronised(59 * 4) == 0xff);
+	returned(8);
+	assert(synchronised(5000) == 0xff);
+
+	/* Out of range is no matter with the NCI bit; access bursts are optional with the power command's. */
+	static const uint8_t nci[] = {GSM48_IE_SYNC_IND_HO << 4 | 9};
+
+	dedicated();
+	leave(0x0a, nci, sizeof(nci));
+	event(GSM_L1_HANDOVER_FOUND, 5000, 0, 400);
+	complete(63);
+
+	/* The time difference: a frame number ten lower in the new cell, and 40 ticks. */
+	static const uint8_t rot[] = {GSM48_IE_SYNC_IND_HO << 4 | 5};
+
+	dedicated();
+	leave(0x0a, rot, sizeof(rot));
+	event(GSM_L1_HANDOVER_FOUND, 5000, GSM_L1_HYPERFRAME - 10, 40);
+	uint32_t difference = (10 * 2500 + 10 + 5) << 3;
+
+	assert(seen.len == 8 && seen.l3[3] == GSM48_IE_MOB_OVSERV_DIF && seen.l3[4] == 3);
+	assert(seen.l3[5] == difference >> 16 && seen.l3[6] == (uint8_t)(difference >> 8) && seen.l3[7] == (uint8_t)difference);
+	complete(15);
+
+	/* The command gives the advance, or 1 is meant. */
+	for (int given = 0; given < 2; given++) {
+		static const uint8_t pre[] = {GSM48_IE_SYNC_IND_HO << 4 | 2, GSM48_IE_TIMING_ADVANCE, 21};
+
+		dedicated();
+		leave(0x0a, pre, given ? 3 : 1);
+		event(GSM_L1_HANDOVER_FOUND, 5000, 0, 3000);
+		complete(given ? 21 : 1);
+	}
+}
+
+static void test_handover_optional_access(void) {
+	uint8_t data[] = {0x06, GSM48_MT_RR_HANDO_CMD, 0, 62, 0x0a, 3 << 5, 63, 0x77, 0x85, GSM48_IE_SYNC_IND_HO << 4 | 1};
+	uint8_t tx_power, optional;
+
+	gsm48_decode_power_cmd_acc((struct gsm48_power_cmd *)&data[8], &tx_power, &optional);
+	assert(optional && tx_power == 5);
+	dedicated();
 	receive(gsm48_rr_rx_hando_cmd, data, sizeof(data));
-	failure(RSL_MT_DATA_REQ, 0x28, 0x08);
-	assert(seen.messages == 1 && !seen.dm_rel && !seen.dm_est);
-	assert(ms.rrlayer.modify_state == GSM48_RR_MOD_NONE);
-	assert(ms.rrlayer.state == GSM48_RR_ST_DEDICATED && ms.rrlayer.cd_now.arfcn == 30);
+	confirm(gsm48_rr_susp_cnf_dedicated);
+	event(GSM_L1_HANDOVER_FOUND, 5000, 0, 0);
+	assert(!seen.steps[GSM_L1_HANDOVER_ACCESS] && seen.dm_est == 1 && seen.prim == RSL_MT_RES_REQ);
+}
+
+static void test_handover_refused(void) {
+	/* Pseudo-synchronised, a mode the phone lacks, an algorithm never started: the channel stays. */
+	static const struct {
+		uint8_t more[2], len, cause;
+	} bad[] = {{{GSM48_IE_SYNC_IND_HO << 4 | 3}, 1, 0x5f}, {{GSM48_IE_CHANMODE_1, 0x77}, 2, 9}, {{0x91}, 1, 0x6f}};
+
+	for (unsigned int i = 0; i <= ARRAY_SIZE(bad); i++) {
+		dedicated();
+		if (i == ARRAY_SIZE(bad)) /* a carrier outside the phone's bands */
+			ms.settings.freq_map[62 >> 3] &= ~(1 << (62 & 7));
+		command(0x0a, i < ARRAY_SIZE(bad) ? bad[i].more : NULL, i < ARRAY_SIZE(bad) ? bad[i].len : 0);
+		failure(RSL_MT_DATA_REQ, 0x28, i < ARRAY_SIZE(bad) ? bad[i].cause : 0x0a);
+		assert(seen.messages == 1 && !seen.dm_rel && !seen.dm_est && !seen.steps[GSM_L1_HANDOVER_SYNC]);
+		assert(ms.rrlayer.modify_state == GSM48_RR_MOD_NONE && ms.rrlayer.cd_now.arfcn == 30);
+	}
+}
+
+static void test_handover_fails(void) {
+	/* No such cell, or not a word from layer 1. */
+	for (int silent = 0; silent < 2; silent++) {
+		dedicated();
+		leave(0x0a, NULL, 0);
+		if (silent)
+			timeout_rr_t3124(&ms.rrlayer);
+		else
+			event(GSM_L1_HANDOVER_FAILED, 0, 0, 0);
+		returned(0);
+	}
+	/* No answer to the access, before or after its first burst. */
+	for (int started = 0; started < 2; started++) {
+		dedicated();
+		leave(0x0a, NULL, 0);
+		event(GSM_L1_HANDOVER_FOUND, 5000, 0, 0);
+		if (started)
+			event(GSM_L1_HANDOVER_STARTED, 5000, 0, 0);
+		timeout_rr_t3124(&ms.rrlayer);
+		returned(3);
+	}
+	/* The link isn't resumed on the new channel. */
+	for (int prim = 0; prim < 2; prim++) {
+		assert(synchronised(0) == 5);
+		confirm(prim ? gsm48_rr_rel_cnf : gsm48_rr_rel_ind);
+		returned(8);
+	}
+	/* Layer 1 refuses. */
+	dedicated();
+	command(0x0a, NULL, 0);
+	handover_result = -EPERM;
+	confirm(gsm48_rr_susp_cnf_dedicated);
+	returned(8);
+	/* The old channel is gone as well: the connection ends. */
+	dedicated();
+	leave(0x0a, NULL, 0);
+	event(GSM_L1_HANDOVER_FAILED, 0, 0, 0);
+	confirm(gsm48_rr_rel_ind);
+	assert(ms.rrlayer.state == GSM48_RR_ST_REL_PEND && !ms.rrlayer.modify_state);
+	assert(!llist_empty(&ms.mmlayer.rr_upqueue));
+}
+
+/* A hang-up and a lost signal at every point end the connection, on the old cell. */
+static void test_handover_released(void) {
+	for (int at = 0; at < 6; at++) {
+		dedicated();
+		leave(0x49, NULL, 0);
+		if (at / 2 > 0)
+			event(GSM_L1_HANDOVER_FOUND, 5000, 0, 0);
+		if (at / 2 > 1)
+			receive(gsm48_rr_rx_acch, (const uint8_t[]){0x06, GSM48_MT_RR_HANDO_INFO, 9}, 3);
+		if (at % 2)
+			gsm48_rr_los(&ms);
+		else
+			confirm(gsm48_rr_abort_req);
+		assert(seen.prim == RSL_MT_REL_REQ && ms.rrlayer.state == GSM48_RR_ST_REL_PEND);
+		assert(ho.step == HO_NONE && !ms.rrlayer.modify_state && ms.cellsel.si == &si && ms.cellsel.arfcn == 30);
+		confirm(gsm48_rr_rel_cnf);
+		assert(ms.rrlayer.state == GSM48_RR_ST_IDLE && seen.dm_rel == 1);
+	}
+}
+
+/* The old cell's hopping channel comes back with its own frequencies. */
+static void test_handover_hopping(void) {
+	/* The new cell's allocation, 70 and 72 in bitmap 0, and both of it. */
+	uint8_t more[] = {GSM48_IE_CELL_CH_DESC, [2 + 5] = 0, [2 + 15] = 0, 0, 0, 0};
+	size_t len = 17;
+
+	memset(more + 1, 0, 16);
+	more[1 + 15 - 69 / 8] |= 1 << (69 % 8);
+	more[1 + 15 - 71 / 8] |= 1 << (71 % 8);
+	more[len++] = GSM48_IE_MA_AFTER;
+	more[len++] = 1;
+	more[len++] = 0x03;
+
+	dedicated();
+	for (unsigned int i = 40; i < 43; i++)
+		si.freq[i].mask |= FREQ_TYPE_SERV;
+	si.si1 = 1;
+	ms.rrlayer.cd_now.h = 1;
+	ms.rrlayer.cd_now.mob_alloc_lv[0] = 1;
+	ms.rrlayer.cd_now.mob_alloc_lv[1] = 0x05;
+	uint8_t data[64] = {0x06, GSM48_MT_RR_HANDO_CMD, 0, 62, 0x0a, 3 << 5 | 0x10, 0, 0x77, 0x05};
+
+	memcpy(data + 9, more, len);
+	receive(gsm48_rr_rx_hando_cmd, data, 9 + len);
+	confirm(gsm48_rr_susp_cnf_dedicated);
+	event(GSM_L1_HANDOVER_FOUND, 5000, 0, 0);
+	assert(seen.hopping == 1 && seen.ma_len == 2 && seen.ma[0] == 70 && seen.ma[1] == 72);
+	timeout_rr_t3124(&ms.rrlayer);
+	assert(seen.hopping == 2 && seen.ma_len == 2 && seen.ma[0] == 40 && seen.ma[1] == 42);
+	failure(RSL_MT_RECON_REQ, 0x28, 3);
+}
+
+/* It is the new cell's, so it counts from there: 150 frames after the cell was found. */
+static void test_handover_starting_time(void) {
+	unsigned int fn = 5150, t1 = fn / 1326 % 32, t3 = fn % 51, t2 = fn % 26;
+	uint8_t more[] = {GSM48_IE_START_TIME, t1 << 3 | t3 >> 3, (t3 & 7) << 5 | t2,
+	                  GSM48_IE_CH_DESC_1_BEFORE, 0x0a, 3 << 5, 64};
+
+	dedicated();
+	leave(0x0a, more, 3);
+	assert(!seen.timer_us);
+	event(GSM_L1_HANDOVER_FOUND, 5000, 0, 0);
+	assert(!seen.dm_est && seen.timer_s == 0 && seen.timer_us >= 685000 && seen.timer_us <= 700000);
+	timeout_rr_t_starting(&ms.rrlayer);
+	assert(seen.dm_est == 1 && seen.arfcn == 63 && seen.steps[GSM_L1_HANDOVER_ACCESS] == 1);
+
+	/* A channel for the time before it. */
+	dedicated();
+	leave(0x0a, more, sizeof(more));
+	event(GSM_L1_HANDOVER_FOUND, 5000, 0, 0);
+	assert(seen.dm_est == 1 && seen.arfcn == 64 && seen.freq == 1 && seen.freq_fn == fn);
+
+	/* Gone by. */
+	dedicated();
+	leave(0x0a, more, sizeof(more));
+	event(GSM_L1_HANDOVER_FOUND, 5151, 0, 0);
+	assert(seen.dm_est == 1 && seen.arfcn == 63 && !seen.freq);
+}
+
+/* With and without a cipher, both ways. */
+static void test_handover_cipher(void) {
+	static const uint8_t off[] = {0x90};
+
+	dedicated();
+	receive(gsm48_rr_rx_cip_mode_cmd, (const uint8_t[]){0x06, GSM48_MT_RR_CIPH_M_CMD, 0x01}, 3);
+	leave(0x0a, off, sizeof(off));
+	seen.crypto = 0;
+	event(GSM_L1_HANDOVER_FOUND, 5000, 0, 0);
+	assert(seen.crypto == 1 && !seen.algo && !ms.rrlayer.cipher_on);
+	timeout_rr_t3124(&ms.rrlayer);
+	assert(seen.crypto == 2 && seen.algo == 1 && ms.rrlayer.cipher_on && seen.crypto_at > seen.est_at);
+}
+
+/* After a location update the phone goes back to its cell, but not to one it was handed over from. */
+static void test_handover_then_idle(void) {
+	assert(synchronised(0) == 5);
+	complete(5);
+	assert(ho_moved);
+	new_rr_state(&ms.rrlayer, GSM48_RR_ST_IDLE);
+	assert(!ho_moved && ms.cellsel.arfcn == 62);
+	assert(ms.cellsel.si->freq[62].mask & FREQ_TYPE_NCELL);
 }
 
 static void test_starting_time(void) {
@@ -478,6 +807,15 @@ int main(void) {
 	test_reject_wait();
 	test_access_classes();
 	test_handover_refused();
+	test_handover_not_synchronised();
+	test_handover_synchronised();
+	test_handover_optional_access();
+	test_handover_fails();
+	test_handover_released();
+	test_handover_hopping();
+	test_handover_starting_time();
+	test_handover_cipher();
+	test_handover_then_idle();
 	test_starting_time();
 	test_cipher();
 	return 0;

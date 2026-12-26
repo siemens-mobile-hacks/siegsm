@@ -351,7 +351,7 @@ void l1_timing_camp_frame(uint8_t state, uint8_t n) {
 		timing_pending += move;
 	}
 	if (timing_pending && !l1.cbch_shift && l1.shift_frame != l1.frames) {
-		l1hw_tpu_frame_ticks((uint32_t)((int32_t)L1HW_TPU_FRAME_TICKS + timing_pending));
+		l1_frame_length((uint32_t)((int32_t)L1HW_TPU_FRAME_TICKS + timing_pending));
 		timing_pending = 0;
 	}
 }
@@ -862,7 +862,7 @@ void l1_camp_frame_tx(void) {
 		}
 		return;
 	}
-	if (!l1.dsp_ready)
+	if (!l1.dsp_ready || l1.ho.access)
 		return;
 	struct l1_tx_slot *ahead = block_start_slot(l1.fn + 2u);
 	struct l1_tx_slot *slot = block_start_slot(l1.fn + 1u);
@@ -926,6 +926,13 @@ void l1_camp_frame_start(void) {
 	unsigned int sacch = ul_sacch(l1.dm_sdcch8, l1.dm_sub);
 	struct l1_tx_slot *slot;
 
+	/* EL71 A0C8104E: a handover's access bursts go in the channel's own uplink block. */
+	if (l1.ho.access) {
+		if (in_block(t3, ul, MF) && l1_handover_access())
+			l1.tx_kind = L1_TX_ACCESS;
+		return;
+	}
+
 	/*
 	 * The window published here runs in the frame after `next' (the interrupt is the frame's
 	 * own, the bank swaps at its end), so the four frames from the block's start get the
@@ -960,6 +967,7 @@ void l1_sched_camp_frame(unsigned int bank) {
 	bool rach = l1.tx_kind == L1_TX_RACH; /* an access burst goes out in the next frame (l1_camp_frame_start) */
 	struct l1_mon_hist *hist = &l1.hist[l1.frames % 3u];
 	struct l1_win *w = l1_win_begin();
+	bool access = l1.tx_kind == L1_TX_ACCESS;
 	bool rx = false, tx = false;
 	enum l1_blk_class cls = L1_BLK_DED;
 	uint8_t chan_nr = 0, link_id = 0;
@@ -1012,12 +1020,14 @@ void l1_sched_camp_frame(unsigned int bank) {
 			rx = true;
 			cls = L1_BLK_DED;
 			start = dl_sdcch(l1.dm_sdcch8, l1.dm_sub);
-		} else if (in_block(c102, dl_sacch(l1.dm_sdcch8, l1.dm_sub), SACCH_MF)) {
+		} else if (!l1.ho.access && in_block(c102, dl_sacch(l1.dm_sdcch8, l1.dm_sub), SACCH_MF)) {
 			rx = true;
 			cls = L1_BLK_SACCH;
 			link_id = GSM_L1_LINK_SACCH;
 			start = dl_sacch(l1.dm_sdcch8, l1.dm_sub);
 		}
+	} else if (l1_handover_between()) {
+		rx = false;
 	} else if (l1.cbch_selected && t3 >= 6 && t3 < 12) {
 		rx = t3 >= 8;
 		cls = L1_BLK_CBCH;
@@ -1092,7 +1102,7 @@ void l1_sched_camp_frame(unsigned int bank) {
 
 	/* ---- the next frame's transmit: decided at the frame start (l1_camp_frame_start) ---- */
 	struct gsm_l1_channel carrier = l1.dm && !rach ? l1.dm_carrier : l1.cell;
-	tx = l1.tx_kind == L1_TX_BLOCK;
+	tx = l1.tx_kind == L1_TX_BLOCK || access;
 	if (tx || rach)
 		l1_slots_transmit(bank, carrier); /* every transmit frame: each bank carries its own slots */
 
@@ -1118,7 +1128,7 @@ void l1_sched_camp_frame(unsigned int bank) {
 	}
 	uint8_t pcl = rach && l1_packet_ra(l1.rach_ra) ? l1.pdch_power : l1.tx_level;
 	if ((tx || rach) && l1_tx_window(carrier, pcl))
-		l1_win_tx(w, l1_high_band(carrier.band), rach ? 0u : l1.dm_ta, !rach);
+		l1_win_tx(w, l1_high_band(carrier.band), rach || access ? 0u : l1.dm_ta, !rach && !access);
 	else if (rach)
 		l1.pdch_stat.rach_blocked++;
 	bool free_frame = !rx && !tx && !rach && mon; /* DRX: only in the frames after a block */

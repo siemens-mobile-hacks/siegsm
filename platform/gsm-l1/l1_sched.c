@@ -89,7 +89,8 @@ static void clear_dedicated_blocks(void) {
 
 /* Back to idle: the dedicated channel and the queued bursts are dropped, and a scan in
  * progress is reported as far as it got. */
-static void to_idle(void) {
+void l1_to_idle(void) {
+	l1_handover_end();
 	if (l1.probe.phase == PROBE_QUEUED)
 		l1_probe_reply(l1.probe.cell, l1.probe.token, -1);
 	l1.probe.phase = PROBE_OFF;
@@ -117,6 +118,20 @@ static void to_idle(void) {
 	l1.mode = L1_MODE_IDLE;
 }
 
+void l1_fbsb_begin(void) {
+	l1.fc_tries = 0;
+	l1_fcch_start(&l1.fc_search);
+	l1.fc_clock = l1.fc_waited = 0;
+	l1.fc_length = 0;
+	memset(l1.fbsb_trace, 0, sizeof(l1.fbsb_trace));
+	l1.sch_tries = 0;
+	l1.count = 0;
+	l1.have_fn = false;
+	l1.fc_sent = false;
+	l1.fbsb = L1_FBSB_RF_QUIET;
+	l1.mode = L1_MODE_FBSB;
+}
+
 void l1_sched_apply(struct gsm_l1_msg *m) {
 	struct gsm_l1_msg conf;
 
@@ -136,7 +151,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			l1.reset_frames = 0;
 			break;
 		case GSM_L1_PM_REQ:
-			to_idle();
+			l1_to_idle();
 			l1.scan_bands = m->pm_req.band == GSM_L1_BAND_ANY ? 0 : (uint8_t)(1u << m->pm_req.band);
 			if (l1.scan_bands) {
 				unsigned int i = l1hw_rf_index(m->pm_req.band, m->pm_req.from);
@@ -173,7 +188,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 				l1.probe.queued_frame = l1.frames;
 				break;
 			}
-			to_idle();
+			l1_to_idle();
 			l1.cell = m->fbsb_req.cell;
 			l1.fbsb_ccch_mode = m->fbsb_req.ccch_mode;
 			l1.fbsb_timeout_frames = m->fbsb_req.timeout_frames ? m->fbsb_req.timeout_frames : 20000u;
@@ -181,17 +196,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 				l1.fbsb_timeout_frames = L1_FBSB_FRAMES;
 			l1_afc_search_start(l1.cell.band);
 			afc_start();
-			l1.fc_tries = 0;
-			l1_fcch_start(&l1.fc_search);
-			l1.fc_clock = l1.fc_waited = 0;
-			l1.fc_length = 0;
-			memset(l1.fbsb_trace, 0, sizeof(l1.fbsb_trace));
-			l1.sch_tries = 0;
-			l1.count = 0;
-			l1.have_fn = false;
-			l1.fc_sent = false;
-			l1.fbsb = L1_FBSB_RF_QUIET;
-			l1.mode = L1_MODE_FBSB;
+			l1_fbsb_begin();
 			break;
 		case GSM_L1_CBCH_REQ:
 			if (l1.mode == L1_MODE_CAMP && l1.cell.arfcn == m->cbch.cell.arfcn &&
@@ -223,7 +228,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			l1.ccch_mode = m->ccch_mode.mode;
 			break;
 		case GSM_L1_RACH_REQ:
-			if (l1.mode != L1_MODE_CAMP || !l1.have_fn || l1.dm)
+			if (l1.mode != L1_MODE_CAMP || !l1.have_fn || l1.dm || l1_handover_between())
 				break;
 			if (l1.rach_pending) {
 				/* A circuit request takes precedence over packet access. */
@@ -315,6 +320,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			}
 			break;
 		case GSM_L1_DM_REL_REQ:
+			l1_handover_end();
 			l1.freq_pending = false;
 			l1.afc_access = false;
 			if (!l1_packet_ra(l1.rach_ra))
@@ -353,11 +359,14 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			break;
 		case GSM_L1_PDCH_REQ:
 		case GSM_L1_PDCH_UL_REQ:
-			if (l1.mode == L1_MODE_CAMP && l1.have_fn)
+			if (l1.mode == L1_MODE_CAMP && l1.have_fn && !l1_handover_between())
 				l1_pdch_apply(m);
 			break;
 		case GSM_L1_NEIGH_PM_REQ:
 			l1_set_neighbours(m);
+			break;
+		case GSM_L1_HANDOVER_REQ:
+			l1_handover_apply(m);
 			break;
 		default:
 			break;
@@ -482,6 +491,8 @@ void l1_sched_frame(void) {
 	unsigned int ind_tail = l1.ind_tail_seen;
 
 	l1.frames++;
+	l1.clock += l1.frame_len;
+	l1.frame_len = L1HW_TPU_FRAME_TICKS;
 	if (l1.mode != L1_MODE_CAMP)
 		l1.bank = bank ^= 1u;
 
@@ -494,7 +505,7 @@ void l1_sched_frame(void) {
 	/* Hold requests across a shifted CBCH receive until TN0 is restored. */
 	while (l1.probe.phase <= PROBE_QUEUED && !l1.cbch_shift && !l1_rf_waking() &&
 	       l1.mode != L1_MODE_OFF && l1.mode != L1_MODE_SCAN &&
-	       !l1.reset_wait && l1_ring_get(&l1.req, &m))
+	       !l1.reset_wait && !l1_handover_waits() && l1_ring_get(&l1.req, &m))
 		l1_sched_apply(&m);
 	if (l1.have_fn)
 		l1.fn++;
@@ -562,6 +573,7 @@ void l1_sched_frame(void) {
 			l1_pdch_frame_start();
 			break;
 	}
+	l1_handover_frame();
 	/* A pending reset ends the channel right after a block is read (the mid-frame step's, the
 	 * step before this interrupt), with BB_OFF, taken at the next frame task; without a block
 	 * for thirty frames the channel ends anyway. The confirmation follows the BB_OFF. */
@@ -569,7 +581,7 @@ void l1_sched_frame(void) {
 		if (l1.block_read || ++l1.reset_frames >= 30u) {
 			bool mid = l1.mode == L1_MODE_CAMP && l1.probe.phase <= PROBE_QUEUED;
 
-			to_idle();
+			l1_to_idle();
 			/* This frame's mid-frame step publishes nothing any more, and the TPU would run the
 			 * last window, perhaps a transmit one, once more (EL71 A0BAF178, A0A6FC6A). */
 			if (mid)

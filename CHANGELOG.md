@@ -169,3 +169,6 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
   searches; a port that returns false keeps it on. Added `l1hw_dsp_idle_ok()`: false while anyone but
   layer 1 uses the DSP. `struct gsm_l1_sleep_info` has `rounds`, `rf_off`
   and `rf_off_frames`.
+- Handover to another cell: `GSM_L1_HANDOVER_REQ` and `GSM_L1_HANDOVER_IND` in `gsm_l1.h`. The in-process
+  transport passes the steps with `osmo_l1ctl_handover()` and the sink of
+  `osmo_l1ctl_inproc_set_handover_sink()`.

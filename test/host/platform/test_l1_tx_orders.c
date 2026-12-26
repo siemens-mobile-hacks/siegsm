@@ -181,6 +181,9 @@ bool l1hw_rf_board_power(bool on) {
 		supply.initialised = false;
 	return true;
 }
+void l1_dsp_rearm_modulator(unsigned int band) { (void)band; assert(0); }
+uint16_t l1_afc_handover_start(uint8_t band) { (void)band; assert(0); }
+uint16_t l1_afc_handover_return(void) { assert(0); }
 static bool varying;
 void l1_afc_slept(uint32_t frames) { (void)frames; }
 bool l1_afc_level_varies(void) { return varying; }

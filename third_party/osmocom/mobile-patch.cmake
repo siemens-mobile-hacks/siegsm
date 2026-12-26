@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: MIT
 # The patches after the first (osmo_l23_patch's name), in order. The host tests build the same files.
 set(siegsm_patches "${CMAKE_CURRENT_LIST_DIR}/patches")
-set(SIEGSM_RR_PATCHES packet-page initial-report tch-period idle-meas ass-ho-failure refuse-handover
-	starting-time assigned-cipher classmark3-bit facch-repeat access-failed
-	t3126 first-burst t3122-cell visited-classes-rr)
+set(SIEGSM_RR_PATCHES packet-page initial-report tch-period idle-meas ass-ho-failure starting-time assigned-cipher classmark3-bit facch-repeat access-failed
+	t3126 first-burst t3122-cell visited-classes-rr handover)
 set(SIEGSM_MM_PATCHES mm-time lupd-attempts no-suitable-cell t3212-change equivalent-list
 	visited-classes-mm)
 set(SIEGSM_CS_PATCHES leave-idle-neighbour reselection idle-probe search-again search-pause

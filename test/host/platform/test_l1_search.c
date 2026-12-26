@@ -100,6 +100,8 @@ bool l1_dsp_sch_done(uint16_t out[4], int16_t *position) {
 	return l1.sch_reads >= 2;
 }
 
+void l1_handover_found(void) { assert(0); }
+void l1_handover_failed(void) { assert(0); }
 bool l1_ring_put(struct l1_ring *ring, const struct gsm_l1_msg *m) {
 	assert(ring == &l1.ind && m->type == GSM_L1_FBSB_CONF && sim.result < 0);
 	sim.result = m->fbsb_conf.result;
@@ -149,7 +151,7 @@ int main(void) {
 	/* Far off, as an E71's: two bursts, then the AFC, six frames, and once more. */
 	cell.quality = 0x90;
 	cell.freq = -990;
-	assert(search() < 60);
+	assert(search() < 70); /* twenty of them to the next SCH, which the search doesn't count */
 	assert(sim.result == GSM_L1_FBSB_OK && sim.tries == 3 && sim.afcs == 2 && sim.afc[0] == -990);
 	assert(sim.threshold[1] == 0x7D && sim.afc[1] == -297);
 

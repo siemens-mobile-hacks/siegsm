@@ -291,6 +291,63 @@ static void uplink_blocks(void) {
 	}
 }
 
+void cbch_resync(void) {}
+void cbch_si3(const uint8_t block[23]) {
+	(void)block;
+	abort();
+}
+int cbch_block(uint32_t fn, bool good, const uint8_t block[23]) {
+	(void)fn;
+	(void)good;
+	(void)block;
+	abort();
+}
+bool cbch_si4(const uint8_t block[23], uint16_t arfcn, uint8_t *tsc) {
+	(void)block;
+	(void)arfcn;
+	(void)tsc;
+	abort();
+}
+
+/* A step reaches layer 1 whole, and on the new cell a reset is a real one: layer 1 hasn't read
+ * that cell's BCCH, so the search that follows can't be answered without one. */
+static void handover(void) {
+	const struct l1ctl_reset full = {.type = L1CTL_RES_T_FULL};
+	struct osmo_l1ctl_handover h = {
+		.step = GSM_L1_HANDOVER_SYNC, .arfcn = 600 | ARFCN_PCS, .bsic = 21, .timeout_frames = 867};
+	const struct gsm_l1_msg found = {.type = GSM_L1_FBSB_CONF};
+
+	assert(!handover_from_l23(&h) && last.type == GSM_L1_HANDOVER_REQ);
+	assert(last.handover.step == GSM_L1_HANDOVER_SYNC && last.handover.cell.band == GSM_L1_BAND_PCS1900);
+	assert(last.handover.cell.arfcn == 600 && last.handover.bsic == 21 && last.handover.timeout_frames == 867);
+	h = (struct osmo_l1ctl_handover){.step = GSM_L1_HANDOVER_ACCESS, .reference = 9, .until_advance = true};
+	assert(!handover_from_l23(&h) && last.handover.reference == 9 && last.handover.until_advance);
+	h = (struct osmo_l1ctl_handover){.step = GSM_L1_HANDOVER_ADVANCE, .timing_advance = 7};
+	assert(!handover_from_l23(&h) && last.handover.timing_advance == 7);
+	assert(!submit(L1CTL_RESET_REQ, &full, sizeof(full)) && last.type == GSM_L1_RESET_REQ && !reset_held);
+
+	h.step = GSM_L1_HANDOVER_RETURN;
+	assert(!handover_from_l23(&h));
+	assert(!submit(L1CTL_RESET_REQ, &full, sizeof(full)) && reset_held);
+	reset_held = false;
+	held_resets = 0;
+
+	h = (struct osmo_l1ctl_handover){.step = GSM_L1_HANDOVER_SYNC, .arfcn = 62};
+	assert(!handover_from_l23(&h));
+	on_ind(NULL, &found);
+	assert(!handed_over);
+	assert(!submit(L1CTL_RESET_REQ, &full, sizeof(full)) && reset_held);
+	reset_held = false;
+	held_resets = 0;
+
+	h.arfcn = 300; /* no such channel */
+	assert(handover_from_l23(&h) == -EINVAL);
+	h.arfcn = 62;
+	refusal = -EPERM;
+	assert(handover_from_l23(&h) == -EPERM && !handed_over);
+	refusal = 0;
+}
+
 int main(void) {
 	radio_up = true;
 	struct l1ctl_ccch_mode_req ccch = {.ccch_mode = 1};
@@ -344,6 +401,7 @@ int main(void) {
 	puk_counter();
 	pin_gone();
 	system_information();
+	handover();
 	return 0;
 }
 

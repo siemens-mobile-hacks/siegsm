@@ -81,6 +81,10 @@ int l1_dsp_tch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], bool facch, uint16_t *error
 	return ++sacch_reads == 1 ? 1 : sacch_reads == 2 ? -1 : 0;
 }
 
+bool l1_handover_access(void) {
+	return false;
+}
+
 bool l1_dsp_pending(void) {
 	return false;
 }
