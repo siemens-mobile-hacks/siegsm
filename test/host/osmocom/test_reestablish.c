@@ -690,6 +690,18 @@ static void test_next_caller(void) {
 	assert(sent(GSM48_PDISC_CC, GSM48_MT_CC_CONNECT) && (rr.l3[0] & 0x70) == 0x10);
 }
 
+/* The network asks for another bearer: refused, and the call can still be held. */
+static void test_modify(void) {
+	active();
+	NETWORK(0x83, GSM48_MT_CC_MODIFY, 1, 0xa0);
+	assert(rr.data == 1 && sent(GSM48_PDISC_CC, GSM48_MT_CC_MODIFY_REJECT));
+	/* the speech bearer, then cause 58 */
+	assert((rr.l3[3] & 7) == 0 && rr.l3[rr.len - 1] == (0x80 | 58) && rr.l3[rr.len - 3] == 2);
+	assert(osmo_l23_call_hold() == 0);
+	run();
+	assert(sent(GSM48_PDISC_CC, GSM48_MT_CC_HOLD));
+}
+
 int main(void) {
 	osmo_gettimeofday_override = true;
 	osmo_init_logging2(NULL, &log_info);
@@ -709,5 +721,6 @@ int main(void) {
 	test_end_unanswered();
 	test_end_dialling();
 	test_next_caller();
+	test_modify();
 	return 0;
 }

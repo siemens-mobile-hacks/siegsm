@@ -1,0 +1,26 @@
+layer23: MODIFY is refused, not left unanswered
+
+The network's MODIFY put CC into the modify state, where nothing answered it: HOLD, and with it a
+second call, was refused until the call ended. It is refused with cause 58 now, naming the speech
+bearer that the call has (TS 24.008, 5.3.4.3).
+
+Against osmocom-bb 168b8c5 after mobile-dialled-ref.patch.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/mnccms.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/mnccms.c
+@@ -832,6 +832,15 @@
+ 		l23_vty_ms_notify(ms, "Call retrieve was rejected\n");
+ 		LOGP(DMNCC, LOGL_INFO, "Call retrieve was rejected\n");
+ 		break;
++	case MNCC_MODIFY_IND:
++		/* Unanswered, CC would stay in the modify state and refuse HOLD. */
++		LOGP(DMNCC, LOGL_INFO, "Change of the bearer refused\n");
++		memset(&mncc, 0, sizeof(struct gsm_mncc));
++		mncc.callref = call->callref;
++		mncc_set_bcap_speech(&mncc, set, -1);
++		mncc_set_cause(&mncc, GSM48_CAUSE_LOC_USER,
++			GSM48_CC_CAUSE_BEARER_CA_UNAVAIL);
++		return mncc_tx_to_cc(ms, MNCC_MODIFY_REJ, &mncc);
+ 	case MNCC_FACILITY_IND:
+ 		LOGP(DMNCC, LOGL_INFO, "Facility info not displayed, "
+ 			"unsupported\n");
