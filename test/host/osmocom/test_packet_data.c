@@ -2,8 +2,9 @@
 /*
  * LLC, SNDCP, GMM, SM, the modem app's glue and the port's retry policy against a scripted network
  * (patches/llc-peer-frames.patch, sndcp-peer-frames.patch, gmm-procedures.patch,
- * sm-procedures.patch, modem-*.patch, common-apn-fsm.patch, port/inproc/l23_gprs_retry.c). RLC/MAC
- * and the TUN are cut off, and the clock is the test's.
+ * sm-procedures.patch, gmm-mobility.patch, modem-*.patch, common-apn-fsm.patch and port/inproc's
+ * l23_gprs_retry.c, l23_gprs_area.c and l23_gprs_sim.c). RLC/MAC, MM, the SIM and the TUN are cut off,
+ * and the clock is the test's.
  */
 #include <assert.h>
 #include <stdbool.h>
@@ -13,6 +14,9 @@
 #include <osmocom/bb/common/apn.h>
 #include <osmocom/bb/common/logging.h>
 #include <osmocom/bb/common/ms.h>
+#include <osmocom/bb/common/sim.h>
+#include <osmocom/bb/mobile/gsm322.h>
+#include <osmocom/bb/mobile/gsm48_rr.h>
 #include <osmocom/bb/modem/gmm.h>
 #include <osmocom/bb/modem/grr.h>
 #include <osmocom/bb/modem/llc.h>
@@ -33,7 +37,9 @@
 #include <osmocom/gprs/rlcmac/rlcmac_prim.h>
 #include <osmocom/gprs/sm/sm_private.h>
 
+#include "l23_gprs_area.h"
 #include "l23_gprs_retry.h"
+#include "l23_gprs_sim.h"
 
 uint32_t gprs_llc_fcs(const uint8_t *data, size_t len);
 
@@ -52,11 +58,51 @@ int modem_rlcmac_init(struct osmocom_ms *m) { return 0; }
 int modem_vty_init(void) { return 0; }
 int modem_vty_go_parent(struct vty *v) { return 0; }
 
+/* ---- MM ---- */
+
+static unsigned mm_updates, mm_refusals, mm_own, mm_detached, equivalents;
+static bool mm_lost;
+static uint8_t mm_cause;
+static uint32_t mm_tmsi;
+
+void siegsm_mm_gprs_updated(struct osmocom_ms *m, const struct osmo_location_area_id *lai,
+                            const struct osmo_mobile_identity *mi) {
+	mm_updates++;
+	m->subscr.lai = *lai;
+	m->subscr.imsi_attached = true;
+	m->subscr.ustate = GSM_SIM_U1_UPDATED;
+	if (mi)
+		m->subscr.tmsi = mm_tmsi = mi->type == GSM_MI_TYPE_TMSI ? mi->tmsi : GSM_RESERVED_TMSI;
+}
+
+void siegsm_mm_gprs_refused(struct osmocom_ms *m, uint8_t cause) {
+	mm_refusals++;
+	mm_cause = cause;
+}
+
+/* As gsm48_mm.c, it asks again. */
+void siegsm_mm_gprs_update_due(struct osmocom_ms *m, bool lost) {
+	mm_lost = lost;
+	if (lost)
+		m->subscr.ustate = GSM_SIM_U2_NOT_UPDATED;
+	if (!osmo_l23_gprs_updates_mm(m, false))
+		mm_own++;
+}
+
+void siegsm_mm_gprs_detached(struct osmocom_ms *m) { mm_detached++; }
+
+int gsm322_del_forbidden_la(struct osmocom_ms *m, const struct osmo_location_area_id *lai) { return 0; }
+
+void siegsm_set_equivalents(struct osmocom_ms *m, const struct osmo_plmn_id *registered,
+                            const uint8_t *list, unsigned len) {
+	equivalents = len / 3;
+}
+
 static struct osmocom_ms *ms;
 static struct osmobb_apn *apn;
 
 /* What the phone sent, by the GMM or SM message type. */
-static unsigned sent[256], frames, packets, dm, xid;
+static unsigned sent[256], frames, packets, dm, xid, cell_updates;
 static uint8_t last[256][300], last_frame[1600];
 static unsigned last_len[256], last_frame_len;
 static uint32_t last_tlli;
@@ -99,6 +145,9 @@ int __wrap_osmo_gprs_rlcmac_prim_upper_down(struct osmo_gprs_rlcmac_prim *p) {
 		if ((f[1] & 0xe0) == 0xe0) { /* U format */
 			dm += (f[1] & 15) == 1;
 			xid += (f[1] & 15) == 11;
+			cell_updates += (f[1] & 15) == 0; /* NULL, the cell notification */
+		} else if ((f[0] & 15) == 1 && len == 6) {
+			cell_updates++;
 		} else if ((f[0] & 15) == 1) {
 			sent[f[4]]++;
 			last_len[f[4]] = len - 6;
@@ -178,11 +227,13 @@ static void ui(unsigned sapi, const uint8_t *d, unsigned len) {
 #define ATTACH_ACCEPT()                                                                            \
 	GMM(8, 2, 0x01, 0x26, 4, 0x62, 0xf2, 0x10, 0, 1, 1, 0x19, 0x12, 0x34, 0x56, 0x17, 0x10, 0x18, 5, \
 	    0xf4, PTMSI, 0x2a, 1, 0x24)
+#define RAU_ACCEPT(result, rac, ...)                                                               \
+	GMM(8, 9, result << 4, 0x26, 0x62, 0xf2, 0x10, 0, 1, rac, ##__VA_ARGS__)
 /* TI 0 with the flag: the MS began the transaction */
 #define PDP_ACCEPT(sapi)                                                                           \
 	GMM(0x8a, 0x42, sapi, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0x2b, 6, 1, 0x21, 10, 0, 0, 5)
 
-enum { ATT_REQ = 1, ATT_COMPL = 3, DET_REQ = 5, DET_ACC = 6, RAU_REQ = 8, AUTH_RESP = 0x13,
+enum { ATT_REQ = 1, ATT_COMPL = 3, DET_REQ = 5, DET_ACC = 6, RAU_REQ = 8, RAU_COMPL = 10, AUTH_RESP = 0x13,
        PDP_REQ = 0x41, DEACT_REQ = 0x46, DEACT_ACC = 0x47, REQ_PDP_REJ = 0x45, SM_STATUS = 0x55 };
 
 static struct gprs_gmm_entity *gmme(void) {
@@ -220,6 +271,12 @@ static void cell(uint16_t mnc, uint16_t lac, uint8_t rac) {
 	ms->cellsel.sel_cgi.lai.lac = lac;
 	ms->cellsel.sel_si.gprs.rac = rac;
 	ms->cellsel.sel_si.si13 = 1;
+	osmo_l23_gprs_cell(ms);
+	wait_s(0);
+}
+
+static void cell_id(uint16_t id) {
+	ms->cellsel.sel_cgi.cell_identity = id;
 	osmo_l23_gprs_cell(ms);
 	wait_s(0);
 }
@@ -558,20 +615,25 @@ static void t_rau_unanswered(void) {
 	wait_s(74);
 	assert(sent[RAU_REQ] == 5);
 	wait_s(1);
-	assert(ip() && up); /* T3311, with LLC working */
+	assert(!ip() && up); /* T3311, still without the network's answer */
 	wait_s(15);
 	assert(sent[RAU_REQ] == 6);
-	GMM(8, 9, 0x00, 0x26, 0x62, 0xf2, 0x10, 0, 1, 1);
+	RAU_ACCEPT(0, 1);
 	assert(ip() == 1);
 	rau();
 	unsigned before = sent[RAU_REQ];
 	wait_s(4 * 90 + 76);
 	assert(sent[RAU_REQ] == before + 24);
-	expect_off();
-	wait_s(718); /* T3302: the default, since the last accept had none */
-	assert(sent[ATT_REQ] == 1);
-	wait_s(2);
-	assert(sent[ATT_REQ] == 2);
+	/* still registered, and the P-TMSI names it no longer without its area */
+	assert(app_data.modem_state == MODEM_ST_ATTACHED && up && !ip());
+	assert(gmme()->tlli == 0x80000001);
+	assert(ms->subscr.gprs.gu_state == GSM_SIM_GU2_NOT_UPDATED);
+	wait_s(717); /* T3302: the default, since the last accept had none */
+	assert(sent[RAU_REQ] == before + 24);
+	wait_s(3);
+	assert(sent[RAU_REQ] == before + 25 && sent[ATT_REQ] == 1);
+	RAU_ACCEPT(0, 1);
+	assert(ip() == 1 && last_tlli == 0xc0000001);
 }
 
 static void t_rau_refused(void) {
@@ -579,7 +641,7 @@ static void t_rau_refused(void) {
 	wait_s(100);
 	rau();
 	GMM(8, 0x0b, 17, 0); /* network failure */
-	assert(up && ip());
+	assert(up && !ip());
 	wait_s(16);
 	assert(sent[RAU_REQ] == 2);
 	GMM(8, 0x0b, 10, 0); /* implicitly detached */
@@ -594,6 +656,506 @@ static void t_rau_refused(void) {
 	expect_off();
 	wait_s(24 * 3600);
 	assert(sent[ATT_REQ] == 2 && sent[RAU_REQ] == 3);
+}
+
+/* ---- moving ---- */
+
+static void t_cell_update(void) {
+	cell(1, 1, 1);
+	online();
+	gprs_gmm_gmme_ready_timer_start(gmme()); /* RLC/MAC's, with every LLC frame */
+	cell_id(2);
+	assert(cell_updates == 1 && !sent[RAU_REQ]);
+	osmo_l23_gprs_cell(ms);
+	assert(cell_updates == 1);
+	assert(last_tlli == 0xc0000001 && ip() == 1);
+	osmo_timer_del(&gmme()->t3314); /* STANDBY */
+	cell_id(3);
+	assert(cell_updates == 1 && !sent[RAU_REQ]);
+	/* the network does not know where to send the answer */
+	rau();
+	cell_id(4);
+	assert(cell_updates == 2 && sent[RAU_REQ] == 1);
+	RAU_ACCEPT(0, 1);
+}
+
+static void t_area(void) {
+	cell(1, 1, 1);
+	online();
+	cell(1, 1, 2);
+	assert(sent[RAU_REQ] == 1 && last_tlli == 0x80000001);
+	assert((last[RAU_REQ][2] & 7) == 0 && !cell_updates);
+	const uint8_t old[] = {0x62, 0xf2, 0x10, 0, 1, 1}, sig[] = {0x19, 0x12, 0x34, 0x56};
+	assert(!memcmp(last[RAU_REQ] + 3, old, sizeof(old)));
+	assert(memmem(last[RAU_REQ], last_len[RAU_REQ], sig, sizeof(sig)));
+	assert(!ip() && up);
+	assert(ms->subscr.gprs.gu_state == GSM_SIM_GU2_NOT_UPDATED);
+	RAU_ACCEPT(0, 2);
+	assert(!sent[RAU_COMPL]); /* nothing new to acknowledge */
+	assert(ip() == 1 && last_tlli == 0xc0000001 && ms->subscr.gprs.rai.rac == 2);
+	assert(ms->subscr.gprs.gu_state == GSM_SIM_GU1_UPDATED);
+	cell(1, 1, 3);
+	assert(sent[RAU_REQ] == 2 && last_tlli == 0x80000001);
+	RAU_ACCEPT(0, 3, 0x18, 5, 0xf4, 0xc0, 0, 0, 2);
+	assert(sent[RAU_COMPL] == 1 && ip() == 1 && last_tlli == 0xc0000002);
+	assert(ms->subscr.gprs.ptmsi == 0xc0000002);
+	uint8_t d[] = {0x66, 0, 0, 1, 1, 2, 3, 4};
+	ui(3, d, sizeof(d));
+	assert(received == 1);
+	wait_s(3600);
+	assert(app_data.modem_state == MODEM_ST_ATTACHED && sent[ATT_REQ] == 1);
+}
+
+static void t_area_attaching(void) {
+	cell(1, 1, 1);
+	wait_s(61);
+	assert(sent[ATT_REQ] == 5);
+	cell(1, 1, 2);
+	assert(sent[ATT_REQ] == 6);
+	wait_s(74); /* all five again */
+	assert(sent[ATT_REQ] == 10 && app_data.modem_state == MODEM_ST_ATTACHING);
+	cell_id(7);
+	assert(cell_updates == 1 && sent[ATT_REQ] == 10);
+	ATTACH_ACCEPT();
+	assert(app_data.modem_state == MODEM_ST_ATTACHED);
+}
+
+static void t_area_updating(void) {
+	cell(1, 1, 1);
+	online();
+	cell(1, 1, 2);
+	wait_s(61);
+	assert(sent[RAU_REQ] == 5);
+	cell(1, 2, 2);
+	assert(sent[RAU_REQ] == 6);
+	wait_s(74);
+	assert(sent[RAU_REQ] == 10);
+	/* between two attempts, back where it was registered */
+	wait_s(5);
+	assert(sent[RAU_REQ] == 10);
+	cell(1, 1, 1);
+	assert(sent[RAU_REQ] == 11 && !cell_updates);
+	RAU_ACCEPT(0, 1);
+	assert(ip() == 1);
+	wait_s(60);
+	assert(sent[RAU_REQ] == 11);
+}
+
+static void t_area_refused(void) {
+	cell(1, 1, 1);
+	online();
+	cell(1, 2, 1);
+	GMM(8, 0x0b, 13, 0);
+	assert(app_data.modem_state == MODEM_ST_ATTACHED && up && !ip());
+	assert(ms->subscr.gprs.gu_state == GSM_SIM_GU3_ROAMING_NA);
+	cell_id(9);
+	cell(1, 2, 2);
+	wait_s(3600);
+	assert(sent[RAU_REQ] == 1 && sent[ATT_REQ] == 1);
+	cell(1, 1, 2);
+	assert(sent[RAU_REQ] == 2);
+	RAU_ACCEPT(0, 2);
+	assert(ip() == 1);
+}
+
+/* During a connection of the circuit-switched side, and without service. */
+static void t_area_busy(void) {
+	cell(1, 1, 1);
+	online();
+	ms->rrlayer.state = GSM48_RR_ST_DEDICATED;
+	cell(1, 1, 2);
+	wait_s(60);
+	assert(!sent[RAU_REQ]);
+	ms->rrlayer.state = GSM48_RR_ST_IDLE;
+	osmo_l23_gprs_cell(ms);
+	assert(sent[RAU_REQ] == 1);
+	RAU_ACCEPT(0, 2);
+	ms->cellsel.state = GSM322_C7_CAMPED_ANY_CELL;
+	cell(1, 1, 3);
+	assert(sent[RAU_REQ] == 1);
+	ms->cellsel.state = GSM322_C3_CAMPED_NORMALLY;
+	cell(1, 1, 3);
+	assert(sent[RAU_REQ] == 2);
+}
+
+static void t_periodic(void) {
+	cell(1, 1, 1);
+	online();
+	osmo_timer_del(&gmme()->t3314);
+	gprs_gmm_gmme_t3312_start(gmme());
+	wait_s(359);
+	assert(!sent[RAU_REQ]);
+	wait_s(1);
+	assert(sent[RAU_REQ] == 1 && (last[RAU_REQ][2] & 7) == 3 && last_tlli == 0xc0000001);
+	RAU_ACCEPT(0, 1);
+	/* due while the phone cannot send it */
+	ms->rrlayer.state = GSM48_RR_ST_DEDICATED;
+	gprs_gmm_gmme_t3312_start(gmme());
+	wait_s(400);
+	assert(sent[RAU_REQ] == 1);
+	ms->rrlayer.state = GSM48_RR_ST_IDLE;
+	osmo_l23_gprs_cell(ms);
+	assert(sent[RAU_REQ] == 2 && (last[RAU_REQ][2] & 7) == 3);
+}
+
+/* TS 24.008 10.5.5.14: "retry upon entry into a new cell" */
+static void t_new_cell_retry(void) {
+	cell(1, 1, 1);
+	online();
+	rau();
+	GMM(8, 0x0b, 50, 0);
+	wait_s(2);
+	osmo_l23_gprs_cell(ms);
+	assert(sent[RAU_REQ] == 1);
+	cell_id(5);
+	assert(sent[RAU_REQ] == 2);
+	/* congestion is not over in another cell */
+	GMM(8, 0x0b, 22, 0, 0x3a, 1, 0x21);
+	cell_id(6);
+	wait_s(58);
+	assert(sent[RAU_REQ] == 2);
+	wait_s(3);
+	assert(sent[RAU_REQ] == 3);
+}
+
+/* ---- network mode I ---- */
+
+static void mode_1(void) {
+	ms->cellsel.sel_si.gprs.nmo = 0;
+	assert(osmo_l23_gprs_updates_mm(ms, false));
+}
+
+#define COMBINED_ACCEPT(result, ...)                                                               \
+	GMM(8, 2, result, 0x26, 4, 0x62, 0xf2, 0x10, 0, 1, 1, 0x19, 0x12, 0x34, 0x56, 0x17, 0x10, 0x18, 5, \
+	    0xf4, PTMSI, ##__VA_ARGS__)
+
+static void combined_online(void) {
+	mode_1();
+	cell(1, 1, 1);
+	assert(sent[ATT_REQ] == 1);
+	COMBINED_ACCEPT(3, 0x23, 5, 0xf4, 1, 2, 3, 4);
+	assert(mm_updates == 1 && mm_tmsi == 0x01020304);
+	PDP_ACCEPT(3);
+}
+
+static void t_combined(void) {
+	mode_1();
+	cell(1, 1, 1);
+	assert(sent[ATT_REQ] == 1 && (last[ATT_REQ][5] & 7) == 3);
+	assert(memchr(last[ATT_REQ] + 20, 0x90, last_len[ATT_REQ] - 20)); /* no TMSI */
+	wait_s(0);
+	combined_online();
+	assert(sent[ATT_COMPL] == 1 && !mm_own);
+	wait_s(100);
+	assert(!mm_own);
+	/* T3212 is covered by the periodic routing area update */
+	assert(osmo_l23_gprs_updates_mm(ms, true));
+	rau();
+	assert((last[RAU_REQ][2] & 7) == 3);
+	RAU_ACCEPT(0, 1);
+	assert(mm_updates == 1 && !mm_own && osmo_l23_gprs_updates_mm(ms, true));
+}
+
+static void t_combined_moved(void) {
+	combined_online();
+	cell(1, 1, 2);
+	assert(sent[RAU_REQ] == 1 && (last[RAU_REQ][2] & 7) == 1);
+	/* the identity of the location area alone is worth a COMPLETE */
+	RAU_ACCEPT(1, 2, 0x23, 5, 0xf4, 9, 9, 9, 9);
+	assert(sent[RAU_COMPL] == 1 && mm_updates == 2 && mm_tmsi == 0x09090909);
+	cell(1, 1, 3);
+	RAU_ACCEPT(1, 3, 0x23, 8, 0x29, 0x62, 0x10, 0, 0, 0, 0, 0x10); /* the IMSI deletes it */
+	assert(sent[RAU_COMPL] == 1 && mm_updates == 3 && mm_tmsi == GSM_RESERVED_TMSI);
+	assert(!mm_own);
+	/* registered by MM first: with IMSI attach */
+	ms->cellsel.sel_si.gprs.nmo = 1;
+	cell(1, 1, 4);
+	assert(mm_own == 1 && mm_lost && (last[RAU_REQ][2] & 7) == 0);
+	RAU_ACCEPT(0, 4);
+	ms->subscr.ustate = GSM_SIM_U1_UPDATED;
+	ms->cellsel.sel_si.gprs.nmo = 0;
+	cell(1, 1, 5);
+	assert((last[RAU_REQ][2] & 7) == 2);
+}
+
+/* GPRS only: the MSC does not answer the SGSN. */
+static void t_combined_partial(void) {
+	mode_1();
+	cell(1, 1, 1);
+	COMBINED_ACCEPT(1, 0x25, 16);
+	assert(app_data.modem_state == MODEM_ST_ATTACHED && !mm_updates && !mm_own);
+	wait_s(14);
+	osmo_l23_gprs_cell(ms);
+	assert(!sent[RAU_REQ]);
+	wait_s(2);
+	assert(sent[RAU_REQ] == 1 && (last[RAU_REQ][2] & 7) == 2);
+	RAU_ACCEPT(0, 1, 0x25, 16);
+	assert(!mm_own);
+	wait_s(20);
+	assert(mm_own == 1 && !mm_lost); /* MM has waited long enough */
+	unsigned before = sent[RAU_REQ];
+	wait_s(60);
+	osmo_l23_gprs_cell(ms);
+	assert(sent[RAU_REQ] == before && mm_own == 1);
+	assert(!osmo_l23_gprs_updates_mm(ms, false));
+	cell(1, 2, 1); /* tried again elsewhere */
+	assert(osmo_l23_gprs_updates_mm(ms, false));
+}
+
+static void t_combined_refused(void) {
+	mode_1();
+	cell(1, 1, 1);
+	GMM(8, 4, 13);
+	assert(mm_refusals == 1 && mm_cause == 13 && !mm_own);
+	ms->cellsel.sel_cgi.lai.lac = 2;
+	assert(osmo_l23_gprs_updates_mm(ms, false));
+	cell(1, 2, 1);
+	GMM(8, 4, 17); /* network failure */
+	assert(mm_refusals == 1 && mm_own == 1);
+	cell(1, 3, 1);
+	assert(osmo_l23_gprs_updates_mm(ms, false));
+	COMBINED_ACCEPT(1, 0x25, 2); /* IMSI unknown in the HLR: for calls only */
+	assert(mm_refusals == 2 && mm_cause == 2);
+	assert(app_data.modem_state == MODEM_ST_ATTACHED);
+	cell(1, 4, 1);
+	assert(osmo_l23_gprs_updates_mm(ms, false));
+	GMM(8, 0x0b, 8, 0);
+	assert(mm_refusals == 3 && mm_cause == 3);
+	expect_off();
+}
+
+static void t_combined_unanswered(void) {
+	mode_1();
+	cell(1, 1, 1);
+	wait_s(29);
+	assert(!mm_own);
+	wait_s(1);
+	assert(mm_own == 1 && app_data.modem_state == MODEM_ST_ATTACHING);
+	wait_s(700);
+	assert(mm_own == 1);
+	/* not registrable at all: MM's at once */
+	ms->subscr.ustate = GSM_SIM_U2_NOT_UPDATED;
+	assert(!osmo_l23_gprs_updates_mm(ms, false));
+}
+
+static void t_combined_lost(void) {
+	combined_online();
+	GMM(8, 5, 0x03); /* IMSI detach */
+	assert(up && sent[DET_ACC] == 1);
+	osmo_l23_gprs_cell(ms);
+	assert(sent[RAU_REQ] == 1 && (last[RAU_REQ][2] & 7) == 2);
+	RAU_ACCEPT(1, 1);
+	assert(mm_updates == 2 && !mm_own);
+	/* five updates without an answer */
+	cell(1, 1, 2);
+	wait_s(4 * 90 + 76);
+	assert(mm_own == 1 && mm_lost && up);
+}
+
+static void t_combined_detach(void) {
+	combined_online();
+	assert(osmo_l23_gprs_detaches_mm(ms));
+	osmo_l23_gprs_sim_removed(ms);
+	assert(sent[DET_REQ] == 1 && last[DET_REQ][2] == 0x0b);
+	assert(osmo_l23_gprs_detaches_mm(ms) && !mm_detached);
+	osmo_l23_gprs_area_sent(ms);
+	wait_s(1);
+	assert(mm_detached == 1 && !osmo_l23_gprs_detaches_mm(ms));
+}
+
+static void t_si13_late(void) {
+	ms->cellsel.sel_si.si13 = 0;
+	ms->cellsel.sel_si.gprs.nmo = 0;
+	assert(osmo_l23_gprs_updates_mm(ms, false));
+	wait_s(2);
+	assert(!mm_own);
+	cell(1, 1, 1);
+	assert(!mm_own && (last[ATT_REQ][5] & 7) == 3);
+	COMBINED_ACCEPT(3);
+	assert(mm_updates == 1);
+	/* it never comes */
+	ms->cellsel.sel_si.si13 = 0;
+	ms->cellsel.sel_cgi.cell_identity = 9;
+	ms->subscr.ustate = GSM_SIM_U2_NOT_UPDATED;
+	assert(osmo_l23_gprs_updates_mm(ms, false));
+	wait_s(3);
+	assert(mm_own == 1);
+	/* another mode */
+	ms->cellsel.sel_si.si13 = 1;
+	ms->cellsel.sel_si.gprs.nmo = 1;
+	assert(!osmo_l23_gprs_updates_mm(ms, false));
+	ms->cellsel.sel_si.gprs.supported = 0;
+	ms->cellsel.sel_si.si13 = 0;
+	assert(!osmo_l23_gprs_updates_mm(ms, false));
+}
+
+/* The same area, but another network mode: the location area has nobody any longer. */
+static void t_mode_change(void) {
+	combined_online();
+	ms->cellsel.sel_si.gprs.nmo = 1;
+	cell_id(4);
+	assert(mm_own == 1 && mm_lost);
+	assert(!osmo_l23_gprs_updates_mm(ms, true));
+	assert(!osmo_l23_gprs_detaches_mm(ms));
+}
+
+static void t_request_ies(void) {
+	cell(1, 1, 1);
+	assert((last[ATT_REQ][5] & 0xf0) == 0x70); /* no key */
+	online();
+	cell(1, 1, 2);
+	const uint8_t *r = last[RAU_REQ];
+	const uint8_t status[] = {0x32, 2, 0x40, 0}; /* NSAPI 6 */
+	const uint8_t drx[] = {0x27, 10, 0};
+	assert((r[2] & 0xf0) == 0x70);
+	assert(memmem(r, last_len[RAU_REQ], status, sizeof(status)));
+	assert(memmem(r, last_len[RAU_REQ], drx, sizeof(drx)));
+	assert(!memchr(r + 20, 0x90, last_len[RAU_REQ] - 20));
+}
+
+static void t_equivalent(void) {
+	cell(1, 1, 1);
+	gmme()->t3314_assigned_sec = 44;
+	gprs_gmm_gmme_ready_timer_start(gmme()); /* the request was sent */
+	GMM(8, 2, 0x01, 0x26, 4, 0x62, 0xf2, 0x10, 0, 1, 1, 0x4a, 6, 0x62, 0xf2, 0x20, 0x62, 0xf2, 0x30, 0x34, 3,
+	    2, 1, 0x11, 0x8c);
+	assert(app_data.modem_state == MODEM_ST_ATTACHED && equivalents == 2);
+	assert(!sent[ATT_COMPL] && cell_updates == 1 && gmme()->cell_notification);
+	cell(1, 1, 2);
+	RAU_ACCEPT(0, 2);
+	assert(!equivalents && !gmme()->cell_notification);
+}
+
+/* ---- the SIM ---- */
+
+static struct msgb *sim_next(uint8_t job, uint16_t file) {
+	struct msgb *m = msgb_dequeue(&ms->sim.jobs);
+
+	assert(m);
+	assert(((struct sim_hdr *)m->data)->job_type == job && ((struct sim_hdr *)m->data)->file == file);
+	return m;
+}
+
+/* The card's answer to the job; NULL: an error. */
+static void sim_answer(struct msgb *m, const uint8_t *d, unsigned n) {
+	const struct sim_hdr *q = (struct sim_hdr *)m->data;
+	struct gsm_sim_handler *h;
+	struct msgb *a = gsm_sim_msgb_alloc(q->handle, d ? SIM_JOB_OK : SIM_JOB_ERROR);
+
+	memcpy(msgb_put(a, d ? n : 2), d ? d : (const uint8_t[]){SIM_CAUSE_REQUEST_ERROR, 0}, d ? n : 2);
+	llist_for_each_entry(h, &ms->sim.handlers, entry) {
+		if (h->handle == q->handle) {
+			h->cb(ms, a);
+			msgb_free(m);
+			return;
+		}
+	}
+	assert(0);
+}
+
+static const uint8_t key_file[9] = {1, 2, 3, 4, 5, 6, 7, 8, 4};
+
+static void reader(bool files) {
+	INIT_LLIST_HEAD(&ms->sim.handlers);
+	INIT_LLIST_HEAD(&ms->sim.jobs);
+	ms->subscr.sim_type = GSM_SIM_TYPE_L1PHY;
+	ms->subscr.sim_handle_update = sim_open(ms, NULL);
+	ms->subscr.gprs.rai_valid = files;
+	osmo_l23_gprs_area_sim_attached(ms);
+	sim_answer(sim_next(SIM_JOB_READ_BINARY, 0x6f52), files ? key_file : NULL, sizeof(key_file));
+}
+
+static void expect_loci(uint32_t ptmsi, uint8_t rac, uint8_t status) {
+	struct msgb *m = sim_next(SIM_JOB_UPDATE_BINARY, 0x6f53);
+	const uint8_t *d = m->data + sizeof(struct sim_hdr);
+
+	assert(m->len == sizeof(struct sim_hdr) + 14);
+	assert(osmo_load32be(d) == ptmsi && d[12] == rac && d[13] == status);
+	msgb_free(m);
+	assert(llist_empty(&ms->sim.jobs));
+}
+
+static void t_sim_identity(void) {
+	ms->subscr.gprs.ptmsi = 0xc0000007;
+	ms->subscr.gprs.ptmsi_sig = 0xabcdef;
+	ms->subscr.gprs.rai = (struct gprs_ra_id){.mcc = 262, .mnc = 1, .lac = 1, .rac = 9};
+	ms->subscr.gprs.gu_state = GSM_SIM_GU1_UPDATED;
+	reader(true);
+	cell(1, 1, 1);
+	const uint8_t id[] = {5, 0xf4, 0xc0, 0, 0, 7}, sig[] = {0x19, 0xab, 0xcd, 0xef};
+	assert(memmem(last[ATT_REQ], last_len[ATT_REQ], id, sizeof(id)));
+	assert(memmem(last[ATT_REQ], last_len[ATT_REQ], sig, sizeof(sig)));
+	assert((last[ATT_REQ][5] & 0xf0) == 0x40 && last_tlli == 0x80000007);
+	assert(llist_empty(&ms->sim.jobs));
+	ATTACH_ACCEPT();
+	expect_loci(0xc0000001, 1, 0);
+	PDP_ACCEPT(3);
+	cell(1, 1, 2);
+	expect_loci(0xc0000001, 1, 1);
+	RAU_ACCEPT(0, 2);
+	expect_loci(0xc0000001, 2, 0);
+	GMM(8, 0x10, 5, 0xf4, 0xc0, 0, 0, 2, 0x62, 0xf2, 0x10, 0, 1, 2, 0);
+	expect_loci(0xc0000002, 2, 0);
+	rau();
+	RAU_ACCEPT(0, 2);
+	assert(llist_empty(&ms->sim.jobs)); /* nothing new */
+	cell(1, 2, 2);
+	expect_loci(0xc0000002, 2, 1);
+	GMM(8, 0x0b, 15, 0);
+	expect_loci(0xc0000002, 2, 3);
+	cell(1, 3, 1);
+	expect_loci(0xc0000002, 2, 1);
+	GMM(8, 0x0b, 7, 0);
+	msgb_free(sim_next(SIM_JOB_UPDATE_BINARY, 0x6f52));
+	expect_loci(0xffffffff, 0xff, 1);
+}
+
+static void t_sim_key(void) {
+	reader(true);
+	uint8_t circuit[8];
+	memcpy(circuit, ms->subscr.key, 8);
+	ms->subscr.key_seq = 3;
+	cell(1, 1, 1);
+	/* AUTHENTICATION AND CIPHERING REQUEST, RAND, CKSN 2 */
+	GMM(8, 0x12, 0, 0x50, 0x21, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 0x82);
+	struct msgb *m = sim_next(SIM_JOB_RUN_GSM_ALGO, 0);
+	assert(m->len == sizeof(struct sim_hdr) + 16 && m->data[sizeof(struct sim_hdr) + 15] == 16);
+	const uint8_t out[] = {0xa1, 0xa2, 0xa3, 0xa4, 11, 12, 13, 14, 15, 16, 17, 18};
+	sim_answer(m, out, sizeof(out));
+	assert(sent[AUTH_RESP] == 1 && !memcmp(last[AUTH_RESP] + 3, (uint8_t[]){0x22, 0xa1, 0xa2, 0xa3, 0xa4}, 5));
+	m = sim_next(SIM_JOB_UPDATE_BINARY, 0x6f52);
+	assert(!memcmp(m->data + sizeof(struct sim_hdr), out + 4, 8) && m->data[sizeof(struct sim_hdr) + 8] == 2);
+	msgb_free(m);
+	/* the circuit-switched key is another one */
+	assert(!memcmp(circuit, ms->subscr.key, 8) && ms->subscr.key_seq == 3);
+	assert(llist_empty(&ms->sim.jobs));
+	ATTACH_ACCEPT();
+	cell(1, 1, 2);
+	assert((last[RAU_REQ][2] & 0xf0) == 0x20);
+	/* the card fails: no answer, the network asks again */
+	GMM(8, 0x12, 0, 0x50, 0x21, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 0x83);
+	while ((m = msgb_dequeue(&ms->sim.jobs))) {
+		if (((struct sim_hdr *)m->data)->job_type == SIM_JOB_RUN_GSM_ALGO)
+			break;
+		msgb_free(m);
+	}
+	sim_answer(m, NULL, 0);
+	assert(sent[AUTH_RESP] == 1);
+}
+
+/* A card without the packet service's files is not written, and the phone attaches all the same. */
+static void t_sim_without(void) {
+	reader(false);
+	cell(1, 1, 1);
+	assert((last[ATT_REQ][5] & 0xf0) == 0x70);
+	ATTACH_ACCEPT();
+	assert(app_data.modem_state == MODEM_ST_ATTACHED);
+	cell(1, 1, 2);
+	RAU_ACCEPT(0, 2);
+	osmo_l23_gprs_sim_forget_key(ms);
+	osmo_l23_gprs_sim_removed(ms);
+	assert(llist_empty(&ms->sim.jobs));
+	assert(!ms->subscr.gprs.rai_valid);
 }
 
 static void t_auth_reject(void) {
@@ -650,6 +1212,8 @@ static void t_pdp_refused(void) {
 	wait_s(24 * 3600);
 	assert(sent[PDP_REQ] == ARRAY_SIZE(pause) + 1 && app_data.modem_state == MODEM_ST_ATTACHED);
 	cell(2, 1, 1);
+	assert(sent[PDP_REQ] == ARRAY_SIZE(pause) + 1); /* LLC waits for the accept */
+	GMM(8, 9, 0x00, 0x26, 0x62, 0xf2, 0x20, 0, 1, 1);
 	assert(sent[PDP_REQ] == ARRAY_SIZE(pause) + 2);
 }
 
@@ -727,6 +1291,15 @@ static const struct {
 	{"accept_repeated", t_accept_repeated}, {"detach_reattach", t_detach_reattach}, {"detach_loop", t_detach_loop},
 	{"detach_network", t_detach_network}, {"radio_off", t_radio_off},
 	{"rau_unanswered", t_rau_unanswered}, {"rau_refused", t_rau_refused},
+	{"cell_update", t_cell_update}, {"area", t_area}, {"area_attaching", t_area_attaching},
+	{"area_updating", t_area_updating}, {"area_refused", t_area_refused}, {"area_busy", t_area_busy},
+	{"periodic", t_periodic}, {"new_cell_retry", t_new_cell_retry}, {"combined", t_combined},
+	{"combined_moved", t_combined_moved}, {"combined_partial", t_combined_partial},
+	{"combined_refused", t_combined_refused}, {"combined_unanswered", t_combined_unanswered},
+	{"combined_lost", t_combined_lost}, {"combined_detach", t_combined_detach},
+	{"si13_late", t_si13_late}, {"mode_change", t_mode_change}, {"request_ies", t_request_ies},
+	{"equivalent", t_equivalent}, {"sim_identity", t_sim_identity}, {"sim_key", t_sim_key},
+	{"sim_without", t_sim_without},
 	{"auth_reject", t_auth_reject}, {"pdp_request", t_pdp_request},
 	{"pdp_unanswered", t_pdp_unanswered}, {"pdp_refused", t_pdp_refused},
 	{"pdp_deactivated", t_pdp_deactivated}, {"pdp_sapi", t_pdp_sapi},
@@ -753,6 +1326,17 @@ int main(int argc, char **argv) {
 	ms->subscr.sim_valid = true;
 	ms->subscr.gprs.ptmsi = GSM_RESERVED_TMSI;
 	ms->subscr.gprs.ptmsi_sig = GSM_RESERVED_TMSI;
+	ms->subscr.tmsi = GSM_RESERVED_TMSI;
+	ms->rrlayer.state = GSM48_RR_ST_IDLE;
+	ms->cellsel.state = GSM322_C3_CAMPED_NORMALLY;
+	ms->cellsel.selected = true;
+	ms->cellsel.sel_cgi.lai = (struct osmo_location_area_id){{.mcc = 262, .mnc = 1}, .lac = 1};
+	ms->cellsel.sel_cgi.cell_identity = 1;
+	ms->cellsel.sel_si.gprs.rac = 1;
+	ms->cellsel.sel_si.gprs.nmo = 1;
+	ms->cellsel.sel_si.gprs.supported = 1;
+	ms->cellsel.sel_si.si13 = 1;
+	osmo_l23_gprs_area_sim_attached(ms);
 	strcpy(ms->subscr.imsi, "001010000000001");
 	strcpy(ms->settings.imei, "350000000000001");
 	strcpy(ms->settings.imeisv, "3500000000000010");

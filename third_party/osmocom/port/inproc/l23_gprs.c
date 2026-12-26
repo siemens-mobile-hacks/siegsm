@@ -21,9 +21,10 @@
  *              (osmo_l23_gprs_pdch_release). The app's re-sync of the layer 1 after it, for the
  *              CalypSo layer 1's sake, is not done: the camp never stopped.
  *
- * Not done: a cell reselection is not told to GMM (no routing area update; only a phone that is not
- * attached looks at the area); a transfer cut by a dedicated channel or by a cell change ends by
- * its timers.
+ *   the area   l23_gprs_area.c tells the network where the phone is, for calls too where the network
+ *              wants both together. l23_gprs_sim.c keeps the identity and the key on the SIM.
+ *
+ * Not done: a transfer cut by a dedicated channel or by a cell change ends by its timers.
  *
  * The VTY: the modem app's APN commands are installed beside the mobile app's, which are
  * the app's own (l23_vty_init is linked to __wrap_l23_vty_init), before the configuration is
@@ -67,6 +68,7 @@
 #include <osmocom/vty/command.h>
 #include <osmocom/vty/vty.h>
 
+#include "l23_gprs_area.h"
 #include "l23_gprs_retry.h"
 #include "l23_packet_access.h"
 #include "l23_ra_capability.h"
@@ -122,6 +124,7 @@ static int subscr_signal(unsigned int subsys, unsigned int signal, void *handler
 		return 0;
 	switch (signal) {
 	case S_L23_SUBSCR_SIM_ATTACHED:
+		osmo_l23_gprs_area_sim_attached(ms);
 		return modem_gprs_attach_if_needed(ms);
 	case S_L23_SUBSCR_SIM_DETACHED:
 		circuit_priority = false;
@@ -129,7 +132,8 @@ static int subscr_signal(unsigned int subsys, unsigned int signal, void *handler
 		osmo_l23_gprs_sim_removed(ms);
 		return 0;
 	case S_L23_SUBSCR_SIM_AUTH_RESP:
-		if (!gmm_authenticating(ms))
+		/* a reader answers l23_gprs_sim.c itself, and this is MM's */
+		if (GSM_SIM_IS_READER(ms->subscr.sim_type) || !gmm_authenticating(ms))
 			return 0;
 		return modem_gmm_gmmreg_sim_auth_rsp(ms, auth->sres, ms->subscr.key,
 		                                      sizeof(ms->subscr.key));
@@ -320,6 +324,7 @@ int osmo_l23_gprs_pdch_release(struct osmocom_ms *ms) {
 	h->msg_type = L1CTL_DM_REL_REQ;
 	ul = (struct l1ctl_info_ul *)msgb_put(msg, sizeof(*ul));
 	ul->chan_nr = RSL_CHAN_OSMO_PDCH; /* the timeslot does not matter to the bridge */
+	osmo_l23_gprs_area_sent(ms);
 	LOGP(DRR, LOGL_INFO, "Tx Packet channel Rel Req\n");
 	return osmo_send_l1(ms, msg);
 }

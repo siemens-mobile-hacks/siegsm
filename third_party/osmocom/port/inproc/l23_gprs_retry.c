@@ -16,7 +16,8 @@
  *                network asks for it. Not again in this network after a cause that will not go
  *                away by itself (6.1.3.1.3).
  *
- * The causes also restrict calls for some of these; that is left to MM and its own answers.
+ * The causes also restrict calls for some of these. MM learns it from its own procedures, unless the
+ * refused one was a combined one (l23_gprs_area.c, which also keeps the registration up to date).
  */
 #include <stdbool.h>
 #include <stdint.h>
@@ -38,7 +39,9 @@
 #include <osmocom/gsm/gsm23003.h>
 #include <osmocom/gsm/protocol/gsm_04_08_gprs.h>
 
+#include "l23_gprs_area.h"
 #include "l23_gprs_retry.h"
+#include "l23_gprs_sim.h"
 
 #define T3311_S 15u
 #define T3302_S 720u
@@ -55,6 +58,7 @@ static struct {
 	bool blocked;       /* no packet service with this SIM */
 	bool any_area_wait; /* another routing area does not end the wait */
 	bool pdp_blocked;
+	bool pdp_held; /* the activation waits for a routing area update */
 	struct osmo_plmn_id pdp_blocked_plmn;
 	uint8_t failures, pdp_failures;
 	time_t attached_at, active_at; /* 0: not */
@@ -82,9 +86,7 @@ static struct gprs_gmm_entity *entity(const struct osmocom_ms *ms) {
 
 /* ---- the identity the next attach uses ---- */
 
-static void keep_identity(struct osmocom_ms *ms) {
-	const struct gprs_gmm_entity *g = entity(ms);
-
+void osmo_l23_gprs_keep_identity(struct osmocom_ms *ms, const struct gprs_gmm_entity *g) {
 	if (!g)
 		return;
 	ms->subscr.gprs.ptmsi = g->ptmsi;
@@ -96,8 +98,11 @@ static void keep_identity(struct osmocom_ms *ms) {
 static void delete_identity(struct osmocom_ms *ms) {
 	ms->subscr.gprs.ptmsi = GSM_RESERVED_TMSI;
 	ms->subscr.gprs.ptmsi_sig = GSM_RESERVED_TMSI;
-	memset(&ms->subscr.gprs.rai, 0, sizeof(ms->subscr.gprs.rai));
+	ms->subscr.gprs.rai.lac = 0xfffe; /* TS 24.008 10.5.5.15: a deleted RAI */
+	ms->subscr.gprs.rai.rac = 0xff;
 	ms->subscr.gprs.rai_valid = false;
+	ms->subscr.gprs.gu_state = GSM_SIM_GU2_NOT_UPDATED;
+	osmo_l23_gprs_sim_forget_key(ms);
 }
 
 /* ---- forbidden networks and areas ---- */
@@ -135,7 +140,21 @@ static bool forbidden(const struct osmocom_ms *ms) {
 	return false;
 }
 
+bool osmo_l23_gprs_allowed(const struct osmocom_ms *ms) {
+	return !r.blocked && !forbidden(ms);
+}
+
+void osmo_l23_gprs_forbid_area(struct osmocom_ms *ms) {
+	forbid(ms, false);
+}
+
 /* ---- the attach ---- */
+
+bool osmo_l23_gprs_attach_waits(void) {
+	struct timeval left;
+
+	return osmo_timer_pending(&r.attach) && !osmo_timer_remaining(&r.attach, NULL, &left) && left.tv_sec > 0;
+}
 
 static void attach_timer(void *data) {
 	r.due = true;
@@ -236,11 +255,16 @@ static void refused(struct osmocom_ms *ms, uint8_t cause) {
 
 static void pdp_activate(void *data) {
 	struct osmocom_ms *ms = data;
+	const struct gprs_gmm_entity *g = entity(ms);
 	struct osmobb_apn *apn;
 
 	if (app_data.modem_state != MODEM_ST_ATTACHED)
 		return;
 	if (r.pdp_blocked && !osmo_plmn_cmp(&r.pdp_blocked_plmn, &ms->cellsel.sel_cgi.lai.plmn))
+		return;
+	/* LLC sends nothing of SM's before the network has accepted the routing area update */
+	r.pdp_held = g && g->llc_suspended;
+	if (r.pdp_held)
 		return;
 	r.pdp_blocked = false;
 	llist_for_each_entry(apn, &ms->gprs.apn_list, list) {
@@ -252,6 +276,11 @@ static void pdp_activate(void *data) {
 			osmo_l23_gprs_pdp_failed(ms, 0);
 		}
 	}
+}
+
+void osmo_l23_gprs_updated(struct osmocom_ms *ms) {
+	if (r.pdp_held)
+		pdp_activate(ms);
 }
 
 void osmo_l23_gprs_pdp_active(struct osmocom_ms *ms) {
@@ -315,23 +344,25 @@ void osmo_l23_gprs_attached(struct osmocom_ms *ms) {
 	app_data.modem_state = MODEM_ST_ATTACHED;
 	osmo_timer_del(&r.attach);
 	r.attached_at = now_s();
-	keep_identity(ms);
+	osmo_l23_gprs_area_attached(ms);
 	pdp_activate(ms);
 }
 
 void osmo_l23_gprs_attach_failed(struct osmocom_ms *ms, uint8_t cause) {
 	packet_down(ms);
 	refused(ms, cause);
+	osmo_l23_gprs_area_attach_failed(ms, cause);
 }
 
 void osmo_l23_gprs_detached(struct osmocom_ms *ms, bool reattach, uint8_t cause) {
-	keep_identity(ms);
+	osmo_l23_gprs_keep_identity(ms, entity(ms));
 	packet_down(ms);
 	if (lasted(r.attached_at))
 		r.failures = 0;
 	r.attached_at = 0;
 	if (reattach) {
 		attach_again(ms, 0);
+		osmo_l23_gprs_area_detached(ms, 0);
 		return;
 	}
 	switch (cause) {
@@ -348,19 +379,23 @@ void osmo_l23_gprs_detached(struct osmocom_ms *ms, bool reattach, uint8_t cause)
 	case GMM_CAUSE_NO_SUIT_CELL_IN_LA:
 		refused(ms, cause);
 		break;
-	default: /* 4.7.4.2.4; five failed routing area updates */
+	default: /* 4.7.4.2.4 */
 		wait_t3302(ms);
 		break;
 	}
+	osmo_l23_gprs_area_detached(ms, cause);
 }
 
 /* ---- the SIM and the cell ---- */
 
 void osmo_l23_gprs_sim_removed(struct osmocom_ms *ms) {
+	osmo_l23_gprs_area_sim_removed(ms);
 	if (app_data.modem_state != MODEM_ST_IDLE) {
-		keep_identity(ms); /* the request names the entity by its P-TMSI */
+		/* the request names the entity by its P-TMSI */
+		osmo_l23_gprs_keep_identity(ms, entity(ms));
 		(void)modem_gmm_gmmreg_detach_req(ms);
 	}
+	ms->subscr.gprs.rai_valid = false; /* the next card's is read */
 	packet_down(ms);
 	osmo_timer_del(&r.attach);
 	osmo_timer_del(&r.forget);
@@ -371,6 +406,7 @@ void osmo_l23_gprs_cell(struct osmocom_ms *ms) {
 	const struct gsm48_sysinfo *si = &ms->cellsel.sel_si;
 	struct osmo_routing_area_id area = {.lac = ms->cellsel.sel_cgi.lai, .rac = si->gprs.rac};
 
+	osmo_l23_gprs_area_cell(ms);
 	if (!si->si13 || !osmo_rai_cmp(&area, &r.area))
 		return;
 	r.area = area;

@@ -169,3 +169,6 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
   searches; a port that returns false keeps it on. Added `l1hw_dsp_idle_ok()`: false while anyone but
   layer 1 uses the DSP. `struct gsm_l1_sleep_info` has `rounds`, `rf_off`
   and `rf_off_frames`.
+- The phone tells the packet network where it is: routing area and cell updates, combined attach,
+  update and detach in network mode of operation I. The packet identity and key are kept on the SIM
+  (EF-LOCIGPRS, EF-KcGPRS). A routing area update that fails leaves the phone registered.

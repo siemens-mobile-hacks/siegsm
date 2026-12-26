@@ -277,6 +277,7 @@ target_link_libraries(osmo_gprs_rlcmac PUBLIC osmo_gprs_csn1 osmo_gsm)
 #   gmm-procedures.patch             GMM: retries, refusals, detach and authentication as TS 24.008 has them
 #   sm-procedures.patch              SM: the same for PDP contexts
 #   gmm-time.patch                    the network's time in GMM INFORMATION
+#   gmm-mobility.patch               GMM: another cell or area, updates that fail, combined procedures
 set(rlcmac_patched "${gen}/patched-gprs")
 set(rlcmac_patched_inc "${rlcmac_patched}/include/osmocom/gprs/rlcmac")
 set(rlcmac_patched_files "${rlcmac_patched}/src/rlcmac/gre.c"
@@ -319,7 +320,8 @@ foreach(p rlcmac-n3104-freed-tbf rlcmac-t3168-single-block rlcmac-starting-time 
 		rlcmac-dl-ass-no-copy rlcmac-gprs-sns rlcmac-dl-ass-aborts-access rlcmac-match-before-pdch rlcmac-packet-page
 		rlcmac-packet-access rlcmac-alloc-fail llc-alloc-fail sndcp-alloc-fail rlcmac-packet-timing
 		rlcmac-control-ack rlcmac-power-control rlcmac-access-retry rlcmac-invalid-messages
-		rlcmac-llc-queue llc-peer-frames sndcp-peer-frames gmm-procedures sm-procedures gmm-time)
+		rlcmac-llc-queue llc-peer-frames sndcp-peer-frames gmm-procedures sm-procedures gmm-time
+		gmm-mobility)
 	set(patch "${CMAKE_CURRENT_LIST_DIR}/patches/${p}.patch")
 	list(APPEND rlcmac_patches "${patch}")
 	list(APPEND rlcmac_patch_cmds
@@ -564,7 +566,8 @@ if(OSMO_PORT STREQUAL "inproc")
 			"${l23}/include/osmocom/bb/modem/vty.h" "${gprs_patch}" VERBATIM)
 	osmo_lib(l23_gprs "${l23}/src/modem")
 	osmo_l23_patch(l23_gprs modem packet-attach app_modem.c)
-	osmo_l23_patch(l23_gprs modem gmm-results gmm.c)
+	osmo_l23_patch(l23_gprs modem gmm-results gmm.c
+		"${CMAKE_CURRENT_LIST_DIR}/patches/modem-registration.patch")
 	osmo_l23_patch(l23_gprs modem pdp-results sm.c)
 	osmo_l23_patch(l23_gprs modem llc-unexpected llc.c)
 	# patches/modem-tun-alloc.patch: a packet for the TUN without a msgb is dropped.
@@ -574,7 +577,8 @@ if(OSMO_PORT STREQUAL "inproc")
 	osmo_l23_patch(l23_gprs modem pdch-msgb-free rlcmac.c)
 	target_include_directories(l23_gprs PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../include" "${inproc}")
 	target_sources(l23_gprs PRIVATE "${modem}/grr.c" "${modem}/vty.c" "${inproc}/l23_gprs.c"
-		"${inproc}/l23_gprs_retry.c" "${inproc}/l23_state.c")
+		"${inproc}/l23_gprs_retry.c" "${inproc}/l23_gprs_area.c" "${inproc}/l23_gprs_sim.c"
+		"${inproc}/l23_state.c")
 	osmo_gprs_patched_headers(l23_gprs)
 	# The patched header comes first.
 	target_include_directories(l23_gprs BEFORE PRIVATE "${patched}/src/host/layer23/include")

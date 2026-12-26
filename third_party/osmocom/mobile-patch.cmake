@@ -5,7 +5,7 @@ set(SIEGSM_RR_PATCHES packet-page initial-report tch-period idle-meas ass-ho-fai
 	starting-time assigned-cipher classmark3-bit facch-repeat access-failed
 	t3126 first-burst t3122-cell visited-classes-rr)
 set(SIEGSM_MM_PATCHES mm-time lupd-attempts no-suitable-cell t3212-change equivalent-list
-	visited-classes-mm)
+	visited-classes-mm combined-update)
 set(SIEGSM_CS_PATCHES leave-idle-neighbour reselection idle-probe search-again search-pause
 	forbidden-la-time better-network limited-home equivalent-select
 	deaf-cell visited-classes)

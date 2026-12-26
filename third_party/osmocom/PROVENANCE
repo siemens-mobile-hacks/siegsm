@@ -90,6 +90,8 @@ libosmo-gprs, every build (src/rlcmac, src/gmm, src/llc, src/sndcp and rlcmac's 
                                    and deactivation told, the network's requests answered
   gmm-time.patch                   GMM INFORMATION's elements go to port/inproc/l23_time.c, in the
                                    in-process build (gmm/gmm.c)
+  gmm-mobility.patch               another cell or routing area, updates that fail or wait, combined
+                                   procedures, the requests' elements (gmm/)
 port/rlcmac_size.c fails the build if the RLC/MAC entity or the block store grows back. The three
 alloc-fail patches are for memory running out (FW89's doc/gsm.md, "When memory runs out");
 test/host/osmocom/test_gprs_alloc_fail.c runs them without memory.
@@ -122,12 +124,13 @@ osmocom-bb src/host/layer23, every build:
                                    adding a forbidden PLMN or retrying recursively; MM's "no cell
                                    found" while idle is logged at debug (mobile/gsm48_mm.c)
   mobile-mm-time.patch             MM INFORMATION's elements go to port/inproc/l23_time.c, in the
-                                   in-process build (mobile/gsm48_mm.c, as the next five)
+                                   in-process build (mobile/gsm48_mm.c, as the next six)
   mobile-lupd-attempts.patch       failed location updates are counted; after four the phone waits
   mobile-no-suitable-cell.patch    reject cause 15 bars the location area
   mobile-t3212-change.patch        a new T3212 value applies without an update at once
   mobile-equivalent-list.patch     the equivalent networks of LOCATION UPDATING ACCEPT
   mobile-visited-classes-mm.patch  the access classes of mobile-visited-classes.patch for updates
+  mobile-combined-update.patch     location updating and IMSI detach left to GMM in network mode I
   mobile-plmn-sim-insert.patch     a SIM inserted again after it was removed, or not read at the
                                    start, starts the PLMN selection (mobile/gsm322.c, as the next
                                    eleven)
@@ -201,6 +204,8 @@ osmocom-bb src/host/layer23, the in-process build (OSMO_PORT=inproc) only:
                                    off or port/inproc/l23_gprs_retry.c says no; IP packets too
                                    short for their header are dropped (modem/app_modem.c)
   modem-gmm-results.patch          GMM's results go to l23_gprs_retry.c (modem/gmm.c)
+  modem-registration.patch         the attach and detach types come from l23_gprs_area.c, the
+                                   authentication from l23_gprs_sim.c (modem/gmm.c)
   modem-pdp-results.patch          SM's results go there, a PDP context's end is handled
                                    (modem/sm.c)
   modem-llc-unexpected.patch       no assertion on an unexpected primitive (modem/llc.c)
@@ -220,7 +225,8 @@ What is SieGSM's here, MIT. A firmware adds only its Osmocom port directory
   port/inproc/          the in-process build: osmo_stubs.c (stubs and replacements, the exit hook),
                         l1ctl_inproc.c (in-process L1CTL), l23_gprs.c (the modem app's GPRS stack
                         inside the mobile app), l23_gprs_retry.c (when it attaches and activates
-                        PDP contexts), l23_pdp.c (the PDP context's DNS servers and the
+                        PDP contexts), l23_gprs_area.c (routing areas and combined procedures),
+                        l23_gprs_sim.c (the packet service's SIM files), l23_pdp.c (the PDP context's DNS servers and the
                         SNDCP cap) and the other l23_*.c service glue behind include/siegsm/l23/
   port/siegsm_plmn.h    the PLMN comparison that the patched network selection uses
   port/talloc/replace.h the minimal libreplace talloc.c needs; talloc's malloc, realloc and

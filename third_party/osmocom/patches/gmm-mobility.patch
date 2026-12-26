@@ -1,0 +1,692 @@
+gmm: another cell or routing area, updates that fail or wait, combined procedures
+
+The MS tells the network of a routing area it is not registered in (foreign TLLI, all attempts anew)
+and, by an LLC frame, of another cell while it is READY or waits for an answer. A routing area update
+that failed five times or was refused for the area only leaves it registered (4.7.5.1.4, 4.7.5.1.5).
+What the accepting messages say for MM, and every end of an update, go to SieGSM's
+port/inproc/l23_gprs_area.c, which also chooses an update's type.
+
+The requests: the ciphering key's sequence number, the TMSI and the PDP context status, and the DRX
+parameter with its identifier. ATTACH and ROUTING AREA UPDATE COMPLETE only for a new identity.
+
+Against libosmo-gprs 0.2.1.
+
+--- a/include/osmocom/gprs/gmm/gmm_ms_fsm.h
++++ b/include/osmocom/gprs/gmm/gmm_ms_fsm.h
+@@ -109,5 +109,6 @@ int gprs_gmm_ms_fsm_ctx_request_detach(struct gprs_gmm_ms_fsm_ctx *ctx,
+ 				       enum osmo_gprs_gmm_detach_ms_type detach_type,
+ 				       enum osmo_gprs_gmm_detach_poweroff_type poweroff_type);
+ 
++void gprs_gmm_ms_fsm_ctx_restart(struct gprs_gmm_ms_fsm_ctx *ctx);
+ int gprs_gmm_ms_fsm_ctx_request_rau(struct gprs_gmm_ms_fsm_ctx *ctx,
+ 				    enum gprs_gmm_upd_type rau_type);
+--- a/include/osmocom/gprs/gmm/gmm_pdu.h
++++ b/include/osmocom/gprs/gmm/gmm_pdu.h
+@@ -17,6 +17,11 @@ static inline struct msgb *gprs_gmm_msgb_alloc_name(const char *name)
+ }
+ 
+ extern const struct tlv_definition gprs_gmm_att_tlvdef;
++/* 9.4.2, 9.4.15 */
++#define GSM48_IE_GMM_MS_IDENTITY	GSM48_IE_GMM_IMEISV
++#define GSM48_IE_GMM_EMERGENCY_NUMBERS	0x34
++#define GSM48_IE_GMM_EQUIVALENT_PLMNS	0x4a
++
+ #define gprs_gmm_tlv_parse(dec, buf, len) \
+ 	tlv_parse(dec, &gprs_gmm_att_tlvdef, buf, len, 0, 0)
+ 
+--- a/include/osmocom/gprs/gmm/gmm_private.h
++++ b/include/osmocom/gprs/gmm/gmm_private.h
+@@ -101,7 +101,47 @@ struct gprs_gmm_entity {
+ 	struct osmo_timer_list t3311; /* pause before the next RAU procedure (T3311 or T3346) */
+ 	uint8_t rau_failures; /* RAU attempt counter, TS 24.008 4.1.3 */
+ 	uint8_t detach_attempts; /* DETACH REQUESTs sent without an answer (T3321) */
++
++	/* Set by osmo_l23_gmm_request(): */
++	uint8_t cksn; /* TS 24.008 10.5.1.2, of the key on the SIM: 7 for none */
++	bool no_tmsi; /* 10.5.5.4 */
++
++	bool llc_suspended;
++	bool cell_notification; /* TS 24.008 10.5.5.21: the network wants it instead of cell updates */
++	/* What the last ATTACH or ROUTING AREA UPDATE ACCEPT says for MM and for the network's choice */
++	struct {
++		uint8_t result; /* 10.5.5.1 or 10.5.5.17 */
++		uint8_t cause; /* 10.5.5.14, 0 for none */
++		bool mi_present; /* the MS identity: a TMSI, or an IMSI that deletes it */
++		struct osmo_mobile_identity mi;
++		uint8_t plmns[45]; /* 10.5.1.13 */
++		uint8_t plmns_len;
++	} accept;
++};
++
++/* The application's part. A program without one links none of it. */
++enum gprs_gmm_app_event {
++	GPRS_GMM_APP_RAU_ACCEPTED,	/* gmme->accept tells how far */
++	GPRS_GMM_APP_RAU_FAILED,	/* T3311 runs; cause 0: no answer */
++	GPRS_GMM_APP_RAU_GIVEN_UP,	/* the fifth failure: T3302 runs */
++	GPRS_GMM_APP_RAU_REFUSED,	/* in this area only: still registered */
++	GPRS_GMM_APP_IDENTITY,		/* a new P-TMSI or signature */
++	GPRS_GMM_APP_IMSI_DETACHED,	/* by the network, for circuit-switched services only */
+ };
++void osmo_l23_gmm_event(struct gprs_gmm_entity *gmme, enum gprs_gmm_app_event event, uint8_t cause)
++	__attribute__((weak));
++/* The type of a RAU that is due; -1: not now, the application asks again. */
++int osmo_l23_gmm_rau_type(struct gprs_gmm_entity *gmme, int type) __attribute__((weak));
++/* An ATTACH REQUEST or ROUTING AREA UPDATE REQUEST is made: sets gmme->cksn and no_tmsi and, for the
++ * latter (else NULL), the PDP context status of 10.5.7.1. */
++void osmo_l23_gmm_request(struct gprs_gmm_entity *gmme, uint8_t *pdp_status) __attribute__((weak));
++
++static inline void gprs_gmm_app_event(struct gprs_gmm_entity *gmme, enum gprs_gmm_app_event event,
++				      uint8_t cause)
++{
++	if (osmo_l23_gmm_event)
++		osmo_l23_gmm_event(gmme, event, cause);
++}
+ 
+ /* gmm_prim.c: */
+ int gprs_gmm_prim_call_up_cb(struct osmo_gprs_gmm_prim *gmm_prim);
+@@ -135,6 +175,9 @@ struct gprs_gmm_entity *gprs_gmm_find_gmme_by_tlli(uint32_t tlli);
+ struct gprs_gmm_entity *gprs_gmm_find_gmme_by_sess_id(uint32_t id);
+ uint32_t gprs_gmm_alloc_rand_tlli(void);
+ void gprs_gmm_gmme_renew_tlli(struct gprs_gmm_entity *gmme);
++void gprs_gmm_gmme_foreign_tlli(struct gprs_gmm_entity *gmme);
++void gprs_gmm_gmme_new_area(struct gprs_gmm_entity *gmme);
++void gprs_gmm_gmme_new_cell(struct gprs_gmm_entity *gmme);
+ void gprs_gmm_gmme_t3311_start(struct gprs_gmm_entity *gmme, unsigned long timeout_sec);
+ void gprs_gmm_gmme_t3311_stop(struct gprs_gmm_entity *gmme);
+ void gprs_gmm_gmme_ready_timer_start(struct gprs_gmm_entity *gmme);
+--- a/src/gmm/gmm.c
++++ b/src/gmm/gmm.c
+@@ -168,6 +168,7 @@ struct gprs_gmm_entity *gprs_gmm_gmme_alloc(uint32_t ptmsi, const char *imsi)
+ 	gmme->old_ptmsi = GSM_RESERVED_TMSI;
+ 	gmme->old_tlli = OSMO_GPRS_GMM_TLLI_UNASSIGNED;
+ 	gmme->auth_ciph.req.ac_ref_nr = 0xff; /* invalid value */
++	gmme->cksn = 7;
+ 	OSMO_STRLCPY_ARRAY(gmme->imsi, imsi);
+ 
+ 	/* TS 24.008 4.7.1.4.1:
+@@ -402,7 +403,9 @@ static void t3312_periodic_rau_timer_cb(void *data)
+ 	 *   routing area updating procedure when it returns to state
+ 	 *   GMM-REGISTERED.NORMAL-SERVICE."
+ 	 */
+-	gprs_gmm_ms_fsm_ctx_request_rau(&gmme->ms_fsm, GPRS_GMM_UPD_TYPE_PERIODIC);
++	/* A RAU that is running or tried again says the same */
++	if (!osmo_timer_pending(&gmme->t3311))
++		gprs_gmm_ms_fsm_ctx_request_rau(&gmme->ms_fsm, GPRS_GMM_UPD_TYPE_PERIODIC);
+ 
+ }
+ 
+@@ -639,6 +642,107 @@ void gprs_gmm_gmme_renew_tlli(struct gprs_gmm_entity *gmme)
+ 	gmme->tlli = new_tlli;
+ }
+ 
++/* TS 24.008 4.7.1.4.1: outside the routing area that assigned the P-TMSI, the MS uses the foreign TLLI
++ * derived from it. Registered, the lower layers and SM go on with it. */
++void gprs_gmm_gmme_foreign_tlli(struct gprs_gmm_entity *gmme)
++{
++	uint32_t tlli = gprs_tmsi2tlli(gmme->ptmsi, TLLI_FOREIGN);
++
++	if (gmme->ptmsi == GSM_RESERVED_TMSI || gmme->tlli == tlli)
++		return;
++	gmme->old_tlli = gmme->tlli;
++	gmme->tlli = tlli;
++	gprs_gmm_submit_llgmm_assing_req(gmme);
++	gprs_gmm_submit_gmmrr_assing_req(gmme);
++	gmme->pdp_ctx_status_present = false;
++	gmme->rx_npdu_numbers_list_present = false;
++	gmme->rx_npdu_numbers_list_len = 0;
++	if (gmme->sess_id != GPRS_GMM_SESS_ID_UNASSIGNED)
++		gprs_gmm_submit_gmmsm_modify_ind(gmme);
++}
++
++static int gprs_gmm_cell_update(struct gprs_gmm_entity *gmme)
++{
++	struct osmo_gprs_llc_prim *llc_prim;
++
++	llc_prim = osmo_gprs_llc_prim_alloc_llgmm_trigger_req(gmme->tlli, gmme->cell_notification ?
++			OSMO_GPRS_LLC_LLGM_TRIGGER_CELL_NOTIFICATION : OSMO_GPRS_LLC_LLGM_TRIGGER_CELL_UPDATE);
++	return gprs_gmm_prim_call_llc_down_cb(llc_prim);
++}
++
++/* The serving cell belongs to a routing area the MS is not registered in. */
++void gprs_gmm_gmme_new_area(struct gprs_gmm_entity *gmme)
++{
++	switch (gmme->ms_fsm.fi->state) {
++	case GPRS_GMM_MS_ST_REGISTERED:
++		gmme->rau_failures = 0;
++		gprs_gmm_gmme_foreign_tlli(gmme);
++		gprs_gmm_ms_fsm_ctx_request_rau(&gmme->ms_fsm, GPRS_GMM_UPD_TYPE_RA);
++		break;
++	case GPRS_GMM_MS_ST_RAU_INITIATED:
++		gmme->rau_failures = 0;
++		gprs_gmm_gmme_foreign_tlli(gmme);
++		/* fall-through */
++	case GPRS_GMM_MS_ST_REGISTERED_INITIATED:
++		gprs_gmm_ms_fsm_ctx_restart(&gmme->ms_fsm);
++		break;
++	default:
++		break;
++	}
++}
++
++/* Another cell of the same routing area: the network knows the cell only of an MS that is READY
++ * (TS 23.060 6.9.1.1) or waits for an answer. */
++void gprs_gmm_gmme_new_cell(struct gprs_gmm_entity *gmme)
++{
++	switch (gmme->ms_fsm.fi->state) {
++	case GPRS_GMM_MS_ST_REGISTERED:
++		if (gprs_gmm_gmme_ready_timer_running(gmme))
++			gprs_gmm_cell_update(gmme);
++		break;
++	case GPRS_GMM_MS_ST_RAU_INITIATED:
++	case GPRS_GMM_MS_ST_REGISTERED_INITIATED:
++		gprs_gmm_cell_update(gmme);
++		break;
++	default:
++		break;
++	}
++}
++
++/* What ATTACH ACCEPT and ROUTING AREA UPDATE ACCEPT have in common for the application. False: an
++ * identity that cannot be read. */
++static bool gprs_gmm_rx_accept(struct gprs_gmm_entity *gmme, const struct tlv_parsed *tp, uint8_t result)
++{
++	memset(&gmme->accept, 0, sizeof(gmme->accept));
++	gmme->accept.result = result & 0x07;
++	if (TLVP_PRESENT(tp, GSM48_IE_GMM_CAUSE))
++		gmme->accept.cause = *TLVP_VAL(tp, GSM48_IE_GMM_CAUSE);
++	if (TLVP_PRESENT(tp, GSM48_IE_GMM_MS_IDENTITY)) {
++		if (osmo_mobile_identity_decode(&gmme->accept.mi, TLVP_VAL(tp, GSM48_IE_GMM_MS_IDENTITY),
++						TLVP_LEN(tp, GSM48_IE_GMM_MS_IDENTITY), false))
++			return false;
++		gmme->accept.mi_present = gmme->accept.mi.type == GSM_MI_TYPE_TMSI ||
++					  gmme->accept.mi.type == GSM_MI_TYPE_IMSI;
++	}
++	if (TLVP_PRESENT(tp, GSM48_IE_GMM_EQUIVALENT_PLMNS)) {
++		gmme->accept.plmns_len = OSMO_MIN(TLVP_LEN(tp, GSM48_IE_GMM_EQUIVALENT_PLMNS),
++						  sizeof(gmme->accept.plmns));
++		memcpy(gmme->accept.plmns, TLVP_VAL(tp, GSM48_IE_GMM_EQUIVALENT_PLMNS),
++		       gmme->accept.plmns_len);
++	}
++	/* 10.5.5.21 is the octet 0x8C, which the parser takes for a ciphering key sequence number */
++	gmme->cell_notification = TLVP_PRESENT(tp, GSM48_IE_GMM_CIPH_CKSN) &&
++				  *TLVP_VAL(tp, GSM48_IE_GMM_CIPH_CKSN) == 0x8c;
++	return true;
++}
++
++/* 4.7.3.1.3, 4.7.3.2.3, 4.7.5.1.3, 4.7.5.2.3: a new P-TMSI or TMSI is acknowledged. */
++static bool gprs_gmm_accept_wants_complete(const struct gprs_gmm_entity *gmme, const struct tlv_parsed *tp)
++{
++	return TLVP_PRESENT(tp, GSM48_IE_GMM_ALLOC_PTMSI) ||
++	       (gmme->accept.mi_present && gmme->accept.mi.type == GSM_MI_TYPE_TMSI);
++}
++
+ static uint32_t ptmsi_sig_dec(const struct tlv_parsed *tp)
+ {
+ 	const uint8_t *sig;
+@@ -1057,6 +1161,10 @@ static int gprs_gmm_rx_att_ack(struct gprs_gmm_entity *gmme, struct gsm48_hdr *g
+ 		gprs_gmm_gmme_t3312_stop(gmme);
+ 	if (aa->force_stby)
+ 		gprs_gmm_gmme_ready_timer_stop(gmme);
++	if (!gprs_gmm_rx_accept(gmme, &tp, aa->att_result)) {
++		LOGGMME(gmme, LOGL_ERROR, "Cannot decode the MS identity\n");
++		goto rejected;
++	}
+ 	gsm48_parse_ra(&gmme->ra, (const uint8_t *)&aa->ra_id);
+ 
+ 	gmme->ptmsi_sig = ptmsi_sig_dec(&tp);
+@@ -1089,15 +1197,21 @@ static int gprs_gmm_rx_att_ack(struct gprs_gmm_entity *gmme, struct gsm48_hdr *g
+ 	if (rc < 0)
+ 		goto rejected;
+ 
+-	rc = gprs_gmm_tx_att_compl(gmme);
+-	if (rc < 0)
+-		goto rejected;
++	if (gprs_gmm_accept_wants_complete(gmme, &tp)) {
++		rc = gprs_gmm_tx_att_compl(gmme);
++		if (rc < 0)
++			goto rejected;
++	} else if (gprs_gmm_gmme_ready_timer_running(gmme)) {
++		/* So that the network sees the TLLI it is to use from now on */
++		gprs_gmm_cell_update(gmme);
++	}
+ 
+ 	if (state == GPRS_GMM_MS_ST_REGISTERED) {
+ 		/* SM addresses the SNDCP entities by the TLLI */
+ 		gmme->pdp_ctx_status_present = false;
+ 		if (gmme->sess_id != GPRS_GMM_SESS_ID_UNASSIGNED)
+ 			gprs_gmm_submit_gmmsm_modify_ind(gmme);
++		gprs_gmm_app_event(gmme, GPRS_GMM_APP_IDENTITY, 0);
+ 		return 0;
+ 	}
+ 	return osmo_fsm_inst_dispatch(gmme->ms_fsm.fi, GPRS_GMM_MS_EV_ATTACH_ACCEPTED, NULL);
+@@ -1214,8 +1328,10 @@ static int gprs_gmm_rx_detach_req(struct gprs_gmm_entity *gmme, struct gsm48_hdr
+ 		if (gh->data[0] >> 4 == 0x01)
+ 			gprs_gmm_gmme_ready_timer_stop(gmme);
+ 		gprs_gmm_tx_detach_accept(gmme);
+-		if (!detaches)
++		if (!detaches) {
++			gprs_gmm_app_event(gmme, GPRS_GMM_APP_IMSI_DETACHED, detach.cause);
+ 			return 0;
++		}
+ 		return osmo_fsm_inst_dispatch(fi, GPRS_GMM_MS_EV_NET_DETACHED, &detach);
+ 	default:
+ 		return -EINVAL;
+@@ -1245,8 +1361,6 @@ static int gprs_gmm_rx_rau_acc(struct gprs_gmm_entity *gmme, struct gsm48_hdr *g
+ 	raack = (struct gsm48_ra_upd_ack *)&gh->data[0];
+ 	LOGGMME(gmme, LOGL_INFO, "Rx GMM RAU ACCEPT upd_result=0x%02x\n", raack->upd_result);
+ 
+-	/* TODO: check raack->upd_result */
+-
+ 	/* Without optional IEs, tp has none of them */
+ 	rc = gprs_gmm_tlv_parse(&tp, &raack->data[0], len - (sizeof(*gh) + sizeof(*raack)));
+ 	if (rc < 0) {
+@@ -1260,6 +1374,10 @@ static int gprs_gmm_rx_rau_acc(struct gprs_gmm_entity *gmme, struct gsm48_hdr *g
+ 		gprs_gmm_gmme_t3312_stop(gmme);
+ 	if (raack->force_stby)
+ 		gprs_gmm_gmme_ready_timer_stop(gmme);
++	if (!gprs_gmm_rx_accept(gmme, &tp, raack->upd_result)) {
++		LOGGMME(gmme, LOGL_ERROR, "Cannot decode the MS identity\n");
++		goto rejected;
++	}
+ 	gsm48_parse_ra(&gmme->ra, (const uint8_t *)&raack->ra_id);
+ 
+ 	/* 10.5.5.8 P-TMSI signature */
+@@ -1275,19 +1393,10 @@ static int gprs_gmm_rx_rau_acc(struct gprs_gmm_entity *gmme, struct gsm48_hdr *g
+ 			goto rejected;
+ 		}
+ 		gprs_gmm_gmme_update_allocated_ptmsi(gmme, mi.tmsi);
+-	}
+-	/* FIXME! what to do it PTMSI changes? probably need to update other layers... Check GPRS ATTACH ACCEPT func */
+-
+-	/* 10.5.1.4 MS identity */
+-	if (TLVP_PRESENT(&tp, GSM48_IE_GMM_IMEISV)) {
+-		struct osmo_mobile_identity mi;
+-		if (osmo_mobile_identity_decode(&mi, TLVP_VAL(&tp, GSM48_IE_GMM_IMEISV),
+-						TLVP_LEN(&tp, GSM48_IE_GMM_IMEISV), false)
+-		    || mi.type != GSM_MI_TYPE_IMEISV) {
+-			LOGGMME(gmme, LOGL_ERROR, "Cannot decode IMEISV\n");
+-			goto rejected;
+-		}
+-		/* TODO: */
++	} else if (gmme->ptmsi != GSM_RESERVED_TMSI) {
++		gprs_gmm_gmme_update_allocated_ptmsi(gmme, gmme->ptmsi);
++	} else {
++		gmme->old_tlli = gmme->tlli;
+ 	}
+ 
+ 	/* 10.5.5.11 List of Receive N-PDU Numbers: */
+@@ -1304,13 +1413,10 @@ static int gprs_gmm_rx_rau_acc(struct gprs_gmm_entity *gmme, struct gsm48_hdr *g
+ 
+ 	gprs_gmm_rx_ready_timer(gmme, &tp);
+ 
+-	/* 10.5.5.14 GMM cause: TODO */
+-
+ 	/* 10.5.7.4 T3302 value */
+ 	gmme->t3302 = gprs_t3302_dec(&tp);
+ 
+-	/* 10.5.1.13 Equivalent PLMNs: TODO */
+-	/* 10.5.7.1 PDP context status: TODO */
++	/* 10.5.7.1 PDP context status */
+ 	if (TLVP_PRES_LEN(&tp, GSM48_IE_GMM_PDP_CTX_STATUS, 2)) {
+ 		memcpy(gmme->pdp_ctx_status, TLVP_VAL(&tp, GSM48_IE_GMM_PDP_CTX_STATUS), 2);
+ 		gmme->pdp_ctx_status_present = true;
+@@ -1336,12 +1442,16 @@ static int gprs_gmm_rx_rau_acc(struct gprs_gmm_entity *gmme, struct gsm48_hdr *g
+ 			goto rejected;
+ 	}
+ 
+-	rc = gprs_gmm_tx_rau_compl(gmme);
+-	if (rc < 0)
+-		goto rejected;
++	if (gprs_gmm_accept_wants_complete(gmme, &tp)) {
++		rc = gprs_gmm_tx_rau_compl(gmme);
++		if (rc < 0)
++			goto rejected;
++	}
+ 
+-	if (state == GPRS_GMM_MS_ST_REGISTERED)
++	if (state == GPRS_GMM_MS_ST_REGISTERED) {
++		gprs_gmm_app_event(gmme, GPRS_GMM_APP_IDENTITY, 0);
+ 		return 0;
++	}
+ 	return osmo_fsm_inst_dispatch(gmme->ms_fsm.fi, GPRS_GMM_MS_EV_RAU_ACCEPTED, NULL);
+ 
+ rejected:
+@@ -1479,6 +1589,7 @@ static int gprs_gmm_rx_ptmsi_realloc_cmd(struct gprs_gmm_entity *gmme, const str
+ 	if (gmme->sess_id != GPRS_GMM_SESS_ID_UNASSIGNED)
+ 		gprs_gmm_submit_gmmsm_modify_ind(gmme);
+ 
++	gprs_gmm_app_event(gmme, GPRS_GMM_APP_IDENTITY, 0);
+ 	return gprs_gmm_tx_ptmsi_realloc_compl(gmme);
+ 
+ rejected:
+--- a/src/gmm/gmm_ms_fsm.c
++++ b/src/gmm/gmm_ms_fsm.c
+@@ -20,6 +20,8 @@
+  * You should have received a copy of the GNU Affero General Public License
+  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+  */
++#include <errno.h>
++
+ #include <osmocom/core/tdef.h>
+ 
+ #include <osmocom/gprs/gmm/gmm_ms_fsm.h>
+@@ -89,17 +91,24 @@ static void rau_llc_suspend(struct gprs_gmm_ms_fsm_ctx *ctx)
+ {
+ 	struct osmo_gprs_llc_prim *llc_prim_tx;
+ 
++	if (ctx->gmme->llc_suspended)
++		return;
++	ctx->gmme->llc_suspended = true;
+ 	llc_prim_tx = osmo_gprs_llc_prim_alloc_llgmm_suspend_req(ctx->gmme->tlli);
+ 	if (llc_prim_tx)
+ 		gprs_gmm_prim_call_llc_down_cb(llc_prim_tx);
+ }
+ 
+-/* Every end of a RAU procedure */
++/* An accepted RAU, or the end of the registration. A failed one leaves the LLC suspended: the network
++ * does not know where the MS is. */
+ static void rau_llc_resume(struct gprs_gmm_ms_fsm_ctx *ctx)
+ {
+ 	struct osmo_gprs_llc_prim *llc_prim_tx;
+ 
+ 	ctx->rau.req_attempts = 0;
++	if (!ctx->gmme->llc_suspended)
++		return;
++	ctx->gmme->llc_suspended = false;
+ 	llc_prim_tx = osmo_gprs_llc_prim_alloc_llgmm_resume_req(ctx->gmme->tlli);
+ 	if (llc_prim_tx)
+ 		gprs_gmm_prim_call_llc_down_cb(llc_prim_tx);
+@@ -134,6 +143,7 @@ static void st_gmm_ms_deregistered_on_enter(struct osmo_fsm_inst *fi, uint32_t p
+ {
+ 	struct gprs_gmm_ms_fsm_ctx *ctx = (struct gprs_gmm_ms_fsm_ctx *)fi->priv;
+ 
++	rau_llc_resume(ctx);
+ 	memset(&ctx->attach, 0, sizeof(ctx->attach));
+ 	memset(&ctx->rau, 0, sizeof(ctx->rau));
+ 	ctx->gmme->rau_failures = 0;
+@@ -241,6 +251,7 @@ static void st_gmm_ms_registered(struct osmo_fsm_inst *fi, uint32_t event, void
+ {
+ 	struct gprs_gmm_ms_fsm_ctx *ctx = (struct gprs_gmm_ms_fsm_ctx *)fi->priv;
+ 	struct gprs_gmm_ms_fsm_net_detach detach;
++	int type;
+ 
+ 	switch (event) {
+ 	case GPRS_GMM_MS_EV_SR_REQUESTED:
+@@ -248,6 +259,14 @@ static void st_gmm_ms_registered(struct osmo_fsm_inst *fi, uint32_t event, void
+ 		break;
+ 	case GPRS_GMM_MS_EV_RAU_REQUESTED:
+ 		gprs_gmm_gmme_t3311_stop(ctx->gmme);
++		if (osmo_l23_gmm_rau_type) {
++			type = osmo_l23_gmm_rau_type(ctx->gmme, ctx->rau.type);
++			if (type < 0) {
++				LOGPFSML(fi, LOGL_INFO, "RAU put off\n");
++				break;
++			}
++			ctx->rau.type = type;
++		}
+ 		rau_llc_suspend(ctx);
+ 		gmm_ms_fsm_state_chg(fi, GPRS_GMM_MS_ST_RAU_INITIATED);
+ 		/* T3330 repeats a request that could not be sent */
+@@ -259,6 +278,7 @@ static void st_gmm_ms_registered(struct osmo_fsm_inst *fi, uint32_t event, void
+ 		gprs_gmm_submit_gmmreg_detach_ind(ctx->gmme, detach.type, detach.cause);
+ 		break;
+ 	case GPRS_GMM_MS_EV_DETACH_REQUESTED:
++		rau_llc_resume(ctx);
+ 		gmm_ms_fsm_state_chg(fi, GPRS_GMM_MS_ST_DEREGISTERED_INITIATED);
+ 		break;
+ 	default:
+@@ -292,21 +312,23 @@ static void st_gmm_ms_deregistered_initiated(struct osmo_fsm_inst *fi, uint32_t
+ 	}
+ }
+ 
+-static void rau_failed(struct osmo_fsm_inst *fi, unsigned long wait_sec)
++static void rau_failed(struct osmo_fsm_inst *fi, unsigned long wait_sec, uint8_t cause)
+ {
+ 	struct gprs_gmm_ms_fsm_ctx *ctx = (struct gprs_gmm_ms_fsm_ctx *)fi->priv;
+ 	struct gprs_gmm_entity *gmme = ctx->gmme;
+ 
+-	rau_llc_resume(ctx);
++	ctx->rau.req_attempts = 0;
++	gmm_ms_fsm_state_chg(fi, GPRS_GMM_MS_ST_REGISTERED);
+ 	if (++gmme->rau_failures >= GMM_MAX_ATTEMPTS) {
+-		/* The network is not reachable: T3302 is waited for without the attach, so
+-		 * that nobody takes the PDP contexts for usable. */
+-		gmm_ms_fsm_state_chg(fi, GPRS_GMM_MS_ST_DEREGISTERED);
+-		gprs_gmm_submit_gmmreg_detach_ind(gmme, OSMO_GPRS_GMM_DETACH_NETWORK_TYPE_REATTACH_NOT_REQUIRED, 0);
++		/* 4.7.5.1.5: the MS stays registered and tries again after T3302 */
++		gmme->rau_failures = 0;
++		gprs_gmm_gmme_foreign_tlli(gmme);
++		gprs_gmm_gmme_t3311_start(gmme, gmme->t3302);
++		gprs_gmm_app_event(gmme, GPRS_GMM_APP_RAU_GIVEN_UP, cause);
+ 		return;
+ 	}
+-	gmm_ms_fsm_state_chg(fi, GPRS_GMM_MS_ST_REGISTERED);
+ 	gprs_gmm_gmme_t3311_start(gmme, wait_sec);
++	gprs_gmm_app_event(gmme, GPRS_GMM_APP_RAU_FAILED, cause);
+ }
+ 
+ static void st_gmm_ms_rau_initiated(struct osmo_fsm_inst *fi, uint32_t event, void *data)
+@@ -319,7 +341,7 @@ static void st_gmm_ms_rau_initiated(struct osmo_fsm_inst *fi, uint32_t event, vo
+ 
+ 	switch (event) {
+ 	case GPRS_GMM_MS_EV_LOW_LVL_FAIL:
+-		rau_failed(fi, t3311);
++		rau_failed(fi, t3311, 0);
+ 		break;
+ 	case GPRS_GMM_MS_EV_RAU_REJECTED:
+ 		cause = *(uint8_t *)data;
+@@ -333,26 +355,30 @@ static void st_gmm_ms_rau_initiated(struct osmo_fsm_inst *fi, uint32_t event, vo
+ 		case GMM_CAUSE_IMPL_DETACHED:
+ 		case GMM_CAUSE_PLMN_NOTALLOWED:
+ 		case GMM_CAUSE_LA_NOTALLOWED:
+-		case GMM_CAUSE_ROAMING_NOTALLOWED:
+ 		case GMM_CAUSE_NO_GPRS_PLMN:
+-		case GMM_CAUSE_NO_SUIT_CELL_IN_LA:
+-			/* 13 and 15 keep the MS registered, for a RAU in another area. There is no
+-			 * RAU after a cell change, so the next area gets an attach instead. */
+-			rau_llc_resume(ctx);
+ 			gmm_ms_fsm_state_chg(fi, GPRS_GMM_MS_ST_DEREGISTERED);
+ 			gprs_gmm_submit_gmmreg_detach_ind(gmme,
+ 				OSMO_GPRS_GMM_DETACH_NETWORK_TYPE_REATTACH_NOT_REQUIRED, cause);
+ 			break;
++		case GMM_CAUSE_ROAMING_NOTALLOWED:
++		case GMM_CAUSE_NO_SUIT_CELL_IN_LA:
++			/* Still registered: the next area gets a RAU */
++			gmme->rau_failures = 0;
++			ctx->rau.req_attempts = 0;
++			gmm_ms_fsm_state_chg(fi, GPRS_GMM_MS_ST_REGISTERED);
++			gprs_gmm_app_event(gmme, GPRS_GMM_APP_RAU_REFUSED, cause);
++			break;
+ 		case GMM_CAUSE_CONGESTION:
+ 			if (gmme->t3346) {
+-				rau_llc_resume(ctx);
++				ctx->rau.req_attempts = 0;
+ 				gmm_ms_fsm_state_chg(fi, GPRS_GMM_MS_ST_REGISTERED);
+ 				gprs_gmm_gmme_t3311_start(gmme, gmme->t3346);
++				gprs_gmm_app_event(gmme, GPRS_GMM_APP_RAU_FAILED, cause);
+ 				break;
+ 			}
+ 			/* fall-through */
+ 		default:
+-			rau_failed(fi, t3311);
++			rau_failed(fi, t3311, cause);
+ 			break;
+ 		}
+ 		break;
+@@ -361,6 +387,7 @@ static void st_gmm_ms_rau_initiated(struct osmo_fsm_inst *fi, uint32_t event, vo
+ 		gmme->rau_failures = 0;
+ 		rau_llc_resume(ctx);
+ 		gmm_ms_fsm_state_chg(fi, GPRS_GMM_MS_ST_REGISTERED);
++		gprs_gmm_app_event(gmme, GPRS_GMM_APP_RAU_ACCEPTED, gmme->accept.cause);
+ 		break;
+ 	case GPRS_GMM_MS_EV_DETACH_REQUESTED:
+ 		rau_llc_resume(ctx);
+@@ -368,7 +395,6 @@ static void st_gmm_ms_rau_initiated(struct osmo_fsm_inst *fi, uint32_t event, vo
+ 		break;
+ 	case GPRS_GMM_MS_EV_NET_DETACHED:
+ 		detach = *(struct gprs_gmm_ms_fsm_net_detach *)data;
+-		rau_llc_resume(ctx);
+ 		gmm_ms_fsm_state_chg(fi, GPRS_GMM_MS_ST_DEREGISTERED);
+ 		gprs_gmm_submit_gmmreg_detach_ind(gmme, detach.type, detach.cause);
+ 		break;
+@@ -401,8 +427,6 @@ void gmm_ms_fsm_allstate_action(struct osmo_fsm_inst *fi, uint32_t event, void *
+ 	switch (event) {
+ 	case GPRS_GMM_MS_EV_DETACH_REQUESTED_POWEROFF:
+ 		/* 4.7.4.1.1: no answer is waited for */
+-		if (fi->state == GPRS_GMM_MS_ST_RAU_INITIATED)
+-			rau_llc_resume(ctx);
+ 		if (fi->state == GPRS_GMM_MS_ST_REGISTERED_INITIATED)
+ 			attach_submit_sm_rej(ctx, ctx->attach.implicit_att, GMM_CAUSE_IMPL_DETACHED);
+ 		if (fi->state != GPRS_GMM_MS_ST_NULL && fi->state != GPRS_GMM_MS_ST_DEREGISTERED) {
+@@ -660,11 +684,40 @@ int gprs_gmm_ms_fsm_ctx_request_detach(struct gprs_gmm_ms_fsm_ctx *ctx,
+ 	return rc;
+ }
+ 
++/* TS 24.008 4.7.3.1.5 g), 4.7.5.1.5 g): another routing area during an attach or a RAU, which starts
++ * again there with all its attempts */
++void gprs_gmm_ms_fsm_ctx_restart(struct gprs_gmm_ms_fsm_ctx *ctx)
++{
++	int type;
++
++	switch (ctx->fi->state) {
++	case GPRS_GMM_MS_ST_REGISTERED_INITIATED:
++		ctx->attach.req_attempts = 0;
++		reinit_attach_proc(ctx);
++		break;
++	case GPRS_GMM_MS_ST_RAU_INITIATED:
++		ctx->rau.req_attempts = 0;
++		type = osmo_l23_gmm_rau_type ? osmo_l23_gmm_rau_type(ctx->gmme, GPRS_GMM_UPD_TYPE_RA) :
++					       GPRS_GMM_UPD_TYPE_RA;
++		if (type < 0) {
++			gmm_ms_fsm_state_chg(ctx->fi, GPRS_GMM_MS_ST_REGISTERED);
++			break;
++		}
++		ctx->rau.type = type;
++		reinit_rau_proc(ctx);
++		break;
++	default:
++		break;
++	}
++}
++
+ int gprs_gmm_ms_fsm_ctx_request_rau(struct gprs_gmm_ms_fsm_ctx *ctx,
+ 				    enum gprs_gmm_upd_type rau_type)
+ {
+ 	int rc = 0;
+ 
++	if (ctx->fi->state != GPRS_GMM_MS_ST_REGISTERED)
++		return -EBUSY;
+ 	ctx->rau.type = rau_type;
+ 	rc = osmo_fsm_inst_dispatch(ctx->fi, GPRS_GMM_MS_EV_RAU_REQUESTED, NULL);
+ 
+--- a/src/gmm/gmm_pdu.c
++++ b/src/gmm/gmm_pdu.c
+@@ -99,6 +99,8 @@ const struct tlv_definition gprs_gmm_att_tlvdef = {
+ 		[GSM48_IE_GMM_PS_LCS_CAPA]	= { TLV_TYPE_TLV, 0 },
+ 		[GSM48_IE_GMM_GMM_MBMS_CTX_ST]	= { TLV_TYPE_TLV, 0 },
+ 		[GSM48_IE_GMM_TIMER_T3346]	= { TLV_TYPE_TLV, 0 },
++		[GSM48_IE_GMM_EMERGENCY_NUMBERS] = { TLV_TYPE_TLV, 0 },
++		[GSM48_IE_GMM_EQUIVALENT_PLMNS]	= { TLV_TYPE_TLV, 0 },
+ 		[GSM48_IE_GMM_UE_NET_CAP]	= { TLV_TYPE_TLV, 0 },
+ 		[GSM48_IE_GMM_VD_PREF_UE_USAGE] = { TLV_TYPE_TLV, 0 },
+ 		[GSM48_IE_GMM_NET_FEAT_SUPPORT] = { TLV_TYPE_SINGLE_TV, 1 },
+@@ -141,7 +143,7 @@ int gprs_gmm_build_attach_req(struct gprs_gmm_entity *gmme,
+ 			      struct msgb *msg)
+ {
+ 	struct gsm48_hdr *gh;
+-	uint8_t byte, cksn;
++	uint8_t byte;
+ 	struct osmo_mobile_identity mi;
+ 	uint8_t *l;
+ 	int rc;
+@@ -152,13 +154,15 @@ int gprs_gmm_build_attach_req(struct gprs_gmm_entity *gmme,
+ 	gh->proto_discr = GSM48_PDISC_MM_GPRS;
+ 	gh->msg_type = GSM48_MT_GMM_ATTACH_REQ;
+ 
++	if (osmo_l23_gmm_request)
++		osmo_l23_gmm_request(gmme, NULL);
++
+ 	/* 10.5.5.12 MS network capability */
+ 	msgb_lv_put(msg, sizeof(ms_net_cap), ms_net_cap);
+ 
+ 	/* Attach type 10.5.5.2 */
+ 	/* Ciphering key sequence number 10.5.1.2 */
+-	cksn = 0; /* Use 0 as Ciphering Key Sequence Number */
+-	byte = (cksn << 4) | (attach_type & 0x0f);
++	byte = ((gmme->cksn & 0x07) << 4) | (attach_type & 0x0f);
+ 	msgb_put_u8(msg, byte);
+ 
+ 	/* DRX parameter 10.5.5.6 */
+@@ -206,6 +210,10 @@ int gprs_gmm_build_attach_req(struct gprs_gmm_entity *gmme,
+ 	t3314_sec = osmo_tdef_get(g_gmm_ctx->T_defs, 3314, OSMO_TDEF_S, -1);
+ 	msgb_tv_put(msg, GSM48_IE_GMM_TIMER_READY, gprs_gmm_secs_to_gprs_tmr_floor(t3314_sec));
+ 
++	/* 10.5.5.4 TMSI status */
++	if (attach_type == OSMO_GPRS_GMM_ATTACH_TYPE_COMBINED && gmme->no_tmsi)
++		msgb_v_put(msg, GSM48_IE_GMM_TMSI_STATUS << 4);
++
+ 	/* 9.4.1.13 P-TMSI type: The MS shall include this IE if the
+ 	 * type of identity in the Mobile identity IE is set to
+ 	 * "TMSI/P-TMSI/M-TMSI". */
+@@ -264,7 +272,8 @@ int gprs_gmm_build_rau_req(struct gprs_gmm_entity *gmme,
+ 			   struct msgb *msg)
+ {
+ 	struct gsm48_hdr *gh;
+-	uint8_t byte, cksn;
++	uint8_t byte;
++	uint8_t pdp_status[2] = {};
+ 	int rc;
+ 	struct gsm48_ra_id *raid_enc;
+ 	unsigned long t3314_sec;
+@@ -274,9 +283,11 @@ int gprs_gmm_build_rau_req(struct gprs_gmm_entity *gmme,
+ 	gh->proto_discr = GSM48_PDISC_MM_GPRS;
+ 	gh->msg_type = GSM48_MT_GMM_RA_UPD_REQ;
+ 
++	if (osmo_l23_gmm_request)
++		osmo_l23_gmm_request(gmme, pdp_status);
++
+ 	/* 10.5.5.18 Update type */
+-	cksn = gmme->auth_ciph.req.key_seq;
+-	byte = ((cksn & 0x07) << 4) | (((uint8_t)rau_type) & 0x07);
++	byte = ((gmme->cksn & 0x07) << 4) | (((uint8_t)rau_type) & 0x07);
+ 	msgb_put_u8(msg, byte);
+ 
+ 	/* Old routing area identification 0.5.5.15 */
+@@ -299,18 +310,21 @@ int gprs_gmm_build_rau_req(struct gprs_gmm_entity *gmme,
+ 	msgb_tv_put(msg, GSM48_IE_GMM_TIMER_READY, gprs_gmm_secs_to_gprs_tmr_floor(t3314_sec));
+ 
+ 	/* DRX parameter 10.5.5.6 */
+-	memcpy(msgb_put(msg, sizeof(drx_param_def)),
+-	       &drx_param_def,
+-	       sizeof(drx_param_def));
++	msgb_tv_fixed_put(msg, GSM48_IE_GMM_DRX_PARAM, sizeof(drx_param_def),
++			  (const uint8_t *)&drx_param_def);
++
++	/* 10.5.5.4 TMSI status */
++	if ((rau_type == GPRS_GMM_UPD_TYPE_COMBINED_RA_LA || rau_type == GPRS_GMM_UPD_TYPE_COMBINED_RA_LA_IMSI) &&
++	    gmme->no_tmsi)
++		msgb_v_put(msg, GSM48_IE_GMM_TMSI_STATUS << 4);
+ 
+ 	/* 9.4.14.6 MS network capability */
+ 	rc = encode_ms_net_cap(gmme, msg);
+ 	if (rc < 0)
+ 		return -EINVAL;
+ 
+-	/* 9.4.14.7 PDP context status */
+-	/* TODO: implement. Table 9.4.14/3GPP TS 24.00 states it is optional (O) but 9.4.14.7 states:
+-	 * "This IE shall be included by the MS." */
++	/* 9.4.14.7 PDP context status: "This IE shall be included by the MS." */
++	msgb_tlv_put(msg, GSM48_IE_GMM_PDP_CTX_STATUS, sizeof(pdp_status), pdp_status);
+ 
+ 	/* 9.4.14.17 P-TMSI type */
+ 	/* Table 9.4.14/3GPP TS 24.00 states it is optional (O) but 9.4.14.17 states:
+--- a/src/gmm/gmm_prim.c
++++ b/src/gmm/gmm_prim.c
+@@ -577,6 +577,7 @@ static int gprs_gmm_prim_handle_gmmreg_sim_auth_resp(struct osmo_gprs_gmm_prim *
+ 
+ 	/* Copy over Kc: */
+ 	memcpy(gmme->auth_ciph.kc, gmm_prim->gmmreg.sim_auth_rsp.kc, sizeof(gmme->auth_ciph.kc));
++	gmme->cksn = gmme->auth_ciph.req.key_seq & 0x07;
+ 
+ 	gprs_gmm_gmme_t3316_start(gmme);
+ 
