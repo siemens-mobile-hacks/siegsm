@@ -31,8 +31,14 @@ static int errors, answers, hangups, rejects, notifications;
 static const char *expected_dial = "1002";
 static int dials, holds, retrieves, disconnects;
 static unsigned last_ref, invoke, legs;
-static void (*join_deadline)(void *);
+static void (*join_deadline)(void *), (*hold_deadline)(void *);
+static struct osmo_timer_list *join_list;
 static struct gsm_call peer, listed;
+
+#define CHECK(expr) do { if (!(expr)) { \
+	fprintf(stderr, "line %d: %s\n", __LINE__, #expr); errors++; \
+} } while (0)
+
 static bool dropped[64]; /* the app's call list, by its absence */
 static int releases;
 
@@ -41,20 +47,28 @@ struct gsm_call *get_call_ref(uint32_t ref) {
 }
 
 void osmo_timer_setup(struct osmo_timer_list *timer, void (*cb)(void *), void *data) {
-	join_deadline = cb;
+	timer->cb = cb;
 }
 
+/* The two limits are told apart by their lengths. */
 void osmo_timer_schedule(struct osmo_timer_list *timer, int seconds, int usec) {
+	CHECK((seconds == 7 || seconds == 10) && !usec);
+	if (seconds == 7) {
+		join_deadline = timer->cb;
+		join_list = timer;
+	} else {
+		CHECK(!hold_deadline);
+		hold_deadline = timer->cb;
+	}
 }
 
 void osmo_timer_del(struct osmo_timer_list *timer) {
-	join_deadline = NULL;
+	if (timer == join_list)
+		join_deadline = NULL;
+	else
+		hold_deadline = NULL;
 }
 static char digits[32];
-
-#define CHECK(expr) do { if (!(expr)) { \
-	fprintf(stderr, "line %d: %s\n", __LINE__, #expr); errors++; \
-} } while (0)
 
 void osmo_fd_setup(struct osmo_fd *fd, int n, unsigned int when,
         int (*cb)(struct osmo_fd *, unsigned int), void *data, unsigned int priv) {
@@ -357,6 +371,76 @@ static void waiting_calls(void) {
 	notify(MNCC_RETRIEVE_CNF, 7);
 }
 
+static void expire(void) {
+	void (*deadline)(void *) = hold_deadline;
+
+	CHECK(deadline);
+	hold_deadline = NULL;
+	if (deadline)
+		deadline(NULL);
+}
+
+/* No answer to HOLD or RETRIEVE: the calls stay as they were and the next request goes out. */
+static void unanswered(void) {
+	struct l23_call status;
+	int held = holds, back = retrieves, taken = answers;
+
+	CHECK(state() == L23_CALL_ACTIVE && !hold_deadline);
+	CHECK(osmo_l23_call_hold() == 0);
+	dispatch();
+	CHECK(holds == held + 1 && osmo_l23_call_hold() == -EBUSY);
+	expire();
+	CHECK(state() == L23_CALL_ACTIVE && osmo_l23_call_hold() == 0);
+	dispatch();
+	CHECK(holds == held + 2);
+	notify(MNCC_HOLD_CNF, 7);
+	CHECK(state() == L23_CALL_HELD && !hold_deadline);
+	CHECK(osmo_l23_call_retrieve() == 0);
+	dispatch();
+	CHECK(osmo_l23_call_retrieve() == -EBUSY);
+	notify(MNCC_RETRIEVE_REJ, 7);
+	CHECK(state() == L23_CALL_HELD && !hold_deadline && osmo_l23_call_retrieve() == 0);
+	dispatch();
+	expire();
+	CHECK(state() == L23_CALL_HELD && osmo_l23_call_retrieve() == 0);
+	dispatch();
+	CHECK(retrieves == back + 3);
+	notify(MNCC_RETRIEVE_CNF, 7);
+
+	/* A second caller can be answered after a HOLD that got lost. */
+	notify(MNCC_SETUP_IND, 8);
+	CHECK(osmo_l23_call_answer() == 0);
+	dispatch();
+	expire();
+	CHECK(state() == L23_CALL_WAITING && osmo_l23_call_answer() == 0);
+	dispatch();
+	notify(MNCC_HOLD_CNF, 7);
+	CHECK(answers == taken + 1 && !hold_deadline);
+	notify(MNCC_SETUP_COMPL_IND, 8);
+
+	/* A swap whose second half gets no answer: both on hold, the limit runs from the start. */
+	CHECK(osmo_l23_call_hold() == 0);
+	dispatch();
+	notify(MNCC_HOLD_CNF, 8);
+	CHECK(retrieves == back + 4 && hold_deadline);
+	expire();
+	CHECK(osmo_l23_call_status(&status) == 0 && !strcmp(status.number, "1008"));
+	CHECK(osmo_l23_call_retrieve() == 0);
+	dispatch();
+	notify(MNCC_RETRIEVE_CNF, 8);
+	CHECK(state() == L23_CALL_TWO);
+	notify(MNCC_REL_IND, 8);
+	notify(MNCC_RETRIEVE_CNF, 7);
+	CHECK(state() == L23_CALL_ACTIVE);
+
+	/* The call ends while it waits. */
+	CHECK(osmo_l23_call_hold() == 0);
+	dispatch();
+	notify(MNCC_SETUP_IND, 8);
+	notify(MNCC_REL_IND, 8);
+	CHECK(!hold_deadline);
+}
+
 /* The app refuses a data call: no ringing, and a call that is being dialled goes on. */
 static void data_call(void) {
 	struct gsm_mncc offer = {.callref = 60, .fields = MNCC_F_BEARER_CAP};
@@ -437,6 +521,7 @@ int main(void) {
 	notify(MNCC_RETRIEVE_CNF, 7);
 	CHECK(state() == L23_CALL_ACTIVE);
 	waiting_calls();
+	unanswered();
 	conference();
 	CHECK(state() == L23_CALL_ACTIVE);
 	notify(MNCC_HOLD_CNF, 7);

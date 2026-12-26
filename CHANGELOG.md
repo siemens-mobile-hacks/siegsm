@@ -143,3 +143,4 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
   `osmo_l1ctl_inproc_set_software_version()` sets.
 - Added `siegsm/l23/osmo_l23_waiting.h`: the SIM's mailbox indications (EF-MWIS, CPHS), read with the
   card and kept there.
+- A HOLD, RETRIEVE or key tone without an answer is given up after 10 s, a join after 7 s.
