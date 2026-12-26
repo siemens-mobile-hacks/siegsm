@@ -3,9 +3,12 @@
  * Reads what subscriber.c doesn't: the card's phase and service table, then the files that these
  * announce (FW89's doc/hw/stock-sim.md, sections 2, 4 and 5). It starts once subscriber.c has read
  * the card, file after file in the queue that everyone's SIM jobs share, and again with each card.
+ * As in the stock, a file that can't be read counts as one that isn't there, and the next one's turn
+ * comes. FW89's own: what failed is read again a few times, and only that.
  */
 #include <errno.h>
 #include <stdatomic.h>
+#include <stdio.h>
 #include <string.h>
 
 #include <osmocom/bb/common/ms.h>
@@ -43,7 +46,10 @@ static struct {
 	unsigned index, record, count;
 	uint8_t sw1; /* of the last answer */
 	bool valid;
-	unsigned retries;
+	bool failed;   /* a record of this file */
+	uint8_t why;   /* its sw1 */
+	uint32_t done; /* a bit for each file that was read or isn't there */
+	unsigned unread, retries;
 	struct osmo_timer_list timer;
 } at;
 
@@ -59,6 +65,16 @@ static void on_services(unsigned record, unsigned count, const uint8_t *data, si
 	(void)count;
 	services_n = n < sizeof(services) ? n : sizeof(services);
 	memcpy(services, data, services_n);
+}
+
+/* EL71 A0CEC0A8: without the table services 2, 4 and 7 are assumed. */
+static void on_services_end(int result, bool valid) {
+	(void)valid;
+	if (result && !services_n) {
+		services[0] = 0xcc;
+		services[1] = 0x30;
+		services_n = 2;
+	}
 }
 
 bool l23_sim_service(unsigned service) {
@@ -141,7 +157,7 @@ void l23_sms_reference_used(uint8_t reference) {
 
 static const struct l23_file files[] = {
 	{DF_GSM, 0x6fae, false, 0, NULL, on_phase, NULL},
-	{DF_GSM, 0x6f38, false, 0, NULL, on_services, NULL},
+	{DF_GSM, 0x6f38, false, 0, NULL, on_services, on_services_end},
 	/* EF-ADN: only its status is of interest. */
 	{DF_TELECOM, 0x6f3a, true, 1, l23_fdn_wanted, NULL, l23_fdn_phonebook},
 	{DF_TELECOM, 0x6f3b, true, 0, l23_fdn_on, l23_fdn_record, l23_fdn_records_end},
@@ -157,29 +173,49 @@ static const struct l23_file files[] = {
 	{DF_GSM, 0x6f18, false, 0, NULL, l23_names_cphs_short, NULL},
 };
 #define FILES (sizeof(files) / sizeof(files[0]))
+_Static_assert(FILES <= 32, "at.done");
 
 static void next(void);
 
 static void again(void *unused) {
 	(void)unused;
-	at.index = at.record = 0;
+	at.index = at.record = at.unread = 0;
 	next();
+}
+
+/* After the last file of a round. */
+static void round_end(void) {
+	if (at.unread && at.retries < RETRIES) {
+		at.retries++;
+		osmo_timer_schedule(&at.timer, RETRY_S, 0);
+	}
 }
 
 static void file_end(int result) {
 	const struct l23_file *f = &files[at.index];
 
 	at.record = 0;
+	if (result == -EIO) {
+		bool last = at.retries == RETRIES;
+		at.unread++;
+		if (!at.retries || last)
+			printf("telephony: SIM file %04x not read (%02x)%s\n", f->file, at.why,
+			        last ? ", given up" : "");
+		if (!last)
+			result = -EAGAIN;
+	} else {
+		at.done |= 1u << at.index;
+	}
 	if (f->end)
 		f->end(result, at.valid);
-	if (result == -EIO) {
-		at.index = FILES;
-		if (at.retries++ < RETRIES)
-			osmo_timer_schedule(&at.timer, RETRY_S, 0);
-		return;
-	}
 	at.index++;
 	next();
+}
+
+static bool more_records(void) {
+	const struct l23_file *f = &files[at.index];
+
+	return f->records && at.record < at.count && (!f->most || at.record < f->most);
 }
 
 static void reply(struct osmocom_ms *ms, struct msgb *msg) {
@@ -196,31 +232,48 @@ static void reply(struct osmocom_ms *ms, struct msgb *msg) {
 	}
 	at.handle = 0;
 	if (!ok) {
+		at.why = at.sw1;
 		/* 94: no such file or record; 98: not allowed, or invalidated. */
 		int result = at.sw1 == 0x94 || at.sw1 == 0x98 ? -ENOENT : -EIO;
 		msgb_free(msg);
-		file_end(result);
+		/* One bad record doesn't hide the others; a card that is gone fails on the second too. */
+		if (result == -EIO && !at.failed && more_records()) {
+			at.failed = true;
+			at.record++;
+			next();
+		} else {
+			file_end(result);
+		}
 		return;
 	}
 	if (f->data)
 		f->data(at.record, at.count, data, n);
 	msgb_free(msg);
-	if (f->records && at.record < at.count && (!f->most || at.record < f->most)) {
+	if (more_records()) {
 		at.record++;
 		next();
 	} else {
-		file_end(0);
+		file_end(at.failed ? -EIO : 0);
 	}
 }
 
 /* Asks for the file or record that comes next. */
 static void next(void) {
-	while (at.index < FILES && !at.record && files[at.index].wanted && !files[at.index].wanted())
+	while (at.index < FILES && !at.record && ((at.done >> at.index & 1) ||
+	        (files[at.index].wanted && !files[at.index].wanted())))
 		at.index++;
-	if (at.index >= FILES || !at.ms)
+	if (!at.ms)
 		return;
+	if (at.index >= FILES) {
+		round_end();
+		return;
+	}
 	const struct l23_file *f = &files[at.index];
 	if (!at.record) {
+		at.failed = false;
+		/* The list read again names its extensions again. */
+		if (f->data == l23_fdn_record)
+			at.done &= ~(2u << at.index);
 		at.record = f->records;
 		at.count = 0;
 		at.valid = true;
@@ -233,6 +286,7 @@ static void next(void) {
 		if (at.handle)
 			sim_close(at.ms, at.handle);
 		at.handle = 0;
+		at.why = 0;
 		file_end(-EIO);
 		return;
 	}
@@ -264,7 +318,8 @@ static void forget(void) {
 	at.handle = 0;
 	at.index = FILES;
 	at.record = 0;
-	at.retries = 0;
+	at.retries = at.unread = 0;
+	at.done = 0;
 	services_n = 0;
 	phase = 0;
 	toolkit_card(false);

@@ -158,3 +158,5 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
 - `sim_clock_poll()` stops the card's clock half a second after the last command, if the card allows it
   and at the level it allows. The host calls it from its loop and implements `simhw_clock_stop()` and
   `simhw_clock_start()` in `port/simhw.h`.
+- A SIM file that can't be read no longer stops the ones after it, and only what failed is read again.
+  A card that doesn't tell whether fixed dialling is on allows calls, as the stock firmware does.

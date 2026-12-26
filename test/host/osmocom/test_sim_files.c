@@ -10,6 +10,7 @@
 #include <osmocom/core/application.h>
 #include <osmocom/core/logging.h>
 #include <osmocom/core/select.h>
+#include <osmocom/core/timer.h>
 #undef LOGP
 #define LOGP(...) ((void)0)
 #include "subscriber.c"
@@ -180,7 +181,7 @@ static void calls(void) {
 	assert(osmo_l23_fdn_check("11112222333344445555668") == -EACCES);
 }
 
-/* Whatever the card doesn't tell refuses. */
+/* Until the card has told, everything is refused. */
 static void unknown(void) {
 	begin();
 	the_list();
@@ -196,15 +197,6 @@ static void unknown(void) {
 	take_out();
 	assert(osmo_l23_fdn_state() == -1 && osmo_l23_fdn_check("030555") == -EAGAIN);
 
-	static const uint16_t files[] = {0x6fae, 0x6f38, 0x6f3b};
-	for (unsigned i = 0; i < 3; i++) {
-		fixed();
-		card.silent = files[i];
-		take_out();
-		gsm_subscr_insert(ms);
-		run(-1u);
-		assert(ms->subscr.sim_valid && osmo_l23_fdn_check("030555") == -EAGAIN);
-	}
 	/* No list at all. */
 	fixed();
 	card_file(0x6f3b)->dir = 0x7f21;
@@ -217,6 +209,108 @@ static void unknown(void) {
 	gsm_subscr_insert(ms);
 	run(-1u);
 	assert(!ms->subscr.sim_valid || !ms->subscr.imsi[0]);
+}
+
+static void later(void) {
+	osmo_gettimeofday_override_add(10, 0);
+	run(-1u);
+}
+
+/* Reads the card with one file that fails, by its SELECT or its READ. */
+static void failing(uint16_t file, bool select) {
+	take_out();
+	card.silent = select ? 0 : file;
+	card.unreachable = select ? file : 0;
+	card.bad_record = 0;
+	gsm_subscr_insert(ms);
+	run(-1u);
+	assert(ms->subscr.sim_valid);
+}
+
+static void well(void) { card.silent = card.unreachable = card.bad_record = 0; }
+
+/* Files that can't be read don't stop the others, nor the calls (stock-sim.md 2.24 to 2.26). */
+static void unreadable(void) {
+	static const uint8_t sst[] = {0xff, 0xff, 0xff};
+	static uint8_t smss[2] = {41, 0xfe};
+	static const uint16_t before[] = {0x6fae, 0x6f38, 0x6f3a};
+
+	osmo_gettimeofday_override = true;
+	begin();
+	the_list();
+	card_put(0x7f20, 0x6f38, 0, sst, sizeof(sst));
+	card_put(0x7f10, 0x6f43, 0, smss, sizeof(smss));
+	for (unsigned i = 0; i < 6; i++) {
+		uint16_t file = before[i / 2];
+		/* The phase, the service table or the status of EF-ADN fails, for good. */
+		fixed();
+		failing(file, i % 2);
+		bool told = file == 0x6f3a && !(i % 2); /* the SELECT said that it is invalidated */
+		assert(osmo_l23_sms_last_reference() == 41);
+		assert(osmo_l23_fdn_state() == told && osmo_l23_fdn_check("5551234") == (told ? -EACCES : 0));
+		for (unsigned n = 0; n < 5; n++) {
+			unsigned commands = card.commands;
+			later();
+			assert(card.commands > commands);
+			assert(osmo_l23_fdn_check("5551234") == (told ? -EACCES : 0));
+			assert(!told || !osmo_l23_fdn_check("030555"));
+		}
+		unsigned commands = card.commands;
+		later();
+		assert(card.commands == commands); /* given up */
+
+		/* The same, but the third round succeeds: only what failed is read, and what depends on it. */
+		fixed();
+		failing(file, i % 2);
+		later();
+		well();
+		later();
+		assert(osmo_l23_fdn_check("5551234") == -EACCES && !osmo_l23_fdn_check("030555"));
+		commands = card.commands;
+		later();
+		assert(card.commands == commands);
+	}
+	/* EF-ADN said it is invalidated, then nothing more: that stands. */
+	fixed();
+	failing(0x6f3a, false);
+	card.unreachable = 0x6f3a;
+	for (unsigned n = 0; n < 6; n++)
+		later();
+	assert(osmo_l23_fdn_state() == 1 && osmo_l23_fdn_check("5551234") == -EACCES);
+
+	/* On, but no list: refused, at first because it may still come. */
+	for (unsigned select = 0; select < 2; select++) {
+		fixed();
+		failing(0x6f3b, select);
+		assert(osmo_l23_fdn_check("030555") == -EAGAIN && osmo_l23_sms_last_reference() == 41);
+		for (unsigned n = 0; n < 5; n++)
+			later();
+		assert(osmo_l23_fdn_state() == 1 && osmo_l23_fdn_check("030555") == -EACCES);
+	}
+	fixed();
+	failing(0x6f3b, false);
+	well();
+	later();
+	assert(!osmo_l23_fdn_check("030555"));
+	/* One record: the others count at once. The long number's end is read again with the list. */
+	memset(ext2, 0xff, sizeof(ext2));
+	memcpy(ext2[1], (uint8_t[]){2, 2, 0x66, 0xf7}, 4);
+	card_put(0x7f10, 0x6f4b, 13, ext2, sizeof(ext2));
+	for (unsigned record = 1; record <= 8; record += 7) {
+		fixed();
+		take_out();
+		card.silent = 0x6f3b;
+		card.bad_record = (uint8_t)record;
+		gsm_subscr_insert(ms);
+		run(-1u);
+		assert(!osmo_l23_fdn_check("030555") && !osmo_l23_fdn_check("11112222333344445555667"));
+		assert(osmo_l23_fdn_check("+49301234") == (record == 1 ? -EACCES : 0));
+		well();
+		later();
+		assert(!osmo_l23_fdn_check("+49301234") && !osmo_l23_fdn_check("11112222333344445555667"));
+	}
+	take_out();
+	osmo_gettimeofday_override = false;
 }
 
 /* EF-SMSS keeps the reference, EF-SMSP the validity period. */
@@ -437,6 +531,7 @@ int main(void) {
 	l23_files_init();
 	calls();
 	unknown();
+	unreadable();
 	messages();
 	waiting();
 	names();

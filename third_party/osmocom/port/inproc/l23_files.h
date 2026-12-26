@@ -17,8 +17,8 @@ struct l23_file {
 	bool (*wanted)(void); /* asked when its turn comes; NULL: always */
 	/* A transparent file (record 0 of 0), or record 1 to count. */
 	void (*data)(unsigned record, unsigned count, const uint8_t *data, size_t n);
-	/* The file's end: 0, -ENOENT (the card has or gives none) or -EIO (it didn't answer: all files
-	 * are read again after a while). valid: the file is not invalidated, as far as SELECT told. */
+	/* The file's end: 0, -ENOENT (the card has or gives none), -EAGAIN (it could not be read, or not
+	 * whole, and is read again after a while) or -EIO (the same, for the last time). valid: the file is not invalidated, as far as SELECT told. */
 	void (*end)(int result, bool valid);
 };
 

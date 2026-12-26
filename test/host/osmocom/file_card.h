@@ -29,7 +29,9 @@ static struct {
 	uint16_t updated;
 	uint8_t updated_record, written[255], written_n;
 	unsigned updates;
-	uint16_t silent; /* no answer once this file is selected */
+	uint16_t silent;      /* no answer once this file is selected */
+	uint16_t unreachable; /* SELECT of this file ends in 92 40 */
+	uint8_t bad_record;   /* of the silent file: only this one */
 	bool no_rehabilitation;
 } card;
 
@@ -72,6 +74,11 @@ static size_t card_answer(const uint8_t *c, size_t n, uint8_t *out) {
 			break;
 		}
 		struct card_file *f = card_file(id);
+		if (id == card.unreachable) {
+			sw1 = 0x92;
+			sw2 = 0x40;
+			break;
+		}
 		if (!f || f->dir != card.dir) {
 			sw1 = 0x94;
 			sw2 = 0x04;
@@ -109,7 +116,7 @@ static size_t card_answer(const uint8_t *c, size_t n, uint8_t *out) {
 	case 0xb2: {
 		size_t from = c[1] == 0xb2 ? (c[2] - 1u) * c[4] : 0;
 		assert(card.ef);
-		if (card.ef->id == card.silent) {
+		if (card.ef->id == card.silent && (!card.bad_record || card.bad_record == c[2])) {
 			sw1 = 0x6f; /* what layer 1 tells for no answer */
 		} else if (card.ef->invalid) {
 			sw1 = 0x98;

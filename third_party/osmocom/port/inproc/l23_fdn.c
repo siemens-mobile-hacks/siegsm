@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * Fixed dialling (FW89's doc/hw/stock-sim.md, section 2): on while the card's EF-ADN is invalidated;
- * then only the numbers that begin with one of EF-FDN's are allowed. Whatever isn't known yet, or
- * couldn't be read, refuses.
+ * then only the numbers that begin with one of EF-FDN's are allowed. Until the card has told, and
+ * without its list, everything is refused; a card that can't tell counts as one with it off, as in
+ * the stock (facts 2.24 to 2.26).
  */
 #include <errno.h>
 #include <pthread.h>
@@ -58,11 +59,18 @@ bool l23_fdn_wanted(void) {
 
 /* EF-ADN's end. Its records can't be read while it is invalidated: only its status counts. */
 void l23_fdn_phonebook(int result, bool valid) {
-	if (result == -EIO)
-		return;
-	set(valid ? OFF : LOADING);
-	if (!valid)
-		printf("telephony: fixed dialling on\n");
+	if (!valid) {
+		if (!l23_fdn_on()) {
+			set(LOADING);
+			printf("telephony: fixed dialling on\n");
+		}
+	} else if (!result || result == -ENOENT) {
+		set(OFF);
+	} else if (!l23_fdn_on()) { /* what the card said once stands */
+		if (result == -EIO)
+			printf("telephony: the SIM doesn't tell whether fixed dialling is on: calls allowed\n");
+		set(OFF);
+	}
 }
 
 bool l23_fdn_on(void) {
@@ -87,7 +95,7 @@ static void append(struct entry *e, const uint8_t *bcd, size_t n) {
  * digits, two of configuration and the extension. */
 void l23_fdn_record(unsigned record, unsigned count, const uint8_t *data, size_t n) {
 	pthread_mutex_lock(&lock);
-	if (record == 1) {
+	if (count != list_n) {
 		drop();
 		list = calloc(count, sizeof(*list));
 		list_n = list ? count : 0;
@@ -108,15 +116,16 @@ void l23_fdn_record(unsigned record, unsigned count, const uint8_t *data, size_t
 
 void l23_fdn_records_end(int result, bool valid) {
 	(void)valid;
-	if (result == -EIO)
-		return;
 	pthread_mutex_lock(&lock);
 	unsigned numbers = 0;
 	for (unsigned i = 0; i < list_n; i++)
 		numbers += list[i].n > 0;
-	state = ON;
+	bool wait = result == -EAGAIN && !numbers;
+	if (!wait)
+		state = ON;
 	pthread_mutex_unlock(&lock);
-	printf("telephony: fixed dialling: %u numbers\n", numbers);
+	if (!wait)
+		printf("telephony: fixed dialling: %u numbers\n", numbers);
 }
 
 bool l23_fdn_extended(void) {
