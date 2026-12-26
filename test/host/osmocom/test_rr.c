@@ -108,6 +108,7 @@ static void dedicated(void) {
 	memset(&ms, 0, sizeof(ms));
 	memset(&si, 0, sizeof(si));
 	memset(&seen, 0, sizeof(seen));
+	cipher_started = false;
 	rr->ms = &ms;
 	INIT_LLIST_HEAD(&rr->rsl_upqueue);
 	INIT_LLIST_HEAD(&rr->downqueue);
@@ -201,6 +202,68 @@ static void test_starting_time(void) {
 	assert(seen.timer_us >= 680000 && seen.timer_us <= 700000);
 }
 
+static void cipher_command(uint8_t setting) {
+	const uint8_t data[] = {0x06, GSM48_MT_RR_CIPH_M_CMD, setting};
+
+	receive(gsm48_rr_rx_cip_mode_cmd, data, sizeof(data));
+}
+
+static void change_with(uint8_t cipher_mode_setting) {
+	assignment(&cipher_mode_setting, 1);
+	assert(seen.prim == RSL_MT_SUSP_REQ);
+	seen.crypto = seen.dm_est = 0;
+	confirm(gsm48_rr_susp_cnf_dedicated);
+	assert(seen.dm_est == 1);
+}
+
+static void test_cipher(void) {
+	uint8_t kc[8];
+
+	memset(kc, 0x5a, sizeof(kc));
+
+	/* The command keeps the setting unless it has its own. */
+	dedicated();
+	cipher_command(0x01);
+	assert(seen.crypto == 1 && seen.algo == 1);
+	assignment(NULL, 0);
+	confirm(gsm48_rr_susp_cnf_dedicated);
+	assert(seen.crypto == 2 && seen.algo == 1);
+
+	/* Off with the change, and on again when the new channel fails. */
+	dedicated();
+	cipher_command(0x01);
+	change_with(0x90);
+	assert(seen.crypto == 1 && seen.algo == 0 && !ms.rrlayer.cipher_on);
+	assert(seen.key_len == 8 && !memcmp(seen.key, kc, 8));
+	assert(seen.crypto_at < seen.est_at);
+	seen.crypto = 0;
+	confirm(gsm48_rr_rel_cnf);
+	assert(seen.crypto == 1 && seen.algo == 1 && ms.rrlayer.cipher_on);
+
+	/* On with the change, after "no ciphering" was commanded. */
+	dedicated();
+	cipher_command(0x00);
+	change_with(0x91);
+	assert(seen.crypto == 1 && seen.algo == 1 && ms.rrlayer.cipher_on);
+	confirm(gsm48_rr_rel_cnf);
+	assert(seen.algo == 0 && !ms.rrlayer.cipher_on);
+
+	/* Never commanded, no key, no such algorithm: refused, the channel stays. */
+	dedicated();
+	assignment((const uint8_t[]){0x91}, 1);
+	failure(RSL_MT_DATA_REQ, 0x2f, 0x6f);
+	dedicated();
+	cipher_command(0x00);
+	ms.subscr.key_seq = 7;
+	assignment((const uint8_t[]){0x91}, 1);
+	failure(RSL_MT_DATA_REQ, 0x2f, 0x6f);
+	dedicated();
+	cipher_command(0x00);
+	assignment((const uint8_t[]){0x95}, 1);
+	failure(RSL_MT_DATA_REQ, 0x2f, 0x5f);
+	assert(!seen.dm_rel);
+}
+
 int main(void) {
 	osmo_init_logging2(NULL, &log_info);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
@@ -208,5 +271,6 @@ int main(void) {
 	test_assignment_refused();
 	test_handover_refused();
 	test_starting_time();
+	test_cipher();
 	return 0;
 }

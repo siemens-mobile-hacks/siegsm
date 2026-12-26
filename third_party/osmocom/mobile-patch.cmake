@@ -2,7 +2,7 @@
 # The patches after the first (osmo_l23_patch's name), in order. The host tests build the same files.
 set(siegsm_patches "${CMAKE_CURRENT_LIST_DIR}/patches")
 set(SIEGSM_RR_PATCHES packet-page initial-report tch-period idle-meas ass-ho-failure refuse-handover
-	starting-time)
+	starting-time assigned-cipher)
 set(SIEGSM_MM_PATCHES mm-time)
 set(SIEGSM_CS_PATCHES leave-idle-neighbour reselection idle-probe)
 foreach(list SIEGSM_RR_PATCHES SIEGSM_MM_PATCHES SIEGSM_CS_PATCHES)

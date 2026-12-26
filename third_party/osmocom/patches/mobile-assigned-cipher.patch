@@ -1,0 +1,184 @@
+mobile: use the cipher setting of an assignment or handover
+
+The element was looked up under its deprecated tag, which the parser doesn't use,
+and nothing read the stored value. The new channel now starts with the command's
+setting, and the old channel gets its own back. A setting that can't be used is
+refused with the stock's causes: 0x6F when ciphering was never commanded in this
+connection, 0x5F for an algorithm the phone doesn't have.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
+@@ -459,6 +459,9 @@ const char *gsm48_rr_state_names[] = {
+ 	"release pending",
+ };
+ 
++/* A CIPHERING MODE COMMAND was carried out in this connection. */
++static bool cipher_started;
++
+ static void new_rr_state(struct gsm48_rrlayer *rr, int state)
+ {
+ 	struct osmocom_ms *ms = rr->ms;
+@@ -516,6 +519,7 @@ static void new_rr_state(struct gsm48_rrlayer *rr, int state)
+ 		memset(&rr->cd_now, 0, sizeof(rr->cd_now));
+ 		/* reset ciphering */
+ 		rr->cipher_on = 0;
++		cipher_started = false;
+ 		/* reset audio mode */
+ 		/* tell cell selection process to return to idle mode
+ 		 * NOTE: this must be sent unbuffered, because it will
+@@ -564,6 +568,7 @@ static void new_rr_state(struct gsm48_rrlayer *rr, int state)
+ 			msgb_free(msg);
+ 		/* reset ciphering */
+ 		rr->cipher_on = 0;
++		cipher_started = false;
+ 		/* copy channel description "group mode" */
+ 		memcpy(&rr->cd_now, &rr->vgcs.cd_group, sizeof(rr->cd_now));
+ 		/* render channel "group mode" */
+@@ -1225,6 +1230,50 @@ static int gsm48_rr_tx_cip_mode_cpl(struct osmocom_ms *ms, uint8_t cr)
+ 	return gsm48_rr_upmsg(ms, nmsg);
+ }
+ 
++static bool gsm48_rr_cipher_supported(const struct gsm_settings *set, uint8_t alg_id)
++{
++	const uint8_t a5[] = {set->a5_1, set->a5_2, set->a5_3, set->a5_4,
++			      set->a5_5, set->a5_6, set->a5_7};
++
++	return alg_id < ARRAY_SIZE(a5) && a5[alg_id];
++}
++
++/* The connection's setting, as the Cipher Mode Setting (10.5.2.9) codes it. */
++static uint8_t gsm48_rr_cipher_setting(const struct gsm48_rrlayer *rr)
++{
++	return rr->cipher_on ? rr->cipher_type << 1 | 1 : 0;
++}
++
++/* The cipher setting of a new channel: the command's, or the present one without the element. */
++static uint8_t gsm48_rr_new_cipher(struct osmocom_ms *ms, const struct tlv_parsed *tp,
++	uint8_t *cipher)
++{
++	*cipher = gsm48_rr_cipher_setting(&ms->rrlayer);
++	if (!TLVP_PRESENT(tp, GSM48_IE_CIP_MODE_SET_HO))
++		return 0;
++	*cipher = *TLVP_VAL(tp, GSM48_IE_CIP_MODE_SET_HO) & 0x0f;
++	LOGP(DRR, LOGL_INFO, " both: changing cipher mode 0x%02x\n", *cipher);
++	if (!(*cipher & 1))
++		return 0;
++	if (!cipher_started || ms->subscr.key_seq == 7)
++		return GSM48_RR_CAUSE_PROT_ERROR_UNSPC;
++	if (!gsm48_rr_cipher_supported(&ms->settings, *cipher >> 1))
++		return GSM48_RR_CAUSE_SEMANT_INCORR;
++	return 0;
++}
++
++/* Before the channel's activation, which sends the key when the setting is on. */
++static void gsm48_rr_use_cipher(struct osmocom_ms *ms, uint8_t cipher)
++{
++	struct gsm48_rrlayer *rr = &ms->rrlayer;
++
++	if (rr->cipher_on && !(cipher & 1))
++		l1ctl_tx_crypto_req(ms, rr->cd_now.chan_nr, 0, ms->subscr.key, 8);
++	rr->cipher_on = cipher & 1;
++	if (rr->cipher_on)
++		rr->cipher_type = cipher >> 1;
++}
++
+ /* receive ciphering mode command */
+ static int gsm48_rr_rx_cip_mode_cmd(struct osmocom_ms *ms, struct msgb *msg)
+ {
+@@ -1284,6 +1333,7 @@ static int gsm48_rr_rx_cip_mode_cmd(struct osmocom_ms *ms, struct msgb *msg)
+ 	}
+ 
+ 	/* change to ciphering */
++	cipher_started = true;
+ 	rr->cipher_on = sc;
+ 	rr->cipher_type = alg_id;
+ 	if (rr->cipher_on)
+@@ -4823,7 +4873,7 @@ static int gsm48_rr_rx_ass_cmd(struct osmocom_ms *ms, struct msgb *msg)
+ 	uint16_t ma[64];
+ 	uint8_t ma_len;
+ 	uint32_t start_mili = 0;
+-	uint8_t cause;
++	uint8_t cause, cipher_cause;
+ 	struct msgb *nmsg;
+ 
+ 
+@@ -5045,13 +5095,8 @@ static int gsm48_rr_rx_ass_cmd(struct osmocom_ms *ms, struct msgb *msg)
+ 		cda->mode = cdb->mode = rr->cd_now.mode;
+ 
+ 	/* cipher mode setting */
+-	if (TLVP_PRESENT(&tp, GSM48_IE_CIP_MODE_SET)) {
+-		cda->cipher = cdb->cipher =
+-			*TLVP_VAL(&tp, GSM48_IE_CIP_MODE_SET);
+-		LOGP(DRR, LOGL_INFO, " both: changing cipher mode 0x%02x\n",
+-			cda->cipher);
+-	} else
+-		cda->cipher = cdb->cipher = rr->cd_now.cipher;
++	cipher_cause = gsm48_rr_new_cipher(ms, &tp, &cda->cipher);
++	cdb->cipher = cda->cipher;
+ 
+ 	/* power command and TA (before and after time) */
+ 	gsm48_decode_power_cmd_acc(
+@@ -5088,6 +5133,8 @@ static int gsm48_rr_rx_ass_cmd(struct osmocom_ms *ms, struct msgb *msg)
+ 
+ 	/* check if channels are valid */
+ 	cause = gsm48_rr_check_mode(ms, cda->chan_nr, cda->mode);
++	if (!cause)
++		cause = cipher_cause;
+ 	if (cause)
+ 		return gsm48_rr_tx_ass_fail(ms, cause, RSL_MT_DATA_REQ);
+ 	if (before_time) {
+@@ -5212,7 +5259,7 @@ static int gsm48_rr_rx_hando_cmd(struct osmocom_ms *ms, struct msgb *msg)
+ 	uint16_t ma[64];
+ 	uint8_t ma_len;
+ 	uint32_t start_mili = 0;
+-	uint8_t cause;
++	uint8_t cause, cipher_cause;
+ 	struct msgb *nmsg;
+ 
+ 	LOGP(DRR, LOGL_INFO, "HANDOVER COMMAND\n");
+@@ -5448,13 +5495,8 @@ static int gsm48_rr_rx_hando_cmd(struct osmocom_ms *ms, struct msgb *msg)
+ 		cda->mode = cdb->mode = rr->cd_now.mode;
+ 
+ 	/* cipher mode setting */
+-	if (TLVP_PRESENT(&tp, GSM48_IE_CIP_MODE_SET)) {
+-		cda->cipher = cdb->cipher =
+-			*TLVP_VAL(&tp, GSM48_IE_CIP_MODE_SET);
+-		LOGP(DRR, LOGL_INFO, " both: changing cipher mode 0x%02x\n",
+-			cda->cipher);
+-	} else
+-		cda->cipher = cdb->cipher = rr->cd_now.cipher;
++	cipher_cause = gsm48_rr_new_cipher(ms, &tp, &cda->cipher);
++	cdb->cipher = cda->cipher;
+ 
+ 	/* power command and TA (before and after time) */
+ 	gsm48_decode_power_cmd_acc(
+@@ -5491,6 +5533,8 @@ static int gsm48_rr_rx_hando_cmd(struct osmocom_ms *ms, struct msgb *msg)
+ 	}
+ 
+ 	/* check if channels are valid */
++	if (cipher_cause)
++		return gsm48_rr_tx_hando_fail(ms, cipher_cause, RSL_MT_DATA_REQ);
+ 	if (before_time) {
+ 		cause = gsm48_rr_render_ma(ms, cdb, ma, &ma_len);
+ 		if (cause)
+@@ -5617,10 +5661,12 @@ static int gsm48_rr_susp_cnf_dedicated(struct osmocom_ms *ms, struct msgb *msg)
+ 		l1ctl_tx_reset_req(ms, L1CTL_RES_T_SCHED);
+ 
+ 		/* store current channel descriptions */
++		rr->cd_now.cipher = gsm48_rr_cipher_setting(rr);
+ 		memcpy(&rr->cd_last, &rr->cd_now, sizeof(rr->cd_last));
+ 
+ 		/* copy channel description "after time" */
+ 		memcpy(&rr->cd_now, &rr->cd_after, sizeof(rr->cd_now));
++		gsm48_rr_use_cipher(ms, rr->cd_now.cipher);
+ 
+ 		if (rr->cd_after.start) {
+ 			/* render channel "before time" */
+@@ -6511,6 +6557,7 @@ static int gsm48_rr_rel_cnf(struct osmocom_ms *ms, struct msgb *msg)
+ 
+ 		/* get old channel description */
+ 		memcpy(&rr->cd_now, &rr->cd_last, sizeof(rr->cd_now));
++		gsm48_rr_use_cipher(ms, rr->cd_now.cipher);
+ 
+ 		/* render and change radio to old channel */
+ 		gsm48_rr_render_ma(ms, &rr->cd_now, ma, &ma_len);
