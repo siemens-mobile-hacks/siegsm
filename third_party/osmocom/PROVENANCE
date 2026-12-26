@@ -46,8 +46,8 @@ libosmo-gprs, every build (src/rlcmac, src/gmm, src/llc, src/sndcp and rlcmac's 
   rlcmac-final-ack-no-poll.patch   a final PACKET UPLINK ACK/NACK without a valid RRBP ends the
                                    TBF
   gmm-ms-capabilities.patch        the MS network and radio access capabilities of what SieGSM does
-                                   (GPRS class 1, A5/1, GEA/0) instead of a test vector;
-                                   test/host/osmocom decodes them
+                                   (GPRS class 1, A5/1, GEA/0) and its bands instead of a test
+                                   vector; test/host/osmocom decodes them
   rlcmac-dl-ass-no-copy.patch      no unread copy of the assignment message (a 123,700-byte
                                    RlcMacDownlink_t) in every RLC/MAC entity
   rlcmac-gprs-sns.patch            the RLC block store and window arrays sized for GPRS's
@@ -107,36 +107,73 @@ osmocom-bb src/host/layer23, every build:
   mobile-sim-pin-retry.patch       a PIN or PUK without a verdict keeps the SIM and waits for the next
                                    entry; a card that lost its PIN is asked again (common/subscriber.c)
   mobile-no-a5-2.patch             no A5/2 (3GPP TS 43.020) and no railway bands in the support
-                                   defaults; half rate stays, without AMR. test/emu/telephony.py
-                                   --both decodes the classmarks on the air (common/support.c)
+                                   defaults. test/emu/telephony.py --both decodes the classmarks
+                                   on the air (common/support.c, as the next three)
+  mobile-no-data-channels.patch    no data service in the channel modes
+  mobile-no-half-rate.patch        half rate is not offered. Without this patch it is again
+  mobile-no-group-calls.patch      no voice group calls in the classmark
+  common-pcs-default.patch         the settings take the 1900 band from the support
+                                   (common/settings.c)
   l1ctl-fbsb-fail-info.patch       a cell search that finds nothing is logged at info, not as an
                                    error: most channels of a sweep end so (common/l1ctl.c)
+  l1ctl-paging-loss.patch          lost paging blocks are counted by the phone's own block
+                                   (common/l1ctl.c)
   mobile-mm-no-cell-quiet.patch    disabled location updating stops in limited service without
                                    adding a forbidden PLMN or retrying recursively; MM's "no cell
                                    found" while idle is logged at debug (mobile/gsm48_mm.c)
   mobile-mm-time.patch             MM INFORMATION's time elements go to port/inproc/l23_time.c, in the
-                                   in-process build (mobile/gsm48_mm.c)
+                                   in-process build (mobile/gsm48_mm.c, as the next five)
+  mobile-lupd-attempts.patch       failed location updates are counted; after four the phone waits
+  mobile-no-suitable-cell.patch    reject cause 15 bars the location area
+  mobile-t3212-change.patch        a new T3212 value applies without an update at once
+  mobile-equivalent-list.patch     the equivalent networks of LOCATION UPDATING ACCEPT
+  mobile-visited-classes-mm.patch  the access classes of mobile-visited-classes.patch for updates
   mobile-plmn-sim-insert.patch     a SIM inserted again after it was removed, or not read at the
                                    start, starts the PLMN selection (mobile/gsm322.c, as the next
-                                   three)
+                                   eleven)
   mobile-leave-idle-neighbour.patch  leaving idle while a neighbour cell is being synced returns to
                                    the serving cell
   mobile-reselection.patch         only fresh neighbour wins count, only the monitored set ages
   mobile-idle-probe.patch          the serving cell's RR and paging stay active while layer 1 checks
                                    a neighbour carrier
+  mobile-search-again.patch        a new search when registering was given up
+  mobile-search-pause.patch        rests between searches without a cell
+  mobile-forbidden-la-time.patch   refused location areas are forgotten after 12 hours
+  mobile-better-network.patch      when and for which networks a better one is searched
+  mobile-limited-home.patch        without a last network, the home network is waited for
+  mobile-equivalent-select.patch   the last network first, then its equivalents
+  mobile-deaf-cell.patch           another cell after a random access without an answer
+  mobile-visited-classes.patch     which special access classes count in a network
+  mobile-t310.patch                T310 only runs without tones of the network (mobile/gsm48_cc.c,
+                                   as the next two)
+  mobile-call-timers.patch         T303, T305 and T308 end a call as TS 24.008 says
+  mobile-status-null.patch         a STATUS without a call ends the call
 
 osmocom-bb src/host/layer23, the in-process build (OSMO_PORT=inproc) only:
   sim-sms-count.patch              reports EF-SMS's geometry and gates updates on the active request
                                    (common/sim.c)
   mobile-dtmf.patch                keypad tones are queued and recover after a rejection
-                                   (mobile/mnccms.c)
+                                   (mobile/mnccms.c, as the next two)
+  mobile-emergency-bearer.patch    EMERGENCY SETUP with the bearer capability
+  mobile-refuse-data-calls.patch   data and fax calls are refused without a data channel
   mobile-rxqual.patch              L1CTL's error counts in the serving cell's report
-                                   (mobile/gsm48_rr.c, as the next four)
+                                   (mobile/gsm48_rr.c, as the next fifteen)
   mobile-packet-page.patch         takes the circuit paging of the PACCH
   mobile-initial-report.patch      the first measurement report is queued on the new channel
   mobile-tch-period.patch          measurements are refreshed at the TCH reporting boundary
   mobile-idle-meas.patch           the idle measurement is evaluated with the blocks received, not
                                    on a timer that wakes the phone between paging blocks
+  mobile-ass-ho-failure.patch      ASSIGNMENT FAILURE and HANDOVER FAILURE on the old channel
+  mobile-refuse-handover.patch     a HANDOVER COMMAND is refused. A handover replaces this patch
+  mobile-starting-time.patch       the whole wait before an assignment or handover
+  mobile-assigned-cipher.patch     the cipher setting of an assignment or handover
+  mobile-classmark3-bit.patch      the classmark always says that there is a classmark 3
+  mobile-facch-repeat.patch        T200 and N200 of each channel's signalling link
+  mobile-access-failed.patch       the cell selection learns of an access without an answer
+  mobile-t3126.patch               T3126 by the cell's Tx-integer
+  mobile-first-burst.patch         the first access burst in one of at least eight slots
+  mobile-t3122-cell.patch          T3122 ends on another cell
+  mobile-visited-classes-rr.patch  the access classes of mobile-visited-classes.patch for requests
   mobile-sms.patch                 a received TPDU goes to storage before the RP-ACK, and the result
                                    of a submission is reported (mobile/gsm411_sms.c)
   mobile-ussd.patch                phone USSD sessions are bound to their own SS transaction and get
@@ -147,6 +184,7 @@ osmocom-bb src/host/layer23, the in-process build (OSMO_PORT=inproc) only:
     modem/grr.c    the packet access keeps its own request reference and state, because the mobile
                    app owns ms->rrlayer; SI13 goes to RLC/MAC; the channel's timing advance
                    and power are ordered; a short mobile allocation is read within its octets;
+                   a packet channel on the 1900 band;
                    Max retrans + 1 channel requests by Tx-integer, and a pause after an access
                    that failed or was rejected
     modem/vty.c    modem_vty_apn_init(): the APN commands and their node on their own
