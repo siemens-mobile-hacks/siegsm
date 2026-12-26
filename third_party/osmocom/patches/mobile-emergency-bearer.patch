@@ -1,0 +1,13 @@
+mobile: EMERGENCY SETUP with the bearer capability
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/mnccms.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/mnccms.c
+@@ -876,6 +876,8 @@ int mncc_call(struct osmocom_ms *ms, const char *number,
+ 		LOGP(DMNCC, LOGL_INFO, "Make emergency call\n");
+ 		/* emergency */
+ 		setup.emergency = 1;
++		/* optional, but it tells the network the codecs */
++		mncc_set_bcap_speech(&setup, &ms->settings, -1);
+ 	} else {
+ 		LOGP(DMNCC, LOGL_INFO, "Make %s call to %s\n",
+ 		     gsm_call_type_str[call_type], number);

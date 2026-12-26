@@ -499,7 +499,7 @@ osmo_lib(l23_mobile "${l23}/src/mobile"
 if(OSMO_PORT STREQUAL "inproc")
 	target_sources(l23_common PRIVATE "${inproc}/l23_sms.c" "${inproc}/l23_ussd.c")
 	target_include_directories(l23_common PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../include")
-	osmo_mobile_patch(l23_mobile dtmf mnccms.c)
+	osmo_mobile_patch(l23_mobile dtmf mnccms.c ${SIEGSM_MNCC_PATCHES})
 	target_include_directories(l23_mobile PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../include")
 	osmo_mobile_patch(l23_mobile rxqual gsm48_rr.c ${SIEGSM_RR_PATCHES})
 	osmo_mobile_patch(l23_mobile sms gsm411_sms.c)
