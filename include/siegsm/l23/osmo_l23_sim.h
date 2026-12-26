@@ -22,6 +22,26 @@ int osmo_l23_sim_pin(const char *pin);
  * not 4 to 8; -EBUSY: a PIN or PUK still waits. */
 int osmo_l23_sim_unblock(const char *puk, const char *new_pin);
 
+/* The other uses of the SIM's codes, on a card that is read and asks for nothing. */
+enum l23_sim_code {
+	L23_SIM_CHANGE_PIN,   /* the PIN, the new one; only while the PIN is asked for at the start */
+	L23_SIM_CHANGE_PIN2,  /* PIN2, the new one */
+	L23_SIM_UNBLOCK_PIN2, /* PUK2, the new PIN2 */
+	L23_SIM_PIN_ON,       /* ask for the PIN at the card's start: the PIN */
+	L23_SIM_PIN_OFF,      /* the PIN */
+	/* Only in code_result: what osmo_l23_fdn_switch() and osmo_l23_fdn_write() did. */
+	L23_SIM_FDN_ON,
+	L23_SIM_FDN_OFF,
+	L23_SIM_FDN_WRITE,
+};
+
+/* Gives the card what the user typed, once: it is never sent again by itself, except for a PIN that
+ * the card accepted, after a reset of the same card with all three tries left (siegsm/sim.h). Lengths and digits are
+ * checked here (a PIN 4 to 8, a PUK 8; new_code NULL for PIN_ON and PIN_OFF). The answer is the
+ * code_result callback, also when the card has gone meanwhile (SIEGSM_PIN_ERROR). 0: queued;
+ * -ENOTCONN: no app running; -EINVAL; -EBUSY: another code still waits. */
+int osmo_l23_sim_code(enum l23_sim_code code, const char *now, const char *new_code);
+
 /* The card answers again (services/telephony's retry): layer23 takes it as the VTY command
  * "sim reader" would, unless it already has one. 0: queued; -ENOTCONN: no app running. */
 int osmo_l23_sim_insert(void);
@@ -29,6 +49,11 @@ int osmo_l23_sim_insert(void);
 /* The card was reset and has no accepted PIN any more (sim_take_pin_lost()): a card that was read
  * asks for its PIN again. Any thread. */
 void osmo_l23_sim_pin_lost(void);
+/* For layer23's patched sim.c: the answer to a job's command, and what SELECT told of its file (GSM
+ * 11.11 9.2.1: the file status, the size, and a record's length or 0). */
+void osmo_l23_sim_answered(unsigned handle, uint8_t sw1);
+void osmo_l23_sim_selected(unsigned handle, uint8_t status, unsigned bytes, unsigned record);
+
 struct osmocom_ms;
 void osmo_l23_subscr_pin_lost(struct osmocom_ms *ms); /* layer23's thread, common/subscriber.c */
 

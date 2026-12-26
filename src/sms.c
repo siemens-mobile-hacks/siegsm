@@ -7,6 +7,8 @@
 #include <siegsm/sms.h>
 #include <siegsm/ussd.h>
 
+#include "text.h"
+
 static const uint16_t alphabet[128] = {
 	0x0040, 0x00a3, 0x0024, 0x00a5, 0x00e8, 0x00e9, 0x00f9, 0x00ec,
 	0x00f2, 0x00c7, 0x000a, 0x00d8, 0x00f8, 0x000d, 0x00c5, 0x00e5,
@@ -79,11 +81,15 @@ int siegsm_sms_length(const char *text, unsigned *used, unsigned *limit) {
 	return *used > *limit ? -E2BIG : 0;
 }
 
-static void put(struct siegsm_sms_data *out, unsigned code) {
-	unsigned bit = 7u * out->udl++, off = bit / 8, shift = bit % 8;
-	out->data[off] |= (uint8_t)(code << shift);
+static void pack(uint8_t *data, unsigned index, unsigned code) {
+	unsigned bit = 7u * index, off = bit / 8, shift = bit % 8;
+	data[off] |= (uint8_t)(code << shift);
 	if (shift > 1)
-		out->data[off + 1] = (uint8_t)(code >> (8 - shift));
+		data[off + 1] = (uint8_t)(code >> (8 - shift));
+}
+
+static void put(struct siegsm_sms_data *out, unsigned code) {
+	pack(out->data, out->udl++, code);
 }
 
 int siegsm_sms_encode(const char *text, struct siegsm_sms_data *out) {
@@ -94,6 +100,7 @@ int siegsm_sms_encode(const char *text, struct siegsm_sms_data *out) {
 	if (!out || !used)
 		return -EINVAL;
 	memset(out, 0, sizeof(*out));
+	out->validity = 0xff;
 	out->dcs = limit == 70 ? 8 : 0;
 	const unsigned char *p = (const unsigned char *)text;
 	while (*p) {
@@ -142,7 +149,7 @@ int siegsm_sms_split(const char *text, uint16_t ref, struct siegsm_sms_data *out
 			left = ucs ? 133 : 152;
 			if (out) {
 				part = out + count - 1;
-				*part = (struct siegsm_sms_data){.udhi = 1, .dcs = ucs ? 8 : 0,
+				*part = (struct siegsm_sms_data){.udhi = 1, .validity = 0xff, .dcs = ucs ? 8 : 0,
 				        .udl = ucs ? 7 : 8, .data = {6, 8, 4, ref >> 8, ref & 255, 0, count}};
 			}
 		}
@@ -269,6 +276,31 @@ int siegsm_cbs_coding(uint8_t dcs) {
 	return -ENOTSUP;
 }
 
+/* The seven bits left over at the end are a CR, not an @ (TS 23.038 section 6.1.2.3.1). */
+int siegsm_ussd_encode(const char *text, uint8_t data[SIEGSM_USSD_OCTETS], size_t *bytes) {
+	if (!text || !data || !bytes)
+		return -EINVAL;
+	const unsigned char *p = (const unsigned char *)text;
+	unsigned n = 0;
+	memset(data, 0, SIEGSM_USSD_OCTETS);
+	while (*p) {
+		int c = next(&p), code = c < 0 ? c : symbol((uint16_t)c);
+		if (code < 0)
+			return -EILSEQ;
+		if (n + 1 + (code >= 128) > SIEGSM_USSD_SEPTETS)
+			return -E2BIG;
+		if (code >= 128)
+			pack(data, n++, 27);
+		pack(data, n++, (unsigned)code & 127);
+	}
+	if (!n)
+		return -EINVAL;
+	if (n % 8 == 7)
+		pack(data, n++, 13);
+	*bytes = (n * 7 + 7) / 8;
+	return 0;
+}
+
 int siegsm_ussd_decode(uint8_t dcs, const uint8_t *data, size_t bytes,
         char text[SIEGSM_USSD_TEXT]) {
 	if (!text || !data || !bytes || bytes > 160)
@@ -339,8 +371,12 @@ int stk_alpha(const uint8_t *data, size_t n, char *text, size_t space) {
 	uint32_t base = 0;
 	char *p = text;
 
-	if (kind == 0x80)
-		return stk_string(8, data + 1, (n - 1) & ~(size_t)1, text, space);
+	if (kind == 0x80) {
+		size_t end = 1;
+		while (end + 1 < n && (data[end] != 0xff || data[end + 1] != 0xff)) /* the padding */
+			end += 2;
+		return stk_string(8, data + 1, end - 1, text, space);
+	}
 	if (!space)
 		return -E2BIG;
 	if (kind) {
@@ -372,4 +408,52 @@ int stk_alpha(const uint8_t *data, size_t n, char *text, size_t space) {
 	}
 	*p = 0;
 	return 0;
+}
+
+int stk_alpha_encode(const char *text, uint8_t *data, size_t space) {
+	const unsigned char *p = (const unsigned char *)text;
+	bool gsm = true, page = true;
+	size_t chars = 0, octets = 0, n = 0;
+	unsigned base = 0;
+
+	/* One of the characters outside the GSM alphabet, U+0000 to U+7FFF, names the half page. */
+	while (*p) {
+		int c = next(&p);
+		if (c < 0)
+			return c;
+		int code = symbol((uint16_t)c);
+		chars++;
+		octets += code >= 128 ? 2 : 1;
+		if (code >= 0)
+			continue;
+		page &= c < 0x8000 && (gsm || base == (unsigned)c >> 7);
+		gsm = false;
+		base = (unsigned)c >> 7;
+	}
+	page &= !gsm && octets < 256 && octets + 3 < 2 * chars + 1;
+	size_t need = gsm ? octets : page ? octets + 3 : 2 * chars + 1;
+	if (need > space)
+		return -E2BIG;
+	if (!gsm)
+		data[n++] = page ? 0x81 : 0x80;
+	if (page) {
+		data[n++] = (uint8_t)octets;
+		data[n++] = (uint8_t)base;
+	}
+	p = (const unsigned char *)text;
+	while (*p) {
+		unsigned c = (unsigned)next(&p);
+		int code = symbol((uint16_t)c);
+		if (!gsm && !page) {
+			data[n++] = (uint8_t)(c >> 8);
+			data[n++] = (uint8_t)c;
+		} else if (code < 0) {
+			data[n++] = (uint8_t)(128 | (c & 127));
+		} else {
+			if (code >= 128)
+				data[n++] = 27;
+			data[n++] = (uint8_t)(code & 127);
+		}
+	}
+	return (int)n;
 }

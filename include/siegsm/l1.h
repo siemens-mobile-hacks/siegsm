@@ -24,6 +24,11 @@ bool l1_radio_on(void);
 int l1_pin_tries(void);
 /* The same for the PUK; 0: the SIM is unusable for good. */
 int l1_puk_tries(void);
+/* The same for PIN2 and PUK2. */
+int l1_pin2_tries(void);
+int l1_puk2_tries(void);
+/* Whether the card asks for the PIN at its start: 0, 1, or -1 when it has not told. */
+int l1_pin_on(void);
 /* Requests layer23 sent that the layer's queue had no room for. */
 uint32_t l1_dropped(void);
 /* Prints the traffic with layer23 by message: "telephony: l1 requests ... | indications ...". */

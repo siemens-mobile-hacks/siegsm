@@ -71,6 +71,9 @@ int32_t l1_agc_power_x8(const struct l1_agc_cal *cal, uint8_t band, unsigned int
 /* The gain state the stock moves to after a reading at state (A0B220FE). */
 uint16_t l1_agc_next(const struct l1_agc_cal *cal, uint8_t band, unsigned int index, uint16_t state,
                      int16_t level);
+/* Whether a scan's reading counts in its channel's mean (A0B227D6): near the reference, more
+ * strictly in the first two passes, while the gains move. All do without a calibration. */
+bool l1_agc_settled(const struct l1_agc_cal *cal, int16_t level, bool early);
 /* RXLEV (0..63) of a power in -dBm x 8. */
 uint8_t l1_agc_rxlev(int32_t power_x8);
 
@@ -83,6 +86,6 @@ uint8_t l1_agc_rxlev(int32_t power_x8);
  * block 5 names for the three bands is in block 6. 0, else -ENOENT or -EINVAL with *bad the
  * index of the block at fault in l1_tx_block_id (l1_txpwr.c).
  */
-#define L1_TX_BLOCKS 9u
+#define L1_TX_BLOCKS 10u
 extern const uint16_t l1_tx_block_id[L1_TX_BLOCKS];
 int l1_tx_cal_check(const struct l1_agc_src src[L1_TX_BLOCKS], unsigned int *bad);

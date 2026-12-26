@@ -54,7 +54,7 @@ int osmo_l23_call_status(struct l23_call *out);
 
 /* Voice call to a number: digits, and a leading + (international), * # and spaces as dialled.
  * 0: queued for layer23's thread (the call's progress is in the status); -ENOTCONN: no app runs;
- * -EINVAL: not a number; -EBUSY: the queue is full. */
+ * -EINVAL: not a number; -EBUSY: the queue is full; -EACCES, -EAGAIN: osmo_l23_fdn_check(). */
 int osmo_l23_call_dial(const char *number);
 
 /* Without registration, only emergency numbers, on any cell: also when the network refused the

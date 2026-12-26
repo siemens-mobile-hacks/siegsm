@@ -80,6 +80,15 @@ int sim_start(struct sim_atr *atr);
  * to resp: its length, or a negative errno. A SIM Toolkit command (10, 12, 14, C2) first waits, up
  * to 0.5 s, for the GET RESPONSE after a 9F xx to another command; -EBUSY after 2 s of such waits. */
 int sim_apdu(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max);
+/* An ENVELOPE that is answered 9E xx or 9F xx is followed by its GET RESPONSE at once, before any
+ * other command: the data come before the ENVELOPE's own status word. */
+
+/* The length of the command that the card wants fetched (GSM 11.14 6.2): 91 xx after any command, 0
+ * after 90 00 or a FETCH. sim_take_proactive() clears it. */
+uint8_t sim_proactive(void);
+uint8_t sim_take_proactive(void);
+/* How often a card has been started, recoveries included: after each it needs its profile again. */
+unsigned sim_activations(void);
 /* An exchange that fails on the line (-ETIMEDOUT, -EIO) leaves the card out of step: sim_apdu()
  * resets it, verifies CHV1 again with the PIN this card last accepted, selects again the DF path
  * and EF the successful SELECTs left, repeats the command before a GET RESPONSE, and sends the command
@@ -87,6 +96,10 @@ int sim_apdu(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max);
  * repeated. Only when that fails too does the error reach the caller.
  * The PIN goes to the card again only with all three tries left, and is forgotten when the card was
  * gone and at the first PIN command that was refused or not answered. */
+/* Stops the card's clock half a second after the last exchange, if the card allows it (GSM 11.11 9.2.1,
+ * the file characteristics) and isn't waiting for its PIN; the next exchange starts it again. Call it
+ * now and then: it returns the milliseconds until it is of use again, or -1: after the next exchange. */
+int sim_clock_poll(void);
 /* True once after a reset that left the card without an accepted PIN: the user has to type it. */
 bool sim_take_pin_lost(void);
 /* Tests: the card's first answer byte after each of the next n commands' last

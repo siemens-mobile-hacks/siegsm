@@ -15,6 +15,9 @@ typedef int (*osmo_l1ctl_sink_t)(void *data, const uint8_t *msg, size_t len);
 
 /* Configure the EELITE 299 monitor bands before layer2_open. */
 void osmo_l1ctl_inproc_set_bands(uint16_t mask);
+/* The firmware's version for the IMEISV, a digit each, before layer2_open(); 0.0 without.
+ * -EINVAL: more than a digit, or 9.9, which TS 23.003 reserves. */
+int osmo_l1ctl_inproc_set_software_version(unsigned major, unsigned minor);
 void osmo_l1ctl_inproc_set_sink(osmo_l1ctl_sink_t sink, void *data);
 
 /* Private UL_TBF_CFG extension after the standard request. */

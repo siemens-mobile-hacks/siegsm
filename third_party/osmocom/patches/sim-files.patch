@@ -1,0 +1,47 @@
+Bring back EF-IMSI and EF-LOCI that the card invalidated at its start, as a card with fixed
+dialling on does, and tell the port what SELECT and each answer say about a file. The port reads
+further files with that (l23_files.c).
+
+--- a/osmocom-bb/src/host/layer23/src/common/sim.c
++++ b/osmocom-bb/src/host/layer23/src/common/sim.c
+@@ -207,4 +207,8 @@
+ 
+ /* dequeue messages (RSL-SAP) */
++/* A card with fixed dialling on starts with EF-IMSI and EF-LOCI invalidated (TS 11.11 11.5.1): they
++ * are rehabilitated when a job finds them so, once for the job, and a refusal is ignored. */
++static enum { REHAB_NONE, REHAB_SENT, REHAB_DONE } sim_rehab;
++
+ int gsm_sim_job_dequeue(struct osmocom_ms *ms)
+ {
+@@ -233,4 +237,5 @@
+ 
+ 		/* init job */
++		sim_rehab = REHAB_NONE;
+ 		sim->job_state = SIM_JST_IDLE;
+ 		sim->job_msg = msg;
+@@ -903,4 +908,11 @@
+ 		length, sw1, sw2);
+ 
++	osmo_l23_sim_answered(sh->handle, sw1);
++	if (sim_rehab == REHAB_SENT) {
++		sim_rehab = REHAB_DONE;
++		msgb_free(msg);
++		return sim_process_job(ms);
++	}
++
+ 	switch (sw1) {
+ 	case GSM1111_STAT_SECURITY:
+@@ -1074,4 +1086,13 @@
+ 			goto sim_error;
+ 		}
++		osmo_l23_sim_selected(sh->handle, data[11], ntohs(ef->file_size),
++			length >= 15 && ef->length >= 2 && ef->structure != 0x00 ? data[14] : 0);
++		if (!(data[11] & 1) && (sh->file == 0x6f07 || sh->file == 0x6f7e)
++		 && sim_rehab == REHAB_NONE) {
++			sim_rehab = REHAB_SENT;
++			gsm1111_tx_rehabilitate(ms);
++			msgb_free(msg);
++			return 0;
++		}
+ 		/* check for record */
+ 		if (length >= 15 && ef->length >= 2 && ef->structure != 0x00) {

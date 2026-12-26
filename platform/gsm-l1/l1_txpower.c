@@ -150,6 +150,9 @@ void l1_tx_sacch_header(uint8_t block[GSM_L1_BLOCK_BYTES]) {
 	/* EL71 A0BAE506 and A0BAE592 use the pre-step power snapshot. */
 	block[0] = l1_txpwr_pcl(l1.dm_carrier.band, l1.tx_report);
 	block[1] = l1.dm_ta;
+	/* DTX-USED of a MEASUREMENT REPORT in a UI frame (TS 44.018 10.5.2.20). */
+	if (block[3] == 3 && block[5] == 6 && block[6] == 0x15)
+		block[7] = (uint8_t)((block[7] & ~0x40u) | (l1_tch_dtx_used() ? 0x40u : 0u));
 }
 
 /* EL71 schedule handlers 201, 209 and 202 (doc/hw/gsm-l1.md).

@@ -8,6 +8,14 @@
 #include <siegsm/port/os.h>
 
 #include "events.h"
+#include "l23_names.h"
+
+static unsigned named;
+
+void l23_names_received(const uint8_t *ies, size_t len) {
+	(void)ies;
+	named += len != 0;
+}
 
 static unsigned events;
 static struct siegsm_network_time told;
@@ -80,6 +88,6 @@ int main(void) {
 	osmo_l23_time_rx(info, 9);
 	assert(!events);
 	osmo_l23_time_rx(info, sizeof(info));
-	assert(events == 1 && told.received_us == 123456789 && told.utc == 1782907200);
+	assert(events == 1 && told.received_us == 123456789 && told.utc == 1782907200 && named == 2);
 	return 0;
 }

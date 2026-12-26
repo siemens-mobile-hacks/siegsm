@@ -563,14 +563,15 @@ void gsm_l1_afc_trial(int32_t offset);
  * search, 0x0D the idle camp, 0 none yet), the AFCVAL it wrote last with its output enable (0 none
  * since the search started), the correction the search started from and the loop's now (the
  * curve's unit), the last update's measurement (the DSP's frequency words' mean, Hz) and its
- * number of words, the gain index, the paging period it runs at (multiframes), whether a
- * dedicated or the packet channel holds it, and the updates and large measurements (at least
- * 150 Hz) since the layer started.
+ * number of words, the gain index, the paging period it runs at (multiframes), and the updates
+ * and large measurements (at least 150 Hz) since the layer started.
  */
 #define GSM_L1_AFC_TRACK_SEARCH 0x0Bu
 #define GSM_L1_AFC_TRACK_IDLE   0x0Du
 #define GSM_L1_AFC_TRACK_ACCESS 0x0Eu /* an access, from its first burst */
-#define GSM_L1_AFC_TRACK_DEDICATED 0x10u
+#define GSM_L1_AFC_TRACK_TRAFFIC   0x0Fu
+#define GSM_L1_AFC_TRACK_DEDICATED 0x10u /* an SDCCH */
+#define GSM_L1_AFC_TRACK_PACKET    0x11u
 struct gsm_l1_afc_track_info {
 	uint8_t state;
 	uint16_t afc;
@@ -578,11 +579,10 @@ struct gsm_l1_afc_track_info {
 	int16_t x;
 	uint16_t samples;
 	uint8_t index, n;
-	bool held;
 	uint32_t updates, large;
-	/* The idle camp's downlink timing (doc/hw/gsm-l1.md facts 26-27): the last update's mean
-	 * timing word (TPU ticks) and its number of words, the updates that moved the frame and
-	 * the ticks they moved it by, since the layer started. */
+	/* The downlink timing of the idle camp or the channel (doc/hw/gsm-l1.md facts 26-27): the
+	 * last update's mean timing word (TPU ticks) and its number of words, the updates that moved
+	 * the frame and the ticks they moved it by, since the layer started. */
 	int16_t timing;
 	uint16_t timing_samples;
 	uint32_t timing_moves;
@@ -641,6 +641,9 @@ struct gsm_l1_sleep_info {
 	uint32_t sleeps;   /* gsm_l1_slept() calls */
 	uint32_t frames;   /* the frames they slept */
 	uint32_t early[2]; /* DRX blocks the DSP decoded from their first burst, from their first two */
+	uint32_t rounds;   /* wake-ups that measured the neighbours */
+	uint32_t rf_off;   /* times the receiver was switched off */
+	uint32_t rf_off_frames; /* the frames it was off */
 };
 void gsm_l1_sleep_info(struct gsm_l1_sleep_info *out);
 
@@ -691,6 +694,7 @@ struct gsm_l1_tch_trace {
 	uint8_t last_quality;
 	uint32_t fn;
 	uint8_t tn, ta;
+	uint32_t dtx; /* bursts of silence left out */
 };
 /* Latest complete TCH/F period, full quality in bits 3:0 and subset in 7:4.
  * Returns -1 until a period completes or after release. */

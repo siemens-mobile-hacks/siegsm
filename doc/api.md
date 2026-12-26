@@ -159,7 +159,7 @@ API instead: FW89 calls `l1_radio(false)` and then `l1_radio(true)`, see Q7.
 
 ### 4.5 `include/siegsm/port/simhw.h`
 
-The SIM interface (USIM UART and its supply): `simhw_init`, `activate`, `off`, `send`, `receive`,
+The SIM interface (USIM UART and its supply): `simhw_init`, `activate`, `off`, `clock_stop`, `clock_start`, `send`, `receive`,
 rate and convention, error signalling, counters, diagnostics and `prepare_reset`: the functions the
 protocol in `platform/sim` drives.
 
@@ -186,14 +186,16 @@ included on their own.
 | Header | Content |
 |---|---|
 | `siegsm/siegsm.h` | version macros, `siegsm_version()`, `struct siegsm_config` with the event callbacks, `siegsm_init()` |
-| `siegsm/l1.h` | layer 1 lifecycle: `l1_start`, `l1_stop`, radio on/off (`l1_radio`, `l1_radio_set`, `l1_radio_initial`, `l1_radio_on`), PIN tries left (`l1_pin_tries`), reports |
+| `siegsm/l1.h` | layer 1 lifecycle: `l1_start`, `l1_stop`, radio on/off (`l1_radio`, `l1_radio_set`, `l1_radio_initial`, `l1_radio_on`), tries left of the PIN, PIN2 and their PUKs and whether the PIN is on (`l1_pin_tries`, `l1_pin_on`), reports |
 | `siegsm/gsm_l1.h` | layer 1's own API (cells, measurements, channels, temperature state, SIM access through layer 1) |
 | `siegsm/sim.h` | SIM card: start, stop, APDU exchange, status with the ATR, preparing a reset |
 | `siegsm/l23/osmo_l23_status.h` | registration state |
 | `siegsm/l23/osmo_l23_call.h` | calls: dial, answer, hang up, hold, DTMF, call waiting, multiparty, emergency numbers |
 | `siegsm/l23/osmo_l23_sms.h`, `siegsm/sms.h` | SMS send/receive callbacks, store-on-SIM, the UTF-8 ↔ GSM 7-bit/UCS-2 codec and splitting |
 | `siegsm/l23/osmo_l23_ussd.h`, `siegsm/ussd.h` | USSD requests and replies |
-| `siegsm/l23/osmo_l23_sim.h` | PIN and PUK entry, SIM SMS records |
+| `siegsm/l23/osmo_l23_sim.h` | PIN and PUK entry, changing them, SIM SMS records |
+| `siegsm/l23/osmo_l23_waiting.h` | what waits in the network's mailboxes, on the SIM |
+| `siegsm/l23/osmo_l23_fdn.h` | fixed dialling: whether the SIM allows a number, switching it, its list |
 | `siegsm/l23/osmo_l23_time.h` | the network's time, zone and daylight saving |
 | `siegsm/l23/osmo_l23_cell.h`, `l23_rxqual.h` | serving and neighbour cells, quality |
 | `siegsm/l23/osmo_l23_pdp.h` | GPRS PDP follow-ups (DNS, SNDCP segment size) |
@@ -203,7 +205,7 @@ included on their own.
 | `siegsm/stk.h`, `siegsm/cbch.h` | SIM toolkit menu, cell broadcast |
 
 **Events.** API 1.0 delivers application events through the callbacks of `struct
-siegsm_config` (radio switched, PIN result, PUK result, network time) and through the registration functions of the l23
+siegsm_config` (radio switched, PIN result, PUK result, the result of another PIN command, network time) and through the registration functions of the l23
 headers (`osmo_l23_sms_callbacks`, `osmo_l23_ussd_callback`, …). Callbacks run on SieGSM's
 threads (the L1 worker or the layer23 loop) and must not block; the host forwards them to its
 own IPC.
@@ -218,6 +220,19 @@ answered without a verdict, is `SIEGSM_PIN_ERROR` (or `SIEGSM_PIN_BLOCKED` when 
 card may have counted it, so its tries are read again and it is not repeated. A PIN the card
 accepted is sent once more after a reset of the same card, only with all three tries left; otherwise
 the SIM asks for its PIN again, also while registered.
+
+`osmo_l23_sim_code()` gives the card the other PIN commands of TS 11.11: change the PIN, switch the
+question for it on and off, change PIN2, and unblock PIN2 with PUK2. It checks lengths and digits
+before anything is queued, takes one at a time, and reaches only a card that is read and asks for no
+PIN. Each accepted one ends in one `code_result`; nothing is repeated here either. A wrong old PIN
+costs a try of that PIN: when it was the PIN's last one, the SIM asks for its PUK as after a start.
+`l1_pin2_tries()`, `l1_puk2_tries()` and `l1_pin_on()` tell what the card last said.
+
+**Fixed dialling.** `osmo_l23_fdn_switch()` turns it on and off, `osmo_l23_fdn_write()` changes a place
+of the SIM's list, and `osmo_l23_fdn_count()` and `osmo_l23_fdn_get()` read the list, also while it is
+off. A change takes PIN2 as the user typed it, once; the card remembers it until its next reset, so
+further changes can go without (NULL), and `SIEGSM_PIN_WRONG` then means that it wants PIN2 again.
+The end is one `code_result`. After a change without a verdict the card's files are read again.
 
 **Network time.** `network_time` reports the time and zone of MM INFORMATION and GMM INFORMATION.
 Most networks send them after a location update, many never do. The time is UTC and the zone

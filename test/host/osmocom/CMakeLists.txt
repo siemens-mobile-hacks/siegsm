@@ -141,11 +141,12 @@ if(TARGET l23_common)
 	set(sim_platform "${CMAKE_CURRENT_LIST_DIR}/../../../platform")
 	get_target_property(plmn_src l23_common PLMN_SRC)
 	add_executable(test_sim_pin test_sim_pin.c test_sim_pin_l1.c "${inproc}/l23_sim.c"
+		"${inproc}/l23_fdn.c" "${inproc}/l23_fdn_edit.c" "${CMAKE_CURRENT_LIST_DIR}/../../../src/sms.c"
 		"${plmn_src}/networks.c" "${sim_platform}/gsm-l1/gsm_l1.c" "${sim_platform}/sim/card.c"
 		"${sim_platform}/sim/pps.c")
 	add_dependencies(test_sim_pin l23_common)
 	set_source_files_properties("${plmn_src}/networks.c" PROPERTIES GENERATED TRUE)
-	target_include_directories(test_sim_pin PRIVATE "${siegsm_inc}" "${sim_platform}/gsm-l1"
+	target_include_directories(test_sim_pin PRIVATE "${siegsm_inc}" "${inproc}" "${sim_platform}/gsm-l1"
 		"${sim_platform}/sim" "${plmn_src}" "${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/src/common"
 		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include" "${FW89_OSMOCOM_SRC}/osmocom-bb/include")
 	target_compile_options(test_sim_pin PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
@@ -153,13 +154,37 @@ if(TARGET l23_common)
 	target_link_options(test_sim_pin PRIVATE -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all)
 	target_link_libraries(test_sim_pin PRIVATE osmo_gsm osmo_flags pthread m)
 	add_test(NAME osmocom.sim_pin COMMAND test_sim_pin)
+	# The files beyond subscriber.c's list, with the phone's sim.c, on a card of files.
+	set(files_dir "${CMAKE_CURRENT_BINARY_DIR}/gen/patched-sim")
+	set(files_src src/host/layer23/src/common)
+	set(files_patches "${CMAKE_CURRENT_LIST_DIR}/../../../third_party/osmocom/patches/sim-sms-count.patch"
+		"${CMAKE_CURRENT_LIST_DIR}/../../../third_party/osmocom/patches/sim-files.patch")
+	add_custom_command(OUTPUT "${files_dir}/${files_src}/sim.c"
+		COMMAND ${CMAKE_COMMAND} -E remove_directory "${files_dir}"
+		COMMAND ${CMAKE_COMMAND} -E make_directory "${files_dir}/${files_src}"
+		COMMAND ${CMAKE_COMMAND} -E copy "${FW89_OSMOCOM_SRC}/osmocom-bb/${files_src}/sim.c" "${files_dir}/${files_src}"
+		COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${CMAKE_CURRENT_BINARY_DIR}"
+			git -C "${files_dir}" apply -p2 ${files_patches}
+		DEPENDS "${FW89_OSMOCOM_SRC}/osmocom-bb/${files_src}/sim.c" ${files_patches} VERBATIM)
+	add_executable(test_sim_files test_sim_files.c "${files_dir}/${files_src}/sim.c"
+		"${inproc}/l23_files.c" "${inproc}/l23_fdn.c" "${inproc}/l23_fdn_edit.c"
+		"${inproc}/l23_waiting.c" "${inproc}/l23_names.c" "${CMAKE_CURRENT_LIST_DIR}/../../../src/sms.c" "${plmn_src}/networks.c")
+	add_dependencies(test_sim_files l23_common)
+	target_include_directories(test_sim_files PRIVATE "${siegsm_inc}" "${inproc}" "${plmn_src}"
+		"${FW89_OSMOCOM_SRC}/osmocom-bb/${files_src}"
+		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include" "${FW89_OSMOCOM_SRC}/osmocom-bb/include")
+	target_compile_options(test_sim_files PRIVATE -ffunction-sections -fdata-sections -UNDEBUG
+		-fsanitize=address,undefined -fno-sanitize-recover=all)
+	target_link_options(test_sim_files PRIVATE -Wl,--gc-sections -fsanitize=address,undefined)
+	target_link_libraries(test_sim_files PRIVATE osmo_gsm osmo_flags pthread m)
+	add_test(NAME osmocom.sim_files COMMAND test_sim_files)
 	add_executable(test_l23_time test_l23_time.c "${inproc}/l23_time.c")
-	target_include_directories(test_l23_time PRIVATE "${siegsm_inc}"
+	target_include_directories(test_l23_time PRIVATE "${siegsm_inc}" "${inproc}"
 		"${CMAKE_CURRENT_LIST_DIR}/../../../src")
 	target_link_libraries(test_l23_time PRIVATE osmo_flags osmo_gsm)
 	add_test(NAME osmocom.network_time COMMAND test_l23_time)
 	add_executable(test_l23_status test_l23_status.c "${inproc}/l23_status.c"
-		"${inproc}/l23_cell.c")
+		"${inproc}/l23_cell.c" "${inproc}/l23_names.c" "${CMAKE_CURRENT_LIST_DIR}/../../../src/sms.c")
 	target_include_directories(test_l23_status PRIVATE "${siegsm_inc}" "${inproc}"
 		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include")
 	target_compile_options(test_l23_status PRIVATE -UNDEBUG)
@@ -265,8 +290,9 @@ if(TARGET l23_common)
 	target_link_libraries(test_mncc PRIVATE osmo_core osmo_flags)
 	add_test(NAME osmocom.mncc COMMAND test_mncc)
 
-	add_executable(test_sms_rp test_sms_rp.c "${inproc}/l23_sms.c" "${l23}/src/mobile/transaction.c")
-	osmo_mobile_patch(test_sms_rp sms gsm411_sms.c)
+	add_executable(test_sms_rp test_sms_rp.c "${inproc}/l23_sms.c" "${sms_root}/src/sms.c"
+		"${l23}/src/mobile/transaction.c")
+	osmo_mobile_patch(test_sms_rp sms gsm411_sms.c ${SIEGSM_SMS_PATCHES})
 	target_include_directories(test_sms_rp PRIVATE "${siegsm_inc}" "${sms_root}/include" "${l23}/include")
 	target_link_libraries(test_sms_rp PRIVATE osmo_flags osmo_gsm pthread)
 	add_test(NAME osmocom.sms_rp COMMAND test_sms_rp)

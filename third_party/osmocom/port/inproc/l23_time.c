@@ -9,6 +9,7 @@
 #include <siegsm/port/os.h>
 
 #include "../../../../src/events.h"
+#include "l23_names.h"
 
 #define ZONE_MAX_QUARTERS (14 * 4)
 
@@ -78,4 +79,5 @@ void osmo_l23_time_rx(const uint8_t *ies, size_t len) {
 
 	if (osmo_l23_time_decode(ies, len, &t))
 		siegsm_event_network_time(&t);
+	l23_names_received(ies, len);
 }

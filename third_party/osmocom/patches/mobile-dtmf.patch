@@ -1,15 +1,46 @@
-mobile: queue keypad tones and recover after rejection
+mobile: queue keypad tones, recover after rejection and without an answer
 
-Against osmocom-bb 168b8c5.
+Against osmocom-bb 168b8c5. Without an answer to START or STOP DTMF for 10 s the keys are dropped.
 
 --- a/osmocom-bb/src/host/layer23/src/mobile/mnccms.c
 +++ b/osmocom-bb/src/host/layer23/src/mobile/mnccms.c
-@@ -1065,9 +1065,15 @@
+@@ -51,4 +51,7 @@
+  */
+ 
++/* How long the network may take to answer START and STOP DTMF, as the EL71 waits (A0E2B29E) */
++#define DTMF_ANSWER_MS 10000
++
+ /* DTMF timer */
+ static void start_dtmf_timer(struct gsm_call *call, uint16_t ms)
+@@ -57,5 +60,5 @@
+ 	call->dtmf_timer.cb = timeout_dtmf;
+ 	call->dtmf_timer.data = call;
+-	osmo_timer_schedule(&call->dtmf_timer, 0, ms * 1000);
++	osmo_timer_schedule(&call->dtmf_timer, ms / 1000, ms % 1000 * 1000);
+ }
+ 
+@@ -1052,4 +1055,14 @@
+ 	struct gsm_mncc dtmf;
+ 
++	/* No answer to START or STOP: drop the keys, take new ones. */
++	if (!mncc && (call->dtmf_state == DTMF_ST_START ||
++		      call->dtmf_state == DTMF_ST_STOP)) {
++		LOGP(DMNCC, LOGL_INFO, "no answer to DTMF\n");
++		call->dtmf[0] = '\0';
++		call->dtmf_index = 0;
++		call->dtmf_state = DTMF_ST_IDLE;
++		return -ETIMEDOUT;
++	}
++
+ 	switch (call->dtmf_state) {
+ 	case DTMF_ST_SPACE:
+@@ -1065,9 +1078,17 @@
  		dtmf.keypad = call->dtmf[call->dtmf_index++];
  		call->dtmf_state = DTMF_ST_START;
 -		LOGP(DMNCC, LOGL_INFO, "start DTMF (keypad %c)\n",
 -			dtmf.keypad);
 +		LOGP(DMNCC, LOGL_INFO, "start DTMF\n");
++		start_dtmf_timer(call, DTMF_ANSWER_MS);
  		return mncc_tx_to_cc(ms, MNCC_START_DTMF_REQ, &dtmf);
  	case DTMF_ST_START:
  		if (mncc->msg_type != MNCC_START_DTMF_RSP) {
@@ -18,14 +49,22 @@ Against osmocom-bb 168b8c5.
 +				start_dtmf_timer(call, 120);
 +				call->dtmf_state = DTMF_ST_SPACE;
 +			} else {
++				stop_dtmf_timer(call);
 +				call->dtmf_state = DTMF_ST_IDLE;
 +			}
  			LOGP(DMNCC, LOGL_INFO, "DTMF was rejected\n");
  			return -ENOTSUP;
-@@ -1119,7 +1125,18 @@
+@@ -1082,4 +1103,5 @@
+ 		call->dtmf_state = DTMF_ST_STOP;
+ 		LOGP(DMNCC, LOGL_INFO, "stop DTMF\n");
++		start_dtmf_timer(call, DTMF_ANSWER_MS);
+ 		return mncc_tx_to_cc(ms, MNCC_STOP_DTMF_REQ, &dtmf);
+ 	case DTMF_ST_STOP:
+@@ -1119,7 +1141,18 @@
  
  	if (call->dtmf_state != DTMF_ST_IDLE) {
 -		LOGP(DMNCC, LOGL_INFO, "sending DTMF already\n");
+-		return -EINVAL;
 +		/* Keep unsent keys through START, MARK, STOP and SPACE. */
 +		char *pending = call->dtmf + call->dtmf_index;
 +		size_t remaining = strlen(pending);
@@ -37,9 +76,8 @@ Against osmocom-bb 168b8c5.
 +		memcpy(call->dtmf + remaining, dtmf, extra + 1);
 +		call->dtmf_index = 0;
 +		return 0;
-+	}
+ 	}
 +	if (strlen(dtmf) >= sizeof(call->dtmf))
- 		return -EINVAL;
--	}
++		return -EINVAL;
  
  	call->dtmf_index = 0;

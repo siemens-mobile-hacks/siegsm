@@ -79,6 +79,13 @@ static unsigned unblocked;
 static enum siegsm_pin_result puk_told;
 static uint8_t puk_told_tries;
 
+void toolkit_look(void) {}
+void siegsm_event_code_result(enum l23_sim_code code, enum siegsm_pin_result result, uint8_t tries) {
+	(void)code;
+	(void)result;
+	(void)tries;
+}
+
 void siegsm_event_puk_result(enum siegsm_pin_result result, uint8_t tries) {
 	puk_told = result;
 	puk_told_tries = tries;

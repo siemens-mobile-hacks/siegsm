@@ -33,10 +33,10 @@ uint8_t l1_rxlev_of(int16_t level) {
 }
 
 static unsigned int serving_levels;
-static int16_t serving_last;
-void l1_afc_serving_level(int16_t level) {
+static uint16_t serving_last;
+void l1_afc_serving_level(uint16_t eighths) {
 	serving_levels++;
-	serving_last = level;
+	serving_last = eighths;
 }
 
 void l1_afc_tx_level(uint8_t pcl) {
@@ -48,6 +48,7 @@ static unsigned sacch_reads, sacch_skips, sacch_data, report_periods;
 static uint32_t sacch_fn;
 static unsigned sacch_crc;
 
+void l1_dsp_modulator_band(unsigned int band) { (void)band; }
 bool l1_dsp_setup_poll(void) { return true; }
 void l1_dsp_rach_words(uint8_t ra, uint8_t bsic) {
 	(void)ra;
@@ -339,13 +340,10 @@ static int check_facch(void) {
 	return l1.tx_dcch.pending || l1.tx_dcch.queued;
 }
 
-/* The stock's search checks (A0A6BC22): the FCCH's frequency within ±0x167, the frame after the
- * SCH moved by the equaliser's position from the strobe's. */
+/* The stock's frame after the SCH, moved by the equaliser's position from the strobe's (A0A6BC22). */
 static int check_sync_rules(void) {
 	int errors = 0;
 
-	errors += !l1_fcch_freq_ok(0) || !l1_fcch_freq_ok(0x167) || !l1_fcch_freq_ok(-0x167);
-	errors += l1_fcch_freq_ok(0x168) || l1_fcch_freq_ok(-0x168) || l1_fcch_freq_ok(0x7FFF);
 	errors += l1_after_sch_ticks(9999 - 0x1ADB + 0x256) != 19999;
 	errors += l1_after_sch_ticks(-9999 - 0x1ADB + 0x256) != 10001;
 	errors += l1_after_sch_ticks(-1 - 0x1ADB + 0x256) != 19999;
@@ -600,7 +598,7 @@ static int check_monitor_round(void) {
 	h.nb_slots[0] = L1_NB_SERVING;
 	l1.frames = 0;
 	l1_read_monitors(&h);
-	int bad = serving_levels != 1 || serving_last != 30 || l1.rxlev != 30 || l1.nb[0].count != 1 ||
+	int bad = serving_levels != 1 || serving_last != 60 || l1.rxlev != 30 || l1.nb[0].count != 1 ||
 	          cells;
 	reads = reads_before; /* the later checks count their own reads */
 	sample = sample_before;

@@ -477,18 +477,21 @@ target_link_libraries(l23_common PUBLIC osmo_vty osmo_gsm osmo_gprs_rlcmac osmo_
 	osmo_gprs_sndcp)
 if(OSMO_PORT STREQUAL "inproc")
 	# Calls go through the mobile app's MNCC handler (l23_call.c).
-	# Retain EF-SMS record count from SELECT for the asynchronous SIM reader.
+	# Retain EF-SMS record count from SELECT for the asynchronous SIM reader, and tell l23_files.c
+	# about the other files.
 	set(sim_dir "${gen}/patched-sim/src/host/layer23/src/common")
-	set(sim_patch "${CMAKE_CURRENT_LIST_DIR}/patches/sim-sms-count.patch")
+	set(sim_patch "${CMAKE_CURRENT_LIST_DIR}/patches/sim-sms-count.patch"
+		"${CMAKE_CURRENT_LIST_DIR}/patches/sim-files.patch")
 	add_custom_command(OUTPUT "${sim_dir}/sim.c"
 		COMMAND ${CMAKE_COMMAND} -E make_directory "${sim_dir}"
 		COMMAND ${CMAKE_COMMAND} -E copy "${l23}/src/common/sim.c" "${sim_dir}"
 		COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${gen}"
-			git -C "${gen}/patched-sim" apply -p2 "${sim_patch}"
-		DEPENDS "${l23}/src/common/sim.c" "${sim_patch}" VERBATIM)
+			git -C "${gen}/patched-sim" apply -p2 ${sim_patch}
+		DEPENDS "${l23}/src/common/sim.c" ${sim_patch} VERBATIM)
 	target_sources(l23_common PRIVATE "${sim_dir}/sim.c")
 	target_sources(l23_common PRIVATE "${inproc}/l1ctl_inproc.c" "${inproc}/l23_status.c" "${inproc}/l23_cell.c"
-		"${inproc}/l23_sim.c" "${inproc}/l23_call.c" "${inproc}/l23_time.c")
+		"${inproc}/l23_sim.c" "${inproc}/l23_call.c" "${inproc}/l23_time.c" "${inproc}/l23_files.c"
+		"${inproc}/l23_fdn.c" "${inproc}/l23_fdn_edit.c" "${inproc}/l23_waiting.c" "${inproc}/l23_names.c")
 	target_include_directories(l23_common PUBLIC "${CMAKE_CURRENT_LIST_DIR}/../../include")
 	target_compile_definitions(l23_common PRIVATE SIEGSM_SIM_ECC)
 	# The mobile app's l23_app_info has no TUN callback; the APNs take the modem app's (the one
@@ -513,7 +516,7 @@ if(OSMO_PORT STREQUAL "inproc")
 	osmo_mobile_patch(l23_mobile dtmf mnccms.c ${SIEGSM_MNCC_PATCHES})
 	target_include_directories(l23_mobile PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../include")
 	osmo_mobile_patch(l23_mobile rxqual gsm48_rr.c ${SIEGSM_RR_PATCHES})
-	osmo_mobile_patch(l23_mobile sms gsm411_sms.c)
+	osmo_mobile_patch(l23_mobile sms gsm411_sms.c ${SIEGSM_SMS_PATCHES})
 	osmo_mobile_patch(l23_mobile ussd gsm480_ss.c)
 else()
 	target_sources(l23_mobile PRIVATE "${l23}/src/mobile/gsm48_rr.c" "${l23}/src/mobile/gsm411_sms.c" "${l23}/src/mobile/gsm480_ss.c")

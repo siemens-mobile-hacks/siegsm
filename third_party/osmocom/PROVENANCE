@@ -88,7 +88,7 @@ libosmo-gprs, every build (src/rlcmac, src/gmm, src/llc, src/sndcp and rlcmac's 
                                    signature, the foreign TLLI of an attach
   sm-procedures.patch              the transaction identifier flag, T3380 five times, every failure
                                    and deactivation told, the network's requests answered
-  gmm-time.patch                   GMM INFORMATION's time elements go to port/inproc/l23_time.c, in the
+  gmm-time.patch                   GMM INFORMATION's elements go to port/inproc/l23_time.c, in the
                                    in-process build (gmm/gmm.c)
 port/rlcmac_size.c fails the build if the RLC/MAC entity or the block store grows back. The three
 alloc-fail patches are for memory running out (FW89's doc/gsm.md, "When memory runs out");
@@ -121,7 +121,7 @@ osmocom-bb src/host/layer23, every build:
   mobile-mm-no-cell-quiet.patch    disabled location updating stops in limited service without
                                    adding a forbidden PLMN or retrying recursively; MM's "no cell
                                    found" while idle is logged at debug (mobile/gsm48_mm.c)
-  mobile-mm-time.patch             MM INFORMATION's time elements go to port/inproc/l23_time.c, in the
+  mobile-mm-time.patch             MM INFORMATION's elements go to port/inproc/l23_time.c, in the
                                    in-process build (mobile/gsm48_mm.c, as the next five)
   mobile-lupd-attempts.patch       failed location updates are counted; after four the phone waits
   mobile-no-suitable-cell.patch    reject cause 15 bars the location area
@@ -151,8 +151,14 @@ osmocom-bb src/host/layer23, every build:
 
 osmocom-bb src/host/layer23, the in-process build (OSMO_PORT=inproc) only:
   sim-sms-count.patch              reports EF-SMS's geometry and gates updates on the active request
-                                   (common/sim.c)
-  mobile-dtmf.patch                keypad tones are queued and recover after a rejection
+                                   (common/sim.c, as the next one)
+  sim-files.patch                  brings an invalidated EF-IMSI and EF-LOCI back, and tells the port
+                                   about each file it selects
+  mobile-sms-send.patch            validity period, repeats and the connection kept between the parts
+                                   of a long message (mobile/gsm411_sms.c, after mobile-sms.patch)
+  mobile-sms-download.patch        a message for the SIM itself is answered with what the card says
+                                   (mobile/gsm411_sms.c, after mobile-sms-send.patch)
+  mobile-dtmf.patch                keypad tones are queued and recover after a rejection or 10 s without an answer
                                    (mobile/mnccms.c, as the next two)
   mobile-emergency-bearer.patch    EMERGENCY SETUP with the bearer capability
   mobile-refuse-data-calls.patch   data and fax calls are refused without a data channel
@@ -177,7 +183,8 @@ osmocom-bb src/host/layer23, the in-process build (OSMO_PORT=inproc) only:
   mobile-sms.patch                 a received TPDU goes to storage before the RP-ACK, and the result
                                    of a submission is reported (mobile/gsm411_sms.c)
   mobile-ussd.patch                phone USSD sessions are bound to their own SS transaction and get
-                                   the raw DCS (mobile/gsm480_ss.c)
+                                   the raw DCS; what the network invokes itself goes to
+                                   l23_ussd.c (mobile/gsm480_ss.c)
   mobile-no-banner.patch           no copyright banner on the debug console at every start; the
                                    firmware shows the licences (mobile/main.c)
   modem-gprs-in-mobile.patch       the modem app's GPRS inside the mobile app:

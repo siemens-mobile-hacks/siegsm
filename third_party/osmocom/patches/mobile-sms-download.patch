@@ -1,0 +1,33 @@
+mobile: a message for the SIM itself (SMS-PP data download) is answered with what the card says
+
+Against osmocom-bb 168b8c5 after mobile-sms-send.patch.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm411_sms.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm411_sms.c
+@@ -415,4 +415,19 @@
+ }
+ 
++/* The card's answer to a message for itself. */
++int osmo_l23_sms_answer(struct gsm_trans *trans, uint8_t msg_ref, uint8_t cause,
++	const uint8_t *report, size_t n)
++{
++	struct msgb *msg = gsm411_msgb_alloc();
++
++	if (cause)
++		msgb_tv_put(msg, 1, cause);
++	if (n)
++		msgb_tlv_put(msg, GSM411_IE_RP_USER_DATA, n, report);
++	gsm411_push_rp_header(msg, cause ? GSM411_MT_RP_ERROR_MO : GSM411_MT_RP_ACK_MO, msg_ref);
++	return gsm411_smr_send(&trans->sms.smr_inst, GSM411_SM_RL_REPORT_REQ,
++		msg);
++}
++
+ /* Receive a 04.11 TPDU inside RP-DATA / user data */
+ static int gsm411_rx_rp_ud(struct msgb *msg, struct gsm_trans *trans,
+@@ -441,4 +456,6 @@
+ 		osmo_hexdump(msg->l4h, msg->tail-msg->l4h));
+ 
++	if (osmo_l23_sms_download(trans, rph->msg_ref, src, src_len, tpdu, tpdu_len))
++		return 0;
+ 	rc = osmo_l23_sms_deliver(src, src_len, tpdu, tpdu_len);
+ 	if (rc == 0)

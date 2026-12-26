@@ -126,3 +126,46 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
   `SIEGSM_PIN_BLOCKED`. The replay of an accepted PIN after a card reset needs the same EF-ICCID and
   all three tries, and ends with the first PIN command that is refused or not answered; added
   `sim_take_pin_lost()` and `osmo_l23_sim_pin_lost()`.
+- Added `osmo_l23_sim_code()` with the `code_result` callback (change the PIN, ask for it at the start
+  or not, change PIN2, unblock PIN2), `l1_pin2_tries()`, `l1_puk2_tries()` and `l1_pin_on()`. After a
+  reset of the card the PIN sent again is the changed one.
+- Fixed dialling: a SIM with EF-ADN invalidated lets the phone reach only the numbers of its EF-FDN.
+  Added `siegsm/l23/osmo_l23_fdn.h` (`osmo_l23_fdn_check()`, `osmo_l23_fdn_state()`);
+  `osmo_l23_call_dial()`, `osmo_l23_sms_send()` and `osmo_l23_ussd_send()` return its -EACCES and
+  -EAGAIN. Such a card registers: its EF-IMSI and EF-LOCI are rehabilitated when they are read or
+  written.
+- Sending messages: a relative validity period (`struct siegsm_sms_data` has `validity`,
+  `osmo_l23_sms_validity()` the SIM's); a failed one is sent up to twice more with TP-RD, unless the
+  cause is final; the parts of a long one keep the connection; `osmo_l23_sms_last_reference()` is
+  EF-SMSS's TP-MR, which each new one updates. A message that got no answer ends with cause 41, no
+  longer 21.
+- The IMEISV is the IMEI's first 14 digits and two of the firmware's version, which
+  `osmo_l1ctl_inproc_set_software_version()` sets.
+- Added `siegsm/l23/osmo_l23_waiting.h`: the SIM's mailbox indications (EF-MWIS, CPHS), read with the
+  card and kept there.
+- A HOLD, RETRIEVE or key tone without an answer is given up after 10 s, a join after 7 s.
+- USSD that the network starts: notifications are confirmed, requests answered (`L23_USSD_NETWORK` in
+  the session's ID), anything else refused as TS 24.080 asks. Replies take any text of the GSM
+  alphabet: `siegsm_ussd_encode()`.
+- `osmo_l23_status()`'s operator comes from the SIM first (SPN, PNN with OPL, CPHS), then from the
+  network, each name kept for its own network and UCS-2 decoded, then from the built-in table.
+- SIM Toolkit runs from the card's start on: `siegsm_stk_run()`, called for the new callback
+  `toolkit` of `siegsm_config`, sends the profile, does the card's commands and gives it its messages
+  (SMS-PP data download); the application gets the menu, texts and poll interval through
+  `struct siegsm_stk_app`. `siegsm_menu_load()` is gone, and `siegsm_menu_select()` and
+  `siegsm_menu_done()` take that struct. New in the SIM driver: `sim_proactive()`,
+  `sim_take_proactive()`, `sim_activations()`; `sim_apdu()` fetches an ENVELOPE's response itself.
+- `sim_clock_poll()` stops the card's clock half a second after the last command, if the card allows it
+  and at the level it allows. The host calls it from its loop and implements `simhw_clock_stop()` and
+  `simhw_clock_start()` in `port/simhw.h`.
+- A SIM file that can't be read no longer stops the ones after it, and only what failed is read again.
+  A card that doesn't tell whether fixed dialling is on allows calls, as the stock firmware does.
+- Added `osmo_l23_fdn_switch()`, `osmo_l23_fdn_write()`, `osmo_l23_fdn_count()` and
+  `osmo_l23_fdn_get()`: fixed dialling is switched and its list read and edited with PIN2;
+  `code_result` tells the end with `L23_SIM_FDN_ON`, `L23_SIM_FDN_OFF` and `L23_SIM_FDN_WRITE`.
+- `struct l23_status` has the network's whole name (`name`, 24 characters) and the SIM's service
+  provider for a second line (`provider`).
+- `l1hw.h`: added `l1hw_rf_board_power()`, the receiver's supply between two paging blocks and two
+  searches; a port that returns false keeps it on. Added `l1hw_dsp_idle_ok()`: false while anyone but
+  layer 1 uses the DSP. `struct gsm_l1_sleep_info` has `rounds`, `rf_off`
+  and `rf_off_frames`.

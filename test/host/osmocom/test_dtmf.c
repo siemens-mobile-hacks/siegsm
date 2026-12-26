@@ -20,7 +20,7 @@ int mncc_tx_to_cc(void *ms, int type, void *data) {
 	struct gsm_mncc *m = data;
 	assert(m->callref == current.callref);
 	if (type == MNCC_START_DTMF_REQ) {
-		assert(starts < 3 && m->keypad == "12#"[starts]);
+		assert(starts < 6 && m->keypad == "12#567"[starts]);
 		starts++;
 	} else {
 		assert(type == MNCC_STOP_DTMF_REQ);
@@ -30,8 +30,9 @@ int mncc_tx_to_cc(void *ms, int type, void *data) {
 }
 
 static void test_schedule(struct osmo_timer_list *t, int sec, int usec) {
-	assert(t == &current.dtmf_timer && !delay && !sec);
-	delay = usec;
+	assert(t == &current.dtmf_timer);
+	assert(!delay || delay == 10000000); /* the answer came before the limit */
+	delay = sec * 1000000 + usec;
 }
 
 static void tick(int ms) {
@@ -62,6 +63,21 @@ int main(void) {
 	tick(120);
 	assert(starts == 3);
 	response(MNCC_START_DTMF_REJ);
+	assert(current.dtmf_state == DTMF_ST_IDLE && !osmo_timer_pending(&current.dtmf_timer));
+	delay = 0;
+
+	/* No answer to START, or to STOP: the waiting keys are dropped and new ones taken. */
+	assert(mncc_dtmf(NULL, "59") == 0);
+	tick(10000);
+	assert(starts == 4 && current.dtmf_state == DTMF_ST_IDLE && !delay);
+	response(MNCC_START_DTMF_RSP); /* too late */
+	assert(starts == 4 && !delay);
+	assert(mncc_dtmf(NULL, "69") == 0);
+	response(MNCC_START_DTMF_RSP);
+	tick(70);
+	assert(starts == 5 && stops == 2);
+	tick(10000);
 	assert(current.dtmf_state == DTMF_ST_IDLE && !delay);
+	assert(mncc_dtmf(NULL, "7") == 0 && starts == 6);
 	return 0;
 }

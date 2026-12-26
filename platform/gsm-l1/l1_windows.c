@@ -20,7 +20,7 @@
 #define TGER_RF_INIT    0x8000C00Au
 #define TGER_RF_INIT_2  0x8000400Au
 #define TGER_QUIET      0x80004000u
-#define TGER_FCCH_PREP  0x8000C441u
+#define TGER_FCCH_PREP  0x8000C041u
 #define TGER_FCCH_START 0x8000C003u
 #define TGER_FCCH_HOLD  0x8000C001u
 #define TGER_SCH        0x8000C003u
@@ -87,14 +87,14 @@ void l1_win_monitor(struct l1_win *w) {
 	L1_WIN_CLR(w, L1_G_MON, 0x20D0, DEC(L1HW_TPU_RXOFF));
 }
 
-/* Neighbour monitor k at one of the stock's three bases (the scan window's). */
-static const uint16_t NB_BASE[L1_NB_PER_FRAME] = {0x0A10, 0x1000, 0x15F0};
+/* Monitor k at one of the stock's bases: three in the camp, four in the scan. */
+static const uint16_t NB_BASE[L1_SCAN_PER_FRAME] = {0x0A10, 0x1000, 0x15F0, 0x1BE0};
 
 void l1_win_neighbour(struct l1_win *w, unsigned int k) {
 	uint16_t base = NB_BASE[k];
 
-	L1_WIN_SET(w, L1_G_NB, base, RF(L1_SLOT_NB_CHANNEL + k));
-	L1_WIN_SET(w, L1_G_NB, base + 0xAE, RF(L1_SLOT_NB_GAIN + k));
+	L1_WIN_SET(w, L1_G_NB, base, RF(L1_SLOT_SCAN_CHANNEL(k)));
+	L1_WIN_SET(w, L1_G_NB, base + 0xAE, RF(L1_SLOT_SCAN_GAIN(k)));
 	L1_WIN_SET(w, L1_G_NB, base + 0x182, DEC(L1HW_TPU_RXON));
 	L1_WIN_SET(w, L1_G_NB, base + 0x21A, DEC(L1HW_TPU_MONON));
 	L1_WIN_CLR(w, L1_G_NB, base + 0x42A, DEC(L1HW_TPU_RX_CLEAR) | RF(L1_SLOT_RX_END));
@@ -340,14 +340,10 @@ static void slot_end(unsigned int bank) {
 }
 
 /*
- * The scan's monitors and the search's windows take their channel's gain state (l1_agc.c), as the
- * stock's do: its scan starts each channel at the start-up gain and moves it after every
- * measurement, and the FCCH search runs at the state the scan left (T-S75-IDLE: R2 0x8F, then
- * 0x1A-0x1F and 0x2D on empty channels, 0x15 for the search). Camped, the receive window keeps the
- * state the search found; the camp's monitors stay at R2 0x2D, read as before the AGC: their
- * levels didn't follow the gain in the emulator, and moved by them the AGC drove the cell's gain
- * to either end (gsm-l1-rf.md fact 22). A call's monitors run at their carrier's gain
- * (l1_slots_monitor_at()). The S68 keeps its stock trace's fixed gains: R2 0x12 in
+ * Every window takes its channel's gain state (l1_agc.c), as the stock's do: its scan starts each
+ * channel at the start-up gain and moves it after every measurement, the FCCH search runs at the
+ * state the scan left (T-S75-IDLE: R2 0x8F, then 0x1A-0x1F and 0x2D on empty channels, 0x15 for the
+ * search), and the camp's bursts and monitors move it on (gsm-l1-rf.md fact 54). The S68 keeps its stock trace's fixed gains: R2 0x12 in
  * the receive window, 0x2D in the monitors, the start-up gain in the search and the scan
  * (board-s68.md fact 76).
  */
@@ -382,21 +378,28 @@ static void slots_monitor(unsigned int bank, struct gsm_l1_channel c, uint32_t r
 	slot_end(bank);
 }
 
-void l1_slots_monitor(unsigned int bank, struct gsm_l1_channel c) {
-	slots_monitor(bank, c, l1hw_rf_gain_r2(L1_MON_R2));
+uint16_t l1_slots_monitor(unsigned int bank, struct gsm_l1_channel c) {
+	uint16_t state;
+	uint32_t r2 = gain_telegram(c, &state);
+
+	slots_monitor(bank, c, l1_agc_on() ? r2 : l1hw_rf_gain_r2(L1_MON_R2));
+	return state;
 }
 
 void l1_slots_monitor_at(unsigned int bank, struct gsm_l1_channel c, uint16_t state) {
 	slots_monitor(bank, c, l1hw_rf_gain(state));
 }
 
-/* The scan's monitors at the channel's state; the camp's neighbour monitors at 0x2D. */
+/* The S68's monitors in the camp stay at 0x2D, its scan's at the start-up gain. */
 uint16_t l1_slots_neighbour(unsigned int bank, unsigned int k, struct gsm_l1_channel c) {
-	uint16_t state = 0;
-	uint32_t r2 = l1.mode == L1_MODE_CAMP ? l1hw_rf_gain_r2(L1_MON_R2) : gain_telegram(c, &state);
+	uint16_t state;
+	uint32_t r2 = gain_telegram(c, &state);
 
-	l1hw_tpu_slot(bank, L1_SLOT_NB_CHANNEL + k, l1hw_rf_receive(c.band, c.arfcn, L1HW_RF_MODE_MONITOR), 3);
-	l1hw_tpu_slot(bank, L1_SLOT_NB_GAIN + k, r2, 2);
+	if (!l1_agc_on() && l1.mode == L1_MODE_CAMP)
+		r2 = l1hw_rf_gain_r2(L1_MON_R2);
+
+	l1hw_tpu_slot(bank, L1_SLOT_SCAN_CHANNEL(k), l1hw_rf_receive(c.band, c.arfcn, L1HW_RF_MODE_MONITOR), 3);
+	l1hw_tpu_slot(bank, L1_SLOT_SCAN_GAIN(k), r2, 2);
 	slot_end(bank);
 	return state;
 }
@@ -423,12 +426,12 @@ void l1_slots_rf_init(unsigned int bank) {
 		slot_end(bank);
 }
 
-/* The power scan's window: three monitors a frame (gsm-l1.md fact 16). */
+/* The power scan's window: four monitors a frame (gsm-l1.md fact 13). */
 void l1_publish_scan(unsigned int bank) {
 	struct l1_win *w = l1_win_begin();
 
 	l1_win_frame(w);
-	for (unsigned int k = 0; k < L1_NB_PER_FRAME; k++)
+	for (unsigned int k = 0; k < L1_SCAN_PER_FRAME; k++)
 		l1_win_neighbour(w, k);
 	l1_win_close(w);
 	l1_publish(bank, w);

@@ -4,6 +4,7 @@
 #undef NDEBUG
 #include <assert.h>
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 #include <osmocom/core/application.h>
 #include <osmocom/core/logging.h>
@@ -19,9 +20,14 @@
 #include <siegsm/ussd.h>
 #include <siegsm/l23/osmo_l23_ussd.h>
 
+/* Fixed dialling's answer. */
+static int fdn;
+int osmo_l23_fdn_check(const char *number) { (void)number; return fdn; }
+
 LLIST_HEAD(ms_list);
 static struct osmocom_ms *phone;
-static uint32_t ref;
+static uint32_t ref, last_id;
+static unsigned messages, connections_released;
 static unsigned results;
 static int status;
 static bool more;
@@ -49,8 +55,10 @@ int gsm48_mmxx_downmsg(struct osmocom_ms *ms, struct msgb *msg) {
 	if (h->msg_type == GSM48_MMSS_EST_REQ)
 		ref = h->ref;
 	else
-		assert(h->ref == ref);
+		assert(h->ref == ref || h->ref == 900);
+	connections_released += h->msg_type == GSM48_MMSS_REL_REQ;
 	if (h->msg_type == GSM48_MMSS_DATA_REQ) {
+		messages++;
 		sent_len = msgb_l3len(msg);
 		assert(sent_len <= sizeof(sent));
 		memcpy(sent, msgb_l3(msg), sent_len);
@@ -59,8 +67,8 @@ int gsm48_mmxx_downmsg(struct osmocom_ms *ms, struct msgb *msg) {
 	return 0;
 }
 
-static void feed(int type, const uint8_t *data, size_t bytes) {
-	struct msgb *msg = gsm48_mmxx_msgb_alloc(type, ref, 0, 0);
+static void feed_to(uint32_t callref, int type, const uint8_t *data, size_t bytes) {
+	struct msgb *msg = gsm48_mmxx_msgb_alloc(type, callref, 8, 0);
 	if (bytes) {
 		msg->l3h = msgb_put(msg, bytes);
 		memcpy(msg->l3h, data, bytes);
@@ -69,8 +77,13 @@ static void feed(int type, const uint8_t *data, size_t bytes) {
 	msgb_free(msg);
 }
 
+static void feed(int type, const uint8_t *data, size_t bytes) {
+	feed_to(ref, type, data, bytes);
+}
+
 static void result(uint32_t id, int rc, const char *s, bool prompt) {
-	assert(id == 42 && strlen(s) < sizeof(text));
+	assert((id == 42 || (id & L23_USSD_NETWORK)) && strlen(s) < sizeof(text));
+	last_id = id;
 	strcpy(text, s);
 	status = rc;
 	more = prompt;
@@ -94,6 +107,209 @@ static void start(void) {
 	assert(sent_len == sizeof(request) && !memcmp(sent, request, sent_len));
 }
 
+#define EXPECT(...) do { const uint8_t want[] = {__VA_ARGS__}; \
+	assert(sent_len == sizeof(want) && !memcmp(sent, want, sent_len)); } while (0)
+
+/* The network's message on a connection of its own (TI 0 of the other side). */
+static void network(uint8_t type, const uint8_t *facility, size_t n) {
+	uint8_t msg[200] = {0x0b, type};
+	size_t at = 2;
+	if (type == 0x3b && facility)
+		msg[at++] = 0x1c;
+	if (facility) {
+		msg[at++] = (uint8_t)n;
+		memcpy(msg + at, facility, n);
+	}
+	sent_len = 0;
+	feed_to(ref, type == 0x3b ? GSM48_MMSS_EST_IND : GSM48_MMSS_DATA_IND, msg,
+	        facility ? at + n : 2);
+}
+#define NETWORK(type, ...) \
+	network(type, (const uint8_t[]){__VA_ARGS__}, sizeof((const uint8_t[]){__VA_ARGS__}))
+#define REQUEST(id, letter) 0xa1,14,2,1,id,2,1,0x3c,0x30,6,4,1,15,4,1,letter
+#define NOTIFY(id, letter) 0xa1,14,2,1,id,2,1,0x3d,0x30,6,4,1,15,4,1,letter
+
+static bool open_session(void) { return !llist_empty(&phone->trans_list); }
+
+static void after(int seconds) {
+	osmo_gettimeofday_override_add(seconds, 0);
+	osmo_timers_update();
+}
+
+static void begin(void) {
+	assert(!open_session());
+	ref++;
+	results = messages = connections_released = 0;
+}
+
+static void from_the_network(void) {
+	/* A notification is confirmed at once and shown. It may be followed by a request. */
+	begin();
+	NETWORK(0x3b, NOTIFY(3, 'A'));
+	EXPECT(0x8b, 0x3a, 5, 0xa2, 3, 2, 1, 3);
+	assert(results == 1 && (last_id & L23_USSD_NETWORK) && !status && !more && !strcmp(text, "A"));
+	uint32_t first = last_id;
+	after(59);
+	assert(open_session() && results == 1);
+	NETWORK(0x3a, REQUEST(4, 'B'));
+	assert(!sent_len && results == 2 && last_id != first && more && !strcmp(text, "B"));
+	after(3600); /* the user may take their time */
+	assert(open_session() && results == 2);
+	assert(osmo_l23_ussd_reply(first, "x") == -ENOENT);
+	assert(osmo_l23_ussd_reply(last_id, "") == -EINVAL);
+	assert(osmo_l23_ussd_reply(last_id, "Ж") == -EILSEQ);
+	assert(osmo_l23_ussd_reply(last_id, "Hi {") == 0);
+	osmo_select_main(1);
+	/* H i space ESC ( in septets */
+	EXPECT(0x8b, 0x3a, 22, 0xa2, 20, 2, 1, 4, 0x30, 15, 2, 1, 0x3c, 0x30, 10, 4, 1, 15, 4, 5,
+	       0xc8, 0x34, 0x68, 0x83, 0x02);
+	assert(results == 2);
+	feed(GSM48_MMSS_DATA_IND, (const uint8_t[]){0x0b, 0x2a}, 2);
+	assert(results == 3 && !status && !more && !text[0] && !open_session());
+
+	/* 60 s after an answer the phone ends the session; the user of a request hears of it. */
+	begin();
+	NETWORK(0x3b, NOTIFY(3, 'A'));
+	after(61);
+	EXPECT(0x8b, 0x2a);
+	assert(results == 1 && !open_session() && connections_released == 1);
+	begin();
+	NETWORK(0x3b, REQUEST(3, 'A'));
+	assert(osmo_l23_ussd_reply(last_id, "1") == 0);
+	osmo_select_main(1);
+	after(61);
+	assert(results == 2 && status == -ETIMEDOUT && !open_session());
+
+	/* The user gives up: RELEASE COMPLETE without a component. */
+	begin();
+	NETWORK(0x3b, REQUEST(3, 'A'));
+	assert(osmo_l23_ussd_cancel(last_id) == 0);
+	osmo_select_main(1);
+	EXPECT(0x8b, 0x2a);
+	assert(results == 2 && status == -ECANCELED && !open_session());
+
+	/* The network ends it, or sends more, before the user has answered. */
+	begin();
+	NETWORK(0x3b, REQUEST(3, 'A'));
+	feed(GSM48_MMSS_DATA_IND, (const uint8_t[]){0x0b, 0x2a}, 2);
+	assert(results == 2 && status == -ECONNABORTED && !more && !open_session());
+	begin();
+	NETWORK(0x3b, REQUEST(3, 'A'));
+	NETWORK(0x3a, REQUEST(4, 'B'));
+	EXPECT(0x8b, 0x2a, 8, 2, 0xe0, 0x80 | 98);
+	assert(results == 2 && status == -ECONNABORTED && !open_session());
+
+	/* A session at a time. Our own next code ends one that the network left open. */
+	begin();
+	NETWORK(0x3b, REQUEST(3, 'A'));
+	uint32_t mine = ref;
+	ref = 900;
+	NETWORK(0x3b, NOTIFY(9, 'C'));
+	EXPECT(0x8b, 0x2a, 0x1c, 8, 0xa3, 6, 2, 1, 9, 2, 1, 72);
+	assert(results == 1 && open_session());
+	ref = mine;
+	assert(osmo_l23_ussd_send(42, "*100#") == -EBUSY);
+	feed(GSM48_MMSS_REL_IND, NULL, 0);
+	begin();
+	NETWORK(0x3b, NOTIFY(3, 'A'));
+	assert(osmo_l23_ussd_send(42, "*100#") == 0);
+	/* Our own is about to begin. */
+	uint32_t old = ref;
+	ref = 900;
+	NETWORK(0x3b, NOTIFY(9, 'C'));
+	EXPECT(0x8b, 0x2a, 0x1c, 8, 0xa3, 6, 2, 1, 9, 2, 1, 72);
+	ref = old;
+	osmo_select_main(1);
+	assert(connections_released == 2 && results == 1);
+	assert(osmo_l23_ussd_cancel(42) == 0);
+	osmo_select_main(1);
+	assert(results == 2 && !open_session());
+
+	/* An alphabet that can't be shown: error 71, and the session goes on. */
+	begin();
+	NETWORK(0x3b, 0xa1,15,2,1,3,2,1,0x3c,0x30,7,4,1,0x44,4,2,1,2);
+	EXPECT(0x8b, 0x3a, 8, 0xa3, 6, 2, 1, 3, 2, 1, 71);
+	assert(!results && open_session());
+	NETWORK(0x3a, NOTIFY(4, 'D'));
+	assert(results == 1 && !strcmp(text, "D"));
+	after(61);
+	assert(!open_session());
+}
+
+static void broken(void) {
+#define REJECTED(...) do { \
+	EXPECT(0x8b, 0x2a, 0x1c, __VA_ARGS__); \
+	assert(!results && !open_session() && connections_released == 1); } while (0)
+	begin(); NETWORK(0x3b, 0xa5,3,2,1,1);
+	REJECTED(7, 0xa4, 5, 5, 0, 0x80, 1, 0);
+	begin(); NETWORK(0x3b, 0xa1,20,2,1,1);
+	REJECTED(7, 0xa4, 5, 5, 0, 0x80, 1, 2);
+	begin(); NETWORK(0x3b, 0xa1,3,2,2,1);
+	REJECTED(7, 0xa4, 5, 5, 0, 0x80, 1, 2);
+	begin(); NETWORK(0x3b, 0xa2,3,2,1,6);
+	REJECTED(8, 0xa4, 6, 2, 1, 6, 0x80, 1, 1);
+	begin(); NETWORK(0x3b, 0xa1,3,2,1,6);
+	REJECTED(8, 0xa4, 6, 2, 1, 6, 0x80, 1, 2);
+	begin(); NETWORK(0x3b, 0xa1,6,2,1,6,2,1,0x0e);
+	REJECTED(8, 0xa4, 6, 2, 1, 6, 0x81, 1, 1);
+	begin(); NETWORK(0x3b, 0xa1,9,2,1,6,0x80,1,2,2,1,0x3c);
+	REJECTED(8, 0xa4, 6, 2, 1, 6, 0x81, 1, 7);
+	begin(); NETWORK(0x3b, 0xa1,8,2,1,6,0x80,0,2,1,0x3c);
+	REJECTED(8, 0xa4, 6, 2, 1, 6, 0x81, 1, 5);
+	begin(); NETWORK(0x3b, 0xa1,6,2,1,6,2,1,0x3c);
+	REJECTED(8, 0xa4, 6, 2, 1, 6, 0x81, 1, 2);
+	begin(); NETWORK(0x3b, 0xa1,13,2,1,6,2,1,0x3c,0x30,5,4,1,15,4,0);
+	REJECTED(8, 0xa4, 6, 2, 1, 6, 0x81, 1, 2);
+	begin(); NETWORK(0x3b, 0xa1,0x80,2,1,6);
+	REJECTED(7, 0xa4, 5, 5, 0, 0x80, 1, 2);
+	begin(); network(0x3b, NULL, 0); /* no component at all */
+	EXPECT(0x8b, 0x2a, 8, 2, 0xe0, 0x80 | 29);
+	assert(!results && !open_session());
+	begin(); NETWORK(0x3a, REQUEST(1, 'A')); /* a FACILITY without a session */
+	EXPECT(0x8b, 0x2a, 8, 2, 0xe0, 0x80 | 98);
+	assert(!results && !open_session());
+
+	/* Every truncation and any octets: answered or shown, and nothing stays behind. */
+	static const uint8_t whole[] = {REQUEST(5, 'A')};
+	srand(3);
+	for (unsigned i = 0; i < 20000; i++) {
+		uint8_t f[sizeof(whole)];
+		size_t n = i < sizeof(whole) ? i : 1 + (size_t)rand() % sizeof(whole);
+		memcpy(f, whole, sizeof(f));
+		if (i >= sizeof(whole))
+			for (unsigned k = 0; k < 1 + i % 3; k++)
+				f[(size_t)rand() % n] = (uint8_t)rand();
+		begin();
+		uint8_t *exact = malloc(n ? n : 1);
+		assert(exact);
+		memcpy(exact, f, n);
+		network(0x3b, exact, n);
+		free(exact);
+		assert(messages || results);
+		if (open_session())
+			feed(GSM48_MMSS_REL_IND, NULL, 0);
+	}
+	osmo_timers_update();
+}
+
+static void encoding(void) {
+	uint8_t data[SIEGSM_USSD_OCTETS];
+	size_t n;
+	char long_text[200], back[SIEGSM_USSD_TEXT];
+	assert(!siegsm_ussd_encode("1234567", data, &n) && n == 7 &&
+	       !memcmp(data, (uint8_t[]){0x31,0xd9,0x8c,0x56,0xb3,0xdd,0x1a}, 7));
+	assert(!siegsm_ussd_encode("12345678", data, &n) && n == 7);
+	for (unsigned len = 1; len <= 182; len++) {
+		memset(long_text, 'a' + (int)(len % 26), len);
+		long_text[len] = 0;
+		assert(!siegsm_ussd_encode(long_text, data, &n) && n == (len * 7 + 7) / 8);
+		assert(!siegsm_ussd_decode(15, data, n, back) && !strcmp(back, long_text));
+	}
+	long_text[0] = '{'; /* two septets */
+	assert(siegsm_ussd_encode(long_text, data, &n) == -E2BIG);
+	assert(siegsm_ussd_encode("\xc3", data, &n) == -EILSEQ);
+}
+
 int main(void) {
 	struct log_info log = {0};
 	osmo_init_logging2(NULL, &log);
@@ -108,6 +324,9 @@ int main(void) {
 	assert(osmo_l23_ussd_send(0, "*100#") == -EINVAL);
 	assert(osmo_l23_ussd_send(42, "*100") == -EINVAL);
 	assert(osmo_l23_ussd_send(42, "*A#") == -EINVAL);
+	fdn = -EACCES;
+	assert(osmo_l23_ussd_send(42, "*100#") == -EACCES);
+	fdn = 0;
 	assert(osmo_l23_ussd_send(42, "*100#") == 0);
 	osmo_select_main(1);
 	assert(results == 1 && status == -ENOTCONN);
@@ -180,6 +399,9 @@ int main(void) {
 	assert(!siegsm_ussd_decode(0x11, (uint8_t[]){0x65,0x37,4,0x14,4,0x30}, 6, text) && !strcmp(text, "Да"));
 	assert(siegsm_ussd_decode(0x11, (uint8_t[]){0x65,0x37}, 2, text) == -EINVAL);
 	assert(!siegsm_ussd_decode(0x49, (uint8_t[]){4,0x14}, 2, text) && !strcmp(text, "Д"));
+	from_the_network();
+	broken();
+	encoding();
 	assert(siegsm_ussd_decode(0xf4, answer, 2, text) == -ENOTSUP);
 	assert(siegsm_ussd_decode(0x60, answer, 2, text) == -ENOTSUP);
 	return 0;

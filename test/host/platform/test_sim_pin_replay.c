@@ -123,6 +123,10 @@ int main(void) {
 	memset(card.iccid, 2, sizeof(card.iccid));
 	assert(sim_start(&atr) == 0 && card.verifies == 1 && sim_take_pin_lost());
 	begin();
+	memset(card.iccid, 2, sizeof(card.iccid));
+	lose(0xb0, 1);
+	assert(read_imsi() == 0x98 && card.verifies == 1 && card.tries == 3 && sim_take_pin_lost());
+	begin();
 	sim_stop();
 	card.gone = true;
 	assert(sim_start(&atr) != 0 && sim_take_pin_lost());

@@ -6,6 +6,7 @@
 #include <siegsm/port/l1hw.h>
 
 #include "l1_internal.h"
+#include "l1_modu_cal.h"
 
 /* EL71 DSP shared RAM, gsm-l1-dsp.md facts 41, 42, 47 and 48. */
 enum { UL = 0x26a, DL = 0x3b2 };
@@ -22,6 +23,57 @@ void l1hw_dsp_shared_set(unsigned int word, uint16_t value) {
 
 void l1hw_dsp_shared_read(unsigned int word, uint16_t *dst, size_t n) {
 	memcpy(dst, ram + word, n * sizeof(*dst));
+}
+
+static struct {
+	bool pending;
+	unsigned int sent;
+	uint16_t id, params[L1_MODU_WORDS];
+} pipe;
+
+enum l1hw_rf_tx_layout l1hw_rf_tx_layout(void) { return L1HW_RF_TX_EL71; }
+bool l1hw_dsp_irq_pending(enum l1hw_dsp_pipe p) { (void)p; return pipe.pending; }
+int l1hw_dsp_irq_send(enum l1hw_dsp_pipe p, uint16_t id, const uint16_t *params, size_t n) {
+	(void)p;
+	assert(!pipe.pending && n <= L1_MODU_WORDS);
+	pipe.id = id;
+	if (n)
+		memcpy(pipe.params, params, n * sizeof(*params));
+	pipe.sent++;
+	return 0;
+}
+
+/* The modulator's values follow the band sent on: behind the BB_OFF that ends the cell's receive,
+ * once for each change, with nothing else sent until the DSP has them. */
+static void check_modulator_band(void) {
+	l1_dsp_modulator_band(GSM_L1_BAND_GSM900);
+	assert(l1_dsp_setup_poll() && !pipe.sent);
+
+	pipe.pending = true;
+	l1_dsp_modulator_band(GSM_L1_BAND_DCS1800);
+	assert(!l1_dsp_setup_poll() && !pipe.sent);
+	pipe.pending = false;
+	l1_dsp_modulator_band(GSM_L1_BAND_DCS1800);
+	assert(!l1_dsp_setup_poll() && pipe.sent == 1 && pipe.id == L1_CMD_MODU_INIT && pipe.params[6] == 1);
+	unsigned int frames = 0;
+	while (!l1_dsp_setup_poll())
+		assert(++frames < 3);
+	l1_dsp_modulator_band(GSM_L1_BAND_DCS1800);
+	assert(l1_dsp_setup_poll() && pipe.sent == 1);
+
+	/* Back on the cell. */
+	l1_dsp_modulator_band(GSM_L1_BAND_GSM900);
+	assert(!l1_dsp_setup_poll() && pipe.sent == 2);
+	while (!l1_dsp_setup_poll())
+		;
+	/* A search sends BB_OFF and them again, whatever the band; a change meanwhile waits. */
+	l1_dsp_rearm_modulator(GSM_L1_BAND_GSM900);
+	do
+		l1_dsp_modulator_band(GSM_L1_BAND_DCS1800);
+	while (!l1_dsp_setup_poll());
+	assert(pipe.sent == 4);
+	l1_dsp_modulator_band(GSM_L1_BAND_DCS1800);
+	assert(!l1_dsp_setup_poll() && pipe.sent == 5);
 }
 
 static void check_monitors(void) {
@@ -57,6 +109,7 @@ static void check_rach(void) {
 
 int main(void) {
 	check_rach();
+	check_modulator_band();
 	check_monitors();
 	/* Assignment at TN7 polls frame 3193 before the next TBF on TN2. */
 	assert(l1_pdch_wait_slot(3193, 3202));

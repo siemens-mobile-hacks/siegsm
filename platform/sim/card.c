@@ -45,15 +45,24 @@
 #define MENU_POLL_MS    5u
 /* doc/hw/sim.md fact 9: 20 ticks of 4.615 ms between attempts. */
 #define RETRY_MS      92u
+/* doc/hw/stock-sim.md fact 3.3. */
+#define CLOCK_IDLE_MS 500u
 
 static siegsm_mutex_t lock;
 static bool lock_ready, up;
+/* What the card last said of its clock and PIN: the file characteristics and the CHV1 status of a
+ * directory (GSM 11.11 9.2.1); 0: nothing yet. */
+static uint8_t characteristics, chv1_status;
+static volatile bool clock_stopped;
+static volatile uint32_t idle_since_ms;
 /* A successful PPS can still overrun during a long T=0 response. Keep the
  * fast negotiation budget across recovery resets until the next start. */
 static uint8_t pps_tries;
 static volatile bool resetting;
 static unsigned int etu_us;
 static struct sim_status status;
+static volatile uint8_t proactive;
+static volatile unsigned int activations;
 static uint8_t logged_state = SIM_OFF;
 static int logged_err;
 
@@ -76,6 +85,11 @@ static void lock_take(void) {
 
 /* An exchange with the card runs at 104 MHz or more, whatever the cap (FW89's D70). */
 static void exchange(bool on) {
+	if (on && clock_stopped) {
+		simhw_clock_start();
+		clock_stopped = false;
+	}
+	idle_since_ms = (uint32_t)(siegsm_time_us() / 1000u);
 	l1hw_cpu_request(L1HW_CPU_SIM, on ? L1HW_CPU_104M : L1HW_CPU_LOW);
 }
 
@@ -354,8 +368,29 @@ static int power_up(struct sim_atr *atr) {
 		simhw_off();
 	status.err = ret;
 	up = ret == 0;
+	proactive = 0;
+	characteristics = 0;
+	if (up)
+		activations++;
 	log_change();
 	return ret;
+}
+
+uint8_t sim_proactive(void) {
+	return proactive;
+}
+
+uint8_t sim_take_proactive(void) {
+	siegsm_irqstate_t state = siegsm_irq_save();
+	uint8_t length = proactive;
+
+	proactive = 0;
+	siegsm_irq_restore(state);
+	return length;
+}
+
+unsigned sim_activations(void) {
+	return activations;
 }
 
 static int restore(const uint8_t *apdu);
@@ -391,7 +426,7 @@ int sim_start(struct sim_atr *atr) {
 }
 
 static void stopped(int err) {
-	up = false;
+	up = clock_stopped = false;
 	status.state = SIM_OFF;
 	status.err = err;
 	log_change();
@@ -593,7 +628,9 @@ out:
  *
  * The PIN is verified again only on the card that accepted it (its ICCID) and with all three
  * tries left. It is forgotten when the card was gone, and at the first PIN command that was
- * refused or not answered, this one included: then the user is asked (sim_take_pin_lost()). */
+ * refused or not answered, this one included: then the user is asked (sim_take_pin_lost()).
+ * CHANGE, DISABLE or ENABLE CHV refused (98 04, 98 08) say nothing against the accepted PIN, which
+ * stays: with a try gone it isn't sent by itself. */
 
 #define RECOVER_TRIES 2u
 #define CHV_LEN       8u
@@ -610,6 +647,45 @@ static uint8_t iccid[ICCID_LEN];
 static bool iccid_known;
 static uint8_t prev[SIM_APDU_MAX]; /* the last successful command, for a GET RESPONSE */
 static size_t prev_len;
+
+/* EL71 A0CCB02C: bit 2 high, also when the clock may stop at no other level; bits 0 and 3 low. */
+#define CLOCK_HIGH 0x04u
+#define CLOCK_LOW  0x09u
+#define CHV1_OFF   0x80u
+
+static bool clock_may_stop(void) {
+	return up && !clock_stopped && (characteristics & (CLOCK_HIGH | CLOCK_LOW)) != 0 &&
+	       ((characteristics & CHV1_OFF) != 0 || chv1_known || (chv1_status & 0x0Fu) == 0);
+}
+
+int sim_clock_poll(void) {
+	uint32_t idle = (uint32_t)(siegsm_time_us() / 1000u) - idle_since_ms;
+
+	if (!clock_may_stop())
+		return -1;
+	if (idle < CLOCK_IDLE_MS)
+		return (int)(CLOCK_IDLE_MS - idle);
+	/* Held: an exchange goes on. */
+	if (!siegsm_mutex_timedlock(&lock, 0))
+		return (int)CLOCK_IDLE_MS;
+	idle = (uint32_t)(siegsm_time_us() / 1000u) - idle_since_ms;
+	bool stop = idle >= CLOCK_IDLE_MS && clock_may_stop() && !resetting;
+	if (stop) {
+		simhw_clock_stop((characteristics & CLOCK_HIGH) != 0);
+		clock_stopped = true;
+	}
+	siegsm_mutex_unlock(&lock);
+	return stop ? -1 : (int)CLOCK_IDLE_MS;
+}
+
+/* A directory's answer to STATUS or to the GET RESPONSE after its SELECT. */
+static void note_directory(uint8_t ins, const uint8_t *resp, size_t n) {
+	if ((ins == 0xF2 || (ins == 0xC0 && prev_len > 1 && prev[1] == 0xA4)) && n > 18 &&
+	    (resp[6] == 1 || resp[6] == 2)) {
+		characteristics = resp[13];
+		chv1_status = resp[18];
+	}
+}
 
 static bool repeatable(uint8_t ins) {
 	return ins != 0x20 && ins != 0x24 && ins != 0x26 && ins != 0x28 && ins != 0x2C &&
@@ -644,12 +720,18 @@ static bool chv1_command(const uint8_t *apdu) {
 	       (ins == 0x20 || ins == 0x24 || ins == 0x26 || ins == 0x28) && apdu[3] == 1;
 }
 
+/* CHANGE, DISABLE or ENABLE CHV1 refused: the PIN that opened the card is still the right one. */
+static bool chv1_stands(uint8_t ins, const uint8_t *resp, int n) {
+	return (ins == 0x24 || ins == 0x26 || ins == 0x28) && n == 2 && resp[0] == 0x98 && resp[1] != 0x40;
+}
+
 /* What a successful exchange changed in the card's state. */
 static void note(const uint8_t *apdu, size_t len, const uint8_t *resp, int n) {
 	uint8_t ins = apdu[1];
 
 	if (!status_ok(resp[n - 2]))
 		return;
+	note_directory(ins, resp, (size_t)n - 2);
 	if (ins == 0xA4 && len == 7) {
 		uint16_t fid = (uint16_t)(apdu[5] << 8 | apdu[6]);
 
@@ -670,12 +752,17 @@ static void note(const uint8_t *apdu, size_t len, const uint8_t *resp, int n) {
 		for (unsigned int i = 0; i < CHV_LEN; i++)
 			chv1[i] = apdu[5 + i];
 		chv1_known = true;
-	} else if (ins == 0x2C && apdu[3] == 0x00 && len == 5u + 2u * CHV_LEN) {
-		/* UNBLOCK CHV1 set the PIN after the PUK. */
+	} else if (chv1_command(apdu) && len == 5u + 2u * CHV_LEN) {
+		/* CHANGE CHV1 and UNBLOCK CHV1 set the PIN after the old one or the PUK. */
 		for (unsigned int i = 0; i < CHV_LEN; i++)
 			chv1[i] = apdu[5 + CHV_LEN + i];
 		chv1_known = true;
-	} else if (ins == 0x24 || ins == 0x26 || ins == 0x28 || ins == 0x2C) {
+	} else if (ins == 0x28 && len == 5u + CHV_LEN) {
+		/* ENABLE CHV1: from the next reset on the card asks for this PIN. */
+		for (unsigned int i = 0; i < CHV_LEN; i++)
+			chv1[i] = apdu[5 + i];
+		chv1_known = true;
+	} else if (ins == 0x26) {
 		chv1_known = false;
 	} else if (ins == 0xB0 && sel_ef == EF_ICCID && apdu[2] == 0 && apdu[3] == 0 &&
 	           n == (int)ICCID_LEN + 2) {
@@ -800,17 +887,43 @@ static int recover(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max, i
 	return ret;
 }
 
+/* 9E and 9F leave what an earlier answer told. */
+static void note_proactive(uint8_t sw1, uint8_t sw2) {
+	if (sw1 == 0x91)
+		proactive = sw2;
+	else if (sw1 == 0x90)
+		proactive = 0;
+}
+
+/* The data of an ENVELOPE's answer, then its status word again. */
+static int envelope_response(uint8_t *resp, size_t max) {
+	uint8_t sw1 = resp[0], sw2 = resp[1];
+	const uint8_t get[] = {0xA0, 0xC0, 0, 0, sw2};
+	int n = max >= sw2 + 2u ? transfer(get, sizeof(get), resp, max) : -ENOSPC;
+
+	if (n != sw2 + 2 || !status_ok(resp[sw2])) {
+		/* "Technical problem": the message is not repeated for its answer. */
+		resp[0] = 0x6F;
+		resp[1] = 0;
+		return 2;
+	}
+	note_proactive(resp[sw2], resp[sw2 + 1]);
+	resp[sw2] = sw1;
+	resp[sw2 + 1] = sw2;
+	return n;
+}
+
 static bool response_due;
 static uint64_t response_us;
 
-/* TERMINAL PROFILE, FETCH, TERMINAL RESPONSE and ENVELOPE: only the SIM menu sends them. */
+/* TERMINAL PROFILE, FETCH, TERMINAL RESPONSE and ENVELOPE: only stk.c sends them. */
 static bool toolkit(uint8_t ins) {
 	return ins == 0x10 || ins == 0x12 || ins == 0x14 || ins == 0xC2;
 }
 
 /* The lock. The card drops a response (9F xx) at any command but GET RESPONSE, so a command of
- * the SIM menu, from its own thread, lets the stack fetch it first: without the lock, so that
- * the stack never waits for the menu. */
+ * the Toolkit, from its own thread, lets the stack fetch it first: without the lock, so that
+ * the stack never waits for the Toolkit. */
 static int lock_for(uint8_t ins) {
 	for (unsigned int waited = 0;; waited += MENU_POLL_MS) {
 		lock_take();
@@ -842,10 +955,17 @@ int sim_apdu(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max) {
 	ret = transfer(apdu, len, resp, max);
 	if (!resetting && (ret == -ETIMEDOUT || ret == -EIO))
 		ret = recover(apdu, len, resp, max, ret);
-	if (chv1_command(apdu) && (ret < 2 || !status_ok(resp[ret - 2])))
+	if (chv1_command(apdu) && (ret < 2 || !status_ok(resp[ret - 2])) && !chv1_stands(apdu[1], resp, ret))
 		chv1_forget();
-	if (ret >= 2)
+	if (ret >= 2) {
 		note(apdu, len, resp, ret);
+		if (apdu[1] == 0x12)
+			proactive = 0;
+		else
+			note_proactive(resp[ret - 2], resp[ret - 1]);
+		if (apdu[1] == 0xC2 && ret == 2 && (resp[0] == 0x9E || resp[0] == 0x9F) && resp[1])
+			ret = envelope_response(resp, max);
+	}
 	if (!toolkit(apdu[1])) {
 		response_due = ret == 2 && resp[0] == 0x9F;
 		response_us = siegsm_time_us();

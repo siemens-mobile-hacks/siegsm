@@ -10,6 +10,7 @@
 #include <stdint.h>
 
 #define L23_OPERATOR_MAX 17
+#define L23_NAME_MAX 73 /* 24 characters */
 #define L23_MISDN_MAX 31 /* EF-MSISDN's number as osmocom-bb's subscriber keeps it */
 
 enum l23_registration {
@@ -31,10 +32,14 @@ enum l23_update {
 struct l23_status {
 	uint8_t registration; /* enum l23_registration */
 	uint8_t signal;       /* 0 (nothing) to 4 (excellent): the bars, from the serving cell's level */
-	char operator[L23_OPERATOR_MAX]; /* the network's name as it sent it, else its MCC-MNC, else "" */
+	char operator[L23_OPERATOR_MAX]; /* the network's name (l23_names.c), else its MCC-MNC, else "" */
 	char msisdn[L23_MISDN_MAX]; /* the SIM's own number (EF-MSISDN): "+" or "0" and the digits; "" when
 	                             * the SIM has none or it is not read yet */
 	uint8_t update;             /* enum l23_update */
+	char name[L23_NAME_MAX];     /* operator, whole: the full name up to 18 characters, else the short one
+	                              * if there is one */
+	char provider[L23_NAME_MAX]; /* while registered: the SIM's service provider, when the SIM wants it
+	                              * below the network's name, or the network isn't its own; else "" */
 };
 
 /* The registration now, read from the app's state (which races the app's thread: fine for a

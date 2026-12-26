@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * The registration for the phone's status bar (api/osmo_l23_status.h): the first ms of the
- * app's list, its cell selection, the mobility management's idle substate and the names the
- * network sent. The home network is the one whose PLMN starts the SIM's IMSI.
+ * app's list, its cell selection and the mobility management's idle substate. The home network is the one whose PLMN starts the SIM's IMSI.
  *
  * Leaving idle for a connection (a location update) resyncs the serving cell, which forgets its
  * level (rla_c_dbm -128) until the next measurement period, or unselects it: a phone whose
@@ -27,6 +26,8 @@
 
 #include <siegsm/l23/osmo_l23_cell.h>
 #include <siegsm/l23/osmo_l23_status.h>
+
+#include "l23_names.h"
 
 static void (*volatile loop_hook)(void);
 
@@ -67,7 +68,6 @@ int osmo_l23_status(struct l23_status *out) {
 	struct osmocom_ms *ms;
 	const struct gsm322_cellsel *cs;
 	const struct gsm48_mmlayer *mm;
-	const char *name;
 	const struct osmo_plmn_id *plmn;
 
 	/* Before the app's main() the list is all zero, not yet its own head. */
@@ -139,8 +139,8 @@ int osmo_l23_status(struct l23_status *out) {
 	}
 	if (out->registration == L23_SEARCHING || out->registration == L23_OFF)
 		held.valid = false;
-	name = mm->name_short[0] ? mm->name_short : mm->name_long[0] ? mm->name_long :
-	       (cs->selected || plmn == &ms->subscr.lai.plmn) ? osmo_plmn_name(plmn) : "";
-	OSMO_STRLCPY_ARRAY(out->operator, name);
+	if (cs->selected || plmn == &ms->subscr.lai.plmn)
+		l23_network_names(plmn, plmn == &ms->subscr.lai.plmn ? ms->subscr.lai.lac : cs->sel_cgi.lai.lac,
+		        ms->subscr.imsi, out);
 	return 0;
 }

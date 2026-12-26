@@ -69,6 +69,14 @@ struct siegsm_config {
 	void (*puk_result)(void *ctx, enum siegsm_pin_result result, uint8_t tries);
 	/* The network told its time, its zone or both; t is valid during the call. */
 	void (*network_time)(void *ctx, const struct siegsm_network_time *t);
+	/* The SIM answered osmo_l23_sim_code(), once for each accepted one: tries left of the code it
+	 * asked for (PIN, PIN2 or PUK2) after a wrong one or an error, 0 unknown. BLOCKED: none left.
+	 * For the PIN the SIM then asks for its PUK as at a start. */
+	void (*code_result)(void *ctx, enum l23_sim_code code, enum siegsm_pin_result result,
+	        uint8_t tries);
+	/* SIM Toolkit: siegsm_stk_run() has something to do (siegsm/stk.h). Also from the layer 1
+	 * worker. NULL: the card isn't told that there is a Toolkit. */
+	void (*toolkit)(void *ctx);
 };
 
 /*

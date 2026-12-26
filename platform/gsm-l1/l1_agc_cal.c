@@ -241,6 +241,12 @@ uint16_t l1_agc_next(const struct l1_agc_cal *cal, uint8_t band, unsigned int in
 	return (uint16_t)((uint16_t)(residual & 0xFF) << 8 | L1HW_RF_GAIN(next, (unsigned int)ns));
 }
 
+bool l1_agc_settled(const struct l1_agc_cal *cal, int16_t level, bool early) {
+	int32_t off = 2 * ((int32_t)level - cal->monitor_ref);
+
+	return !cal->ok || (off < 0 ? -off : off) < (early ? 96 : 256);
+}
+
 uint8_t l1_agc_rxlev(int32_t power_x8) {
 	int32_t rxlev = 110 - (power_x8 + 7) / 8;
 

@@ -16,6 +16,22 @@
 #include <siegsm/sms.h>
 #include <siegsm/l23/osmo_l23_sms.h>
 
+/* Fixed dialling's answer. */
+static int fdn;
+int osmo_l23_fdn_check(const char *number) { (void)number; return fdn; }
+void l23_sms_reference_used(uint8_t reference) { (void)reference; }
+bool l23_sim_service(unsigned service) { (void)service; return false; }
+enum siegsm_sms_coding siegsm_sms_coding(uint8_t dcs) { (void)dcs; abort(); }
+int toolkit_download(const uint8_t *sca, size_t sca_len, const uint8_t *tpdu, size_t bytes) {
+	(void)sca; (void)sca_len; (void)tpdu; (void)bytes;
+	abort();
+}
+int osmo_l23_sms_answer(struct gsm_trans *trans, uint8_t ref, uint8_t cause, const uint8_t *report,
+        size_t n) {
+	(void)trans; (void)ref; (void)cause; (void)report; (void)n;
+	abort();
+}
+
 LLIST_HEAD(ms_list);
 static struct osmocom_ms phone;
 static struct osmo_fd *wake;
@@ -96,6 +112,9 @@ int main(void) {
 	osmo_l23_sms_callbacks(NULL, done, allowed);
 	osmo_l23_sms_init();
 	phone.mmlayer.state = GSM48_MM_ST_MM_IDLE;
+	fdn = -EACCES;
+	CHECK(osmo_l23_sms_send(1, "1002", &part) == -EACCES);
+	fdn = 0;
 	CHECK(osmo_l23_sms_send(1, "1002", &part) == 0);
 	dispatch();
 	CHECK(submissions == 1 && sms.ud_hdr_ind);
