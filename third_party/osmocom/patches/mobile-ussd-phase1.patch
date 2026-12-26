@@ -1,0 +1,88 @@
+layer23: the USSD operation of phase 1 (processUnstructuredSS-Data, 0x13)
+
+l23_ussd.c asks again with it when the network doesn't know processUnstructuredSS-Request
+(TS 24.080 section 4.5.4; EL71 A0DA1898, A0E3130E).
+
+Against osmocom-bb 168b8c5 after mobile-ussd.patch.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm480_ss.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm480_ss.c
+@@ -565,9 +565,26 @@
+ 	return gsm480_tx_invoke(trans, msg, msg_type);
+ }
+ 
++/* processUnstructuredSS-Data of phase 1: the text as it is, without a coding scheme */
++static int gsm480_tx_uss_data(struct gsm_trans *trans, const char *text)
++{
++	struct msgb *msg = gsm480_msgb_alloc();
++	size_t length = strlen(text);
++
++	if (!msg) {
++		trans_free(trans);
++		return -ENOMEM;
++	}
++	memcpy(msgb_put(msg, length), text, length);
++	msgb_wrap_with_TL_asn(msg, ASN1_IA5_STRING_TAG);
++	msgb_push_TLV1(msg, GSM0480_OPERATION_CODE,
++			GSM0480_OP_CODE_PROCESS_USS_DATA);
++	return gsm480_tx_invoke(trans, msg, GSM0480_MTYPE_REGISTER);
++}
++
+ /* create and send service code */
+ static int ss_send_impl(struct osmocom_ms *ms, const char *code, int new_trans,
+-	struct gsm_trans **session)
++	struct gsm_trans **session, bool phase_1)
+ {
+ 	struct gsm_trans *trans = NULL, *transt;
+ 	int transaction_id;
+@@ -647,6 +664,8 @@
+ 	 * as a local MMI operation such as forwarding or barring. */
+ 	if (session) {
+ 		*session = trans;
++		if (phase_1)
++			return gsm480_tx_uss_data(trans, code);
+ 		return gsm480_tx_ussd(trans, GSM0480_MTYPE_REGISTER, code);
+ 	}
+ 
+@@ -710,12 +729,13 @@
+ 
+ int ss_send(struct osmocom_ms *ms, const char *code, int new_trans)
+ {
+-	return ss_send_impl(ms, code, new_trans, NULL);
++	return ss_send_impl(ms, code, new_trans, NULL, false);
+ }
+ 
+-int l23_ussd_begin(struct osmocom_ms *ms, const char *code, struct gsm_trans **session)
++int l23_ussd_begin(struct osmocom_ms *ms, const char *code, bool phase_1,
++	struct gsm_trans **session)
+ {
+-	return ss_send_impl(ms, code, 1, session);
++	return ss_send_impl(ms, code, 1, session, phase_1);
+ }
+ 
+ static struct msgb *ss_message(struct gsm_trans *trans, uint8_t msg_type)
+@@ -1052,6 +1072,12 @@
+ 	case GSM0480_OP_CODE_USS_REQUEST:
+ 		rc = gsm480_rx_ussd(trans, data, len);
+ 		break;
++	case GSM0480_OP_CODE_PROCESS_USS_DATA:
++		if (parse_tag_asn1(data, len, &tag_data, &tag_len) < 0 ||
++		    data[0] != ASN1_IA5_STRING_TAG ||
++		    !l23_ussd_received_ia5(trans, tag_data, tag_len))
++			rc = -EINVAL;
++		break;
+ 	case GSM0480_OP_CODE_INTERROGATE_SS:
+ 	case GSM0480_OP_CODE_REGISTER_SS:
+ 	case GSM0480_OP_CODE_ACTIVATE_SS:
+@@ -1142,6 +1168,11 @@
+ 		return -EINVAL;
+ 	}
+ 
++	l23_ussd_refused(trans, TLVP_VAL(&tp, GSM48_IE_FACILITY),
++			 TLVP_LEN(&tp, GSM48_IE_FACILITY),
++			 TLVP_VAL(&tp, GSM48_IE_CAUSE),
++			 TLVP_LEN(&tp, GSM48_IE_CAUSE));
++
+ 	if (TLVP_PRESENT(&tp, GSM48_IE_FACILITY)) {
+ 		rc = gsm480_rx_fac_ie(trans, TLVP_VAL(&tp, GSM48_IE_FACILITY),
+ 			*(TLVP_VAL(&tp, GSM48_IE_FACILITY)-1));

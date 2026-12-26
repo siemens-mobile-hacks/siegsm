@@ -23,8 +23,7 @@
 #include <siegsm/l23/osmo_l23_fdn.h>
 #include <siegsm/l23/osmo_l23_ussd.h>
 
-#define REQUEST_S 30 /* for the answer to our own code */
-#define ANSWERED_S 60 /* for the network's next step after an answer of ours, EL71 A0D42AC0 */
+#define ANSWER_S 60 /* for the network's next step after a code or an answer of ours, EL71 A0D42AC0 */
 #define REL_FACILITY_NOT_EXPECTED 98
 
 enum command { NONE, START, REPLY, CANCEL };
@@ -44,6 +43,7 @@ static l23_ussd_result_fn result_fn;
  * A FACILITY with an invoke can instead prompt for a reply on the same SS. */
 static struct osmo_timer_list timer;
 static struct gsm_trans *active;
+static bool asked; /* our code is out, as phase 2, and nothing has come back */
 static bool prompted; /* the network waits for the user's answer, without a limit of ours */
 static uint8_t invoke; /* the ID of its request */
 static int status;
@@ -95,8 +95,45 @@ void l23_ussd_released(struct gsm_trans *trans) {
 bool l23_ussd_received(struct gsm_trans *trans, uint8_t dcs, const uint8_t *data, size_t bytes) {
 	if (trans != active)
 		return false;
+	asked = false;
 	status = siegsm_ussd_decode(dcs, data, bytes, text);
 	return true;
+}
+
+bool l23_ussd_received_ia5(struct gsm_trans *trans, const uint8_t *data, size_t bytes) {
+	if (trans != active)
+		return false;
+	size_t n = 0;
+	for (; n < bytes && n < sizeof(text) - 1; n++)
+		text[n] = data[n] == '\r' || data[n] == '\n' ? '\n' :
+		          data[n] >= ' ' && data[n] < 0x7f     ? (char)data[n]
+		                                               : '.';
+	text[n] = 0;
+	status = n ? 0 : -EINVAL;
+	return true;
+}
+
+/* A network of phase 1 refuses the request: the same code goes out once as its own operation (EL71
+ * A0DA1898, A0E314E8). MM keeps the channel, since the new connection is there before the old one
+ * goes. */
+void l23_ussd_refused(struct gsm_trans *trans, const uint8_t *facility, size_t bytes,
+        const uint8_t *cause, size_t cause_bytes) {
+	static const uint8_t problem[] = {0x81, 1, 1}; /* unrecognized operation */
+	if (trans != active || !asked)
+		return;
+	asked = false;
+	/* The octet with the location may be followed by one with the recommendation. */
+	size_t at = cause_bytes && !(cause[0] & 0x80) ? 2 : 1;
+	bool unknown = cause_bytes > at && (cause[at] & 0x7f) == GSM48_CC_CAUSE_FACILITY_REJ;
+	unknown |= bytes > 5 && facility[0] == GSM0480_CTYPE_REJECT &&
+	           !memcmp(facility + bytes - 3, problem, 3);
+	if (!unknown)
+		return;
+	active = NULL;
+	if (l23_ussd_begin(trans->ms, code, true, &active) < 0)
+		active = trans; /* ends as refused */
+	else
+		osmo_timer_schedule(&timer, ANSWER_S, 0);
 }
 
 static void stop(int rc) {
@@ -276,8 +313,9 @@ bool l23_ussd_invoked(struct gsm_trans *trans, const uint8_t *data, size_t bytes
 		return true;
 	}
 	active = trans;
+	asked = false;
 	if (siegsm_ussd_decode(c.dcs, c.text.p, c.text.n, text)) {
-		osmo_timer_schedule(&timer, ANSWERED_S, 0);
+		osmo_timer_schedule(&timer, ANSWER_S, 0);
 		if (l23_ussd_component(trans, out, error(out, c.invoke, GSM0480_ERR_CODE_UNKNOWN_ALPHABET)) < 0)
 			stop(-EIO);
 		return true;
@@ -295,7 +333,7 @@ bool l23_ussd_invoked(struct gsm_trans *trans, const uint8_t *data, size_t bytes
 	pthread_mutex_unlock(&lock);
 	report(0, request);
 	if (!request)
-		osmo_timer_schedule(&timer, ANSWERED_S, 0);
+		osmo_timer_schedule(&timer, ANSWER_S, 0);
 	return true;
 }
 
@@ -334,14 +372,15 @@ static int submit(struct osmo_fd *ofd, unsigned what) {
 		if (old)
 			l23_ussd_release(old, 0, NULL, 0);
 		answer_n = 0;
-		osmo_timer_schedule(&timer, REQUEST_S, 0);
+		osmo_timer_schedule(&timer, ANSWER_S, 0);
 		struct osmocom_ms *ms = llist_first_entry(&ms_list, struct osmocom_ms, entity);
-		rc = l23_ussd_begin(ms, request, &active);
+		asked = true;
+		rc = l23_ussd_begin(ms, request, false, &active);
 	} else if (!active) {
 		return 0; /* it ended meanwhile, and that was told */
 	} else {
 		prompted = false;
-		osmo_timer_schedule(&timer, ANSWERED_S, 0);
+		osmo_timer_schedule(&timer, ANSWER_S, 0);
 		rc = reply();
 	}
 	/* A synchronous allocation failure can itself free the transaction

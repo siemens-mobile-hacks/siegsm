@@ -14,8 +14,9 @@ set(SIEGSM_CS_PATCHES leave-idle-neighbour reselection idle-probe search-again s
 set(SIEGSM_CC_PATCHES call-timers status-null reestablish-cc)
 set(SIEGSM_MNCC_PATCHES emergency-bearer refuse-data-calls dialled-ref modify-reject)
 set(SIEGSM_SMS_PATCHES sms-send sms-download)
+set(SIEGSM_SS_PATCHES ussd-phase1)
 foreach(list SIEGSM_RR_PATCHES SIEGSM_MM_PATCHES SIEGSM_CS_PATCHES SIEGSM_CC_PATCHES
-	SIEGSM_MNCC_PATCHES SIEGSM_SMS_PATCHES)
+	SIEGSM_MNCC_PATCHES SIEGSM_SMS_PATCHES SIEGSM_SS_PATCHES)
 	list(TRANSFORM ${list} REPLACE "(.+)" "${siegsm_patches}/mobile-\\1.patch")
 endforeach()
 

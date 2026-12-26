@@ -208,6 +208,7 @@ osmocom-bb src/host/layer23, the in-process build (OSMO_PORT=inproc) only:
   mobile-ussd.patch                phone USSD sessions are bound to their own SS transaction and get
                                    the raw DCS; what the network invokes itself goes to
                                    l23_ussd.c (mobile/gsm480_ss.c)
+  mobile-ussd-phase1.patch         the USSD operation of phase 1
   mobile-no-banner.patch           no copyright banner on the debug console at every start; the
                                    firmware shows the licences (mobile/main.c)
   modem-gprs-in-mobile.patch       the modem app's GPRS inside the mobile app:

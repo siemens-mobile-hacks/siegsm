@@ -26,7 +26,7 @@ int osmo_l23_fdn_check(const char *number) { (void)number; return fdn; }
 
 LLIST_HEAD(ms_list);
 static struct osmocom_ms *phone;
-static uint32_t ref, last_id;
+static uint32_t ref, before, last_id;
 static unsigned messages, connections_released;
 static unsigned results;
 static int status;
@@ -52,10 +52,12 @@ struct msgb *gsm48_mmxx_msgb_alloc(int type, uint32_t callref, uint8_t ti, uint8
 int gsm48_mmxx_downmsg(struct osmocom_ms *ms, struct msgb *msg) {
 	struct gsm48_mmxx_hdr *h = (void *)msg->data;
 	assert(ms == phone);
-	if (h->msg_type == GSM48_MMSS_EST_REQ)
+	if (h->msg_type == GSM48_MMSS_EST_REQ) {
+		before = ref;
 		ref = h->ref;
-	else
-		assert(h->ref == ref || h->ref == 900);
+	} else {
+		assert(h->ref == ref || h->ref == 900 || h->ref == before);
+	}
 	connections_released += h->msg_type == GSM48_MMSS_REL_REQ;
 	if (h->msg_type == GSM48_MMSS_DATA_REQ) {
 		messages++;
@@ -67,14 +69,19 @@ int gsm48_mmxx_downmsg(struct osmocom_ms *ms, struct msgb *msg) {
 	return 0;
 }
 
-static void feed_to(uint32_t callref, int type, const uint8_t *data, size_t bytes) {
+static int feed_any(uint32_t callref, int type, const uint8_t *data, size_t bytes) {
 	struct msgb *msg = gsm48_mmxx_msgb_alloc(type, callref, 8, 0);
 	if (bytes) {
 		msg->l3h = msgb_put(msg, bytes);
 		memcpy(msg->l3h, data, bytes);
 	}
-	assert(gsm480_rcv_ss(phone, msg) == 0);
+	int rc = gsm480_rcv_ss(phone, msg);
 	msgb_free(msg);
+	return rc;
+}
+
+static void feed_to(uint32_t callref, int type, const uint8_t *data, size_t bytes) {
+	assert(feed_any(callref, type, data, bytes) == 0);
 }
 
 static void feed(int type, const uint8_t *data, size_t bytes) {
@@ -292,6 +299,42 @@ static void broken(void) {
 	osmo_timers_update();
 }
 
+/* A network of phase 1 gets the code again as processUnstructuredSS-Data, once. */
+static void old_network(void) {
+	const uint8_t reject[] = {0x8b,0x2a,0x1c,8,0xa4,6,2,1,5,0x81,1,1};
+	const uint8_t no_id[] = {0x8b,0x2a,0x1c,7,0xa4,5,5,0,0x81,1,1};
+	const uint8_t cause[] = {0x8b,0x2a,8,2,0x80,0x80 | 29};
+	const uint8_t both[] = {0x8b,0x2a,8,3,0,0x80,0x80 | 29};
+	const struct { const uint8_t *p; size_t n; } refusals[] = {
+		{reject, sizeof(reject)}, {no_id, sizeof(no_id)}, {cause, sizeof(cause)}, {both, sizeof(both)}};
+	const uint8_t answer[] = {0x9b,0x2a,0x1c,19,0xa2,17,2,1,5,0x30,12,2,1,0x13,0x16,7,'S','a','l','d','o','\r','5'};
+
+	for (unsigned i = 0; i < sizeof(refusals) / sizeof(refusals[0]); i++) {
+		start();
+		messages = connections_released = 0;
+		after(40);
+		feed_any(ref, GSM48_MMSS_DATA_IND, refusals[i].p, refusals[i].n);
+		assert(!results && open_session() && connections_released == 1);
+		feed(GSM48_MMSS_EST_CNF, NULL, 0);
+		EXPECT(0x1b,0x3b,0x1c,15,0xa1,13,2,1,5,2,1,0x13,0x16,5,'*','1','0','0','#');
+		assert(messages == 1);
+		after(40);
+		if (i % 2) {
+			feed_any(ref, GSM48_MMSS_DATA_IND, refusals[i].p, refusals[i].n);
+			assert(messages == 1 && results == 1 && status == -ECONNRESET && !more);
+		} else {
+			feed(GSM48_MMSS_DATA_IND, answer, sizeof(answer));
+			assert(results == 1 && !status && !more && !strcmp(text, "Saldo\n5"));
+		}
+		assert(!open_session());
+	}
+	/* Another refusal, and one of an answer to the network's question, is the end. */
+	const uint8_t other[] = {0x8b,0x2a,0x1c,8,0xa4,6,2,1,5,0x81,1,2};
+	start();
+	feed(GSM48_MMSS_DATA_IND, other, sizeof(other));
+	assert(results == 1 && status && !open_session());
+}
+
 static void encoding(void) {
 	uint8_t data[SIEGSM_USSD_OCTETS];
 	size_t n;
@@ -371,8 +414,9 @@ int main(void) {
 	assert(sent_len == 2 && sent[1] == 0x2a && llist_empty(&phone->trans_list));
 
 	start();
-	osmo_gettimeofday_override_add(31, 0);
-	osmo_timers_update();
+	after(59);
+	assert(!results);
+	after(2);
 	assert(results == 1 && status == -ETIMEDOUT && !more && !text[0]);
 	assert(llist_empty(&phone->trans_list));
 	start();
@@ -401,6 +445,7 @@ int main(void) {
 	assert(!siegsm_ussd_decode(0x49, (uint8_t[]){4,0x14}, 2, text) && !strcmp(text, "Д"));
 	from_the_network();
 	broken();
+	old_network();
 	encoding();
 	assert(siegsm_ussd_decode(0xf4, answer, 2, text) == -ENOTSUP);
 	assert(siegsm_ussd_decode(0x60, answer, 2, text) == -ENOTSUP);

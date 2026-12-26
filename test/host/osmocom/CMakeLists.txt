@@ -302,7 +302,7 @@ if(TARGET l23_common)
 
 	add_executable(test_ussd test_ussd.c "${inproc}/l23_ussd.c" "${sms_root}/src/sms.c"
 		"${l23}/src/mobile/transaction.c")
-	osmo_mobile_patch(test_ussd ussd gsm480_ss.c)
+	osmo_mobile_patch(test_ussd ussd gsm480_ss.c ${SIEGSM_SS_PATCHES})
 	target_include_directories(test_ussd PRIVATE "${siegsm_inc}" "${sms_root}/include" "${l23}/include")
 	target_link_libraries(test_ussd PRIVATE osmo_flags osmo_gsm pthread)
 	add_test(NAME osmocom.ussd COMMAND test_ussd)
