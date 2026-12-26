@@ -86,6 +86,6 @@ uint8_t l1_agc_rxlev(int32_t power_x8);
  * block 5 names for the three bands is in block 6. 0, else -ENOENT or -EINVAL with *bad the
  * index of the block at fault in l1_tx_block_id (l1_txpwr.c).
  */
-#define L1_TX_BLOCKS 9u
+#define L1_TX_BLOCKS 10u
 extern const uint16_t l1_tx_block_id[L1_TX_BLOCKS];
 int l1_tx_cal_check(const struct l1_agc_src src[L1_TX_BLOCKS], unsigned int *bad);
