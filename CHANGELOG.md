@@ -163,3 +163,5 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
 - Added `osmo_l23_fdn_switch()`, `osmo_l23_fdn_write()`, `osmo_l23_fdn_count()` and
   `osmo_l23_fdn_get()`: fixed dialling is switched and its list read and edited with PIN2;
   `code_result` tells the end with `L23_SIM_FDN_ON`, `L23_SIM_FDN_OFF` and `L23_SIM_FDN_WRITE`.
+- `struct l23_status` has the network's whole name (`name`, 24 characters) and the SIM's service
+  provider for a second line (`provider`).
