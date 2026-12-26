@@ -1,0 +1,132 @@
+rlcmac: T3182 ends an uplink TBF whose window stays full
+
+TS 44.060 table 13.1 starts T3182 after the last block and when the transmit window stalls, and the EL71
+does (A0E1F220). Only the first was done: with a full window and no PACKET UPLINK ACK/NACK the phone sent
+the 64 blocks again and again in every block with its USF, for ever, whoever the network had given it to.
+Each block sent starts T3180 again, and N3104 counts only until the contention is resolved.
+
+At its end both directions are released, and what waits gets a new access (8.7.2, A0EFED7A); that was the
+uplink TBF alone. A PACKET UPLINK ACK/NACK stops it also before the last block.
+
+--- a/include/osmocom/gprs/rlcmac/tbf_ul_fsm.h
++++ b/include/osmocom/gprs/rlcmac/tbf_ul_fsm.h
+@@ -47,6 +47,7 @@ enum tbf_ul_fsm_event {
+ 	GPRS_RLCMAC_TBF_UL_EV_RX_UL_ACK_NACK, /* data: struct tbf_ul_ass_ev_rx_ul_ack_nack* */
+ 	GPRS_RLCMAC_TBF_UL_EV_LAST_UL_DATA_SENT,
+ 	GPRS_RLCMAC_TBF_UL_EV_TX_COMPL_PKT_CTRL_ACK,
++	GPRS_RLCMAC_TBF_UL_EV_WINDOW_STALLED, /* A block was sent, and the window has no room for another one */
+ };
+ 
+ struct tbf_ul_ass_ev_rx_ul_ack_nack {
+--- a/src/rlcmac/tbf_ul.c
++++ b/src/rlcmac/tbf_ul.c
+@@ -1235,6 +1235,9 @@ static struct msgb *create_ul_acked_block(struct gprs_rlcmac_ul_tbf *ul_tbf,
+ 		osmo_fsm_inst_dispatch(ul_tbf->state_fsm.fi, GPRS_RLCMAC_TBF_UL_EV_FIRST_UL_DATA_SENT, NULL);
+ 	if (is_final)
+ 		osmo_fsm_inst_dispatch(ul_tbf->state_fsm.fi, GPRS_RLCMAC_TBF_UL_EV_LAST_UL_DATA_SENT, NULL);
++	else if (gprs_rlcmac_rlc_ul_window_window_stalled(ul_tbf->ulw) &&
++		 gprs_rlcmac_tbf_ul_state(ul_tbf) == GPRS_RLCMAC_TBF_UL_ST_FLOW)
++		osmo_fsm_inst_dispatch(ul_tbf->state_fsm.fi, GPRS_RLCMAC_TBF_UL_EV_WINDOW_STALLED, NULL);
+ 	/* Early return if ul_tbf was freed by FSM: */
+ 	if (!gre->ul_tbf)
+ 		return msg;
+--- a/src/rlcmac/tbf_ul_fsm.c
++++ b/src/rlcmac/tbf_ul_fsm.c
+@@ -43,6 +43,7 @@ static const struct value_string tbf_ul_fsm_event_names[] = {
+ 	{ GPRS_RLCMAC_TBF_UL_EV_RX_UL_ACK_NACK,			"RX_UL_ACK_NACK" },
+ 	{ GPRS_RLCMAC_TBF_UL_EV_LAST_UL_DATA_SENT,		"LAST_UL_DATA_SENT" },
+ 	{ GPRS_RLCMAC_TBF_UL_EV_TX_COMPL_PKT_CTRL_ACK,		"TX_COMPL_PKT_CTRL_ACK" },
++	{ GPRS_RLCMAC_TBF_UL_EV_WINDOW_STALLED,			"WINDOW_STALLED" },
+ 	{ 0, NULL }
+ };
+ 
+@@ -129,7 +130,7 @@ static void arm_T3182_if_needed(struct gprs_rlcmac_tbf_ul_fsm_ctx *ctx)
+ 			    (osmo_timer_pending(&fi->timer) && fi->T == 3182));
+ 		/* TODO: once unacked mode is supported: || unacked_mode(ctx->ul_tbf) */
+ 		if (!osmo_timer_pending(&fi->timer)) {
+-			LOGPFSML(ctx->fi, LOGL_INFO, "Last UL block sent (CV=0), start T3182\n");
++			LOGPFSML(ctx->fi, LOGL_INFO, "Last UL block sent (CV=0) or window stalled, start T3182\n");
+ 			fi->T = 3182;
+ 			val_sec = osmo_tdef_get(g_rlcmac_ctx->T_defs, fi->T, OSMO_TDEF_S, -1);
+ 			osmo_timer_schedule(&fi->timer, val_sec, 0);
+@@ -137,6 +138,18 @@ static void arm_T3182_if_needed(struct gprs_rlcmac_tbf_ul_fsm_ctx *ctx)
+ 	}
+ }
+ 
++/* Table 13.1: any PACKET UPLINK ACK/NACK for this TBF stops it. */
++static void stop_T3182(struct gprs_rlcmac_tbf_ul_fsm_ctx *ctx)
++{
++	struct osmo_fsm_inst *fi = ctx->fi;
++
++	if (fi->T != 3182 || !osmo_timer_pending(&fi->timer))
++		return;
++	LOGPFSML(fi, LOGL_DEBUG, "Rx Pkt UL ACK/NACK, stop T3182\n");
++	osmo_timer_del(&fi->timer);
++	fi->T = 0;
++}
++
+ static void _contention_resolution_succeeded(struct gprs_rlcmac_tbf_ul_fsm_ctx *ctx)
+ {
+ 	LOGPFSML(ctx->fi, LOGL_INFO, "Contention resolution succeeded, stop T3166\n");
+@@ -227,9 +240,10 @@ static void st_flow(struct osmo_fsm_inst *fi, uint32_t event, void *data)
+ 		const PU_AckNack_GPRS_t *gprs = &ack->u.PU_AckNack_GPRS_Struct;
+ 		const Ack_Nack_Description_t *ack_desc = &gprs->Ack_Nack_Description;
+ 
+-		if (gprs_rlcmac_ul_tbf_in_contention_resolution(ctx->ul_tbf)) {
++		if (gprs_rlcmac_ul_tbf_in_contention_resolution(ctx->ul_tbf))
+ 			_contention_resolution_succeeded(ctx);
+-		}
++		else
++			stop_T3182(ctx);
+ 		/* If RRBP contains valid data, schedule a response (PKT CONTROL ACK or PKT RESOURCE REQ). */
+ 		if (dlbi->dl_block.SP) {
+ 			uint32_t poll_fn = rrbp2fn(dlbi->fn, dlbi->dl_block.RRBP);
+@@ -248,6 +262,9 @@ static void st_flow(struct osmo_fsm_inst *fi, uint32_t event, void *data)
+ 		arm_T3182_if_needed(ctx);
+ 		tbf_ul_fsm_state_chg(fi, GPRS_RLCMAC_TBF_UL_ST_FINISHED);
+ 		break;
++	case GPRS_RLCMAC_TBF_UL_EV_WINDOW_STALLED:
++		arm_T3182_if_needed(ctx);
++		break;
+ 	default:
+ 		OSMO_ASSERT(0);
+ 	}
+@@ -271,14 +288,9 @@ static void st_finished(struct osmo_fsm_inst *fi, uint32_t event, void *data)
+ 
+ 		if (gprs_rlcmac_ul_tbf_in_contention_resolution(ctx->ul_tbf)) {
+ 			_contention_resolution_succeeded(ctx);
+-		} else if (fi->T == 3182 && osmo_timer_pending(&fi->timer))  {
+-			/* 9.3.3.3.2 "Upon reception of a PACKET UPLINK ACK/NACK message for this TBF
+-			 * the mobile station shall stop timer T3182 for the TBF".
+-			 * In our case we only use T3128 once we are out of contention resolution (T3166)
+-			 */
+-			LOGPFSMLDLBI(ctx->fi, dlbi, LOGL_DEBUG, "Rx Pkt UL ACK/NACK, stop T3182\n");
+-			osmo_timer_del(&fi->timer);
+-			fi->T = 0;
++		} else {
++			/* In our case we only use T3182 once we are out of contention resolution (T3166) */
++			stop_T3182(ctx);
+ 		}
+ 		/* If RRBP contains valid data, schedule a response (PKT CONTROL ACK or PKT RESOURCE REQ). */
+ 		if (dlbi->dl_block.SP) {
+@@ -358,7 +370,8 @@ static struct osmo_fsm_state tbf_ul_fsm_states[] = {
+ 			X(GPRS_RLCMAC_TBF_UL_EV_FIRST_UL_DATA_SENT) |
+ 			X(GPRS_RLCMAC_TBF_UL_EV_N3104_MAX) |
+ 			X(GPRS_RLCMAC_TBF_UL_EV_RX_UL_ACK_NACK) |
+-			X(GPRS_RLCMAC_TBF_UL_EV_LAST_UL_DATA_SENT),
++			X(GPRS_RLCMAC_TBF_UL_EV_LAST_UL_DATA_SENT) |
++			X(GPRS_RLCMAC_TBF_UL_EV_WINDOW_STALLED),
+ 		.out_state_mask =
+ 			X(GPRS_RLCMAC_TBF_UL_ST_NEW) |
+ 			X(GPRS_RLCMAC_TBF_UL_ST_FINISHED),
+@@ -420,7 +433,9 @@ static int tbf_ul_fsm_timer_cb(struct osmo_fsm_inst *fi)
+ 		reinit_pkt_acces_procedure(ctx);
+ 		break;
+ 	case 3182:
+-		gprs_rlcmac_ul_tbf_free(ctx->ul_tbf);
++		LOGPFSML(ctx->fi, LOGL_NOTICE, "T3182 timeout\n");
++		/* TS 44.060 table 13.1, EL71 A0EFED7A: an abnormal release with random access. */
++		gprs_rlcmac_entity_release_tbfs(ctx->tbf->gre);
+ 		break;
+ 	default:
+ 		OSMO_ASSERT(0);

@@ -246,7 +246,7 @@ osmo_lib(osmo_gprs_rlcmac "${gprs}/src/rlcmac" codel.c coding_scheme.c csn1_ts_2
 	ts_44_060.c ts_44_064.c misc.c)
 target_link_libraries(osmo_gprs_rlcmac PUBLIC osmo_gprs_csn1 osmo_gsm)
 # rlcmac's rlcmac.c, rlcmac_dec.c, rlcmac_enc.c, tbf_ul.c, tbf_dl.c, llc_queue.c, tbf_ul_ass_fsm.c,
-# tbf_dl_ass_fsm.c, tbf_ul_fsm.c, rlcmac_prim.c, sched.c, gre.c, rlc.h, tbf_dl_ass_fsm.h, gre.h and pdch_ul_controller.h, and most of
+# tbf_dl_ass_fsm.c, tbf_ul_fsm.c, rlcmac_prim.c, sched.c, gre.c, rlc.h, tbf_dl_ass_fsm.h, gre.h, tbf_ul.h, tbf_ul_ass_fsm.h, tbf_dl.h, tbf_ul_fsm.h and pdch_ul_controller.h, and most of
 # llc, sndcp, gmm and sm are built from patched copies, the patches applied in this
 # order; the fetched tree is kept. The four rlcmac headers are its own (nothing outside src/rlcmac includes them), so only
 # osmo_gprs_rlcmac needs the patched copies; those of llc, gmm and sm (upper_patched_hdrs) go to
@@ -282,6 +282,14 @@ target_link_libraries(osmo_gprs_rlcmac PUBLIC osmo_gprs_csn1 osmo_gsm)
 #   rlcmac-interference.patch       N_AVG_I with the cell's power parameters
 #   rlcmac-ta-index.patch           the timing advance index, for the PTCCH
 #   rlcmac-network-order.patch      NC2, for the reselection in a transfer
+#   rlcmac-ta-index-ended.patch     a timing advance index ends with its TBF
+#   rlcmac-network-release.patch    PACKET TBF RELEASE and PACKET PDCH RELEASE are followed
+#   rlcmac-window-stall.patch       T3182 also ends an uplink TBF whose window stays full
+#   rlcmac-access-reject.patch      PACKET ACCESS REJECT ends the request it answers, and its wait is kept (T3172)
+#   rlcmac-assignment-in-transfer.patch packet assignments change a running TBF and the carriers, at their start
+#   rlcmac-timeslot-reconfigure.patch PACKET TIMESLOT RECONFIGURE changes the TBFs of both directions together
+#   rlcmac-n3102.patch              N3102: a cell that keeps losing the uplink's acknowledgements is left
+#   rlcmac-finished-downlink.patch  a downlink TBF whose last block was received is reassigned as any other
 set(rlcmac_patched "${gen}/patched-gprs")
 set(rlcmac_patched_inc "${rlcmac_patched}/include/osmocom/gprs/rlcmac")
 set(rlcmac_patched_files "${rlcmac_patched}/src/rlcmac/gre.c"
@@ -294,7 +302,8 @@ set(rlcmac_patched_files "${rlcmac_patched}/src/rlcmac/gre.c"
 	"${rlcmac_patched}/src/rlcmac/tbf_ul_ass_fsm.c" "${rlcmac_patched}/src/rlcmac/tbf_dl_ass_fsm.c"
 	"${rlcmac_patched}/src/rlcmac/tbf_ul_fsm.c" "${rlcmac_patched}/src/rlcmac/rlcmac_prim.c"
 	"${rlcmac_patched_inc}/rlc.h" "${rlcmac_patched_inc}/tbf_dl_ass_fsm.h"
-	"${rlcmac_patched_inc}/gre.h" "${rlcmac_patched_inc}/pdch_ul_controller.h")
+	"${rlcmac_patched_inc}/gre.h" "${rlcmac_patched_inc}/pdch_ul_controller.h"
+	"${rlcmac_patched_inc}/tbf_ul.h" "${rlcmac_patched_inc}/tbf_ul_ass_fsm.h" "${rlcmac_patched_inc}/tbf_dl.h" "${rlcmac_patched_inc}/tbf_ul_fsm.h")
 set(gmm_patched_names gmm.c gmm_ms_fsm.c gmm_pdu.c gmm_prim.c)
 set(llc_patched_names llc.c llc_prim.c llc_grr.c llc_ll.c llc_llgmm.c llc_bssgp.c llc_pdu.c llc_xid.c)
 set(sndcp_patched_names sndcp.c sndcp_comp.c sndcp_prim.c sndcp_xid.c)
@@ -326,7 +335,10 @@ foreach(p rlcmac-n3104-freed-tbf rlcmac-t3168-single-block rlcmac-starting-time 
 		rlcmac-control-ack rlcmac-power-control rlcmac-access-retry rlcmac-invalid-messages
 		rlcmac-llc-queue llc-peer-frames sndcp-peer-frames gmm-procedures sm-procedures gmm-time
 		gmm-mobility sm-deactivate sm-modify rlcmac-leave-channel
-		rlcmac-channel-quality rlcmac-interference rlcmac-network-order rlcmac-ta-index)
+		rlcmac-channel-quality rlcmac-interference rlcmac-network-order rlcmac-ta-index
+		rlcmac-ta-index-ended rlcmac-network-release rlcmac-window-stall rlcmac-access-reject
+		rlcmac-assignment-in-transfer rlcmac-timeslot-reconfigure rlcmac-n3102
+		rlcmac-finished-downlink)
 	set(patch "${CMAKE_CURRENT_LIST_DIR}/patches/${p}.patch")
 	list(APPEND rlcmac_patches "${patch}")
 	list(APPEND rlcmac_patch_cmds
@@ -347,6 +359,10 @@ add_custom_command(OUTPUT ${rlcmac_patched_files} ${gmm_patched_files} ${llc_pat
 	COMMAND ${CMAKE_COMMAND} -E copy "${gprs}/include/osmocom/gprs/rlcmac/rlc.h"
 		"${gprs}/include/osmocom/gprs/rlcmac/tbf_dl_ass_fsm.h"
 		"${gprs}/include/osmocom/gprs/rlcmac/gre.h"
+		"${gprs}/include/osmocom/gprs/rlcmac/tbf_ul.h"
+		"${gprs}/include/osmocom/gprs/rlcmac/tbf_ul_ass_fsm.h"
+		"${gprs}/include/osmocom/gprs/rlcmac/tbf_dl.h"
+		"${gprs}/include/osmocom/gprs/rlcmac/tbf_ul_fsm.h"
 		"${gprs}/include/osmocom/gprs/rlcmac/pdch_ul_controller.h" "${rlcmac_patched_inc}"
 	${upper_copy_cmds}
 	${rlcmac_patch_cmds}
@@ -357,6 +373,10 @@ add_custom_command(OUTPUT ${rlcmac_patched_files} ${gmm_patched_files} ${llc_pat
 		"${gprs}/src/rlcmac/rlcmac_prim.c" "${gprs}/include/osmocom/gprs/rlcmac/rlc.h"
 		"${gprs}/include/osmocom/gprs/rlcmac/tbf_dl_ass_fsm.h"
 		"${gprs}/include/osmocom/gprs/rlcmac/gre.h"
+		"${gprs}/include/osmocom/gprs/rlcmac/tbf_ul.h"
+		"${gprs}/include/osmocom/gprs/rlcmac/tbf_ul_ass_fsm.h"
+		"${gprs}/include/osmocom/gprs/rlcmac/tbf_dl.h"
+		"${gprs}/include/osmocom/gprs/rlcmac/tbf_ul_fsm.h"
 		"${gprs}/include/osmocom/gprs/rlcmac/pdch_ul_controller.h"
 		${gmm_fetched_files} ${llc_fetched_files} ${sndcp_fetched_files} ${sm_fetched_files}
 		${upper_fetched_hdrs} ${rlcmac_patches}
@@ -374,7 +394,8 @@ get_target_property(rlcmac_sources osmo_gprs_rlcmac SOURCES)
 list(FILTER rlcmac_sources INCLUDE REGEX "\\.c$")
 set_property(SOURCE ${rlcmac_sources} APPEND PROPERTY OBJECT_DEPENDS
 	"${rlcmac_patched_inc}/rlc.h" "${rlcmac_patched_inc}/tbf_dl_ass_fsm.h"
-	"${rlcmac_patched_inc}/gre.h" "${rlcmac_patched_inc}/pdch_ul_controller.h")
+	"${rlcmac_patched_inc}/gre.h" "${rlcmac_patched_inc}/pdch_ul_controller.h"
+	"${rlcmac_patched_inc}/tbf_ul.h" "${rlcmac_patched_inc}/tbf_ul_ass_fsm.h" "${rlcmac_patched_inc}/tbf_dl.h" "${rlcmac_patched_inc}/tbf_ul_fsm.h")
 # As for rlcmac's headers above, for a library and the port's users of its structures.
 function(osmo_gprs_patched_headers target)
 	add_dependencies(${target} osmo_patch_gprs)
@@ -588,6 +609,7 @@ if(OSMO_PORT STREQUAL "inproc")
 	target_include_directories(l23_gprs PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../include" "${inproc}")
 	target_sources(l23_gprs PRIVATE "${modem}/grr.c" "${modem}/vty.c" "${inproc}/l23_gprs.c"
 		"${inproc}/l23_gprs_retry.c" "${inproc}/l23_gprs_area.c" "${inproc}/l23_gprs_sim.c"
+		"${inproc}/l23_packet_carriers.c"
 		"${inproc}/l23_apn.c"
 		"${inproc}/l23_state.c")
 	osmo_gprs_patched_headers(l23_gprs)

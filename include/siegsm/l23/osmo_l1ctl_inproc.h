@@ -52,6 +52,21 @@ struct osmo_l1ctl_packet_power {
 struct osmo_l1ctl_packet_ptcch {
 	uint8_t index, tn, wide;
 };
+/* The frame from which the advances, indexes and powers ordered after this hold (UINT32_MAX: at once),
+ * after such a request too. */
+int osmo_l1ctl_inproc_packet_param_start(struct osmocom_ms *ms, uint32_t start_fn);
+/* A packet assignment received on the channel, after such a request too: the TBF configuration with
+ * its start_fn brings the carriers. */
+struct osmo_l1ctl_packet_assignment {
+	uint32_t start_fn;
+	/* Every TBF gets its timeslots anew. Otherwise the other direction's goes on, and with
+	 * carriers or a training sequence that are not the channel's the answer is -EBUSY. */
+	uint8_t moves;
+	uint8_t has_carriers;
+	uint8_t hopping, tsc, hsn, maio, n;
+	uint16_t ma[64]; /* layer23's ARFCNs, ma[0] without hopping */
+};
+int osmo_l1ctl_inproc_packet_assignment(struct osmocom_ms *ms, const struct osmo_l1ctl_packet_assignment *a);
 int osmo_l1ctl_inproc_packet_ptcch(struct osmocom_ms *ms, const struct osmo_l1ctl_packet_ptcch *ptcch);
 int osmo_l1ctl_inproc_packet_power(struct osmocom_ms *ms, const struct osmo_l1ctl_packet_power *power);
 

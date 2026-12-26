@@ -60,6 +60,8 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
 - `siegsm_sms_decode()` decodes every well-formed payload: surrogate pairs to UTF-8, unpaired
   ones to U+FFFD, unknown extension codes by the default table, 8-bit data as dots and ASCII.
   Added `siegsm_sms_coding()`. The USSD, cell broadcast and SIM Toolkit texts decode the same way.
+- Added `l1_radio_off(detach_ms)`: the radio off with less than the 5 s for the network's answer to
+  the detach, for a battery that is nearly empty. It returns within detach_ms + 2 s.
 - Added `osmo_l23_sms_memory_available()`: RP-SMMA after a message was refused for lack of memory.
 - PIN attempts come from the card (SELECT, STATUS), not from a count of three: added
   `l1_pin_tries()` and `SIEGSM_PIN_ERROR`; `pin_result` gives 0 tries when they are unknown.
@@ -201,6 +203,19 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
 - Calls whose radio link fails are re-established (TS 24.008, 4.5.1.6). Added `L23_CALL_LOST` to
   `enum l23_call_state`: the state from the failure until the call goes on or ends. New lines
   `telephony: call lost its radio link` and `telephony: call re-established`.
+- `gsm_l1.h`: a packet channel's order for a starting time (`pdch_req.start_fn`) leaves the channel as it is until
+  that frame. `pdch_req` has `changes` and `change_fn` for an order that is repeated until a change that was given
+  before; `pdch_param` is `struct gsm_l1_pdch_param` and has `starts` and `start_fn` for values that hold from an
+  assignment's start on.
+- `l23/osmo_l1ctl_inproc.h`: added `osmo_l1ctl_inproc_packet_param_start()` and
+  `osmo_l1ctl_inproc_packet_assignment()`, the starting frame, the carriers and the timeslots of an assignment
+  during a packet transfer.
+- Frequency hopping with ARFCN 0 in a mobile allocation: it is the first carrier of the sequence, not the last, for
+  calls and signalling channels (`mobile-hopping-order.patch`) and for packet channels.
+- N3102 (TS 44.060 9.3.3.2): a cell that loses the uplink's acknowledgements too often, by its own `PAN_DEC`,
+  `PAN_INC` and `PAN_MAX`, is left for another one (`rlcmac-n3102.patch`).
+- A PACKET DOWNLINK ASSIGNMENT with CONTROL_ACK 0 after the last block moves the finished TBF, which answers with its
+  final acknowledgement again, instead of starting a new one (`rlcmac-finished-downlink.patch`).
 - GSM off in a connection on a cell without IMSI attachment ends the connection and the SIM's session at once
   (`mobile-detach-connection.patch`).
 - The way back from a search or a choice of a network, and to the automatic choice, waits for the end of a call.

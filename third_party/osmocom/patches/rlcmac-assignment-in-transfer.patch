@@ -1,0 +1,1338 @@
+rlcmac: a packet assignment changes a running TBF, and the carriers
+
+A PACKET UPLINK ASSIGNMENT for an uplink TBF that runs was dropped after its timing advance, index and power
+had been taken: the phone went on with the old timeslot and USF, which the network may give away. And the
+frequency parameters of both assignments were read by nobody: the new timeslot and USF were used on the old
+carrier.
+
+Both are now understood first and acted on as a whole, or not at all (EL71 A0E0E622, A0D8DBCE, A0E0E23C;
+TS 44.060 8.1.1.1.2, 8.1.2.1, 11.2.7, 11.2.29):
+- What an uplink assignment leaves out stays: the TFI, or the timeslots with their USFs. The coding, TFI and
+  USF hold from the start on. The window goes on, as do the timers.
+- It starts at the third block after the message (TS 45.010 6.11.1) or at its later TBF starting time. When the
+  timeslot or the carriers change, a poll in the message is answered on the channel that is left, which is
+  then left two blocks later. Timing advance, index and power wait for the start too, and the old index goes
+  on until then; polls for the old channel after it are forgotten.
+- osmo_l23_packet_assignment() gets the frequency parameters and all timeslots before the TBFs' configurations
+  and refuses: carriers other than those of the TBF in the other direction (the message is ignored), timeslots
+  the MS can't use (that direction ends; a running uplink TBF ends with the downlink one), carriers it can't
+  use (both end).
+- A downlink assignment without a TFI ends the downlink TBF, one without a timeslot is ignored. An uplink one
+  that can't be used ends the request, but not a running TBF.
+- With CONTROL_ACK 0 a downlink TBF that runs goes on with its window on the new resources; it was replaced by a
+  new one, whose window starts at BSN 0 (EL71 A0E0F394, TS 44.060 11.2.7). Until the starting time the old TFI's
+  blocks are its own.
+The poll of a refused message isn't answered.
+
+--- a/include/osmocom/gprs/rlcmac/gre.h
++++ b/include/osmocom/gprs/rlcmac/gre.h
+@@ -70,6 +70,7 @@ struct msgb *gprs_rlcmac_create_access_burst_ack(uint8_t ctrl_ack);
+ void gprs_rlcmac_entity_dl_tbf_freed(struct gprs_rlcmac_entity *gre, const struct gprs_rlcmac_dl_tbf *ul_tbf);
+ void gprs_rlcmac_entity_ul_tbf_freed(struct gprs_rlcmac_entity *gre, const struct gprs_rlcmac_ul_tbf *ul_tbf);
+ void gprs_rlcmac_ta_index_ended(struct gprs_rlcmac_entity *gre);
++void gprs_rlcmac_ta_index_started(uint32_t fn);
+ bool gprs_rlcmac_poll_pending(void);
+ void gprs_rlcmac_entity_release_tbfs(struct gprs_rlcmac_entity *gre);
+ void gprs_rlcmac_entity_release_dl_tbf(struct gprs_rlcmac_entity *gre);
+--- a/include/osmocom/gprs/rlcmac/tbf_dl.h
++++ b/include/osmocom/gprs/rlcmac/tbf_dl.h
+@@ -44,6 +44,8 @@ void gprs_rlcmac_dl_tbf_free(struct gprs_rlcmac_dl_tbf *dl_tbf);
+ void gprs_rlcmac_dl_tbf_t3190_start(struct gprs_rlcmac_dl_tbf *dl_tbf);
+ 
+ int gprs_rlcmac_dl_tbf_configure_l1ctl(struct gprs_rlcmac_dl_tbf *dl_tbf);
++int gprs_rlcmac_dl_tbf_submit_configure_req(const struct gprs_rlcmac_dl_tbf *dl_tbf,
++					    const struct gprs_rlcmac_dl_tbf_allocation *alloc, uint32_t start_fn);
+ 
+ struct msgb *gprs_rlcmac_dl_tbf_create_pkt_dl_ack_nack(struct gprs_rlcmac_dl_tbf *dl_tbf,
+ 						       const struct gprs_rlcmac_rts_block_ind *bi);
+--- a/include/osmocom/gprs/rlcmac/tbf_dl_ass_fsm.h
++++ b/include/osmocom/gprs/rlcmac/tbf_dl_ass_fsm.h
+@@ -23,6 +23,7 @@ struct gprs_rlcmac_tbf_dl_ass_fsm_ctx {
+ 	struct gprs_rlcmac_dl_tbf_allocation alloc;
+ 	bool tbf_starting_time_exists;
+ 	uint32_t tbf_starting_time;
++	bool keep; /* see tbf_start_ev_rx_pacch_pkt_ass_ctx */
+ 	uint8_t ts_nr;
+ };
+ 
+@@ -40,9 +41,10 @@ struct tbf_start_ev_rx_ccch_imm_ass_ctx {
+ };
+ 
+ struct tbf_start_ev_rx_pacch_pkt_ass_ctx {
+-	uint8_t ts_nr;
+-	uint32_t fn;
+-	const RlcMacDownlink_t *dl_block; /* decoded Pkt{Ul,Dl}Ass */
++	struct gprs_rlcmac_dl_tbf_allocation alloc;
++	uint32_t start_fn;
++	bool wait; /* for start_fn: false when nothing but this TBF changes there */
++	bool keep; /* the running TBF goes on with its window, on these resources */
+ };
+ int gprs_rlcmac_tbf_dl_ass_fsm_init(void);
+ void gprs_rlcmac_tbf_dl_ass_fsm_set_log_cat(int logcat);
+--- a/include/osmocom/gprs/rlcmac/tbf_ul.h
++++ b/include/osmocom/gprs/rlcmac/tbf_ul.h
+@@ -74,7 +74,7 @@ struct msgb *gprs_rlcmac_ul_tbf_dummy_create(struct gprs_rlcmac_ul_tbf *ul_tbf);
+ int gprs_rlcmac_ul_tbf_handle_pkt_ul_ack_nack(struct gprs_rlcmac_ul_tbf *ul_tbf,
+ 					      const struct gprs_rlcmac_dl_block_ind *dlbi);
+ int gprs_rlcmac_ul_tbf_handle_pkt_ul_ass(struct gprs_rlcmac_ul_tbf *ul_tbf,
+-					 const struct gprs_rlcmac_dl_block_ind *dlbi);
++					 const struct tbf_ul_ass_ev_rx_pkt_ul_ass_ctx *d);
+ 
+ static inline struct gprs_rlcmac_tbf *ul_tbf_as_tbf(struct gprs_rlcmac_ul_tbf *ul_tbf)
+ {
+--- a/include/osmocom/gprs/rlcmac/tbf_ul_ass_fsm.h
++++ b/include/osmocom/gprs/rlcmac/tbf_ul_ass_fsm.h
+@@ -36,7 +36,8 @@ struct gprs_rlcmac_tbf_ul_ass_fsm_ctx {
+ 	const struct gprs_rlcmac_dl_tbf *dl_tbf; /* Not null if assignment was started by a DL TBF ACK/NACK */
+ 	enum gprs_rlcmac_tbf_ul_ass_type ass_type;
+ 	struct gprs_rlcmac_ul_tbf_allocation phase1_alloc;
+-	struct gprs_rlcmac_ul_tbf_allocation phase2_alloc;
++	struct gprs_rlcmac_ul_tbf_allocation phase2_alloc; /* The PACKET UPLINK ASSIGNMENT's */
++	enum gprs_rlcmac_coding_scheme phase2_tx_cs;
+ 	bool tbf_starting_time_exists;
+ 	uint32_t tbf_starting_time;
+ 	bool sba; /* Single Block Allocation was received from the network */
+@@ -51,7 +52,7 @@ enum tbf_ul_ass_fsm_event {
+ 	GPRS_RLCMAC_TBF_UL_ASS_EV_RX_CCCH_IMM_ASS, /* (data: struct tbf_ul_ass_ev_rx_ccch_imm_ass_ctx *) */
+ 	GPRS_RLCMAC_TBF_UL_ASS_EV_TBF_STARTING_TIME, /* Scheduler ticking reaches TBF Starting Time */
+ 	GPRS_RLCMAC_TBF_UL_ASS_EV_CREATE_RLCMAC_MSG, /* Generate RLC/MAC block (data: struct tbf_ul_ass_ev_create_rlcmac_msg_ctx) */
+-	GPRS_RLCMAC_TBF_UL_ASS_EV_RX_PKT_UL_ASS, /* (data: struct tbf_ul_ass_ev_create_rlcmac_msg_ctx) */
++	GPRS_RLCMAC_TBF_UL_ASS_EV_RX_PKT_UL_ASS, /* (data: struct tbf_ul_ass_ev_rx_pkt_ul_ass_ctx) */
+ };
+ 
+ struct tbf_ul_ass_ev_rx_ccch_imm_ass_ctx {
+@@ -62,9 +63,10 @@ struct tbf_ul_ass_ev_rx_ccch_imm_ass_ctx {
+ };
+ 
+ struct tbf_ul_ass_ev_rx_pkt_ul_ass_ctx {
+-	uint8_t ts_nr;
+-	uint32_t fn;
+-	const RlcMacDownlink_t *dl_block; /* decoded PktUlAss */
++	struct gprs_rlcmac_ul_tbf_allocation alloc;
++	enum gprs_rlcmac_coding_scheme tx_cs;
++	uint32_t start_fn;
++	bool wait; /* for start_fn: false when nothing but this TBF changes there */
+ };
+ 
+ struct tbf_ul_ass_ev_create_rlcmac_msg_ctx {
+--- a/src/rlcmac/rlcmac.c
++++ b/src/rlcmac/rlcmac.c
+@@ -318,28 +318,44 @@ static void update_cell_power(uint8_t alpha, uint8_t t_avg_w, uint8_t t_avg_t, u
+ /* No valid timing advance in the assignment: the MS sends no normal burst until one comes. */
+ #define PDCH_TA_NONE 0xff
+ 
++/* The frame from which the values ordered next hold; UINT32_MAX: at once. */
++static void param_start(uint32_t start_fn)
++{
++	extern void osmo_l23_packet_param_start(uint32_t start_fn) __attribute__((weak));
++
++	if (osmo_l23_packet_param_start)
++		osmo_l23_packet_param_start(start_fn);
++}
++
+ enum { TAI_UL, TAI_DL };
+ #define TAI_NONE 0xff
+-static struct { uint8_t index, tn; } ta_index[2];
++struct ta_index {
++	uint8_t index, tn;
++};
++/* The TBFs' indexes, and those of assignments from ta_start on. */
++static struct ta_index ta_index[2], ta_next[2];
++static bool ta_waits[2];
++static uint32_t ta_start;
+ 
+ static void set_ta_index(unsigned int direction, bool exists, uint8_t index, uint8_t tn)
+ {
+ 	ta_index[direction].index = exists ? index : TAI_NONE;
+ 	ta_index[direction].tn = exists ? tn : 0;
++	/* Newer than the assignment that waits */
++	ta_next[direction] = ta_index[direction];
+ }
+ 
+ /* One index counts: the downlink TBF's when it has one, else the uplink's (EL71 A0D915C4, A0E11B98).
+- * ul, dl: the directions in use, the one just assigned among them. */
+-static void use_ta_index(bool ul, bool dl)
++ * ul, dl: the directions in use. */
++static void use_ta_index(const struct ta_index index[2], bool ul, bool dl)
+ {
+ 	extern void osmo_l23_packet_ta_index(uint8_t index, uint8_t tn, bool wide) __attribute__((weak));
+-	unsigned int i = dl && ta_index[TAI_DL].index != TAI_NONE ? TAI_DL : TAI_UL;
++	unsigned int i = dl && index[TAI_DL].index != TAI_NONE ? TAI_DL : TAI_UL;
+ 	bool wide = g_rlcmac_ctx->si13_available &&
+ 		    g_rlcmac_ctx->si13ro.u.PBCCH_Not_present.GPRS_Cell_Options.ACCESS_BURST_TYPE;
+ 
+ 	if (osmo_l23_packet_ta_index)
+-		osmo_l23_packet_ta_index(i == TAI_UL && !ul ? TAI_NONE : ta_index[i].index,
+-					 ta_index[i].tn, wide);
++		osmo_l23_packet_ta_index(i == TAI_UL && !ul ? TAI_NONE : index[i].index, index[i].tn, wide);
+ }
+ 
+ static bool ul_assigned(const struct gprs_rlcmac_entity *gre)
+@@ -353,33 +369,97 @@ static bool dl_assigned(struct gprs_rlcmac_entity *gre)
+ 	return gre->dl_tbf || gprs_rlcmac_tbf_start_pending(&gre->dl_tbf_dl_ass_fsm);
+ }
+ 
++static void use_next_ta_index(struct gprs_rlcmac_entity *gre)
++{
++	const struct ta_index next[2] = {ta_waits[TAI_UL] ? ta_next[TAI_UL] : ta_index[TAI_UL],
++					 ta_waits[TAI_DL] ? ta_next[TAI_DL] : ta_index[TAI_DL]};
++
++	param_start(ta_start);
++	use_ta_index(next, ul_assigned(gre), dl_assigned(gre));
++	param_start(UINT32_MAX);
++}
++
++static void use_ta_indexes(struct gprs_rlcmac_entity *gre)
++{
++	const bool ul = ul_assigned(gre) && (gre->ul_tbf->cur_alloc.num_ts > 0 || !ta_waits[TAI_UL]);
++	const bool dl = gre->dl_tbf || (dl_assigned(gre) && !ta_waits[TAI_DL]);
++
++	use_ta_index(ta_index, ul, dl);
++	if (ta_waits[TAI_UL] || ta_waits[TAI_DL])
++		use_next_ta_index(gre);
++}
++
++/* fn is now, or a little before it. */
++void gprs_rlcmac_ta_index_started(uint32_t fn)
++{
++	for (unsigned int i = 0; i < ARRAY_SIZE(ta_waits); i++) {
++		if (ta_waits[i] && gsm0502_fncmp(fn, ta_start) >= 0) {
++			ta_index[i] = ta_next[i];
++			ta_waits[i] = false;
++		}
++	}
++}
++
++/* An assignment's index. Of two starting times the later one counts, as for the channel. */
++static void assigned_ta_index(struct gprs_rlcmac_entity *gre, unsigned int direction, uint32_t start_fn,
++			      const Packet_Timing_Advance_t *ta)
++{
++	if (!(ta_waits[TAI_UL] || ta_waits[TAI_DL]) || gsm0502_fncmp(start_fn, ta_start) > 0)
++		ta_start = start_fn;
++	ta_next[direction].index = ta->Exist_IndexAndtimeSlot ? ta->TIMING_ADVANCE_INDEX : TAI_NONE;
++	ta_next[direction].tn = ta->Exist_IndexAndtimeSlot ? ta->TIMING_ADVANCE_TIMESLOT_NUMBER : 0;
++	ta_waits[direction] = true;
++}
++
+ /* An index ends with its TBF: the network gives it to another MS (EL71 A0E0EA90). */
+ void gprs_rlcmac_ta_index_ended(struct gprs_rlcmac_entity *gre)
+ {
+ 	const bool ul = ul_assigned(gre), dl = dl_assigned(gre);
++	const bool waited = ta_waits[TAI_UL] || ta_waits[TAI_DL];
++	bool ended = false;
+ 
+-	if ((ul || ta_index[TAI_UL].index == TAI_NONE) && (dl || ta_index[TAI_DL].index == TAI_NONE))
+-		return;
+-	if (!ul)
++	if (!ul && (ta_index[TAI_UL].index != TAI_NONE || ta_waits[TAI_UL])) {
+ 		set_ta_index(TAI_UL, false, 0, 0);
+-	if (!dl)
+-		set_ta_index(TAI_DL, false, 0, 0);
+-	use_ta_index(ul, dl);
++		ta_waits[TAI_UL] = false;
++		ended = true;
++	}
++	if (!gre->dl_tbf && ta_index[TAI_DL].index != TAI_NONE && (!dl || ta_waits[TAI_DL])) {
++		ta_index[TAI_DL].index = TAI_NONE;
++		ended = true;
++	}
++	if (!dl && ta_waits[TAI_DL]) {
++		ta_waits[TAI_DL] = false;
++		ended = true;
++	}
++	if (!ended)
++		return;
++	use_ta_indexes(gre);
++	/* Also in place of what was ordered for the starting time */
++	if (waited && !ta_waits[TAI_UL] && !ta_waits[TAI_DL])
++		use_next_ta_index(gre);
+ }
+ 
+ /* The index of an IMMEDIATE ASSIGNMENT: no other TBF runs. */
+ static void first_ta_index(unsigned int direction, bool exists, uint8_t index, uint8_t tn)
+ {
++	ta_waits[TAI_UL] = ta_waits[TAI_DL] = false;
+ 	set_ta_index(!direction, false, 0, 0);
+ 	set_ta_index(direction, exists, index, tn);
+-	use_ta_index(direction == TAI_UL, direction == TAI_DL);
++	use_ta_index(ta_index, direction == TAI_UL, direction == TAI_DL);
+ }
+ 
++/* An assignment moves the MS to other carriers or another timeslot at channel_left_fn. */
++static bool channel_left;
++static uint32_t channel_left_fn;
++
+ static int establish_pdch(uint8_t ch_ts, const struct gsm48_imm_ass *ia, uint8_t ta)
+ {
++	extern void osmo_l23_packet_first_carriers(uint8_t hsn, const uint8_t *alloc, uint8_t len)
++		__attribute__((weak));
+ 	struct osmo_gprs_rlcmac_prim *prim;
+ 	int rc;
+ 
++	channel_left = false;
+ 	prim = gprs_rlcmac_prim_alloc_l1ctl_pdch_est_req(ch_ts,
+ 							 ia->chan_desc.h0.tsc,
+ 							 ta);
+@@ -416,6 +496,9 @@ static int establish_pdch(uint8_t ch_ts, const struct gsm48_imm_ass *ia, uint8_t
+ 		LOGRLCMAC(LOGL_ERROR, "PDCH channel establishment failed\n");
+ 		return rc;
+ 	}
++	if (osmo_l23_packet_first_carriers)
++		osmo_l23_packet_first_carriers(ia->chan_desc.h0.h ? ia->chan_desc.h1.hsn : 0, ia->mob_alloc,
++					       ia->chan_desc.h0.h ? ia->mob_alloc_len : 0);
+ 
+ 	return 0;
+ }
+@@ -912,20 +995,158 @@ static int gprs_rlcmac_handle_pkt_pwr_ctrl_ta(const struct gprs_rlcmac_dl_block_
+ 			     gta->UPLINK_TIMING_ADVANCE_TIMESLOT_NUMBER);
+ 		set_ta_index(TAI_DL, dl && gta->Exist_DOWNLINK_TIMING_ADVANCE, gta->DOWNLINK_TIMING_ADVANCE_INDEX,
+ 			     gta->DOWNLINK_TIMING_ADVANCE_TIMESLOT_NUMBER);
+-		use_ta_index(ul, dl);
++		use_ta_indexes(gre);
+ 	}
+ 	if (power)
+ 		update_power_slots(power);
+ 	return 0;
+ }
+ 
++static uint8_t ul_alloc_slots(const struct gprs_rlcmac_ul_tbf_allocation *alloc)
++{
++	uint8_t slots = 0;
++
++	for (unsigned int tn = 0; alloc && tn < ARRAY_SIZE(alloc->ts); tn++) {
++		if (alloc->ts[tn].allocated)
++			slots |= 0x80 >> tn;
++	}
++	return slots;
++}
++
++static uint8_t dl_alloc_slots(const struct gprs_rlcmac_dl_tbf_allocation *alloc)
++{
++	uint8_t slots = 0;
++
++	for (unsigned int tn = 0; tn < ARRAY_SIZE(alloc->ts); tn++) {
++		if (alloc->ts[tn].allocated)
++			slots |= 0x80 >> tn;
++	}
++	return slots;
++}
++
++/* What the uplink TBF was assigned last, also when that waits for its starting time. */
++static const struct gprs_rlcmac_ul_tbf_allocation *ul_alloc(const struct gprs_rlcmac_entity *gre)
++{
++	const struct gprs_rlcmac_ul_tbf *ul_tbf = gre->ul_tbf;
++
++	if (!ul_tbf)
++		return NULL;
++	switch (gprs_rlcmac_tbf_ul_ass_state(ul_tbf)) {
++	case GPRS_RLCMAC_TBF_UL_ASS_ST_WAIT_TBF_STARTING_TIME1:
++	case GPRS_RLCMAC_TBF_UL_ASS_ST_SCHED_PKT_RES_REQ:
++		return &ul_tbf->ul_ass_fsm.phase1_alloc;
++	case GPRS_RLCMAC_TBF_UL_ASS_ST_WAIT_TBF_STARTING_TIME2:
++		return &ul_tbf->ul_ass_fsm.phase2_alloc;
++	default:
++		return ul_tbf->cur_alloc.num_ts > 0 ? &ul_tbf->cur_alloc : NULL;
++	}
++}
++
++static uint8_t dl_slots(struct gprs_rlcmac_entity *gre)
++{
++	if (gprs_rlcmac_tbf_start_pending(&gre->dl_tbf_dl_ass_fsm))
++		return dl_alloc_slots(&gre->dl_tbf_dl_ass_fsm.alloc);
++	return gre->dl_tbf ? dl_alloc_slots(&gre->dl_tbf->cur_alloc) : 0;
++}
++
++static void answer_poll(const struct gprs_rlcmac_dl_block_ind *dlbi, struct gprs_rlcmac_entity *gre)
++{
++	if (dlbi->dl_block.SP)
++		gprs_rlcmac_pdch_ulc_reserve(g_rlcmac_ctx->sched.ulc[dlbi->ts_nr],
++					     rrbp2fn(dlbi->fn, dlbi->dl_block.RRBP),
++					     GPRS_RLCMAC_PDCH_ULC_POLL_DL_ASS, gre);
++}
++
++/* A packet assignment on the PACCH. */
++struct pacch_ass {
++	const struct gprs_rlcmac_dl_block_ind *dlbi;
++	const Frequency_Parameters_t *freq;	/* NULL: the carriers stay */
++	const Starting_Frame_Number_t *start;	/* NULL: none given */
++	uint8_t slots;				/* all that are used after it, 0x80: timeslot 0 */
++	bool moves;				/* no other TBF goes on */
++	uint32_t start_fn;			/* set by accept_assignment() */
++	bool wait;				/* until start_fn: the MS is elsewhere, or not in the TBF, before it */
++};
++
++static uint32_t block_from(uint32_t fn)
++{
++	while (!fn_valid(fn))
++		GSM_TDMA_FN_INC(fn);
++	return fn;
++}
++
++/* TS 45.010 6.11.1: an assignment is used from the third block after its message on, or from its later
++ * TBF starting time. A channel that is left is left after the answer to the message's poll.
++ * -EBUSY: the carriers aren't the other TBF's, -ENOTSUP: nor are the timeslots, or the MS can't use so many;
++ * other errors: the carriers can't be used. */
++static int accept_assignment(struct pacch_ass *a)
++{
++	extern int osmo_l23_packet_assignment(uint32_t start_fn, uint8_t slots, bool moves,
++					      const Frequency_Parameters_t *freq) __attribute__((weak));
++	const struct gprs_rlcmac_dl_block_ind *dlbi = a->dlbi;
++	const bool leaves = a->freq || !(a->slots & (0x80 >> dlbi->ts_nr));
++	const uint32_t soonest = block_from(GSM_TDMA_FN_SUM(dlbi->fn, 13));
++	int rc;
++
++	a->start_fn = a->start ? block_from(TBF_Starting_Frame_Number_to_fn(a->start, dlbi->fn)) : soonest;
++	if (gsm0502_fncmp(a->start_fn, soonest) < 0)
++		a->start_fn = soonest;
++	if (leaves && dlbi->dl_block.SP) {
++		const uint32_t answered = fn_next_block(fn_next_block(rrbp2fn(dlbi->fn, dlbi->dl_block.RRBP)));
++
++		if (gsm0502_fncmp(a->start_fn, answered) < 0)
++			a->start_fn = answered;
++	}
++	a->wait = leaves || a->start_fn != soonest;
++
++	rc = osmo_l23_packet_assignment ?
++	     osmo_l23_packet_assignment(a->start_fn, a->slots, a->moves, a->freq) : 0;
++	LOGRLCMAC(rc ? LOGL_NOTICE : LOGL_INFO, "TS=%u FN=%u Rx packet assignment: slots=0x%02x start_fn=%u%s%s (%d)\n",
++		  dlbi->ts_nr, dlbi->fn, a->slots, a->start_fn, a->freq ? ", carriers" : "",
++		  rc ? ", refused" : "", rc);
++	if (!rc && leaves) {
++		channel_left = true;
++		channel_left_fn = a->start_fn;
++	}
++	return rc;
++}
++
++/* The old channel's polls for blocks after the MS has left it: they are other phones' by then. fn: the
++ * last block received. */
++static void drop_left_polls(uint32_t fn)
++{
++	if (!channel_left)
++		return;
++	if (gsm0502_fncmp(fn, channel_left_fn) >= 0) {
++		channel_left = false;
++		return;
++	}
++	for (unsigned int i = 0; i < ARRAY_SIZE(g_rlcmac_ctx->sched.ulc); i++) {
++		struct gprs_rlcmac_pdch_ulc *ulc = g_rlcmac_ctx->sched.ulc[i];
++		struct rb_node *last;
++
++		while ((last = rb_last(&ulc->tree_root))) {
++			struct gprs_rlcmac_pdch_ulc_node *poll =
++				container_of(last, struct gprs_rlcmac_pdch_ulc_node, node);
++
++			if (gsm0502_fncmp(poll->fn, channel_left_fn) < 0)
++				break;
++			gprs_rlcmac_pdch_ulc_release_node(ulc, poll);
++		}
++	}
++}
++
+ static int gprs_rlcmac_handle_pkt_dl_ass(const struct gprs_rlcmac_dl_block_ind *dlbi)
+ {
+ 	struct gprs_rlcmac_tbf *tbf = NULL;
+ 	struct gprs_rlcmac_entity *gre = NULL;
+-	const RlcMacDownlink_t *dl_block = &dlbi->dl_block;
+-	const Packet_Downlink_Assignment_t *dlass = &dl_block->u.Packet_Downlink_Assignment;
+-	struct tbf_start_ev_rx_pacch_pkt_ass_ctx ev_data;
++	const Packet_Downlink_Assignment_t *dlass = &dlbi->dl_block.u.Packet_Downlink_Assignment;
++	struct tbf_start_ev_rx_pacch_pkt_ass_ctx ev_data = {0};
++	struct pacch_ass ass = {
++		.dlbi = dlbi,
++		.freq = dlass->Exist_Frequency_Parameters ? &dlass->Frequency_Parameters : NULL,
++		.start = dlass->Exist_TBF_Starting_Time ? &dlass->TBF_Starting_Time : NULL,
++	};
+ 	int rc;
+ 
+ 	/* Attempt to find relevant MS in assignment state from ID (set "gre" ptr): */
+@@ -948,29 +1169,49 @@ static int gprs_rlcmac_handle_pkt_dl_ass(const struct gprs_rlcmac_dl_block_ind *
+ 		return -ENOENT;
+ 	}
+ 
++	/* What the EL71 does with one it can't use: A0E0E622, A0D8DBCE. */
++	if (!dlass->TIMESLOT_ALLOCATION) {
++		LOGGRE(gre, LOGL_NOTICE, "Rx Pkt DL ASS without a timeslot: ignored\n");
++		return -EINVAL;
++	}
++	if (!dlass->Exist_DOWNLINK_TFI_ASSIGNMENT) {
++		LOGGRE(gre, LOGL_NOTICE, "Rx Pkt DL ASS without a TFI\n");
++		gprs_rlcmac_entity_release_dl_tbf(gre);
++		return -EINVAL;
++	}
++	ass.slots = dlass->TIMESLOT_ALLOCATION | ul_alloc_slots(ul_alloc(gre));
++	ass.moves = !ul_alloc(gre);
++	rc = accept_assignment(&ass);
++	if (rc < 0) {
++		if (rc == -ENOTSUP)
++			gprs_rlcmac_entity_release_dl_tbf(gre);
++		else if (rc != -EBUSY)
++			gprs_rlcmac_entity_release_tbfs(gre);
++		return rc;
++	}
++
++	ev_data.start_fn = ass.start_fn;
++	/* The blocks of the TBF that runs go on until then. */
++	ev_data.wait = ass.wait || gre->dl_tbf;
++	/* 11.2.7: CONTROL_ACK is set for a new TBF after one whose T3192 runs (EL71 A0E0F394). */
++	ev_data.keep = !dlass->CONTROL_ACK;
++	ev_data.alloc.dl_tfi = dlass->DOWNLINK_TFI_ASSIGNMENT;
++	for (unsigned int i = 0; i < ARRAY_SIZE(ev_data.alloc.ts); i++) {
++		ev_data.alloc.ts[i].allocated = dlass->TIMESLOT_ALLOCATION & (0x80 >> i);
++		ev_data.alloc.num_ts += ev_data.alloc.ts[i].allocated;
++	}
++
++	param_start(ass.start_fn);
+ 	update_ta(dlass->Packet_Timing_Advance.Exist_TIMING_ADVANCE_VALUE,
+ 		  dlass->Packet_Timing_Advance.TIMING_ADVANCE_VALUE);
+-	set_ta_index(TAI_DL, dlass->Packet_Timing_Advance.Exist_IndexAndtimeSlot,
+-		     dlass->Packet_Timing_Advance.TIMING_ADVANCE_INDEX,
+-		     dlass->Packet_Timing_Advance.TIMING_ADVANCE_TIMESLOT_NUMBER);
+-	use_ta_index(gre->ul_tbf, true);
+ 	if (dlass->Exist_Power_Control_Parameters)
+ 		update_power_slots(&dlass->Power_Control_Parameters);
++	param_start(UINT32_MAX);
++	assigned_ta_index(gre, TAI_DL, ass.start_fn, &dlass->Packet_Timing_Advance);
+ 
+-	ev_data = (struct tbf_start_ev_rx_pacch_pkt_ass_ctx) {
+-		.ts_nr = dlbi->ts_nr,
+-		.fn = dlbi->fn,
+-		.dl_block = dl_block,
+-	};
+ 	rc = gprs_rlcmac_tbf_start_from_pacch(&gre->dl_tbf_dl_ass_fsm, &ev_data);
+-
+-	if (dl_block->SP) {
+-		uint32_t poll_fn = rrbp2fn(dlbi->fn, dl_block->RRBP);
+-		gprs_rlcmac_pdch_ulc_reserve(g_rlcmac_ctx->sched.ulc[dlbi->ts_nr],
+-					     poll_fn,
+-					     GPRS_RLCMAC_PDCH_ULC_POLL_DL_ASS,
+-					     gre);
+-	}
++	use_next_ta_index(gre);
++	answer_poll(dlbi, gre);
+ 
+ 	/* 9.3.2.6 Release of downlink Temporary Block Flow:
+ 	 * If the MS, [...] receives a PACKET DOWNLINK ASSIGNMENT with the Control Ack bit
+@@ -1018,7 +1259,7 @@ static int gprs_rlcmac_handle_pkt_ul_ack_nack(const struct gprs_rlcmac_dl_block_
+ 			set_ta_index(TAI_UL, common->Packet_Timing_Advance.Exist_IndexAndtimeSlot,
+ 				     common->Packet_Timing_Advance.TIMING_ADVANCE_INDEX,
+ 				     common->Packet_Timing_Advance.TIMING_ADVANCE_TIMESLOT_NUMBER);
+-			use_ta_index(true, ul_tbf->tbf.gre->dl_tbf);
++			use_ta_indexes(ul_tbf->tbf.gre);
+ 		}
+ 		if (common->Exist_Power_Control_Parameters)
+ 			update_power_slots(&common->Power_Control_Parameters);
+@@ -1032,10 +1273,58 @@ static int gprs_rlcmac_handle_pkt_ul_ack_nack(const struct gprs_rlcmac_dl_block_
+ 	return rc;
+ }
+ 
++/* A dynamic allocation's timeslots and USFs, and its power parameters. */
++static void dynamic_allocation(const Dynamic_Allocation_t *da, struct gprs_rlcmac_ul_tbf_allocation *alloc,
++			       uint8_t *alpha, uint8_t gammas[8])
++{
++	const Timeslot_Allocation_Power_Ctrl_Param_t *with_power = &da->u.Timeslot_Allocation_Power_Ctrl_Param;
++
++	*alpha = da->UnionType == 1 ? with_power->ALPHA : 0xff;
++	for (unsigned int tn = 0; tn < ARRAY_SIZE(alloc->ts); tn++) {
++		const bool exists = da->UnionType == 1 ? with_power->Slot[tn].Exist : da->u.Timeslot_Allocation[tn].Exist;
++
++		gammas[tn] = 0xff;
++		if (!exists)
++			continue;
++		alloc->ts[tn].allocated = true;
++		alloc->num_ts++;
++		if (da->UnionType == 1) {
++			alloc->ts[tn].usf = with_power->Slot[tn].USF_TN;
++			gammas[tn] = with_power->Slot[tn].GAMMA_TN;
++		} else {
++			alloc->ts[tn].usf = da->u.Timeslot_Allocation[tn].USF_TN;
++		}
++	}
++}
++
++/* The uplink TBF that an assignment can change (EL71 A0E0E622): one that sends, or waits for its start.
++ * NULL: none, or one that ends. */
++static const struct gprs_rlcmac_ul_tbf_allocation *running_ul_alloc(const struct gprs_rlcmac_entity *gre)
++{
++	switch (gprs_rlcmac_tbf_ul_ass_state(gre->ul_tbf)) {
++	case GPRS_RLCMAC_TBF_UL_ASS_ST_WAIT_TBF_STARTING_TIME1:
++		return gre->ul_tbf->ul_ass_fsm.sba ? NULL : ul_alloc(gre);
++	case GPRS_RLCMAC_TBF_UL_ASS_ST_WAIT_TBF_STARTING_TIME2:
++		return ul_alloc(gre);
++	case GPRS_RLCMAC_TBF_UL_ASS_ST_IDLE:
++		return gprs_rlcmac_tbf_ul_state(gre->ul_tbf) == GPRS_RLCMAC_TBF_UL_ST_FLOW ||
++		       gprs_rlcmac_tbf_ul_state(gre->ul_tbf) == GPRS_RLCMAC_TBF_UL_ST_FINISHED ? ul_alloc(gre) : NULL;
++	default:
++		return NULL;
++	}
++}
++
+ static int gprs_rlcmac_handle_pkt_ul_ass(const struct gprs_rlcmac_dl_block_ind *dlbi)
+ {
+ 	struct gprs_rlcmac_entity *gre = NULL;
+ 	const Packet_Uplink_Assignment_t *ulass = &dlbi->dl_block.u.Packet_Uplink_Assignment;
++	const PUA_GPRS_t *gprs = &ulass->u.PUA_GPRS_Struct;
++	const Dynamic_Allocation_t *da = &gprs->u.Dynamic_Allocation;
++	const struct gprs_rlcmac_ul_tbf_allocation *running;
++	struct tbf_ul_ass_ev_rx_pkt_ul_ass_ctx ev_data = {0};
++	struct pacch_ass ass = {.dlbi = dlbi};
++	uint8_t alpha, gammas[8];
++	bool requested;
+ 	int rc;
+ 
+ 	/* Attempt to find relevant MS owning UL TBF in assignment state from ID (set "gre" ptr): */
+@@ -1049,7 +1338,7 @@ static int gprs_rlcmac_handle_pkt_ul_ass(const struct gprs_rlcmac_dl_block_ind *
+ 	case 2: /* TQI */
+ 	case 3: /* Packet_Request_Reference */
+ 		LOGRLCMAC(LOGL_NOTICE, "TS=%u FN=%u Rx Pkt UL ASS: HANDLING OF ID=%u NOT IMPLEMENTED!\n",
+-			  ulass->ID.UnionType, dlbi->ts_nr, dlbi->fn);
++			  dlbi->ts_nr, dlbi->fn, ulass->ID.UnionType);
+ 		break;
+ 	}
+ 
+@@ -1058,40 +1347,67 @@ static int gprs_rlcmac_handle_pkt_ul_ass(const struct gprs_rlcmac_dl_block_ind *
+ 			  dlbi->ts_nr, dlbi->fn);
+ 		return -ENOENT;
+ 	}
+-
+-	if (ulass->UnionType == 0) {
+-		const PUA_GPRS_t *gprs = &ulass->u.PUA_GPRS_Struct;
+-
+-		update_ta(gprs->Packet_Timing_Advance.Exist_TIMING_ADVANCE_VALUE,
+-			  gprs->Packet_Timing_Advance.TIMING_ADVANCE_VALUE);
+-		set_ta_index(TAI_UL, gprs->Packet_Timing_Advance.Exist_IndexAndtimeSlot,
+-			     gprs->Packet_Timing_Advance.TIMING_ADVANCE_INDEX,
+-			     gprs->Packet_Timing_Advance.TIMING_ADVANCE_TIMESLOT_NUMBER);
+-		use_ta_index(true, gre->dl_tbf);
+-		if (gprs->UnionType == 1 && gprs->u.Dynamic_Allocation.UnionType == 1) {
+-			const Timeslot_Allocation_Power_Ctrl_Param_t *slots =
+-				&gprs->u.Dynamic_Allocation.u.Timeslot_Allocation_Power_Ctrl_Param;
+-			uint8_t gammas[8];
+-
+-			for (unsigned int i = 0; i < ARRAY_SIZE(gammas); i++)
+-				gammas[i] = slots->Slot[i].Exist ? slots->Slot[i].GAMMA_TN : 0xff;
+-			update_power(slots->ALPHA, gammas);
+-		} else if (gprs->UnionType == 2 &&
+-			   gprs->u.Single_Block_Allocation.Exist_ALPHA_and_GAMMA_TN) {
+-			update_power_slot(gprs->u.Single_Block_Allocation.TIMESLOT_NUMBER, true,
+-					  gprs->u.Single_Block_Allocation.ALPHA,
+-					  gprs->u.Single_Block_Allocation.GAMMA_TN);
+-		}
+-	}
+-
+-	if (!gre->ul_tbf) {
+-		LOGGRE(gre, LOGL_INFO, "TS=%u FN=%u Rx Pkt UL ASS: MS has no UL TBF\n",
++	requested = gre->ul_tbf &&
++		    gprs_rlcmac_tbf_ul_ass_state(gre->ul_tbf) == GPRS_RLCMAC_TBF_UL_ASS_ST_WAIT_PKT_UL_ASS;
++	running = gre->ul_tbf ? running_ul_alloc(gre) : NULL;
++	if (!requested && !running) {
++		LOGGRE(gre, LOGL_INFO, "TS=%u FN=%u Rx Pkt UL ASS: MS has no UL TBF to assign\n",
+ 		       dlbi->ts_nr, dlbi->fn);
+ 		return -ENOENT;
+ 	}
+ 
+-	rc = gprs_rlcmac_ul_tbf_handle_pkt_ul_ass(gre->ul_tbf, dlbi);
++	rc = -ENOTSUP;
++	if (ulass->UnionType == 0 && gprs->UnionType == 1) {
++		dynamic_allocation(da, &ev_data.alloc, &alpha, gammas);
++		if (da->Exist_UPLINK_TFI_ASSIGNMENT)
++			ev_data.alloc.ul_tfi = da->UPLINK_TFI_ASSIGNMENT;
++		/* EL71 A0E0E622: what it leaves out stays as it is. */
++		if (running && !da->Exist_UPLINK_TFI_ASSIGNMENT)
++			ev_data.alloc.ul_tfi = running->ul_tfi;
++		if (running && !ev_data.alloc.num_ts) {
++			const uint8_t ul_tfi = ev_data.alloc.ul_tfi;
++
++			ev_data.alloc = *running;
++			ev_data.alloc.ul_tfi = ul_tfi;
++		}
++		if (ev_data.alloc.num_ts && (running || da->Exist_UPLINK_TFI_ASSIGNMENT))
++			rc = 0;
++	}
++	if (rc < 0) {
++		LOGGRE(gre, LOGL_NOTICE, "Rx Pkt UL ASS without a usable allocation: %s\n",
++		       running ? "ignored" : "TBF released");
++		if (!running)
++			gprs_rlcmac_ul_tbf_free(gre->ul_tbf);
++		return rc;
++	}
+ 
++	ass.freq = gprs->Exist_Frequency_Parameters ? &gprs->Frequency_Parameters : NULL;
++	ass.start = da->Exist_TBF_Starting_Time ? &da->TBF_Starting_Time : NULL;
++	ass.slots = ul_alloc_slots(&ev_data.alloc) | dl_slots(gre);
++	ass.moves = !dl_slots(gre);
++	rc = accept_assignment(&ass);
++	if (rc < 0) {
++		if (requested && (rc == -EBUSY || rc == -ENOTSUP))
++			gprs_rlcmac_ul_tbf_free(gre->ul_tbf);
++		else if (rc != -EBUSY)
++			gprs_rlcmac_entity_release_tbfs(gre);
++		return rc;
++	}
++	ev_data.tx_cs = gprs->CHANNEL_CODING_COMMAND + GPRS_RLCMAC_CS_1;
++	ev_data.start_fn = ass.start_fn;
++	ev_data.wait = ass.wait;
++
++	param_start(ass.start_fn);
++	update_ta(gprs->Packet_Timing_Advance.Exist_TIMING_ADVANCE_VALUE,
++		  gprs->Packet_Timing_Advance.TIMING_ADVANCE_VALUE);
++	if (da->UnionType == 1)
++		update_power(alpha, gammas);
++	param_start(UINT32_MAX);
++	assigned_ta_index(gre, TAI_UL, ass.start_fn, &gprs->Packet_Timing_Advance);
++
++	rc = gprs_rlcmac_ul_tbf_handle_pkt_ul_ass(gre->ul_tbf, &ev_data);
++	use_next_ta_index(gre);
++	answer_poll(dlbi, gre);
+ 	return rc;
+ }
+ 
+@@ -1133,10 +1449,7 @@ static int gprs_rlcmac_handle_pkt_tbf_release(const struct gprs_rlcmac_dl_block_
+ 		return -ENOENT;
+ 	LOGGRE(gre, LOGL_NOTICE, "TS=%u FN=%u Rx Pkt TBF Release: UL=%u DL=%u cause=%u\n",
+ 	       dlbi->ts_nr, dlbi->fn, ul, dl, msg->TBF_RELEASE_CAUSE);
+-	if (dlbi->dl_block.SP)
+-		gprs_rlcmac_pdch_ulc_reserve(g_rlcmac_ctx->sched.ulc[dlbi->ts_nr],
+-					     rrbp2fn(dlbi->fn, dlbi->dl_block.RRBP),
+-					     GPRS_RLCMAC_PDCH_ULC_POLL_DL_ASS, gre);
++	answer_poll(dlbi, gre);
+ 	/* As the EL71 (A0E0EE74): only the normal end of the uplink alone lets the LLC frame that is
+ 	 * being sent go out, and an uplink TBF that ends abnormally takes the other direction along. */
+ 	if (!ul)
+@@ -1148,24 +1461,6 @@ static int gprs_rlcmac_handle_pkt_tbf_release(const struct gprs_rlcmac_dl_block_
+ 	return 0;
+ }
+ 
+-static bool ul_alloc_keeps_slot(const struct gprs_rlcmac_ul_tbf_allocation *alloc, uint8_t available)
+-{
+-	for (unsigned int tn = 0; tn < ARRAY_SIZE(alloc->ts); tn++) {
+-		if (alloc->ts[tn].allocated && (available & (0x80 >> tn)))
+-			return true;
+-	}
+-	return false;
+-}
+-
+-static bool dl_alloc_keeps_slot(const struct gprs_rlcmac_dl_tbf_allocation *alloc, uint8_t available)
+-{
+-	for (unsigned int tn = 0; tn < ARRAY_SIZE(alloc->ts); tn++) {
+-		if (alloc->ts[tn].allocated && (available & (0x80 >> tn)))
+-			return true;
+-	}
+-	return false;
+-}
+-
+ /* TS 44.060 8.3, 11.2.15: the MS leaves the timeslots that are not in the message at once, the polls
+  * on them unanswered. It has one timeslot, so all that it does ends with it. */
+ static int gprs_rlcmac_handle_pkt_pdch_release(const struct gprs_rlcmac_dl_block_ind *dlbi)
+@@ -1184,10 +1479,10 @@ static int gprs_rlcmac_handle_pkt_pdch_release(const struct gprs_rlcmac_dl_block
+ 		const struct gprs_rlcmac_tbf_ul_ass_fsm_ctx *ul_ass = gre->ul_tbf ? &gre->ul_tbf->ul_ass_fsm : NULL;
+ 
+ 		if (gprs_rlcmac_tbf_start_pending(&gre->dl_tbf_dl_ass_fsm) &&
+-		    !dl_alloc_keeps_slot(&gre->dl_tbf_dl_ass_fsm.alloc, available))
++		    !(dl_slots(gre) & available))
+ 			gprs_rlcmac_tbf_dl_ass_fsm_drop(&gre->dl_tbf_dl_ass_fsm);
+ 		if (ul_ass && ul_ass->fi->state == GPRS_RLCMAC_TBF_UL_ASS_ST_WAIT_TBF_STARTING_TIME2 &&
+-		    !ul_alloc_keeps_slot(&ul_ass->phase2_alloc, available))
++		    !(ul_alloc_slots(&ul_ass->phase2_alloc) & available))
+ 			gprs_rlcmac_entity_release_tbfs(gre);
+ 		gprs_rlcmac_ta_index_ended(gre);
+ 	}
+@@ -1354,8 +1649,7 @@ static int gprs_rlcmac_handle_gprs_dl_data_block(const struct osmo_gprs_rlcmac_p
+ 	return rc;
+ }
+ 
+-int gprs_rlcmac_handle_gprs_dl_block(const struct osmo_gprs_rlcmac_prim *rlcmac_prim,
+-				     enum gprs_rlcmac_coding_scheme cs)
++static int handle_gprs_dl_block(const struct osmo_gprs_rlcmac_prim *rlcmac_prim, enum gprs_rlcmac_coding_scheme cs)
+ {
+ 	const struct gprs_rlcmac_rlc_dl_data_header *data_hdr = (const struct gprs_rlcmac_rlc_dl_data_header *)rlcmac_prim->l1ctl.pdch_data_ind.data;
+ 	/* Check block content (data vs ctrl) based on Payload Type: TS 44.060 10.4.7 */
+@@ -1378,3 +1672,20 @@ int gprs_rlcmac_handle_gprs_dl_block(const struct osmo_gprs_rlcmac_prim *rlcmac_
+ 		OSMO_ASSERT(0);
+ 	}
+ }
++
++int gprs_rlcmac_handle_gprs_dl_block(const struct osmo_gprs_rlcmac_prim *rlcmac_prim,
++				     enum gprs_rlcmac_coding_scheme cs)
++{
++	const uint32_t fn = rlcmac_prim->l1ctl.pdch_data_ind.fn;
++	struct gprs_rlcmac_entity *gre;
++	int rc;
++
++	gprs_rlcmac_ta_index_started(fn);
++	llist_for_each_entry(gre, &g_rlcmac_ctx->gre_list, entry) {
++		if (gprs_rlcmac_tbf_start_pending(&gre->dl_tbf_dl_ass_fsm))
++			gprs_rlcmac_tbf_start_fn_tick(&gre->dl_tbf_dl_ass_fsm, fn, rlcmac_prim->l1ctl.pdch_data_ind.ts_nr);
++	}
++	rc = handle_gprs_dl_block(rlcmac_prim, cs);
++	drop_left_polls(fn);
++	return rc;
++}
+--- a/src/rlcmac/sched.c
++++ b/src/rlcmac/sched.c
+@@ -293,10 +293,16 @@ static bool missed_single_block(const struct gprs_rlcmac_ul_tbf *ul_tbf,
+ 	       gsm0502_fncmp(bi->fn, ctx->tbf_starting_time) > 0;
+ }
+ 
++/* Frames from an RTS to the block it names */
++#define RTS_LEAD 9
++/* to the block that was received last: a downlink TBF gets its blocks up to the starting time of the next */
++#define DL_START_LEAD 13
++
+ static void rts_tick(const struct gprs_rlcmac_rts_block_ind *bi)
+ {
+ 	struct gprs_rlcmac_entity *gre;
+ 
++	gprs_rlcmac_ta_index_started(GSM_TDMA_FN_SUB(bi->fn, RTS_LEAD));
+ 	llist_for_each_entry(gre, &g_rlcmac_ctx->gre_list, entry) {
+ 		if (gre->ul_tbf && missed_single_block(gre->ul_tbf, bi)) {
+ 			LOGPTBFUL(gre->ul_tbf, LOGL_NOTICE, "Missed single block FN=%u at FN=%u TS=%u\n",
+@@ -305,7 +311,7 @@ static void rts_tick(const struct gprs_rlcmac_rts_block_ind *bi)
+ 		} else if (gre->ul_tbf && gprs_rlcmac_tbf_ul_ass_waiting_tbf_starting_time(gre->ul_tbf))
+ 			gprs_rlcmac_tbf_ul_ass_fn_tick(gre->ul_tbf, bi->fn, bi->ts);
+ 		if (gprs_rlcmac_tbf_start_pending(&gre->dl_tbf_dl_ass_fsm))
+-			gprs_rlcmac_tbf_start_fn_tick(&gre->dl_tbf_dl_ass_fsm, bi->fn, bi->ts);
++			gprs_rlcmac_tbf_start_fn_tick(&gre->dl_tbf_dl_ass_fsm, GSM_TDMA_FN_SUB(bi->fn, DL_START_LEAD), bi->ts);
+ 	}
+ }
+ 
+@@ -345,6 +351,11 @@ tx_msg:
+ 
+ ret_rc:
+ 	gprs_rlcmac_pdch_ulc_expire_fn(g_rlcmac_ctx->sched.ulc[bi->ts], bi->fn);
++	/* A timeslot the MS has left gets no RTS any more. */
++	for (unsigned int i = 0; i < ARRAY_SIZE(g_rlcmac_ctx->sched.ulc); i++) {
++		if (i != bi->ts)
++			gprs_rlcmac_pdch_ulc_expire_fn(g_rlcmac_ctx->sched.ulc[i], GSM_TDMA_FN_SUB(bi->fn, 1));
++	}
+ 	{
+ 		extern void gprs_rlcmac_check_page_release(void);
+ 		gprs_rlcmac_check_page_release();
+--- a/src/rlcmac/tbf_dl.c
++++ b/src/rlcmac/tbf_dl.c
+@@ -144,29 +144,31 @@ void gprs_rlcmac_dl_tbf_t3192_start(struct gprs_rlcmac_dl_tbf *dl_tbf)
+ 	osmo_timer_schedule(&dl_tbf->t3192, val_msec / 1000, (val_msec % 1000) * 1000);
+ }
+ 
+-static uint8_t dl_tbf_dl_slotmask(struct gprs_rlcmac_dl_tbf *dl_tbf)
++/* dl_tbf: NULL when the first one waits for its starting time. start_fn: UINT32_MAX for at once. */
++int gprs_rlcmac_dl_tbf_submit_configure_req(const struct gprs_rlcmac_dl_tbf *dl_tbf,
++					    const struct gprs_rlcmac_dl_tbf_allocation *alloc, uint32_t start_fn)
+ {
++	struct osmo_gprs_rlcmac_prim *rlcmac_prim;
+ 	uint8_t dl_slotmask = 0;
+ 
+-	for (unsigned int i = 0; i < ARRAY_SIZE(dl_tbf->cur_alloc.ts); i++) {
+-		if (dl_tbf->cur_alloc.ts[i].allocated)
++	for (unsigned int i = 0; i < ARRAY_SIZE(alloc->ts); i++) {
++		if (alloc->ts[i].allocated)
+ 			dl_slotmask |= (1 << i);
+ 	}
+-
+-	return dl_slotmask;
++	LOGRLCMAC(LOGL_INFO, "Send L1CTL-CFG_DL_TBF.req dl_slotmask=0x%02x dl_tfi=%u start_fn=%u\n",
++		  dl_slotmask, alloc->dl_tfi, start_fn);
++	rlcmac_prim = gprs_rlcmac_prim_alloc_l1ctl_cfg_dl_tbf_req(dl_tbf ? dl_tbf->tbf.nr : 0, dl_slotmask,
++								  alloc->dl_tfi);
++	rlcmac_prim->l1ctl.cfg_dl_tbf_req.start_fn = start_fn;
++	return gprs_rlcmac_prim_call_down_cb(rlcmac_prim);
+ }
+ 
+ int gprs_rlcmac_dl_tbf_configure_l1ctl(struct gprs_rlcmac_dl_tbf *dl_tbf)
+ {
+-	struct osmo_gprs_rlcmac_prim *rlcmac_prim;
+-	uint8_t dl_slotmask = dl_tbf_dl_slotmask(dl_tbf);
++	const struct gprs_rlcmac_tbf_dl_ass_fsm_ctx *ass = &dl_tbf->tbf.gre->dl_tbf_dl_ass_fsm;
+ 
+-	 LOGPTBFDL(dl_tbf, LOGL_INFO, "Send L1CTL-CFG_DL_TBF.req dl_slotmask=0x%02x dl_tfi=%u\n",
+-		   dl_slotmask, dl_tbf->cur_alloc.dl_tfi);
+-	rlcmac_prim = gprs_rlcmac_prim_alloc_l1ctl_cfg_dl_tbf_req(dl_tbf->tbf.nr,
+-								  dl_slotmask,
+-								  dl_tbf->cur_alloc.dl_tfi);
+-	return gprs_rlcmac_prim_call_down_cb(rlcmac_prim);
++	return gprs_rlcmac_dl_tbf_submit_configure_req(dl_tbf, &dl_tbf->cur_alloc, ass->tbf_starting_time_exists ?
++						       ass->tbf_starting_time : UINT32_MAX);
+ }
+ 
+ struct msgb *gprs_rlcmac_dl_tbf_create_pkt_dl_ack_nack(struct gprs_rlcmac_dl_tbf *dl_tbf,
+--- a/src/rlcmac/tbf_dl_ass_fsm.c
++++ b/src/rlcmac/tbf_dl_ass_fsm.c
+@@ -97,27 +97,14 @@ static int handle_imm_ass(struct gprs_rlcmac_tbf_dl_ass_fsm_ctx *ctx, const stru
+ 	return -EFAULT;
+ }
+ 
+-static int handle_pkt_dl_ass(struct gprs_rlcmac_tbf_dl_ass_fsm_ctx *ctx, const struct tbf_start_ev_rx_pacch_pkt_ass_ctx *d)
++static void handle_pkt_dl_ass(struct gprs_rlcmac_tbf_dl_ass_fsm_ctx *ctx, const struct tbf_start_ev_rx_pacch_pkt_ass_ctx *d)
+ {
+-
+-	const Packet_Downlink_Assignment_t *dlass = &d->dl_block->u.Packet_Downlink_Assignment;
+-
+-	if (dlass->Exist_DOWNLINK_TFI_ASSIGNMENT)
+-		ctx->alloc.dl_tfi = dlass->DOWNLINK_TFI_ASSIGNMENT;
+-	else
+-		ctx->alloc.dl_tfi = 0xff;
+-
+-	ctx->tbf_starting_time_exists = dlass->Exist_TBF_Starting_Time;
+-	if (ctx->tbf_starting_time_exists)
+-		ctx->tbf_starting_time = TBF_Starting_Frame_Number_to_fn(&dlass->TBF_Starting_Time, d->fn);
+-
+-	ctx->alloc.num_ts = 0;
+-	for (unsigned int i = 0; i < ARRAY_SIZE(ctx->alloc.ts); i++) {
+-		ctx->alloc.ts[i].allocated = (dlass->TIMESLOT_ALLOCATION >> (7 - i)) & 0x01;
+-		if (ctx->alloc.ts[i].allocated)
+-			ctx->alloc.num_ts++;
+-	}
+-	return 0;
++	ctx->alloc = d->alloc;
++	ctx->keep = d->keep;
++	ctx->tbf_starting_time_exists = true;
++	ctx->tbf_starting_time = d->start_fn;
++	tbf_dl_ass_fsm_state_chg(ctx->fi, d->wait ? GPRS_RLCMAC_TBF_DL_ASS_ST_WAIT_TBF_STARTING_TIME :
++						    GPRS_RLCMAC_TBF_DL_ASS_ST_COMPL);
+ }
+ 
+ static void st_idle_on_enter(struct osmo_fsm_inst *fi, uint32_t prev_state)
+@@ -127,6 +114,7 @@ static void st_idle_on_enter(struct osmo_fsm_inst *fi, uint32_t prev_state)
+ 	/* Reset state: */
+ 	ctx->tbf_starting_time_exists = false;
+ 	ctx->tbf_starting_time = 0;
++	ctx->keep = false;
+ 	ctx->ts_nr = 0;
+ 	memset(&ctx->alloc, 0, sizeof(ctx->alloc));
+ }
+@@ -135,7 +123,6 @@ static void st_idle(struct osmo_fsm_inst *fi, uint32_t event, void *data)
+ {
+ 	struct gprs_rlcmac_tbf_dl_ass_fsm_ctx *ctx = (struct gprs_rlcmac_tbf_dl_ass_fsm_ctx *)fi->priv;
+ 	struct tbf_start_ev_rx_ccch_imm_ass_ctx *ev_ccch_imm_ass;
+-	struct tbf_start_ev_rx_pacch_pkt_ass_ctx *ev_pacch_pkt_ass;
+ 
+ 	switch (event) {
+ 	case GPRS_RLCMAC_TBF_DL_ASS_EV_RX_CCCH_IMM_ASS:
+@@ -149,25 +136,25 @@ static void st_idle(struct osmo_fsm_inst *fi, uint32_t event, void *data)
+ 			tbf_dl_ass_fsm_state_chg(fi, GPRS_RLCMAC_TBF_DL_ASS_ST_COMPL);
+ 		break;
+ 	case GPRS_RLCMAC_TBF_DL_ASS_EV_RX_PACCH_PKT_ASS:
+-		ev_pacch_pkt_ass = (struct tbf_start_ev_rx_pacch_pkt_ass_ctx *)data;
+-		if (handle_pkt_dl_ass(ctx, ev_pacch_pkt_ass) < 0)
+-			return;
+-		if (ctx->tbf_starting_time_exists &&
+-		    gsm0502_fncmp(ctx->tbf_starting_time, ev_pacch_pkt_ass->fn) > 0)
+-			tbf_dl_ass_fsm_state_chg(fi, GPRS_RLCMAC_TBF_DL_ASS_ST_WAIT_TBF_STARTING_TIME);
+-		else
+-			tbf_dl_ass_fsm_state_chg(fi, GPRS_RLCMAC_TBF_DL_ASS_ST_COMPL);
++		handle_pkt_dl_ass(ctx, data);
+ 		break;
+ 	default:
+ 		OSMO_ASSERT(0);
+ 	}
+ }
+ 
++/* The lower layers change the channel at the starting time. */
++static void st_wait_tbf_starting_time_on_enter(struct osmo_fsm_inst *fi, uint32_t prev_state)
++{
++	struct gprs_rlcmac_tbf_dl_ass_fsm_ctx *ctx = (struct gprs_rlcmac_tbf_dl_ass_fsm_ctx *)fi->priv;
++
++	gprs_rlcmac_dl_tbf_submit_configure_req(ctx->gre->dl_tbf, &ctx->alloc, ctx->tbf_starting_time);
++}
++
+ static void st_wait_tbf_starting_time(struct osmo_fsm_inst *fi, uint32_t event, void *data)
+ {
+ 	struct gprs_rlcmac_tbf_dl_ass_fsm_ctx *ctx = (struct gprs_rlcmac_tbf_dl_ass_fsm_ctx *)fi->priv;
+ 	const struct tbf_start_ev_rx_ccch_imm_ass_ctx *ev_ccch_imm_ass;
+-	struct tbf_start_ev_rx_pacch_pkt_ass_ctx *ev_pacch_pkt_ass;
+ 
+ 	switch (event) {
+ 	case GPRS_RLCMAC_TBF_DL_ASS_EV_RX_CCCH_IMM_ASS:
+@@ -181,14 +168,7 @@ static void st_wait_tbf_starting_time(struct osmo_fsm_inst *fi, uint32_t event,
+ 			tbf_dl_ass_fsm_state_chg(fi, GPRS_RLCMAC_TBF_DL_ASS_ST_COMPL);
+ 		break;
+ 	case GPRS_RLCMAC_TBF_DL_ASS_EV_RX_PACCH_PKT_ASS:
+-		ev_pacch_pkt_ass = (struct tbf_start_ev_rx_pacch_pkt_ass_ctx *)data;
+-		if (handle_pkt_dl_ass(ctx, ev_pacch_pkt_ass) < 0)
+-			return;
+-		if (ctx->tbf_starting_time_exists &&
+-		    gsm0502_fncmp(ctx->tbf_starting_time, ev_pacch_pkt_ass->fn) > 0)
+-			tbf_dl_ass_fsm_state_chg(fi, GPRS_RLCMAC_TBF_DL_ASS_ST_WAIT_TBF_STARTING_TIME);
+-		else
+-			tbf_dl_ass_fsm_state_chg(fi, GPRS_RLCMAC_TBF_DL_ASS_ST_COMPL);
++		handle_pkt_dl_ass(ctx, data);
+ 		break;
+ 	case GPRS_RLCMAC_TBF_DL_ASS_EV_TBF_STARTING_TIME:
+ 		tbf_dl_ass_fsm_state_chg(fi, GPRS_RLCMAC_TBF_DL_ASS_ST_COMPL);
+@@ -204,6 +184,13 @@ static void st_compl_on_enter(struct osmo_fsm_inst *fi, uint32_t prev_state)
+ 	struct gprs_rlcmac_dl_tbf *old_dl_tbf, *new_dl_tbf;
+ 
+ 	old_dl_tbf = ctx->gre->dl_tbf;
++	if (ctx->keep && old_dl_tbf && gprs_rlcmac_tbf_dl_state(old_dl_tbf) == GPRS_RLCMAC_TBF_DL_ST_FLOW) {
++		old_dl_tbf->cur_alloc = ctx->alloc;
++		gprs_rlcmac_dl_tbf_configure_l1ctl(old_dl_tbf);
++		gprs_rlcmac_dl_tbf_t3190_start(old_dl_tbf);
++		tbf_dl_ass_fsm_state_chg(fi, GPRS_RLCMAC_TBF_DL_ASS_ST_IDLE);
++		return;
++	}
+ 	new_dl_tbf = gprs_rlcmac_dl_tbf_alloc(ctx->gre);
+ 	if (!new_dl_tbf) {
+ 		/* No memory for it: the assignment is not acted on, as one never received. */
+@@ -261,6 +248,7 @@ static struct osmo_fsm_state tbf_dl_ass_fsm_states[] = {
+ 			X(GPRS_RLCMAC_TBF_DL_ASS_ST_WAIT_TBF_STARTING_TIME) |
+ 			X(GPRS_RLCMAC_TBF_DL_ASS_ST_COMPL),
+ 		.name = "WAIT_TBF_STARTING_TIME",
++		.onenter = st_wait_tbf_starting_time_on_enter,
+ 		.action = st_wait_tbf_starting_time,
+ 	},
+ 	[GPRS_RLCMAC_TBF_DL_ASS_ST_COMPL] = {
+--- a/src/rlcmac/tbf_ul.c
++++ b/src/rlcmac/tbf_ul.c
+@@ -245,6 +245,10 @@ bool gprs_rlcmac_ul_tbf_dummy_rts(const struct gprs_rlcmac_ul_tbf *ul_tbf, const
+ 		return false;
+ 	if (ul_tbf->cur_alloc.ts[bi->ts].usf != bi->usf)
+ 		return false;
++	/* From its start on another assignment holds, maybe on another timeslot. */
++	if (gprs_rlcmac_tbf_ul_ass_waiting_tbf_starting_time(ul_tbf) &&
++	    gsm0502_fncmp(bi->fn, ul_tbf->ul_ass_fsm.tbf_starting_time) >= 0)
++		return false;
+ 	return true;
+ }
+ 
+@@ -372,17 +376,9 @@ int gprs_rlcmac_ul_tbf_handle_pkt_ul_ack_nack(struct gprs_rlcmac_ul_tbf *ul_tbf,
+ }
+ 
+ int gprs_rlcmac_ul_tbf_handle_pkt_ul_ass(struct gprs_rlcmac_ul_tbf *ul_tbf,
+-					 const struct gprs_rlcmac_dl_block_ind *dlbi)
++					 const struct tbf_ul_ass_ev_rx_pkt_ul_ass_ctx *d)
+ {
+-	int rc;
+-	struct tbf_ul_ass_ev_rx_pkt_ul_ass_ctx d = {
+-		.ts_nr = dlbi->ts_nr,
+-		.fn = dlbi->fn,
+-		.dl_block = &dlbi->dl_block,
+-	};
+-
+-	rc = osmo_fsm_inst_dispatch(ul_tbf->ul_ass_fsm.fi, GPRS_RLCMAC_TBF_UL_ASS_EV_RX_PKT_UL_ASS, &d);
+-	return rc;
++	return osmo_fsm_inst_dispatch(ul_tbf->ul_ass_fsm.fi, GPRS_RLCMAC_TBF_UL_ASS_EV_RX_PKT_UL_ASS, (void *)d);
+ }
+ 
+ struct msgb *gprs_rlcmac_ul_tbf_dummy_create(struct gprs_rlcmac_ul_tbf *ul_tbf)
+--- a/src/rlcmac/tbf_ul_ass_fsm.c
++++ b/src/rlcmac/tbf_ul_ass_fsm.c
+@@ -193,73 +193,19 @@ static int handle_imm_ass(struct gprs_rlcmac_tbf_ul_ass_fsm_ctx *ctx, const stru
+ 	return -EFAULT;
+ }
+ 
+-static int handle_pkt_ul_ass(struct gprs_rlcmac_tbf_ul_ass_fsm_ctx *ctx, const struct tbf_ul_ass_ev_rx_pkt_ul_ass_ctx *d)
++/* Also for a TBF that runs already: it goes on with what it had until the starting time. */
++static void handle_pkt_ul_ass(struct gprs_rlcmac_tbf_ul_ass_fsm_ctx *ctx, const struct tbf_ul_ass_ev_rx_pkt_ul_ass_ctx *d)
+ {
++	struct osmo_fsm_inst *fi = ctx->fi;
++	const bool wait = d->wait || fi->state == GPRS_RLCMAC_TBF_UL_ASS_ST_WAIT_TBF_STARTING_TIME1;
+ 
+-	const Packet_Uplink_Assignment_t *ulass = &d->dl_block->u.Packet_Uplink_Assignment;
+-	uint8_t tn;
+-	const Timeslot_Allocation_t *ts_alloc;
+-	const Timeslot_Allocation_Power_Ctrl_Param_t *ts_alloc_pwr_ctl;
+-
+-	/* reset previous state: */
+-	memset(&ctx->phase2_alloc, 0, sizeof(ctx->phase2_alloc));
++	ctx->phase2_alloc = d->alloc;
++	ctx->phase2_tx_cs = d->tx_cs;
+ 	ctx->sba = false;
+-	ctx->tbf_starting_time_exists = false;
+-	ctx->tbf_starting_time = 0;
+-
+-	switch (ulass->UnionType) {
+-	case 0: /* ulass->u.PUA_GPRS_Struct.* (PUA_GPRS_t) */
+-		ctx->ul_tbf->tx_cs = ulass->u.PUA_GPRS_Struct.CHANNEL_CODING_COMMAND + 1;
+-		switch (ulass->u.PUA_GPRS_Struct.UnionType) {
+-		case 1: /* Dynamic Allocation (Dynamic_Allocation_t) */
+-			if (ulass->u.PUA_GPRS_Struct.u.Dynamic_Allocation.Exist_UPLINK_TFI_ASSIGNMENT)
+-				ctx->phase2_alloc.ul_tfi = ulass->u.PUA_GPRS_Struct.u.Dynamic_Allocation.UPLINK_TFI_ASSIGNMENT;
+-			/* TODO: P0, PR_MODE, USF_GRANULARITY, RLC_DATA_BLOCKS_GRANTED */
+-			ctx->tbf_starting_time_exists = ulass->u.PUA_GPRS_Struct.u.Dynamic_Allocation.Exist_TBF_Starting_Time;
+-			if (ctx->tbf_starting_time_exists)
+-				ctx->tbf_starting_time = TBF_Starting_Frame_Number_to_fn(&ulass->u.PUA_GPRS_Struct.u.Dynamic_Allocation.TBF_Starting_Time,
+-											 d->fn);
+-			switch (ulass->u.PUA_GPRS_Struct.u.Dynamic_Allocation.UnionType) {
+-			case 0: /* Timeslot_Allocation_t */
+-				ts_alloc = &ulass->u.PUA_GPRS_Struct.u.Dynamic_Allocation.u.Timeslot_Allocation[0];
+-				ctx->phase2_alloc.num_ts = 0;
+-				for (tn = 0; tn < 8; tn++) {
+-					ctx->phase2_alloc.ts[tn].allocated = ts_alloc[tn].Exist;
+-					if (ts_alloc[tn].Exist) {
+-						ctx->phase2_alloc.num_ts++;
+-						ctx->phase2_alloc.ts[tn].usf = ts_alloc[tn].USF_TN;
+-					}
+-				}
+-				break;
+-			case 1: /* Timeslot_Allocation_Power_Ctrl_Param_t */
+-				/* TODO: ALPHA, GAMMA */
+-				ts_alloc_pwr_ctl = &ulass->u.PUA_GPRS_Struct.u.Dynamic_Allocation.u.Timeslot_Allocation_Power_Ctrl_Param;
+-				ctx->phase2_alloc.num_ts = 0;
+-				for (tn = 0; tn < 8; tn++) {
+-					ctx->phase2_alloc.ts[tn].allocated = ts_alloc_pwr_ctl->Slot[tn].Exist;
+-					if (ts_alloc_pwr_ctl->Slot[tn].Exist) {
+-						ctx->phase2_alloc.num_ts++;
+-						ctx->phase2_alloc.ts[tn].usf = ts_alloc_pwr_ctl->Slot[tn].USF_TN;
+-					}
+-				}
+-				break;
+-			}
+-			break;
+-		case 2: /* Single Block Allocation */
+-			LOGPFSML(ctx->fi, LOGL_NOTICE, "Rx Pkt Ul Ass GPRS Single Block Allocation not supported!\n");
+-			return -ENOTSUP;
+-		case 0: /* Fixed Allocation */
+-			LOGPFSML(ctx->fi, LOGL_NOTICE, "Rx Pkt Ul Ass GPRS Fixed Allocation not supported!\n");
+-			return -ENOTSUP;
+-		}
+-		return 0;
+-	case 1: /* ulass->u.PUA_EGPRS_Struct.* (PUA_EGPRS_t) */
+-		LOGPFSML(ctx->fi, LOGL_NOTICE, "Rx Pkt Ul Ass EGPRS not supported!\n");
+-		return -ENOTSUP;
+-	}
+-
+-	OSMO_ASSERT(0);
+-	return -EFAULT;
++	ctx->tbf_starting_time_exists = true;
++	ctx->tbf_starting_time = d->start_fn;
++	tbf_ul_ass_fsm_state_chg(fi, wait ? GPRS_RLCMAC_TBF_UL_ASS_ST_WAIT_TBF_STARTING_TIME2 :
++					    GPRS_RLCMAC_TBF_UL_ASS_ST_COMPL);
+ }
+ 
+ static void st_idle_on_enter(struct osmo_fsm_inst *fi, uint32_t prev_state)
+@@ -298,6 +244,9 @@ static void st_idle(struct osmo_fsm_inst *fi, uint32_t event, void *data)
+ 		ctx->ass_type = GPRS_RLCMAC_TBF_UL_ASS_TYPE_2PHASE;
+ 		tbf_ul_ass_fsm_state_chg(fi, GPRS_RLCMAC_TBF_UL_ASS_ST_WAIT_PKT_UL_ASS);
+ 		break;
++	case GPRS_RLCMAC_TBF_UL_ASS_EV_RX_PKT_UL_ASS:
++		handle_pkt_ul_ass(ctx, data);
++		break;
+ 	default:
+ 		OSMO_ASSERT(0);
+ 	}
+@@ -377,6 +326,9 @@ static void st_wait_tbf_starting_time1(struct osmo_fsm_inst *fi, uint32_t event,
+ 		else
+ 			tbf_ul_ass_fsm_state_chg(fi, GPRS_RLCMAC_TBF_UL_ASS_ST_SCHED_PKT_RES_REQ);
+ 		break;
++	case GPRS_RLCMAC_TBF_UL_ASS_EV_RX_PKT_UL_ASS:
++		handle_pkt_ul_ass(ctx, data);
++		break;
+ 	default:
+ 		OSMO_ASSERT(0);
+ 	}
+@@ -402,41 +354,10 @@ static void st_sched_pkt_res_req(struct osmo_fsm_inst *fi, uint32_t event, void
+ static void st_wait_pkt_ul_ass(struct osmo_fsm_inst *fi, uint32_t event, void *data)
+ {
+ 	struct gprs_rlcmac_tbf_ul_ass_fsm_ctx *ctx = (struct gprs_rlcmac_tbf_ul_ass_fsm_ctx *)fi->priv;
+-	struct tbf_ul_ass_ev_rx_pkt_ul_ass_ctx *d;
+-	int rc;
+ 
+ 	switch (event) {
+ 	case GPRS_RLCMAC_TBF_UL_ASS_EV_RX_PKT_UL_ASS:
+-		d = data;
+-		rc = handle_pkt_ul_ass(ctx, d);
+-		if (rc < 0 || ctx->phase2_alloc.num_ts == 0) {
+-			LOGPFSML(fi, LOGL_ERROR, "Rx Pkt Ul Ass without a usable allocation: TBF released\n");
+-			gprs_rlcmac_ul_tbf_free(ctx->ul_tbf);
+-			return;
+-		}
+-		// TODO: what to do if Pkt_ul_ass is "reject"? need to check spec, depending on cause.
+-		/* If RRBP contains valid data, schedule a response (PKT CONTROL ACK or PKT RESOURCE REQ). */
+-		if (d->dl_block->SP) {
+-			uint32_t poll_fn = rrbp2fn(d->fn, d->dl_block->RRBP);
+-			uint32_t next_blk = fn_next_block(fn_next_block(poll_fn));
+-			gprs_rlcmac_pdch_ulc_reserve(g_rlcmac_ctx->sched.ulc[d->ts_nr], poll_fn,
+-						GPRS_RLCMAC_PDCH_ULC_POLL_UL_ASS,
+-						ul_tbf_as_tbf(ctx->ul_tbf));
+-			/* We need to wait at least until sending the PKT CTRL
+-			 * ACK (in the old CTRL TS) before completing the
+-			 * assignment and using the new TS assignment. */
+-			if (!ctx->tbf_starting_time_exists || gsm0502_fncmp(ctx->tbf_starting_time, next_blk) < 0) {
+-				ctx->tbf_starting_time_exists = true;
+-				ctx->tbf_starting_time = next_blk;
+-			}
+-		}
+-
+-		if (ctx->tbf_starting_time_exists &&
+-		    gsm0502_fncmp(ctx->tbf_starting_time, d->fn) > 0) {
+-			tbf_ul_ass_fsm_state_chg(fi, GPRS_RLCMAC_TBF_UL_ASS_ST_WAIT_TBF_STARTING_TIME2);
+-		} else {
+-			tbf_ul_ass_fsm_state_chg(fi, GPRS_RLCMAC_TBF_UL_ASS_ST_COMPL);
+-		}
++		handle_pkt_ul_ass(ctx, data);
+ 		break;
+ 	default:
+ 		OSMO_ASSERT(0);
+@@ -456,62 +377,14 @@ static void st_wait_tbf_starting_time2_on_enter(struct osmo_fsm_inst *fi, uint32
+ static void st_wait_tbf_starting_time2(struct osmo_fsm_inst *fi, uint32_t event, void *data)
+ {
+ 	struct gprs_rlcmac_tbf_ul_ass_fsm_ctx *ctx = (struct gprs_rlcmac_tbf_ul_ass_fsm_ctx *)fi->priv;
+-	struct tbf_ul_ass_ev_rx_pkt_ul_ass_ctx *d;
+-	struct tbf_ul_ass_ev_create_rlcmac_msg_ctx *data_ctx;
+-	int rc;
+ 
+ 	switch (event) {
+ 	case GPRS_RLCMAC_TBF_UL_ASS_EV_RX_PKT_UL_ASS:
+-		d = data;
+-		rc = handle_pkt_ul_ass(ctx, d);
+-		if (rc < 0 || ctx->phase2_alloc.num_ts == 0) {
+-			LOGPFSML(fi, LOGL_ERROR, "Rx Pkt Ul Ass without a usable allocation: TBF released\n");
+-			gprs_rlcmac_ul_tbf_free(ctx->ul_tbf);
+-			return;
+-		}
+-		// TODO: what to do if Pkt_ul_ass is "reject"? need to check spec, depending on cause.
+-		/* If RRBP contains valid data, schedule a response (PKT CONTROL ACK or PKT RESOURCE REQ). */
+-		if (d->dl_block->SP) {
+-			uint32_t poll_fn = rrbp2fn(d->fn, d->dl_block->RRBP);
+-			uint32_t next_blk = fn_next_block(poll_fn);
+-			/* FIXME: double fn_next_block() here is to delay
+-			* release of old TS late enough so that the PKT CTRL ACK
+-			* is transmitted. This is wrong since we basically lose
+-			* the first TS in the new TBF, but otherwise lower layers
+-			* may free the lchan while last burst of the last block is
+-			* still not transmitted... IMHO lower layers need to be
+-			* fixed to delay closing the lchan until all the
+-			* blocks/bursts enqueued are transmitted... */
+-			next_blk = fn_next_block(next_blk);
+-			gprs_rlcmac_pdch_ulc_reserve(g_rlcmac_ctx->sched.ulc[d->ts_nr], poll_fn,
+-						GPRS_RLCMAC_PDCH_ULC_POLL_UL_ASS,
+-						ul_tbf_as_tbf(ctx->ul_tbf));
+-			/* We need to wait at least until sending the PKT CTRL
+-			 * ACK (in the old CTRL TS) before completing the
+-			 * assignment and using the new TS assignment. */
+-			if (!ctx->tbf_starting_time_exists || gsm0502_fncmp(ctx->tbf_starting_time, next_blk) < 0) {
+-				ctx->tbf_starting_time_exists = true;
+-				ctx->tbf_starting_time = next_blk;
+-			}
+-		}
+-
+-		if (ctx->tbf_starting_time_exists &&
+-		    gsm0502_fncmp(ctx->tbf_starting_time, d->fn) > 0) {
+-			tbf_ul_ass_fsm_state_chg(fi, GPRS_RLCMAC_TBF_UL_ASS_ST_WAIT_TBF_STARTING_TIME2);
+-		} else {
+-			tbf_ul_ass_fsm_state_chg(fi, GPRS_RLCMAC_TBF_UL_ASS_ST_COMPL);
+-		}
++		handle_pkt_ul_ass(ctx, data);
+ 		break;
+ 	case GPRS_RLCMAC_TBF_UL_ASS_EV_TBF_STARTING_TIME:
+ 		tbf_ul_ass_fsm_state_chg(fi, GPRS_RLCMAC_TBF_UL_ASS_ST_COMPL);
+ 		break;
+-	case GPRS_RLCMAC_TBF_UL_ASS_EV_CREATE_RLCMAC_MSG:
+-		data_ctx = (struct tbf_ul_ass_ev_create_rlcmac_msg_ctx *)data;
+-		LOGPFSML(fi, LOGL_INFO, "TS=%u FN=%u Tx Pkt Ctrl Ack\n", data_ctx->ts, data_ctx->fn);
+-		data_ctx->msg = gprs_rlcmac_gre_create_pkt_ctrl_ack(ul_tbf_as_tbf(ctx->ul_tbf)->gre);
+-		if (!data_ctx->msg)
+-			return;
+-		break;
+ 	default:
+ 		OSMO_ASSERT(0);
+ 	}
+@@ -522,10 +395,13 @@ static void st_compl_on_enter(struct osmo_fsm_inst *fi, uint32_t prev_state)
+ 	struct gprs_rlcmac_tbf_ul_ass_fsm_ctx *ctx = (struct gprs_rlcmac_tbf_ul_ass_fsm_ctx *)fi->priv;
+ 
+ 	/* Update TBF with allocated content: */
+-	if (ctx->ass_type == GPRS_RLCMAC_TBF_UL_ASS_TYPE_1PHASE)
++	if (prev_state == GPRS_RLCMAC_TBF_UL_ASS_ST_WAIT_CCCH_IMM_ASS ||
++	    prev_state == GPRS_RLCMAC_TBF_UL_ASS_ST_WAIT_TBF_STARTING_TIME1) {
+ 		memcpy(&ctx->ul_tbf->cur_alloc, &ctx->phase1_alloc, sizeof(ctx->phase1_alloc));
+-	else
++	} else {
+ 		memcpy(&ctx->ul_tbf->cur_alloc, &ctx->phase2_alloc, sizeof(ctx->phase2_alloc));
++		ctx->ul_tbf->tx_cs = ctx->phase2_tx_cs;
++	}
+ 	/* Inform the main TBF state about the assignment completed: */
+ 	osmo_fsm_inst_dispatch(ctx->ul_tbf->state_fsm.fi, GPRS_RLCMAC_TBF_UL_EV_UL_ASS_COMPL, NULL);
+ 	/* Go back to IDLE state. */
+@@ -537,11 +413,14 @@ static struct osmo_fsm_state tbf_ul_ass_fsm_states[] = {
+ 		.in_event_mask =
+ 			X(GPRS_RLCMAC_TBF_UL_ASS_EV_START) |
+ 			X(GPRS_RLCMAC_TBF_UL_ASS_EV_START_DIRECT_2PHASE) |
+-			X(GPRS_RLCMAC_TBF_UL_ASS_EV_START_FROM_DL_TBF),
++			X(GPRS_RLCMAC_TBF_UL_ASS_EV_START_FROM_DL_TBF) |
++			X(GPRS_RLCMAC_TBF_UL_ASS_EV_RX_PKT_UL_ASS),
+ 		.out_state_mask =
+ 			X(GPRS_RLCMAC_TBF_UL_ASS_ST_WAIT_CCCH_IMM_ASS) |
+ 			X(GPRS_RLCMAC_TBF_UL_ASS_ST_SCHED_PKT_RES_REQ) |
+-			X(GPRS_RLCMAC_TBF_UL_ASS_ST_WAIT_PKT_UL_ASS),
++			X(GPRS_RLCMAC_TBF_UL_ASS_ST_WAIT_PKT_UL_ASS) |
++			X(GPRS_RLCMAC_TBF_UL_ASS_ST_WAIT_TBF_STARTING_TIME2) |
++			X(GPRS_RLCMAC_TBF_UL_ASS_ST_COMPL),
+ 		.name = "IDLE",
+ 		.onenter = st_idle_on_enter,
+ 		.action = st_idle,
+@@ -560,9 +439,11 @@ static struct osmo_fsm_state tbf_ul_ass_fsm_states[] = {
+ 	[GPRS_RLCMAC_TBF_UL_ASS_ST_WAIT_TBF_STARTING_TIME1] = {
+ 		.in_event_mask =
+ 			X(GPRS_RLCMAC_TBF_UL_ASS_EV_RX_CCCH_IMM_ASS) |
++			X(GPRS_RLCMAC_TBF_UL_ASS_EV_RX_PKT_UL_ASS) |
+ 			X(GPRS_RLCMAC_TBF_UL_ASS_EV_TBF_STARTING_TIME),
+ 		.out_state_mask =
+ 			X(GPRS_RLCMAC_TBF_UL_ASS_ST_WAIT_TBF_STARTING_TIME1) |
++			X(GPRS_RLCMAC_TBF_UL_ASS_ST_WAIT_TBF_STARTING_TIME2) |
+ 			X(GPRS_RLCMAC_TBF_UL_ASS_ST_SCHED_PKT_RES_REQ) |
+ 			X(GPRS_RLCMAC_TBF_UL_ASS_ST_COMPL),
+ 		.name = "WAIT_TBF_STARTING_TIME1",
+@@ -590,8 +471,7 @@ static struct osmo_fsm_state tbf_ul_ass_fsm_states[] = {
+ 	[GPRS_RLCMAC_TBF_UL_ASS_ST_WAIT_TBF_STARTING_TIME2] = {
+ 		.in_event_mask =
+ 			X(GPRS_RLCMAC_TBF_UL_ASS_EV_RX_PKT_UL_ASS) |
+-			X(GPRS_RLCMAC_TBF_UL_ASS_EV_TBF_STARTING_TIME) |
+-			X(GPRS_RLCMAC_TBF_UL_ASS_EV_CREATE_RLCMAC_MSG),
++			X(GPRS_RLCMAC_TBF_UL_ASS_EV_TBF_STARTING_TIME),
+ 		.out_state_mask =
+ 			X(GPRS_RLCMAC_TBF_UL_ASS_ST_SCHED_PKT_RES_REQ) |
+ 			X(GPRS_RLCMAC_TBF_UL_ASS_ST_WAIT_TBF_STARTING_TIME2) |
+--- a/src/rlcmac/tbf_ul_fsm.c
++++ b/src/rlcmac/tbf_ul_fsm.c
+@@ -66,8 +66,10 @@ static const struct osmo_tdef_state_timeout tbf_ul_fsm_timeouts[32] = {
+ 
+ static int configure_ul_tbf(const struct gprs_rlcmac_tbf_ul_fsm_ctx *ctx)
+ {
++	const struct gprs_rlcmac_tbf_ul_ass_fsm_ctx *ass = &ctx->ul_tbf->ul_ass_fsm;
++
+ 	return gprs_rlcmac_ul_tbf_submit_configure_req(ctx->ul_tbf, &ctx->ul_tbf->cur_alloc,
+-						       false, 0);
++						       ass->tbf_starting_time_exists, ass->tbf_starting_time);
+ }
+ 
+ static int release_ul_tbf(const struct gprs_rlcmac_tbf_ul_fsm_ctx *ctx)
+@@ -265,6 +267,9 @@ static void st_flow(struct osmo_fsm_inst *fi, uint32_t event, void *data)
+ 	case GPRS_RLCMAC_TBF_UL_EV_WINDOW_STALLED:
+ 		arm_T3182_if_needed(ctx);
+ 		break;
++	case GPRS_RLCMAC_TBF_UL_EV_UL_ASS_COMPL: /* The TBF goes on with other resources */
++		configure_ul_tbf(ctx);
++		break;
+ 	default:
+ 		OSMO_ASSERT(0);
+ 	}
+@@ -327,6 +332,9 @@ static void st_finished(struct osmo_fsm_inst *fi, uint32_t event, void *data)
+ 		}
+ #endif
+ 		break;
++	case GPRS_RLCMAC_TBF_UL_EV_UL_ASS_COMPL:
++		configure_ul_tbf(ctx);
++		break;
+ 	default:
+ 		OSMO_ASSERT(0);
+ 	}
+@@ -371,7 +379,8 @@ static struct osmo_fsm_state tbf_ul_fsm_states[] = {
+ 			X(GPRS_RLCMAC_TBF_UL_EV_N3104_MAX) |
+ 			X(GPRS_RLCMAC_TBF_UL_EV_RX_UL_ACK_NACK) |
+ 			X(GPRS_RLCMAC_TBF_UL_EV_LAST_UL_DATA_SENT) |
+-			X(GPRS_RLCMAC_TBF_UL_EV_WINDOW_STALLED),
++			X(GPRS_RLCMAC_TBF_UL_EV_WINDOW_STALLED) |
++			X(GPRS_RLCMAC_TBF_UL_EV_UL_ASS_COMPL),
+ 		.out_state_mask =
+ 			X(GPRS_RLCMAC_TBF_UL_ST_NEW) |
+ 			X(GPRS_RLCMAC_TBF_UL_ST_FINISHED),
+@@ -382,7 +391,8 @@ static struct osmo_fsm_state tbf_ul_fsm_states[] = {
+ 		.in_event_mask =
+ 			X(GPRS_RLCMAC_TBF_UL_EV_N3104_MAX) |
+ 			X(GPRS_RLCMAC_TBF_UL_EV_RX_UL_ACK_NACK) |
+-			X(GPRS_RLCMAC_TBF_UL_EV_LAST_UL_DATA_SENT),
++			X(GPRS_RLCMAC_TBF_UL_EV_LAST_UL_DATA_SENT) |
++			X(GPRS_RLCMAC_TBF_UL_EV_UL_ASS_COMPL),
+ 		.out_state_mask =
+ 			X(GPRS_RLCMAC_TBF_UL_ST_NEW) |
+ 			X(GPRS_RLCMAC_TBF_UL_ST_RELEASING),

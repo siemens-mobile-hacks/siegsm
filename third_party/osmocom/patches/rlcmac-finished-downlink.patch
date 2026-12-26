@@ -1,0 +1,31 @@
+rlcmac: a downlink TBF whose last block was received is reassigned as any other
+
+CONTROL_ACK is 1 when the network starts a new downlink TBF while T3192 runs (TS 44.060 11.2.7). With 0 it goes
+on with the old one: it missed the final PACKET DOWNLINK ACK/NACK. The phone began a new TBF, took the last
+block sent again as that one's first and never acknowledged the rest. Now the finished TBF gets the new
+resources, as in the EL71 (A0E0F394), and answers with the final acknowledgement again. T3192 stops and T3190
+starts (table 13.1; in the EL71 T3192 goes on), so a TBF with nothing more to say ends after 5 s.
+
+--- a/src/rlcmac/tbf_dl_ass_fsm.c
++++ b/src/rlcmac/tbf_dl_ass_fsm.c
+@@ -103,6 +103,11 @@ static void handle_pkt_dl_ass(struct gprs_rlcmac_tbf_dl_ass_fsm_ctx *ctx, const
+ 	ctx->keep = d->keep;
+ 	ctx->tbf_starting_time_exists = true;
+ 	ctx->tbf_starting_time = d->start_fn;
++	if (ctx->keep && ctx->gre->dl_tbf && osmo_timer_pending(&ctx->gre->dl_tbf->t3192)) {
++		/* TS 44.060 table 13.1: all of it is received, but the network goes on with it. */
++		osmo_timer_del(&ctx->gre->dl_tbf->t3192);
++		gprs_rlcmac_dl_tbf_t3190_start(ctx->gre->dl_tbf);
++	}
+ 	tbf_dl_ass_fsm_state_chg(ctx->fi, d->wait ? GPRS_RLCMAC_TBF_DL_ASS_ST_WAIT_TBF_STARTING_TIME :
+ 						    GPRS_RLCMAC_TBF_DL_ASS_ST_COMPL);
+ }
+@@ -184,7 +189,7 @@ static void st_compl_on_enter(struct osmo_fsm_inst *fi, uint32_t prev_state)
+ 	struct gprs_rlcmac_dl_tbf *old_dl_tbf, *new_dl_tbf;
+ 
+ 	old_dl_tbf = ctx->gre->dl_tbf;
+-	if (ctx->keep && old_dl_tbf && gprs_rlcmac_tbf_dl_state(old_dl_tbf) == GPRS_RLCMAC_TBF_DL_ST_FLOW) {
++	if (ctx->keep && old_dl_tbf) {
+ 		old_dl_tbf->cur_alloc = ctx->alloc;
+ 		gprs_rlcmac_dl_tbf_configure_l1ctl(old_dl_tbf);
+ 		gprs_rlcmac_dl_tbf_t3190_start(old_dl_tbf);

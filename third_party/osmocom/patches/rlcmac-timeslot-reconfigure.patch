@@ -1,0 +1,169 @@
+rlcmac: PACKET TIMESLOT RECONFIGURE
+
+The message gives an uplink and a downlink TBF new resources together (TS 44.060 8.1.1.1.2, 8.1.2.1, 11.2.31)
+and was ignored: the phone went on with the old timeslot and USF, which the network may give away. Both TBFs now
+change at the message's start, as after two assignments (rlcmac-assignment-in-transfer.patch), and the poll is
+answered on the old channel. It also answers a request for an uplink TBF.
+
+As in the EL71 (A0D910F8, A0D8DBCE, A0E0E622): a running TBF keeps the TFI that is left out. Without a timeslot
+in one of the directions, with a TFI missing for a new TBF, or with carriers or timeslots the MS can't use, both
+TBFs end. An EGPRS one is ignored.
+
+--- a/src/rlcmac/rlcmac.c
++++ b/src/rlcmac/rlcmac.c
+@@ -1136,6 +1136,27 @@ static void drop_left_polls(uint32_t fn)
+ 	}
+ }
+ 
++static void downlink_allocation(uint8_t slots, struct gprs_rlcmac_dl_tbf_allocation *alloc)
++{
++	for (unsigned int tn = 0; tn < ARRAY_SIZE(alloc->ts); tn++) {
++		alloc->ts[tn].allocated = slots & (0x80 >> tn);
++		alloc->num_ts += alloc->ts[tn].allocated;
++	}
++}
++
++static void release_acknowledged_downlink(struct gprs_rlcmac_entity *gre, bool control_ack)
++{
++	/* 9.3.2.6 Release of downlink Temporary Block Flow:
++	 * If the MS, [...] receives a PACKET DOWNLINK ASSIGNMENT with the Control Ack bit
++	 * set to '1' [...] while its timer T3192 is running, the MS shall stop timer T3192,
++	 * consider this downlink TBF released and act upon the new assignments.
++	 */
++	if (control_ack && gre->dl_tbf) {
++		if (osmo_timer_pending(&gre->dl_tbf->t3192))
++			gprs_rlcmac_dl_tbf_free(gre->dl_tbf);
++	}
++}
++
+ static int gprs_rlcmac_handle_pkt_dl_ass(const struct gprs_rlcmac_dl_block_ind *dlbi)
+ {
+ 	struct gprs_rlcmac_tbf *tbf = NULL;
+@@ -1196,10 +1217,7 @@ static int gprs_rlcmac_handle_pkt_dl_ass(const struct gprs_rlcmac_dl_block_ind *
+ 	/* 11.2.7: CONTROL_ACK is set for a new TBF after one whose T3192 runs (EL71 A0E0F394). */
+ 	ev_data.keep = !dlass->CONTROL_ACK;
+ 	ev_data.alloc.dl_tfi = dlass->DOWNLINK_TFI_ASSIGNMENT;
+-	for (unsigned int i = 0; i < ARRAY_SIZE(ev_data.alloc.ts); i++) {
+-		ev_data.alloc.ts[i].allocated = dlass->TIMESLOT_ALLOCATION & (0x80 >> i);
+-		ev_data.alloc.num_ts += ev_data.alloc.ts[i].allocated;
+-	}
++	downlink_allocation(dlass->TIMESLOT_ALLOCATION, &ev_data.alloc);
+ 
+ 	param_start(ass.start_fn);
+ 	update_ta(dlass->Packet_Timing_Advance.Exist_TIMING_ADVANCE_VALUE,
+@@ -1213,15 +1231,7 @@ static int gprs_rlcmac_handle_pkt_dl_ass(const struct gprs_rlcmac_dl_block_ind *
+ 	use_next_ta_index(gre);
+ 	answer_poll(dlbi, gre);
+ 
+-	/* 9.3.2.6 Release of downlink Temporary Block Flow:
+-	 * If the MS, [...] receives a PACKET DOWNLINK ASSIGNMENT with the Control Ack bit
+-	 * set to '1' [...] while its timer T3192 is running, the MS shall stop timer T3192,
+-	 * consider this downlink TBF released and act upon the new assignments.
+-	 */
+-	if (dlass->CONTROL_ACK && gre->dl_tbf) {
+-		if (osmo_timer_pending(&gre->dl_tbf->t3192))
+-			gprs_rlcmac_dl_tbf_free(gre->dl_tbf);
+-	}
++	release_acknowledged_downlink(gre, dlass->CONTROL_ACK);
+ 	return rc;
+ }
+ 
+@@ -1411,6 +1421,88 @@ static int gprs_rlcmac_handle_pkt_ul_ass(const struct gprs_rlcmac_dl_block_ind *
+ 	return rc;
+ }
+ 
++/* TS 44.060 8.1.1.1.2, 8.1.2.1, 11.2.31: both directions at once. */
++static int gprs_rlcmac_handle_pkt_ts_reconfigure(const struct gprs_rlcmac_dl_block_ind *dlbi)
++{
++	const Packet_Timeslot_Reconfigure_t *msg = &dlbi->dl_block.u.Packet_Timeslot_Reconfigure;
++	const PTR_GPRS_t *gprs = &msg->u.PTR_GPRS_Struct;
++	const Common_Timeslot_Reconfigure_t *common = &gprs->Common_Timeslot_Reconfigure_Data;
++	const Global_Packet_Timing_Advance_t *ta = &common->Global_Packet_Timing_Advance;
++	const Dynamic_Allocation_t *da = &gprs->u.Dynamic_Allocation;
++	struct gprs_rlcmac_entity *gre = find_gre_by_global_tfi(&msg->Global_TFI);
++	const struct gprs_rlcmac_ul_tbf_allocation *running;
++	struct tbf_ul_ass_ev_rx_pkt_ul_ass_ctx ul = {0};
++	struct tbf_start_ev_rx_pacch_pkt_ass_ctx dl = {0};
++	struct pacch_ass ass = {.dlbi = dlbi, .moves = true};
++	uint8_t alpha, gammas[8];
++	int rc;
++
++	/* An EGPRS one isn't for a GPRS TBF (EL71 A0D8DBCE). */
++	if (!gre || !gre->ul_tbf || msg->UnionType != 0 || gprs->UnionType != 0)
++		return -ENOENT;
++	running = running_ul_alloc(gre);
++	if (!running && gprs_rlcmac_tbf_ul_ass_state(gre->ul_tbf) != GPRS_RLCMAC_TBF_UL_ASS_ST_WAIT_PKT_UL_ASS)
++		return -ENOENT;
++
++	dynamic_allocation(da, &ul.alloc, &alpha, gammas);
++	downlink_allocation(common->DOWNLINK_TIMESLOT_ALLOCATION, &dl.alloc);
++	rc = ul.alloc.num_ts && dl.alloc.num_ts ? 0 : -EINVAL;
++	/* A running TBF without a new TFI keeps its own. */
++	if (common->Exist_UPLINK_TFI_ASSIGNMENT)
++		ul.alloc.ul_tfi = common->UPLINK_TFI_ASSIGNMENT;
++	else if (running)
++		ul.alloc.ul_tfi = running->ul_tfi;
++	else
++		rc = -EINVAL;
++	if (common->Exist_DOWNLINK_TFI_ASSIGNMENT)
++		dl.alloc.dl_tfi = common->DOWNLINK_TFI_ASSIGNMENT;
++	else if (gprs_rlcmac_tbf_start_pending(&gre->dl_tbf_dl_ass_fsm))
++		dl.alloc.dl_tfi = gre->dl_tbf_dl_ass_fsm.alloc.dl_tfi;
++	else if (gre->dl_tbf && !common->CONTROL_ACK)
++		dl.alloc.dl_tfi = gre->dl_tbf->cur_alloc.dl_tfi;
++	else
++		rc = -EINVAL;
++	if (rc == 0) {
++		ass.freq = common->Exist_Frequency_Parameters ? &common->Frequency_Parameters : NULL;
++		ass.start = da->Exist_TBF_Starting_Time ? &da->TBF_Starting_Time : NULL;
++		ass.slots = ul_alloc_slots(&ul.alloc) | common->DOWNLINK_TIMESLOT_ALLOCATION;
++		rc = accept_assignment(&ass);
++	}
++	if (rc < 0) {
++		LOGGRE(gre, LOGL_NOTICE, "Rx Pkt Timeslot Reconfigure without usable resources (%d)\n", rc);
++		if (rc != -EBUSY)
++			gprs_rlcmac_entity_release_tbfs(gre);
++		return rc;
++	}
++	ul.tx_cs = gprs->CHANNEL_CODING_COMMAND + GPRS_RLCMAC_CS_1;
++	ul.start_fn = dl.start_fn = ass.start_fn;
++	ul.wait = ass.wait;
++	dl.wait = ass.wait || gre->dl_tbf;
++	dl.keep = !common->CONTROL_ACK;
++
++	param_start(ass.start_fn);
++	update_ta(ta->Exist_TIMING_ADVANCE_VALUE, ta->TIMING_ADVANCE_VALUE);
++	if (da->UnionType == 1)
++		update_power(alpha, gammas);
++	param_start(UINT32_MAX);
++	assigned_ta_index(gre, TAI_UL, ass.start_fn, &(Packet_Timing_Advance_t){
++		.Exist_IndexAndtimeSlot = ta->Exist_UPLINK_TIMING_ADVANCE,
++		.TIMING_ADVANCE_INDEX = ta->UPLINK_TIMING_ADVANCE_INDEX,
++		.TIMING_ADVANCE_TIMESLOT_NUMBER = ta->UPLINK_TIMING_ADVANCE_TIMESLOT_NUMBER});
++	assigned_ta_index(gre, TAI_DL, ass.start_fn, &(Packet_Timing_Advance_t){
++		.Exist_IndexAndtimeSlot = ta->Exist_DOWNLINK_TIMING_ADVANCE,
++		.TIMING_ADVANCE_INDEX = ta->DOWNLINK_TIMING_ADVANCE_INDEX,
++		.TIMING_ADVANCE_TIMESLOT_NUMBER = ta->DOWNLINK_TIMING_ADVANCE_TIMESLOT_NUMBER});
++
++	rc = gprs_rlcmac_ul_tbf_handle_pkt_ul_ass(gre->ul_tbf, &ul);
++	if (rc == 0)
++		rc = gprs_rlcmac_tbf_start_from_pacch(&gre->dl_tbf_dl_ass_fsm, &dl);
++	use_next_ta_index(gre);
++	answer_poll(dlbi, gre);
++	release_acknowledged_downlink(gre, common->CONTROL_ACK);
++	return rc;
++}
++
+ /* TS 44.060 11.2.12: the message names the acknowledgement's format, whatever SI13 says. */
+ static int gprs_rlcmac_handle_pkt_polling_req(const struct gprs_rlcmac_dl_block_ind *dlbi)
+ {
+@@ -1578,6 +1670,9 @@ static int gprs_rlcmac_handle_gprs_dl_ctrl_block(const struct osmo_gprs_rlcmac_p
+ 	case OSMO_GPRS_RLCMAC_DL_MSGT_PACKET_UPLINK_ASSIGNMENT:
+ 		rc = gprs_rlcmac_handle_pkt_ul_ass(dlbi);
+ 		break;
++	case OSMO_GPRS_RLCMAC_DL_MSGT_PACKET_TIMESLOT_RECONFIGURE:
++		rc = gprs_rlcmac_handle_pkt_ts_reconfigure(dlbi);
++		break;
+ 	case OSMO_GPRS_RLCMAC_DL_MSGT_PACKET_POWER_CONTROL_TIMING_ADVANCE:
+ 		rc = gprs_rlcmac_handle_pkt_pwr_ctrl_ta(dlbi);
+ 		break;

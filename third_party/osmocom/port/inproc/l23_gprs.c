@@ -63,6 +63,7 @@
 #include <osmocom/core/utils.h>
 #include <osmocom/gprs/gmm/gmm_ms_fsm.h>
 #include <osmocom/gprs/gmm/gmm_private.h>
+#include <osmocom/gprs/rlcmac/rlcmac_private.h>
 #include <osmocom/gsm/lapdm.h>
 #include <osmocom/gsm/gsm48.h>
 #include <osmocom/gsm/protocol/gsm_08_58.h>
@@ -75,6 +76,7 @@
 #include "l23_apn.h"
 #include "l23_gprs_retry.h"
 #include "l23_packet_access.h"
+#include "l23_packet_carriers.h"
 #include "l23_ra_capability.h"
 #include <stdio.h>
 #include "l23_packet_page.h"
@@ -85,6 +87,10 @@ bool osmo_l23_packet_access_blocked(void);
 bool osmo_l23_packet_page(const Packet_Paging_Request_t *req);
 void osmo_l23_packet_ta(uint8_t ta);
 void osmo_l23_packet_ta_index(uint8_t index, uint8_t tn, bool wide);
+/* patches/rlcmac-assignment-in-transfer.patch */
+void osmo_l23_packet_param_start(uint32_t start_fn);
+void osmo_l23_packet_first_carriers(uint8_t hsn, const uint8_t *alloc, uint8_t len);
+int osmo_l23_packet_assignment(uint32_t start_fn, uint8_t slots, bool moves, const Frequency_Parameters_t *freq);
 /* patches/rlcmac-channel-quality.patch */
 void osmo_l23_packet_quality(uint8_t *c_value, uint8_t *sign_var, uint8_t i_level[8]);
 /* patches/mobile-packet-suspend.patch, patches/rlcmac-leave-channel.patch */
@@ -96,6 +102,9 @@ bool osmo_l23_gprs_ready(const struct osmocom_ms *ms);
 bool osmo_l23_gprs_cell_change_allowed(void);
 void osmo_l23_gprs_leave_cell(struct osmocom_ms *ms);
 bool osmo_l23_rlcmac_network_reselects(void);
+/* patches/rlcmac-n3102.patch, patches/mobile-deaf-packet-cell.patch */
+void osmo_l23_packet_cell_lost(void);
+void gsm322_packet_access_failed(struct osmocom_ms *ms);
 
 /* The APN node comes after the mobile app's last one (MODEM_APN_NODE, third_party/osmocom/
  * CMakeLists.txt): both apps' own first node is layer23's last plus one. */
@@ -222,6 +231,44 @@ void osmo_l23_packet_ta_index(uint8_t index, uint8_t tn, bool wide) {
 		(void)osmo_l1ctl_inproc_packet_ptcch(gprs_ms, &ptcch);
 }
 
+/* RLC/MAC's (patches/rlcmac-assignment-in-transfer.patch): the frame from which the advances, indexes
+ * and powers that follow hold, UINT32_MAX for at once. */
+void osmo_l23_packet_param_start(uint32_t start_fn) {
+	if (gprs_ms)
+		(void)osmo_l1ctl_inproc_packet_param_start(gprs_ms, start_fn);
+}
+
+/* The packet channel is established, hopping over alloc (len 0: not hopping). */
+void osmo_l23_packet_first_carriers(uint8_t hsn, const uint8_t *alloc, uint8_t len) {
+	l23_packet_first_carriers(hsn, alloc, len);
+}
+
+/* An assignment on the PACCH: slots are all timeslots in use after it (0x80: timeslot 0), moves: no other
+ * TBF goes on, freq: NULL when the carriers stay. The TBFs' configurations follow with the same start. */
+int osmo_l23_packet_assignment(uint32_t start_fn, uint8_t slots, bool moves, const Frequency_Parameters_t *freq) {
+	static struct osmo_l1ctl_packet_assignment a; /* layer23's thread alone */
+	const struct gsm322_cellsel *cs = gprs_ms ? &gprs_ms->cellsel : NULL;
+
+	if (!cs)
+		return -ENOTCONN;
+	/* Layer 1 has one timeslot. */
+	if (slots & (slots - 1))
+		return -ENOTSUP;
+	memset(&a, 0, sizeof(a));
+	a.start_fn = start_fn;
+	a.moves = moves;
+	if (freq) {
+		int rc = l23_packet_carriers(&cs->sel_si, cs->sel_arfcn,
+		                             g_rlcmac_ctx->si13_available ? &g_rlcmac_ctx->si13ro : NULL, freq, &a);
+
+		if (rc) {
+			LOGP(DRR, LOGL_NOTICE, "Packet assignment with unknown carriers (coding %u)\n", freq->UnionType);
+			return rc;
+		}
+	}
+	return osmo_l1ctl_inproc_packet_assignment(gprs_ms, &a);
+}
+
 /* RLC/MAC's (patches/rlcmac-power-control.patch): the uplink's power parameters. */
 void osmo_l23_packet_power(uint8_t alpha, const uint8_t gamma[8]) {
 	struct osmo_l1ctl_packet_power p = {.alpha = alpha, .cell_alpha = INPROC_POWER_KEEP};
@@ -308,6 +355,16 @@ bool osmo_l23_gprs_cell_change_allowed(void) {
 void osmo_l23_gprs_leave_cell(struct osmocom_ms *ms) {
 	if (ms == gprs_ms && grr_transfer(ms))
 		osmo_l23_rlcmac_leave_channel();
+}
+
+/* RLC/MAC's transfers fail in this cell (N3102): another one, if there is one, also when the network
+ * orders the reselections itself (TS 45.008 10.1.3.1). What waits is sent there, or here again. */
+void osmo_l23_packet_cell_lost(void) {
+	if (!gprs_ms)
+		return;
+	LOGP(DRR, LOGL_NOTICE, "The packet transfers fail in this cell\n");
+	osmo_l23_gprs_leave_cell(gprs_ms);
+	gsm322_packet_access_failed(gprs_ms);
 }
 
 /* A copy of an RSLms message to the packet FSM's callback (modem_grr_rslms_cb), which frees it. */

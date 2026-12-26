@@ -347,12 +347,7 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			l1_tx_param(m->param.tx_power, m->param.timing_advance);
 			break;
 		case GSM_L1_PDCH_PARAM_REQ:
-			l1_tx_pdch_param(m->pdch_param.tx_power, m->pdch_param.timing_advance);
-			if (m->pdch_param.has_ptcch)
-				l1_ptcch_set(&l1.ptcch, m->pdch_param.ptcch.index, m->pdch_param.ptcch.tn,
-				             m->pdch_param.ptcch.wide);
-			if (m->pdch_param.has_power)
-				l1_tx_pdch_power(&m->pdch_param.power);
+			l1_pdch_apply(m);
 			break;
 		case GSM_L1_CRYPTO_REQ:
 			l1.dm_cipher = m->crypto.algo;

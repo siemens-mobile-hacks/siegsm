@@ -186,7 +186,7 @@ included on their own.
 | Header | Content |
 |---|---|
 | `siegsm/siegsm.h` | version macros, `siegsm_version()`, `struct siegsm_config` with the event callbacks, `siegsm_init()` |
-| `siegsm/l1.h` | layer 1 lifecycle: `l1_start`, `l1_stop`, radio on/off (`l1_radio`, `l1_radio_set`, `l1_radio_initial`, `l1_radio_on`), tries left of the PIN, PIN2 and their PUKs and whether the PIN is on (`l1_pin_tries`, `l1_pin_on`), reports |
+| `siegsm/l1.h` | layer 1 lifecycle: `l1_start`, `l1_stop`, radio on/off (`l1_radio`, `l1_radio_off` with a limit for the detach, `l1_radio_set`, `l1_radio_initial`, `l1_radio_on`), tries left of the PIN, PIN2 and their PUKs and whether the PIN is on (`l1_pin_tries`, `l1_pin_on`), reports |
 | `siegsm/gsm_l1.h` | layer 1's own API (cells, measurements, channels, temperature state, SIM access through layer 1) |
 | `siegsm/sim.h` | SIM card: start, stop, APDU exchange, status with the ATR, preparing a reset |
 | `siegsm/l23/osmo_l23_status.h` | registration state |

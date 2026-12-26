@@ -20,6 +20,9 @@ static int test_clock(clockid_t id, struct timespec *now) {
 static atomic_int starts, stops, layer_up;
 static int refusal;
 static atomic_int detaching, waits;
+/* The network answers the detach after this many of the layer's turns; 0: never. */
+static atomic_int answer_after;
+static atomic_bool stuck, held; /* the layer doesn't come back from a turn */
 
 int gsm_l1_start(gsm_l1_indication_t cb, void *ctx) {
 	(void)ctx;
@@ -40,9 +43,14 @@ void gsm_l1_stop(void) {
 unsigned int gsm_l1_work(unsigned timeout_ms) {
 	(void)timeout_ms;
 	assert(layer_up);
+	while (stuck) {
+		held = true;
+		usleep(1000);
+	}
 	if (detaching) {
 		skipped_ms += 1000;
-		waits++;
+		if (++waits == answer_after)
+			detaching = 0;
 	}
 	usleep(2000);
 	return 0;
@@ -200,8 +208,8 @@ int main(void) {
 		pthread_mutex_lock(&radio_lock);
 		reset_held = true;
 		held_resets = 2;
-		pdch_tn = 3;
-		ul_slotmask = 8;
+		pdch.tn = 3;
+		pdch.ul = 8;
 		pm_parts = 1;
 		cbch_active = true;
 		pthread_mutex_unlock(&radio_lock);
@@ -212,7 +220,7 @@ int main(void) {
 		assert(!l1_radio_on() && l1_radio_set(true) == -ENOTCONN);
 		assert(l1_start() == 0);
 		assert(l1_radio_on() && starts == i + 2 && stops == i + 1);
-		assert(!reset_held && !held_resets && pdch_tn == GSM_L1_PDCH_NONE && !ul_slotmask);
+		assert(!reset_held && !held_resets && pdch.tn == GSM_L1_PDCH_NONE && !pdch.ul);
 		assert(!pm_parts && !cbch_active && !si_have[0]);
 	}
 	/* A detach that gets no answer holds the switch-off up for five seconds. */
@@ -220,6 +228,35 @@ int main(void) {
 	assert(l1_radio(false) == 0 && !l1_radio_on());
 	assert(waits == 5);
 	detaching = 0;
+	assert(l1_radio(true) == 0);
+	/* A caller with less time gives it less, and leaves the next one its five seconds. */
+	detaching = 1, waits = 0;
+	assert(l1_radio_off(2000) == 0 && !l1_radio_on());
+	assert(waits == 2);
+	detaching = 0;
+	assert(l1_radio(true) == 0);
+	detaching = 1, waits = 0;
+	assert(l1_radio(false) == 0 && waits == 5);
+	detaching = 0;
+	assert(l1_radio(true) == 0);
+	/* An answer ends the wait. */
+	detaching = 1, waits = 0, answer_after = 1;
+	assert(l1_radio_off(2000) == 0 && waits == 1);
+	answer_after = 0;
+	assert(l1_radio(true) == 0);
+	/* A layer that hangs doesn't hold the caller. */
+	struct timespec from, to;
+	clock_gettime(CLOCK_MONOTONIC, &from);
+	stuck = true;
+	while (!held)
+		usleep(1000);
+	assert(l1_radio_off(500) == -EIO);
+	clock_gettime(CLOCK_MONOTONIC, &to);
+	long ms = (to.tv_sec - from.tv_sec) * 1000 + (to.tv_nsec - from.tv_nsec) / 1000000;
+	assert(ms >= 500 && ms < 3500);
+	stuck = false;
+	while (l1_radio_on())
+		usleep(1000);
 	assert(l1_radio(true) == 0);
 	l1_stop();
 	while (layer_up)

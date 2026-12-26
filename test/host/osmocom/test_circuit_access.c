@@ -18,6 +18,14 @@ static unsigned left;
 
 bool osmo_l23_rlcmac_network_reselects(void) { return false; }
 void osmo_l23_rlcmac_leave_channel(void) { left++; }
+struct gprs_rlcmac_ctx *g_rlcmac_ctx;
+
+/* The channel is left before the cell selection looks at the packet FSM. */
+static unsigned lost;
+void gsm322_packet_access_failed(struct osmocom_ms *ms) {
+	assert(ms == gprs_ms && left == 1);
+	lost++;
+}
 
 static const struct gsm_l1_pdch_quality measured = {
         .c_value = 37, .sign_var = 11, .i_level = {0xFF, 3, 0xFF, 0xFF, 0, 0xFF, 0xFF, 15}};
@@ -67,5 +75,12 @@ int main(void) {
 	ms.grr_fi->state = GRR_ST_PACKET_TRANSFER;
 	osmo_l23_gprs_circuit_access(&ms);
 	assert(left == 1 && osmo_l23_packet_access_blocked());
+
+	left = 0;
+	osmo_l23_packet_cell_lost();
+	assert(left == 1 && lost == 1);
+	gprs_ms = NULL;
+	osmo_l23_packet_cell_lost();
+	assert(left == 1 && lost == 1);
 	return 0;
 }

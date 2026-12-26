@@ -1,0 +1,110 @@
+rlcmac: a timing advance index ends with its TBF
+
+The network gives the index of a TBF that ended to another MS, whose place on the PTCCH and whose timing
+advance the phone went on using until the packet channel's release. Now a TBF that ends takes its index
+with it, also one that is started again on the CCCH or that a request for a new one replaces; the other
+direction's counts then, or none (EL71 A0E0EA90). A TBF that only waits for its assignment has none.
+
+--- a/include/osmocom/gprs/rlcmac/gre.h
++++ b/include/osmocom/gprs/rlcmac/gre.h
+@@ -68,6 +68,7 @@ struct msgb *gprs_rlcmac_create_access_burst_ack(uint8_t ctrl_ack);
+ 
+ void gprs_rlcmac_entity_dl_tbf_freed(struct gprs_rlcmac_entity *gre, const struct gprs_rlcmac_dl_tbf *ul_tbf);
+ void gprs_rlcmac_entity_ul_tbf_freed(struct gprs_rlcmac_entity *gre, const struct gprs_rlcmac_ul_tbf *ul_tbf);
++void gprs_rlcmac_ta_index_ended(struct gprs_rlcmac_entity *gre);
+ 
+ 
+ #define LOGGRE(gre, level, fmt, args...) \
+--- a/src/rlcmac/gre.c
++++ b/src/rlcmac/gre.c
+@@ -123,6 +123,7 @@ void gprs_rlcmac_entity_dl_tbf_freed(struct gprs_rlcmac_entity *gre, const struc
+ 	}
+ 
+ 	gre->dl_tbf = NULL;
++	gprs_rlcmac_ta_index_ended(gre);
+ 
+ 	/* TS 44.060 8.1.2.5: the channel request in a PACKET DOWNLINK ACK/NACK got no answer while the
+ 	 * downlink TBF lasted. T3168 stops, and the access goes to the CCCH. A new downlink TBF that is
+@@ -163,10 +164,12 @@ void gprs_rlcmac_entity_ul_tbf_freed(struct gprs_rlcmac_entity *gre, const struc
+ 		 * reusing resources of old one). Nothing to do, simply wait for
+ 		 * new UL TBF to do its job.
+ 		 */
++		gprs_rlcmac_ta_index_ended(gre);
+ 		return;
+ 	}
+ 
+ 	gre->ul_tbf = NULL;
++	gprs_rlcmac_ta_index_ended(gre);
+ 
+ 	/* Nothing to do, dl_tbf will eventually trigger request for UL TBF PACCH assignment. */
+ 	if (gre->dl_tbf)
+--- a/src/rlcmac/rlcmac.c
++++ b/src/rlcmac/rlcmac.c
+@@ -334,6 +334,31 @@ static void use_ta_index(bool ul, bool dl)
+ 					 ta_index[i].tn, wide);
+ }
+ 
++static bool ul_assigned(const struct gprs_rlcmac_entity *gre)
++{
++	return gre->ul_tbf && (gre->ul_tbf->cur_alloc.num_ts > 0 ||
++			       gprs_rlcmac_tbf_ul_ass_waiting_tbf_starting_time(gre->ul_tbf));
++}
++
++static bool dl_assigned(struct gprs_rlcmac_entity *gre)
++{
++	return gre->dl_tbf || gprs_rlcmac_tbf_start_pending(&gre->dl_tbf_dl_ass_fsm);
++}
++
++/* An index ends with its TBF: the network gives it to another MS (EL71 A0E0EA90). */
++void gprs_rlcmac_ta_index_ended(struct gprs_rlcmac_entity *gre)
++{
++	const bool ul = ul_assigned(gre), dl = dl_assigned(gre);
++
++	if ((ul || ta_index[TAI_UL].index == TAI_NONE) && (dl || ta_index[TAI_DL].index == TAI_NONE))
++		return;
++	if (!ul)
++		set_ta_index(TAI_UL, false, 0, 0);
++	if (!dl)
++		set_ta_index(TAI_DL, false, 0, 0);
++	use_ta_index(ul, dl);
++}
++
+ /* The index of an IMMEDIATE ASSIGNMENT: no other TBF runs. */
+ static void first_ta_index(unsigned int direction, bool exists, uint8_t index, uint8_t tn)
+ {
+@@ -854,7 +879,7 @@ static int gprs_rlcmac_handle_pkt_pwr_ctrl_ta(const struct gprs_rlcmac_dl_block_
+ 	const Packet_Power_Control_Timing_Advance_t *msg = &dlbi->dl_block.u.Packet_Power_Control_Timing_Advance;
+ 	const Global_Packet_Timing_Advance_t *gta = NULL;
+ 	const Power_Control_Parameters_t *power = NULL;
+-	const struct gprs_rlcmac_entity *gre;
++	struct gprs_rlcmac_entity *gre;
+ 
+ 	if (msg->ID.UnionType != 0 || !(gre = find_gre_by_global_tfi(&msg->ID.u.Global_TFI)))
+ 		return -ENOENT;
+@@ -873,11 +898,13 @@ static int gprs_rlcmac_handle_pkt_pwr_ctrl_ta(const struct gprs_rlcmac_dl_block_
+ 	}
+ 	if (gta) {
+ 		update_ta(gta->Exist_TIMING_ADVANCE_VALUE, gta->TIMING_ADVANCE_VALUE);
+-		set_ta_index(TAI_UL, gta->Exist_UPLINK_TIMING_ADVANCE, gta->UPLINK_TIMING_ADVANCE_INDEX,
++		const bool ul = ul_assigned(gre), dl = dl_assigned(gre);
++
++		set_ta_index(TAI_UL, ul && gta->Exist_UPLINK_TIMING_ADVANCE, gta->UPLINK_TIMING_ADVANCE_INDEX,
+ 			     gta->UPLINK_TIMING_ADVANCE_TIMESLOT_NUMBER);
+-		set_ta_index(TAI_DL, gta->Exist_DOWNLINK_TIMING_ADVANCE, gta->DOWNLINK_TIMING_ADVANCE_INDEX,
++		set_ta_index(TAI_DL, dl && gta->Exist_DOWNLINK_TIMING_ADVANCE, gta->DOWNLINK_TIMING_ADVANCE_INDEX,
+ 			     gta->DOWNLINK_TIMING_ADVANCE_TIMESLOT_NUMBER);
+-		use_ta_index(gre->ul_tbf, gre->dl_tbf);
++		use_ta_index(ul, dl);
+ 	}
+ 	if (power)
+ 		update_power_slots(power);
+--- a/src/rlcmac/tbf_ul_fsm.c
++++ b/src/rlcmac/tbf_ul_fsm.c
+@@ -158,6 +158,7 @@ static void st_new_on_enter(struct osmo_fsm_inst *fi, uint32_t prev_state)
+ 	struct gprs_rlcmac_tbf_ul_fsm_ctx *ctx = (struct gprs_rlcmac_tbf_ul_fsm_ctx *)fi->priv;
+ 
+ 	memset(&ctx->ul_tbf->cur_alloc, 0, sizeof(ctx->ul_tbf->cur_alloc));
++	gprs_rlcmac_ta_index_ended(ctx->tbf->gre);
+ 	ctx->ul_tbf->n3104 = 0;
+ 	osmo_timer_del(&ctx->ul_tbf->t3180);
+ 
