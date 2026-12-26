@@ -150,24 +150,28 @@ static struct osmocom_ms *first_ms(void) {
 	return llist_first_entry(&ms_list, struct osmocom_ms, entity);
 }
 
-/* Check both when queueing and on the Layer23 thread. During limited
- * service the cell and card state must still allow this exact number. */
+/* A cell that takes an emergency request: gsm48_rr.c refuses the others. */
+static bool camped(const struct osmocom_ms *ms) {
+	return ms->cellsel.selected && ms->cellsel.sel_si.si3 &&
+	       (ms->cellsel.state == GSM322_C3_CAMPED_NORMALLY ||
+	        ms->cellsel.state == GSM322_C7_CAMPED_ANY_CELL);
+}
+
+/* Check both when queueing and on the Layer23 thread. Without service the cell and the number
+ * decide; the network may have refused the card (sim_valid is then false). */
 static bool dial_allowed_locked(const struct osmocom_ms *ms, uint8_t op, const char *number) {
 	if (!ms || !ms->started || ms->subscr.sim_pin_required)
 		return false;
 	if (op == REQ_DIAL)
 		return ms->subscr.sim_valid;
-	if (!ms->cellsel.selected || !ms->cellsel.sel_si.si3 || ms->mmlayer.state != GSM48_MM_ST_MM_IDLE)
+	if (!camped(ms) || ms->mmlayer.state != GSM48_MM_ST_MM_IDLE)
 		return false;
 	if (op == REQ_DIAL_LIMITED)
-		return ms->subscr.sim_valid && emergency_locked(number) &&
-		       (ms->cellsel.state == GSM322_C3_CAMPED_NORMALLY ||
-		        ms->cellsel.state == GSM322_C7_CAMPED_ANY_CELL);
+		return emergency_locked(number);
 
 	/* EL71 A09C19E2. Never consult EF-ECC without a usable card. */
 	static const char *const defaults[] = {"000", "08", "110", "112", "118", "119", "911", "999"};
-	if (ms->subscr.sim_valid || ms->subscr.imsi[0] || ms->cellsel.state != GSM322_C7_CAMPED_ANY_CELL ||
-	    ms->mmlayer.substate != GSM48_MM_SST_NO_IMSI)
+	if (ms->subscr.sim_valid)
 		return false;
 	for (size_t i = 0; i < sizeof(defaults) / sizeof(defaults[0]); i++)
 		if (!strcmp(number, defaults[i]))

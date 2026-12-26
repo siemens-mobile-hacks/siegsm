@@ -365,6 +365,37 @@ static void data_call(void) {
 	CHECK(state() == before);
 }
 
+/* The network refused the card (reject causes 2, 3 and 6): its data stay, sim_valid goes. */
+static void refused_card(void) {
+	static const uint8_t ecc[] = {0x54, 0xf6, 0xff};
+	int before = dials;
+
+	notify(MNCC_REL_IND, 62);
+	osmo_l23_call_set_sim_ecc(ecc, sizeof(ecc));
+	phone.subscr.sim_valid = false;
+	strcpy(phone.subscr.imsi, "001010000000001");
+	phone.mmlayer.substate = GSM48_MM_SST_NO_IMSI;
+	phone.cellsel.state = GSM322_C7_CAMPED_ANY_CELL;
+	expected_dial = "emerg";
+	CHECK(osmo_l23_call_dial_limited("1002") == -ENETUNREACH);
+	CHECK(osmo_l23_call_dial_limited("999") == -ENETUNREACH);
+	phone.subscr.sim_pin_required = true;
+	CHECK(osmo_l23_call_dial_limited("112") == -ENETUNREACH);
+	phone.subscr.sim_pin_required = false;
+	phone.cellsel.state = GSM322_C6_ANY_CELL_SEL;
+	CHECK(osmo_l23_call_dial_limited("112") == -ENETUNREACH);
+	phone.cellsel.state = GSM322_C3_CAMPED_NORMALLY;
+	CHECK(osmo_l23_call_dial_limited("456") == 0);
+	dispatch();
+	CHECK(dials == before + 1 && state() == L23_CALL_DIALING);
+	notify(MNCC_CALL_PROC_IND, 63);
+	notify(MNCC_REL_CNF, 63);
+	phone.cellsel.state = GSM322_C7_CAMPED_ANY_CELL;
+	CHECK(osmo_l23_call_dial_limited("112") == 0);
+	dispatch();
+	CHECK(dials == before + 2 && state() == L23_CALL_DIALING);
+}
+
 int main(void) {
 	struct l23_call status;
 	CHECK(osmo_l23_call_answer() == -ENOTCONN);
@@ -508,11 +539,12 @@ int main(void) {
 	CHECK(osmo_l23_call_dial_limited("1002") == -ENETUNREACH);
 	CHECK(osmo_l23_call_dial_limited("999") == -ENETUNREACH);
 	CHECK(osmo_l23_call_dial_limited("456") == 0);
+	/* The card is taken out, its numbers go too. */
 	phone.subscr.sim_valid = false;
+	osmo_l23_call_set_sim_ecc(NULL, 0);
 	dispatch();
 	CHECK(dials == 4);
 	CHECK(osmo_l23_call_dial("456") == -ENETUNREACH);
-	CHECK(osmo_l23_call_dial_no_sim("999") == -ENETUNREACH);
 	phone.cellsel.selected = 0;
 	phone.mmlayer.substate = GSM48_MM_SST_NO_IMSI;
 	CHECK(osmo_l23_call_dial_no_sim("999") == -ENETUNREACH);
@@ -520,9 +552,6 @@ int main(void) {
 	phone.cellsel.sel_si.si3 = 0;
 	CHECK(osmo_l23_call_dial_no_sim("999") == -ENETUNREACH);
 	phone.cellsel.sel_si.si3 = 1;
-	phone.subscr.imsi[0] = '1';
-	CHECK(osmo_l23_call_dial_no_sim("999") == -ENETUNREACH);
-	phone.subscr.imsi[0] = 0;
 	CHECK(osmo_l23_call_dial_no_sim("456") == -ENETUNREACH);
 	CHECK(osmo_l23_call_dial_no_sim("9990") == -ENETUNREACH);
 	CHECK(osmo_l23_call_dial_no_sim("+999") == -ENETUNREACH);
@@ -564,6 +593,7 @@ int main(void) {
 	speech.bearer_cap.transfer = GSM48_BCAP_ITCAP_SPEECH;
 	CHECK(phone.mncc_entity.mncc_recv(&phone, MNCC_SETUP_IND, &speech) == 0);
 	CHECK(state() == L23_CALL_INCOMING);
+	refused_card();
 	close(wake->fd);
 	return errors ? 1 : 0;
 }

@@ -56,11 +56,12 @@ int osmo_l23_call_status(struct l23_call *out);
  * -EINVAL: not a number; -EBUSY: the queue is full. */
 int osmo_l23_call_dial(const char *number);
 
-/* With a card but without registration, only emergency numbers on a selected cell. */
+/* Without registration, only emergency numbers, on any cell: also when the network refused the
+ * card. -ENETUNREACH otherwise. */
 int osmo_l23_call_dial_limited(const char *number);
 
-/* Only when the service detects no card. Requires a selected cell in
- * NO_IMSI and a device emergency number, otherwise -ENETUNREACH. */
+/* Only when no card answers or the card failed: the device's emergency numbers, on any cell.
+ * -ENETUNREACH otherwise. */
 int osmo_l23_call_dial_no_sim(const char *number);
 
 /* Answer the incoming call; end the active or alerting call; reject the incoming call. */
