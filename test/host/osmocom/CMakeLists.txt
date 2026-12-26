@@ -229,10 +229,7 @@ if(TARGET l23_common)
 
 	add_executable(test_l23_bands test_l23_bands.c "${l23}/src/mobile/gsm48_mm.c")
 	# Drive the private classmark encoder with the same patches as the phone.
-	osmo_mobile_patch(test_l23_bands rxqual gsm48_rr.c
-		"${sms_root}/third_party/osmocom/patches/mobile-packet-page.patch"
-		"${sms_root}/third_party/osmocom/patches/mobile-initial-report.patch"
-		"${sms_root}/third_party/osmocom/patches/mobile-tch-period.patch")
+	osmo_mobile_patch(test_l23_bands rxqual gsm48_rr.c ${SIEGSM_RR_PATCHES})
 	set(rr_dir "${CMAKE_CURRENT_BINARY_DIR}/gen/patched-rxqual/src/host/layer23/src/mobile")
 	set_source_files_properties("${rr_dir}/gsm48_rr.c" PROPERTIES HEADER_FILE_ONLY ON)
 	target_include_directories(test_l23_bands PRIVATE "${inproc}" "${siegsm_inc}" "${rr_dir}"
@@ -269,10 +266,7 @@ if(TARGET l23_common)
 	# The cell selection leaving idle during a neighbour cell's search
 	# (patches/mobile-leave-idle-neighbour.patch, which the phone's build applies too).
 	add_executable(test_cs_leave_idle test_cs_leave_idle.c test_reselection.c)
-	osmo_mobile_patch(test_cs_leave_idle plmn-sim-insert gsm322.c
-		"${sms_root}/third_party/osmocom/patches/mobile-leave-idle-neighbour.patch"
-		"${sms_root}/third_party/osmocom/patches/mobile-reselection.patch"
-		"${sms_root}/third_party/osmocom/patches/mobile-idle-probe.patch")
+	osmo_mobile_patch(test_cs_leave_idle plmn-sim-insert gsm322.c ${SIEGSM_CS_PATCHES})
 	set(cs_dir "${CMAKE_CURRENT_BINARY_DIR}/gen/patched-plmn-sim-insert/src/host/layer23/src/mobile")
 	set_source_files_properties("${cs_dir}/gsm322.c" PROPERTIES HEADER_FILE_ONLY ON)
 	target_include_directories(test_cs_leave_idle PRIVATE "${cs_dir}")
@@ -343,9 +337,17 @@ if(TARGET l23_mobile)
 	target_link_libraries(test_pdch_msgb PRIVATE l23_common osmo_gprs_rlcmac osmo_gprs_gmm osmo_flags)
 	add_test(NAME osmocom.pdch_msgb COMMAND test_pdch_msgb)
 
+	add_executable(test_rr test_rr.c)
+	add_dependencies(test_rr test_rr_source)
+	target_include_directories(test_rr PRIVATE "${rr_dir}" "${inproc}" "${siegsm_inc}" "${l23}/include"
+		"${FW89_OSMOCOM_SRC}/osmocom-bb/include")
+	target_compile_options(test_rr PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
+	target_link_options(test_rr PRIVATE -Wl,--gc-sections)
+	target_link_libraries(test_rr PRIVATE l23_mobile l23_common osmo_flags pthread m)
+	add_test(NAME osmocom.rr COMMAND test_rr)
+
 	add_executable(test_mm_disabled test_mm_disabled.c)
-	osmo_mobile_patch(test_mm_disabled mm-no-cell-quiet gsm48_mm.c
-		"${sms_root}/third_party/osmocom/patches/mobile-mm-time.patch")
+	osmo_mobile_patch(test_mm_disabled mm-no-cell-quiet gsm48_mm.c ${SIEGSM_MM_PATCHES})
 	set(mm_dir "${CMAKE_CURRENT_BINARY_DIR}/gen/patched-mm-no-cell-quiet/src/host/layer23/src/mobile")
 	set_source_files_properties("${mm_dir}/gsm48_mm.c" PROPERTIES HEADER_FILE_ONLY ON)
 	target_include_directories(test_mm_disabled PRIVATE "${mm_dir}" "${l23}/include" "${siegsm_inc}")

@@ -1,0 +1,199 @@
+/* SPDX-License-Identifier: MIT */
+/*
+ * The dedicated mode's channel changes, driven through RR's message handlers. What RR hands to
+ * layers 1 and 2 is recorded instead of sent.
+ */
+#include <assert.h>
+#include <string.h>
+#include <osmocom/bb/common/l23_app.h>
+#include <osmocom/core/application.h>
+#include <osmocom/core/logging.h>
+#include <osmocom/gsm/lapdm.h>
+
+struct osmocom_ms;
+struct osmo_timer_list;
+
+static int record_rslms(struct msgb *msg, struct lapdm_channel *lc);
+static void record_timer(struct osmo_timer_list *timer, int seconds, int microseconds);
+
+/* Declared before the renaming, so that only RR's calls are taken. */
+#include <osmocom/core/timer.h>
+#include <osmocom/bb/common/l1ctl.h>
+
+static struct {
+	unsigned int dm_est, dm_rel, crypto, rach;
+	uint16_t arfcn;
+	uint8_t algo;
+	uint8_t key[8];
+	uint8_t key_len;
+	int timer_s, timer_us;
+	unsigned int messages;
+	uint8_t prim, len, l3[64];
+	unsigned int order, est_at, crypto_at;
+} seen;
+
+static int record_dm_est(uint16_t arfcn) {
+	seen.dm_est++;
+	seen.arfcn = arfcn;
+	seen.est_at = ++seen.order;
+	return 0;
+}
+
+static int record_crypto(uint8_t algo, const uint8_t *key, uint8_t len) {
+	seen.crypto++;
+	seen.algo = algo;
+	seen.key_len = len;
+	if (key)
+		memcpy(seen.key, key, len);
+	seen.crypto_at = ++seen.order;
+	return 0;
+}
+
+#define lapdm_rslms_recvmsg record_rslms
+#define osmo_timer_schedule record_timer
+#define l1ctl_tx_dm_est_req_h0(ms, arfcn, ...) record_dm_est(arfcn)
+#define l1ctl_tx_crypto_req(ms, chan, algo, key, len) record_crypto(algo, key, len)
+#define l1ctl_tx_dm_rel_req(ms) ((void)seen.dm_rel++, 0)
+#define l1ctl_tx_reset_req(ms, type) 0
+#define l1ctl_tx_param_req(ms, ta, power) 0
+#define l1ctl_tx_data_req(ms, msg, chan, link) (msgb_free(msg), 0)
+#include "gsm48_rr.c"
+#undef osmo_timer_schedule
+
+struct l23_global_config l23_cfg;
+struct llist_head ms_list;
+void *l23_ctx;
+char *config_dir;
+int (*l23_app_start)(void), (*l23_app_work)(void), (*l23_app_exit)(void);
+int quit;
+
+int gsm_l1_tch_quality(void) {
+	return -1;
+}
+
+int gsm_l1_tch_rxlev(void) {
+	return -1;
+}
+
+static struct osmocom_ms ms;
+static struct gsm48_sysinfo si;
+
+static int record_rslms(struct msgb *msg, struct lapdm_channel *lc) {
+	struct abis_rsl_rll_hdr *rllh = msgb_l2(msg);
+
+	(void)lc;
+	assert(rllh);
+	seen.prim = rllh->c.msg_type;
+	seen.messages++;
+	seen.len = 0;
+	if (msgb_l3(msg) && msgb_l3len(msg) <= sizeof(seen.l3)) {
+		seen.len = msgb_l3len(msg);
+		memcpy(seen.l3, msgb_l3(msg), seen.len);
+	}
+	msgb_free(msg);
+	return 0;
+}
+
+static void record_timer(struct osmo_timer_list *timer, int seconds, int microseconds) {
+	if (timer != &ms.rrlayer.t_starting)
+		return;
+	seen.timer_s = seconds;
+	seen.timer_us = microseconds;
+}
+
+/* A connection on the SDCCH/8 of timeslot 1, carrier 30. */
+static void dedicated(void) {
+	struct gsm48_rrlayer *rr = &ms.rrlayer;
+
+	memset(&ms, 0, sizeof(ms));
+	memset(&si, 0, sizeof(si));
+	memset(&seen, 0, sizeof(seen));
+	rr->ms = &ms;
+	INIT_LLIST_HEAD(&rr->rsl_upqueue);
+	INIT_LLIST_HEAD(&rr->downqueue);
+	INIT_LLIST_HEAD(&ms.mmlayer.rr_upqueue);
+	rr->state = GSM48_RR_ST_DEDICATED;
+	rr->cd_now.chan_nr = 0x41;
+	rr->cd_now.arfcn = 30;
+	ms.cellsel.si = &si;
+	ms.cellsel.arfcn = 30;
+	memset(ms.settings.freq_map, 0xff, sizeof(ms.settings.freq_map));
+	ms.settings.full_v1 = 1;
+	ms.settings.a5_1 = 1;
+	ms.support.a5_1 = 1;
+	memset(ms.subscr.key, 0x5a, sizeof(ms.subscr.key));
+	ms.subscr.key_seq = 2;
+	ms.meas.last_fn = 1000;
+}
+
+static void receive(int (*handler)(struct osmocom_ms *, struct msgb *), const uint8_t *data, size_t len) {
+	struct msgb *msg = msgb_alloc_headroom(256, 64, "test");
+
+	memcpy(msgb_put(msg, len), data, len);
+	msg->l3h = msg->data;
+	handler(&ms, msg);
+	msgb_free(msg);
+}
+
+/* To the SDCCH/8's subchannel 1 on carrier 62; `more` follows. */
+static void assignment(const uint8_t *more, size_t len) {
+	uint8_t data[32] = {0x06, GSM48_MT_RR_ASS_CMD, 0x49, 0x00, 62, 0x05};
+
+	memcpy(data + 6, more, len);
+	receive(gsm48_rr_rx_ass_cmd, data, 6 + len);
+}
+
+static void confirm(int (*handler)(struct osmocom_ms *, struct msgb *)) {
+	handler(&ms, NULL);
+}
+
+static void failure(uint8_t prim, uint8_t type, uint8_t cause) {
+	assert(seen.prim == prim);
+	assert(seen.len == 3 && seen.l3[0] == GSM48_PDISC_RR);
+	assert(seen.l3[1] == type && seen.l3[2] == cause);
+}
+
+static void test_assignment_fails(void) {
+	dedicated();
+	assignment(NULL, 0);
+	assert(seen.prim == RSL_MT_SUSP_REQ);
+	confirm(gsm48_rr_susp_cnf_dedicated);
+	assert(seen.dm_est == 1 && seen.arfcn == 62);
+	assert(seen.prim == RSL_MT_RES_REQ && seen.l3[1] == GSM48_MT_RR_ASS_COMPL);
+	/* No answer on the new channel: layer 2 gives up. */
+	confirm(gsm48_rr_rel_cnf);
+	assert(seen.dm_est == 2 && seen.arfcn == 30);
+	failure(RSL_MT_RECON_REQ, 0x2f, 0x6f);
+	assert(ms.rrlayer.cd_now.chan_nr == 0x41);
+}
+
+static void test_assignment_refused(void) {
+	/* A TCH/F with a mode the phone doesn't have. */
+	static const uint8_t data[] = {0x06, GSM48_MT_RR_ASS_CMD, 0x0a, 0x00, 62, 0x05, GSM48_IE_CHANMODE_1, 0x77};
+
+	dedicated();
+	receive(gsm48_rr_rx_ass_cmd, data, sizeof(data));
+	failure(RSL_MT_DATA_REQ, 0x2f, GSM48_RR_CAUSE_CHAN_MODE_UNACCT);
+	assert(!seen.dm_rel && ms.rrlayer.modify_state == GSM48_RR_MOD_NONE);
+}
+
+static void test_handover_refused(void) {
+	/* Cell 62, colour code 0; TCH/F on timeslot 2; reference; power command. */
+	static const uint8_t data[] = {0x06, GSM48_MT_RR_HANDO_CMD, 0x00, 62, 0x0a, 0x00, 62, 0x77, 0x05};
+
+	dedicated();
+	receive(gsm48_rr_rx_hando_cmd, data, sizeof(data));
+	failure(RSL_MT_DATA_REQ, 0x28, 0x08);
+	assert(seen.messages == 1 && !seen.dm_rel && !seen.dm_est);
+	assert(ms.rrlayer.modify_state == GSM48_RR_MOD_NONE);
+	assert(ms.rrlayer.state == GSM48_RR_ST_DEDICATED && ms.rrlayer.cd_now.arfcn == 30);
+}
+
+int main(void) {
+	osmo_init_logging2(NULL, &log_info);
+	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
+	test_assignment_fails();
+	test_assignment_refused();
+	test_handover_refused();
+	return 0;
+}

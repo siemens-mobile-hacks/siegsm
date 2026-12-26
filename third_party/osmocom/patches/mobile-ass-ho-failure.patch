@@ -1,0 +1,41 @@
+mobile: a failed assignment or handover says so
+
+ASSIGNMENT FAILURE and HANDOVER FAILURE went out with ASSIGNMENT COMPLETE's
+message type, so the network took the new channel as in use. The causes on the
+old channel are the stock's: 0x6F for an assignment, 8 for a handover.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
+@@ -4798,7 +4798,7 @@ static int gsm48_rr_tx_ass_fail(struct osmocom_ms *ms, uint8_t cause,
+ 	af = (struct gsm48_ass_fail *) msgb_put(nmsg, sizeof(*af));
+ 
+ 	gh->proto_discr = GSM48_PDISC_RR;
+-	gh->msg_type = GSM48_MT_RR_ASS_COMPL;
++	gh->msg_type = GSM48_MT_RR_ASS_FAIL;
+ 
+ 	/* RR_CAUSE */
+ 	af->rr_cause = cause;
+@@ -5179,7 +5179,7 @@ static int gsm48_rr_tx_hando_fail(struct osmocom_ms *ms, uint8_t cause,
+ 	hf = (struct gsm48_ho_fail *) msgb_put(nmsg, sizeof(*hf));
+ 
+ 	gh->proto_discr = GSM48_PDISC_RR;
+-	gh->msg_type = GSM48_MT_RR_ASS_COMPL;
++	gh->msg_type = GSM48_MT_RR_HANDO_FAIL;
+ 
+ 	/* RR_CAUSE */
+ 	hf->rr_cause = cause;
+@@ -6515,12 +6515,12 @@ static int gsm48_rr_rel_cnf(struct osmocom_ms *ms, struct msgb *msg)
+ 		if (rr->modify_state == GSM48_RR_MOD_ASSIGN) {
+ 			rr->modify_state = GSM48_RR_MOD_ASSIGN_RESUME;
+ 			return gsm48_rr_tx_ass_fail(ms,
+-				GSM48_RR_CAUSE_ABNORMAL_UNSPEC,
++				GSM48_RR_CAUSE_PROT_ERROR_UNSPC,
+ 				RSL_MT_RECON_REQ);
+ 		} else {
+ 			rr->modify_state = GSM48_RR_MOD_HANDO_RESUME;
+ 			return gsm48_rr_tx_hando_fail(ms,
+-				GSM48_RR_CAUSE_ABNORMAL_UNSPEC,
++				GSM48_RR_CAUSE_HNDOVER_IMP,
+ 				RSL_MT_RECON_REQ);
+ 		}
+ 		/* returns above */

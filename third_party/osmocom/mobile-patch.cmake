@@ -1,5 +1,13 @@
 # SPDX-License-Identifier: MIT
-# Use the same patched transaction handler for the phone and host tests.
+# The patches after the first (osmo_l23_patch's name), in order. The host tests build the same files.
+set(siegsm_patches "${CMAKE_CURRENT_LIST_DIR}/patches")
+set(SIEGSM_RR_PATCHES packet-page initial-report tch-period idle-meas ass-ho-failure refuse-handover)
+set(SIEGSM_MM_PATCHES mm-time)
+set(SIEGSM_CS_PATCHES leave-idle-neighbour reselection idle-probe)
+foreach(list SIEGSM_RR_PATCHES SIEGSM_MM_PATCHES SIEGSM_CS_PATCHES)
+	list(TRANSFORM ${list} REPLACE "(.+)" "${siegsm_patches}/mobile-\\1.patch")
+endforeach()
+
 function(osmo_mobile_patch target name file)
 	osmo_l23_patch(${target} mobile ${name} ${file} ${ARGN})
 endfunction()

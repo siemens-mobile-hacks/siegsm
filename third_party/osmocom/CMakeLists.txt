@@ -501,41 +501,15 @@ if(OSMO_PORT STREQUAL "inproc")
 	target_include_directories(l23_common PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../include")
 	osmo_mobile_patch(l23_mobile dtmf mnccms.c)
 	target_include_directories(l23_mobile PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../include")
-	osmo_mobile_patch(l23_mobile rxqual gsm48_rr.c
-		"${CMAKE_CURRENT_LIST_DIR}/patches/mobile-packet-page.patch"
-		"${CMAKE_CURRENT_LIST_DIR}/patches/mobile-initial-report.patch"
-		"${CMAKE_CURRENT_LIST_DIR}/patches/mobile-tch-period.patch"
-		"${CMAKE_CURRENT_LIST_DIR}/patches/mobile-idle-meas.patch")
+	osmo_mobile_patch(l23_mobile rxqual gsm48_rr.c ${SIEGSM_RR_PATCHES})
 	osmo_mobile_patch(l23_mobile sms gsm411_sms.c)
 	osmo_mobile_patch(l23_mobile ussd gsm480_ss.c)
 else()
 	target_sources(l23_mobile PRIVATE "${l23}/src/mobile/gsm48_rr.c" "${l23}/src/mobile/gsm411_sms.c" "${l23}/src/mobile/gsm480_ss.c")
 endif()
-# gsm48_mm.c from a patched copy (patches/mobile-mm-no-cell-quiet.patch: MM's "no cell found"
-# while idle at debug, two lines per power scan without it; patches/mobile-mm-time.patch: the
-# network's time).
-set(mm_patch "${CMAKE_CURRENT_LIST_DIR}/patches/mobile-mm-no-cell-quiet.patch")
-set(mm_time_patch "${CMAKE_CURRENT_LIST_DIR}/patches/mobile-mm-time.patch")
-set(mm_patched "${gen}/patched-mm")
-set(mm_patched_file "${mm_patched}/src/host/layer23/src/mobile/gsm48_mm.c")
-add_custom_command(OUTPUT "${mm_patched_file}"
-	COMMAND ${CMAKE_COMMAND} -E remove_directory "${mm_patched}"
-	COMMAND ${CMAKE_COMMAND} -E make_directory "${mm_patched}/src/host/layer23/src/mobile"
-	COMMAND ${CMAKE_COMMAND} -E copy "${l23}/src/mobile/gsm48_mm.c"
-		"${mm_patched}/src/host/layer23/src/mobile"
-	COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${gen}" git -C "${mm_patched}"
-		apply -p2 --check "${mm_patch}"
-	COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${gen}" git -C "${mm_patched}"
-		apply -p2 "${mm_patch}"
-	COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${gen}" git -C "${mm_patched}"
-		apply -p2 "${mm_time_patch}"
-	DEPENDS "${l23}/src/mobile/gsm48_mm.c" "${mm_patch}" "${mm_time_patch}" VERBATIM)
-target_sources(l23_mobile PRIVATE "${mm_patched_file}")
-# Apply the same cell-selection patches as the host neighbour test.
-osmo_mobile_patch(l23_mobile plmn-sim-insert gsm322.c
-	"${CMAKE_CURRENT_LIST_DIR}/patches/mobile-leave-idle-neighbour.patch"
-	"${CMAKE_CURRENT_LIST_DIR}/patches/mobile-reselection.patch"
-	"${CMAKE_CURRENT_LIST_DIR}/patches/mobile-idle-probe.patch")
+# mm-no-cell-quiet: MM's "no cell found" while idle at debug, two lines per power scan without it.
+osmo_mobile_patch(l23_mobile mm-no-cell-quiet gsm48_mm.c ${SIEGSM_MM_PATCHES})
+osmo_mobile_patch(l23_mobile plmn-sim-insert gsm322.c ${SIEGSM_CS_PATCHES})
 target_link_libraries(l23_mobile PUBLIC l23_common osmo_codec osmo_isdn)
 
 if(NOT OSMO_PORT STREQUAL "inproc")
