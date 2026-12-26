@@ -72,6 +72,7 @@
 #include <siegsm/gsm_l1.h>
 
 #include "l23_gprs_area.h"
+#include "l23_apn.h"
 #include "l23_gprs_retry.h"
 #include "l23_packet_access.h"
 #include "l23_ra_capability.h"
@@ -89,6 +90,7 @@ void osmo_l23_packet_quality(uint8_t *c_value, uint8_t *sign_var, uint8_t i_leve
 /* patches/mobile-packet-suspend.patch, patches/rlcmac-leave-channel.patch */
 void osmo_l23_gprs_circuit_access(struct osmocom_ms *ms);
 void osmo_l23_rlcmac_leave_channel(void);
+void osmo_l23_gprs_leave_channel(struct osmocom_ms *ms); /* l23_network.c */
 /* patches/mobile-transfer-reselection.patch, patches/rlcmac-network-order.patch */
 bool osmo_l23_gprs_ready(const struct osmocom_ms *ms);
 bool osmo_l23_gprs_cell_change_allowed(void);
@@ -274,6 +276,13 @@ void osmo_l23_gprs_circuit_access(struct osmocom_ms *ms) {
 	if (ms != gprs_ms)
 		return;
 	circuit_priority = true;
+	osmo_l23_gprs_leave_channel(ms);
+}
+
+/* The user looks for another network. */
+void osmo_l23_gprs_leave_channel(struct osmocom_ms *ms) {
+	if (ms != gprs_ms)
+		return;
 	if (grr_transfer(ms))
 		osmo_l23_rlcmac_leave_channel();
 	else if (grr_access(ms))
@@ -442,6 +451,7 @@ void osmo_l23_gprs_start(struct osmocom_ms *ms) {
 		}
 		osmo_signal_register_handler(SS_L23_SUBSCR, &subscr_signal, NULL);
 		gprs_ms = ms;
+		osmo_l23_apn_init();
 	}
 	/* In front of the mobile RR: the LAPDm channel was made anew before this open. */
 	rr_rcv[0] = ms->lapdm_channel.lapdm_dcch.l3_cb;

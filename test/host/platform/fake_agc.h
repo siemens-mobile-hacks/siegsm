@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * A receiver with an easy calibration in place of l1_agc.c: the state is the gain's attenuation in
- * dB, a channel is received at -dBm x 8 = 900 - 8 state - 2 level, and a measurement moves the state
- * to bring the level to 200 quarter dB.
+ * dB (negative ones too), a channel is received at -dBm x 8 = 900 - 8 state - 2 level, held to the
+ * range of the real one, and a measurement moves the state to bring the level to 200 quarter dB.
  */
+#include "l1_agc.h"
 #include "l1_internal.h"
 
 #define FAKE_REF 200
@@ -19,7 +20,7 @@ static struct {
 
 /* The level word (0x8A's and the monitors' unit) of a power received at a state. */
 static inline int16_t fake_level(unsigned int power_x8, uint16_t state) {
-	return (int16_t)((900 - 8 * state - (int)power_x8) / 2);
+	return (int16_t)((900 - 8 * (int16_t)state - (int)power_x8) / 2);
 }
 
 bool l1_agc_on(void) { return fake_agc_on; }
@@ -32,7 +33,9 @@ uint16_t l1_agc_moved(struct gsm_l1_channel c, uint16_t used, int16_t level) {
 uint16_t l1_agc_start(struct gsm_l1_channel c, uint16_t from) { return l1_agc_moved(c, from, FAKE_REF); }
 uint16_t l1_agc_power(struct gsm_l1_channel c, uint16_t used, int16_t level) {
 	(void)c;
-	return (uint16_t)(900 - 8 * used - 2 * level);
+	int32_t power = 900 - 8 * (int16_t)used - 2 * level;
+
+	return (uint16_t)(power < 0 ? 0 : power > L1_AGC_POWER_MAX ? L1_AGC_POWER_MAX : power);
 }
 uint8_t l1_agc_rxlev(int32_t power) {
 	int32_t rxlev = 110 - (power + 7) / 8;

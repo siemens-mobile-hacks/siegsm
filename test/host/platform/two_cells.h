@@ -76,6 +76,10 @@ static struct channel {
 	uint16_t carrier; /* 0: the cell's BCCH carrier */
 } channel;
 
+/* How slow the DSP is with a searched SCH: the frame interrupts it is busy for, and the reads after
+ * them that find no result. Late: the interrupt after the window comes too late to cut its frame. */
+static struct { unsigned busy, unread, waited; bool late, late_over; } sch;
+
 static uint32_t frame_of(const struct cell *c, int64_t at, unsigned int tn) {
 	int64_t t = at - c->zero - tn * (int64_t)TS;
 
@@ -120,11 +124,15 @@ void l1hw_tpu_mid_irq_enable(bool on) { (void)on; }
 void l1hw_tpu_init(uint32_t n) { (void)n; }
 void l1hw_tpu_start(void) {}
 void l1hw_tpu_mid_irq_tick(uint32_t tick) { air.mid = tick; }
-uint16_t l1hw_tpu_counter(void) { return 50; }
+static bool late_interrupt(void) {
+	return sch.late && !sch.late_over && l1.mode == L1_MODE_FBSB && l1.fbsb == L1_FBSB_SCH_RX;
+}
+uint16_t l1hw_tpu_counter(void) { return late_interrupt() ? 5000 : 50; }
 void l1hw_tpu_ramp(const uint16_t up[L1HW_TPU_RAMP_STEPS], const uint16_t down[L1HW_TPU_RAMP_STEPS]) { (void)up; (void)down; }
 void l1hw_tpu_frame_ticks(uint32_t n) {
 	assert(n > l1hw_tpu_counter() && n < 2 * FRAME + FRAME);
 	air.length = n;
+	sch.late_over |= late_interrupt();
 }
 static void publish(void) {
 	next = made;
@@ -258,8 +266,8 @@ bool l1_dsp_fcch_position(uint16_t *start) {
 	}
 	return false;
 }
-void l1_dsp_sch_arm(void) {}
-bool l1_dsp_sch_busy(void) { return false; }
+void l1_dsp_sch_arm(void) { sch.waited = 0; sch.late_over = false; }
+bool l1_dsp_sch_busy(void) { return sch.waited < sch.busy && ++sch.waited; }
 static uint32_t sch_data(uint8_t bsic, uint32_t fn) {
 	uint32_t t1 = fn / 1326u, t2 = fn % 26u, t3p = (fn % 51u - 1u) / 10u;
 
@@ -296,6 +304,8 @@ bool l1_dsp_sch_done(uint16_t out[4], int16_t *position) {
 	if (air.window) {
 		neighbour_sch(&data);
 		*position = 0x256;
+	} else if (l1.sch_reads <= sch.unread) {
+		return false;
 	} else {
 		*position = sch_position(&data);
 	}

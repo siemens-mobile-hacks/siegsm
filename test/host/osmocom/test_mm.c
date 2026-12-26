@@ -396,6 +396,47 @@ static void test_combined_detach(void) {
 	gmm_detaches = false;
 }
 
+/* The end of GSM in a connection on a cell without attachment: nothing to tell the network, but the
+ * connection ends first, and at the latest with T3220. Then the SIM can come back. */
+static void test_detach_in_connection(void) {
+	static const int states[] = {GSM48_MM_ST_MM_CONN_ACTIVE, GSM48_MM_ST_PROCESS_CM_SERV_P,
+	                             GSM48_MM_ST_WAIT_OUT_MM_CONN, GSM48_MM_ST_WAIT_NETWORK_CMD};
+
+	for (unsigned i = 0; i < 3 * ARRAY_SIZE(states); i++) {
+		start();
+		sim->imsi_attached = 1;
+		cs->sel_si.att_allowed = 0;
+		sim_detached = 0;
+		mm->state = states[i % ARRAY_SIZE(states)];
+		mm->substate = 0;
+		event(GSM48_MM_EVENT_IMSI_DETACH);
+		assert(aborts == 1 && !requests && !sim_detached);
+		assert(mm->state == GSM48_MM_ST_IMSI_DETACH_INIT && left(&mm->t3220) == 5);
+		event(GSM48_MM_EVENT_IMSI_DETACH);
+		assert(aborts == 1);
+		switch (i / ARRAY_SIZE(states)) {
+		case 0:
+			rr_message(gsm48_mm_imsi_detach_end, GSM48_RR_REL_IND, RR_REL_CAUSE_NORMAL);
+			break;
+		case 1:
+			osmo_timer_del(&mm->t3220);
+			event(GSM48_MM_EVENT_TIMEOUT_T3220);
+			break;
+		case 2:
+			rr_message(gsm48_mm_imsi_detach_end, GSM48_RR_ABORT_IND, RR_REL_CAUSE_LINK_FAILURE);
+			break;
+		}
+		assert(sim_detached == 1 && !sim->sim_valid && !osmo_timer_pending(&mm->t3220));
+		assert(mm->state == GSM48_MM_ST_MM_IDLE && mm->substate == GSM48_MM_SST_NO_IMSI);
+		assert(selection_event() == GSM322_EVENT_SIM_REMOVE);
+
+		sim->sim_valid = 1;
+		gsm48_mmr_reg_req(phone);
+		assert(selection_event() == GSM322_EVENT_SIM_INSERT);
+		assert(mm->state == GSM48_MM_ST_MM_IDLE && mm->substate != GSM48_MM_SST_NO_IMSI);
+	}
+}
+
 int main(void) {
 	osmo_init_logging2(NULL, &log_info);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
@@ -410,5 +451,6 @@ int main(void) {
 	test_combined_failed();
 	test_combined_refused();
 	test_combined_detach();
+	test_detach_in_connection();
 	return 0;
 }

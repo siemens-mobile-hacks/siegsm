@@ -15,6 +15,10 @@ void l1_stop(void);
  * running stack, within about a second. 0, -ENOTCONN when the layer never started, -EIO when it
  * did not switch (on: the layer refused to start again; the radio stays off). */
 int l1_radio(bool on);
+/* Off with at most detach_ms (up to 5 s, l1_radio()'s) for the network's answer to the detach: for a
+ * battery that can't carry the transmitter much longer. Returns within detach_ms + 2 s whatever the
+ * layer does. */
+int l1_radio_off(uint32_t detach_ms);
 /* The same without waiting for the switch: 0 once the worker is told, or as l1_radio(). */
 int l1_radio_set(bool on);
 /* Before l1_start(): off keeps layer 1 down from the start (GSM off, the user's setting). */

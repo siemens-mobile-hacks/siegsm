@@ -28,6 +28,9 @@
 #include <siegsm/l23/osmo_l23_status.h>
 
 #include "l23_names.h"
+#include "l23_network.h"
+
+__attribute__((weak)) void osmo_l23_network_update(void);
 
 static void (*volatile loop_hook)(void);
 
@@ -43,6 +46,8 @@ int osmo_port_select_main(int polling) {
 	void (*hook)(void) = loop_hook;
 
 	osmo_l23_cell_update();
+	if (osmo_l23_network_update)
+		osmo_l23_network_update();
 	if (hook)
 		hook();
 	return rc;

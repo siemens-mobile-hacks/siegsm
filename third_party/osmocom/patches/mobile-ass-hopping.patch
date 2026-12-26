@@ -1,0 +1,135 @@
+mobile: every way to name an assigned hopping channel's carriers
+
+An ASSIGNMENT COMMAND may give them with a frequency short list, before and after the
+starting time, or with a channel sequence after it (TS 44.018, 9.1.2). The phone took
+these for a channel without carriers and refused the assignment.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
+@@ -4972,6 +4972,9 @@ static int gsm48_rr_tx_ass_fail(struct osmocom_ms *ms, uint8_t cause,
+ 	return gsm48_send_rsl(ms, rsl_prim, nmsg, 0);
+ }
+ 
++static bool gsm48_rr_ho_hopping(const struct tlv_parsed *tp,
++	struct gsm48_rr_cd *cd, const uint8_t tags[4]);
++
+ /* 9.1.2 ASSIGNMENT COMMAND is received */
+ static int gsm48_rr_rx_ass_cmd(struct osmocom_ms *ms, struct msgb *msg)
+ {
+@@ -4990,6 +4993,12 @@ static int gsm48_rr_rx_ass_cmd(struct osmocom_ms *ms, struct msgb *msg)
+ 	uint8_t ma_len;
+ 	uint32_t start_mili = 0;
+ 	uint8_t cause, cipher_cause;
++	static const uint8_t after_tags[] = {GSM48_IE_MA_AFTER,
++		GSM48_IE_FREQ_L_AFTER, GSM48_IE_FRQSHORT_AFTER,
++		GSM48_IE_F_CH_SEQ_AFTER};
++	static const uint8_t before_tags[] = {GSM48_IE_MA_BEFORE,
++		GSM48_IE_FREQ_L_BEFORE, GSM48_IE_FRQSHORT_BEFORE,
++		GSM48_IE_F_CH_SEQ_BEFORE};
+ 	struct msgb *nmsg;
+ 
+ 
+@@ -5089,94 +5098,15 @@ static int gsm48_rr_rx_ass_cmd(struct osmocom_ms *ms, struct msgb *msg)
+ 	}
+ #endif
+ 
+-	/* mobile allocation / frequency list after time */
+-	if (cda->h) {
+-		if (TLVP_PRESENT(&tp, GSM48_IE_MA_AFTER)) {
+-			const uint8_t *lv =
+-				TLVP_VAL(&tp, GSM48_IE_MA_AFTER) - 1;
+-
+-			LOGP(DRR, LOGL_INFO, " after: hopping required and "
+-				"mobile allocation available\n");
+-			if (*lv + 1 > sizeof(cda->mob_alloc_lv)) {
+-				LOGP(DRR, LOGL_ERROR, "Error: no LV space!\n");
+-				return -ENOMEM;
+-			}
+-			memcpy(cda->mob_alloc_lv, lv, *lv + 1);
+-		} else
+-		if (TLVP_PRESENT(&tp, GSM48_IE_FREQ_L_AFTER)) {
+-			const uint8_t *lv =
+-				TLVP_VAL(&tp, GSM48_IE_FREQ_L_AFTER) - 1;
+-
+-			LOGP(DRR, LOGL_INFO, " after: hopping required and "
+-				"frequency list available\n");
+-			if (*lv + 1 > sizeof(cda->freq_list_lv)) {
+-				LOGP(DRR, LOGL_ERROR, "Error: no LV space!\n");
+-				return -ENOMEM;
+-			}
+-			memcpy(cda->freq_list_lv, lv, *lv + 1);
+-		} else {
+-			LOGP(DRR, LOGL_NOTICE, " after: hopping required, but "
+-				"no mobile allocation / frequency list\n");
+-		}
+-	}
+-
+-	/* mobile allocation / frequency list before time */
+-	if (cdb->h) {
+-		if (TLVP_PRESENT(&tp, GSM48_IE_MA_BEFORE)) {
+-			const uint8_t *lv =
+-				TLVP_VAL(&tp, GSM48_IE_MA_BEFORE) - 1;
+-
+-			LOGP(DRR, LOGL_INFO, " before: hopping required and "
+-				"mobile allocation available\n");
+-			if (*lv + 1 > sizeof(cdb->mob_alloc_lv)) {
+-				LOGP(DRR, LOGL_ERROR, "Error: no LV space!\n");
+-				return -ENOMEM;
+-			}
+-			memcpy(cdb->mob_alloc_lv, lv, *lv + 1);
+-		} else
+-		if (TLVP_PRESENT(&tp, GSM48_IE_FREQ_L_BEFORE)) {
+-			const uint8_t *lv =
+-				TLVP_VAL(&tp, GSM48_IE_FREQ_L_BEFORE) - 1;
+-
+-			LOGP(DRR, LOGL_INFO, " before: hopping required and "
+-				"frequency list available\n");
+-			if (*lv + 1 > sizeof(cdb->freq_list_lv)) {
+-				LOGP(DRR, LOGL_ERROR, "Error: no LV space!\n");
+-				return -ENOMEM;
+-			}
+-			memcpy(cdb->freq_list_lv, lv, *lv + 1);
+-		} else
+-		if (TLVP_PRESENT(&tp, GSM48_IE_F_CH_SEQ_BEFORE)) {
+-			const uint8_t *v =
+-				TLVP_VAL(&tp, GSM48_IE_F_CH_SEQ_BEFORE);
+-			uint8_t len = TLVP_LEN(&tp, GSM48_IE_F_CH_SEQ_BEFORE);
+-
+-			LOGP(DRR, LOGL_INFO, " before: hopping required and "
+-				"frequency channel sequence available\n");
+-			if (len + 1 > sizeof(cdb->freq_seq_lv)) {
+-				LOGP(DRR, LOGL_ERROR, "Error: no LV space!\n");
+-				return -ENOMEM;
+-			}
+-			cdb->freq_seq_lv[0] = len;
+-			memcpy(cdb->freq_seq_lv + 1, v, len);
+-		} else
+-		if (cda->mob_alloc_lv[0]) {
+-			LOGP(DRR, LOGL_INFO, " before: hopping required and "
+-				"mobile allocation not available, using "
+-				"mobile allocation after time\n");
+-			memcpy(cdb->mob_alloc_lv, cda->mob_alloc_lv,
+-				sizeof(cdb->mob_alloc_lv));
+-		} else
+-		if (cda->freq_list_lv[0]) {
+-			LOGP(DRR, LOGL_INFO, " before: hopping required and "
+-				"frequency list not available, using "
+-				"frequency list after time\n");
+-			memcpy(cdb->freq_list_lv, cda->freq_list_lv,
+-				sizeof(cdb->freq_list_lv));
+-		} else {
+-			LOGP(DRR, LOGL_NOTICE, " before: hopping required, but "
+-				"no mobile allocation / frequency list\n");
+-		}
++	if (cda->h)
++		gsm48_rr_ho_hopping(&tp, cda, after_tags);
++	if (cdb->h && !gsm48_rr_ho_hopping(&tp, cdb, before_tags)) {
++		memcpy(cdb->mob_alloc_lv, cda->mob_alloc_lv,
++			sizeof(cdb->mob_alloc_lv));
++		memcpy(cdb->freq_list_lv, cda->freq_list_lv,
++			sizeof(cdb->freq_list_lv));
++		memcpy(cdb->freq_seq_lv, cda->freq_seq_lv,
++			sizeof(cdb->freq_seq_lv));
+ 	}
+ 
+ 	/* cell channel description */
