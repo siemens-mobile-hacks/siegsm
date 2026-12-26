@@ -19,13 +19,16 @@ endfunction()
 
 siegsm_l1_test(test_l1_camp_tx "${l1}/l1_camp.c" "${l1}/l1_tch.c" "${l1}/l1_txpower.c"
 	"${l1}/l1_txpwr.c" "${l1}/l1_level.c" "${l1}/l1_pktpwr.c" "${l1}/l1_timing.c")
-siegsm_l1_test(test_l1_scan "${l1}/l1_sync.c")
+siegsm_l1_test(test_l1_scan "${l1}/l1_sync.c" "${l1}/l1_fcch.c")
+siegsm_l1_test(test_l1_fcch "${l1}/l1_fcch.c")
+siegsm_l1_test(test_l1_search "${l1}/l1_sync.c" "${l1}/l1_fcch.c")
 siegsm_l1_test(test_l1_pdch "${l1}/l1_dsp.c")
 siegsm_l1_test(test_l1_pdch_switch "${l1}/l1_pdch.c" "${l1}/l1_level.c")
 siegsm_l1_test(test_l1_tch "${l1}/l1_tch.c" "${l1}/l1_sched.c" "${l1}/l1_txpower.c"
-	"${l1}/l1_txpwr.c" "${l1}/l1_level.c" "${l1}/l1_pktpwr.c" "${l1}/l1_timing.c")
+	"${l1}/l1_txpwr.c" "${l1}/l1_level.c" "${l1}/l1_pktpwr.c" "${l1}/l1_timing.c" "${l1}/l1_fcch.c")
 siegsm_l1_test(test_l1_tx_orders "${l1}/l1_sched.c" "${l1}/l1_camp.c" "${l1}/l1_tch.c"
-	"${l1}/l1_pdch.c" "${l1}/l1_timing.c" "${l1}/l1_txpwr.c" "${l1}/l1_level.c" "${l1}/l1_pktpwr.c")
+	"${l1}/l1_pdch.c" "${l1}/l1_timing.c" "${l1}/l1_txpwr.c" "${l1}/l1_level.c" "${l1}/l1_pktpwr.c"
+	"${l1}/l1_fcch.c")
 siegsm_l1_test(test_l1_pktpwr "${l1}/l1_pktpwr.c" "${l1}/l1_txpwr.c")
 siegsm_l1_test(test_l1_level "${l1}/l1_level.c")
 siegsm_l1_test(test_sim_pps "${siegsm_root}/platform/sim/pps.c")

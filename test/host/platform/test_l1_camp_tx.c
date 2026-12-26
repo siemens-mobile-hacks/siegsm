@@ -339,13 +339,10 @@ static int check_facch(void) {
 	return l1.tx_dcch.pending || l1.tx_dcch.queued;
 }
 
-/* The stock's search checks (A0A6BC22): the FCCH's frequency within ±0x167, the frame after the
- * SCH moved by the equaliser's position from the strobe's. */
+/* The stock's frame after the SCH, moved by the equaliser's position from the strobe's (A0A6BC22). */
 static int check_sync_rules(void) {
 	int errors = 0;
 
-	errors += !l1_fcch_freq_ok(0) || !l1_fcch_freq_ok(0x167) || !l1_fcch_freq_ok(-0x167);
-	errors += l1_fcch_freq_ok(0x168) || l1_fcch_freq_ok(-0x168) || l1_fcch_freq_ok(0x7FFF);
 	errors += l1_after_sch_ticks(9999 - 0x1ADB + 0x256) != 19999;
 	errors += l1_after_sch_ticks(-9999 - 0x1ADB + 0x256) != 10001;
 	errors += l1_after_sch_ticks(-1 - 0x1ADB + 0x256) != 19999;

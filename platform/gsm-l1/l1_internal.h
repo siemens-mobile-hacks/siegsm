@@ -15,7 +15,12 @@
 
 #include <siegsm/gsm_l1.h>
 
-#define L1_FBSB_TRIES   12u /* FCCH searches one FBSB may take */
+#include "l1_fcch.h"
+
+#define L1_FBSB_TRIES   16u /* FCCH searches one FBSB may take: more don't fit in L1_FCCH_TICKS */
+
+/* The least a search gets, whatever the request says: its own rules end it sooner. */
+#define L1_FBSB_FRAMES  300u
 
 /* Neighbour measurements: three monitors a frame, one complete L1CTL list. */
 #define L1_NB_MAX       GSM_L1_NEIGH_LIST
@@ -272,14 +277,6 @@ static inline uint32_t l1_after_sch_ticks(int16_t position) {
 #define L1_FRAME_ADVANCE  48u      /* the frame boundary before the FCCH burst: the stock's CORRECTION (T-EL71-IDLE: 0x10E7 for start 11797) */
 #define L1_MID_FRAME_TICKS 0x2300u /* INT1: the camp's step, after the monitor windows (0x20D0) */
 
-/*
- * The stock's check on an FCCH result (l1_sch_result_handler A0A6BC22): its frequency is usable
- * within ±0x167; otherwise the search is made again.
- */
-static inline bool l1_fcch_freq_ok(int16_t freq) {
-	return freq <= 0x167 && freq >= -0x167;
-}
-
 /* ---- queues between the thread side and the scheduler ---- */
 
 /* A single-producer, single-consumer ring of messages. */
@@ -445,6 +442,11 @@ struct l1_sched_state {
 	unsigned int count;
 	unsigned int fc_tries;
 	unsigned int fc_frames;
+	struct l1_fcch_search fc_search;
+	uint32_t fc_clock;       /* ticks of the search so far, to this frame's start */
+	uint32_t fc_length;      /* this frame's */
+	uint32_t fc_from;        /* fc_clock where the try's window began */
+	uint32_t fc_waited;      /* ticks spent waiting for the next SCH, not counted */
 	unsigned int sch_tries;
 	unsigned int sch_reads; /* interrupts since the SCH frame was cut */
 	unsigned int sch_wait;  /* interrupts before a late SCH window goes out */
