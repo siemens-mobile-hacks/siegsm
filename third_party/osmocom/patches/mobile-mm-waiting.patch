@@ -1,0 +1,245 @@
+layer23: a request for a connection waits for the location update or the channel
+
+A call, a message or a USSD request in "attempting to update" was refused, although MM started the
+update for it; the user had to ask again after it. The same happened while MM set up or released a
+channel, so also right after a call. The request is kept now and goes on when MM is idle in normal
+service or has a connection. When the update fails, it ends with cause 21, and it is dropped when the
+upper layer gives it up. An emergency call doesn't wait for an update that has not started.
+
+Against osmocom-bb 168b8c5 after mobile-detach-connection.patch.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
+@@ -1043,6 +1043,85 @@
+ 	struct osmo_cell_global_id cell;
+ } lupd_failed;
+ 
++/* Requests for a connection that wait: for the location update that one of them started, or for the
++ * channel to be set up or released. The stock keeps them in MM's queue as well (EL71 A0E38140 and
++ * the message tables from A10010EC). */
++#define WAITING_MAX	4
++static LLIST_HEAD(mm_waiting);
++static struct osmo_timer_list mm_waiting_timer;
++static bool mm_waited; /* the request in hand is one of them: refuse it rather than wait again */
++
++/* GMM does the update: MM is idle and has none pending. */
++static bool gsm48_mm_gmm_updates(const struct gsm48_mmlayer *mm)
++{
++	return mm->state == GSM48_MM_ST_MM_IDLE && !mm->lupd_pending
++	 && mm->substate == GSM48_MM_SST_ATTEMPT_UPDATE;
++}
++
++static bool gsm48_mm_is_emergency(const struct msgb *msg)
++{
++	const struct gsm48_mmxx_hdr *mmh = (const struct gsm48_mmxx_hdr *)msg->data;
++
++	return mmh->msg_type == GSM48_MMCC_EST_REQ && mmh->emergency;
++}
++
++/* The state changed: the first request goes on, or is refused if there is still no service. */
++static void gsm48_mm_waiting_due(void *data)
++{
++	struct gsm48_mmlayer *mm = data;
++
++	while (!llist_empty(&mm_waiting)) {
++		struct msgb *msg = llist_first_entry(&mm_waiting, struct msgb, list);
++
++		if (mm->state != GSM48_MM_ST_MM_IDLE
++		 && mm->state != GSM48_MM_ST_MM_CONN_ACTIVE
++		 && mm->state != GSM48_MM_ST_RR_CONN_RELEASE_NA)
++			return;
++		if (gsm48_mm_gmm_updates(mm) && !gsm48_mm_is_emergency(msg))
++			return;
++		llist_del(&msg->list);
++		mm_waited = true;
++		gsm48_mmxx_downmsg(mm->ms, msg);
++		mm_waited = false;
++	}
++}
++
++static int gsm48_mm_wait(struct gsm48_mmlayer *mm, const struct msgb *msg)
++{
++	struct msgb *copy;
++
++	if (mm_waited || llist_count(&mm_waiting) >= WAITING_MAX)
++		return -EBUSY;
++	copy = msgb_copy(msg, "MM request");
++	if (!copy)
++		return -ENOMEM;
++	LOGP(DMM, LOGL_INFO, "The request waits.\n");
++	msgb_enqueue(&mm_waiting, copy);
++	osmo_timer_setup(&mm_waiting_timer, gsm48_mm_waiting_due, mm);
++	osmo_timer_schedule(&mm_waiting_timer, 0, 0);
++	return 0;
++}
++
++/* The upper layer gave a waiting request up. */
++static bool gsm48_mm_waiting_drop(const struct gsm48_mmxx_hdr *rel)
++{
++	struct msgb *msg;
++
++	if ((rel->msg_type & ~GSM48_MMXX_MASK) != (GSM48_MMCC_REL_REQ & ~GSM48_MMXX_MASK))
++		return false;
++	llist_for_each_entry(msg, &mm_waiting, list) {
++		const struct gsm48_mmxx_hdr *mmh = (const struct gsm48_mmxx_hdr *)msg->data;
++
++		if (mmh->ref == rel->ref
++		 && (mmh->msg_type & GSM48_MMXX_MASK) == (rel->msg_type & GSM48_MMXX_MASK)) {
++			llist_del(&msg->list);
++			msgb_free(msg);
++			return true;
++		}
++	}
++	return false;
++}
++
+ /* No retry is due: only another cell, T3212 or the user starts the next attempt. */
+ static bool gsm48_mm_lupd_gave_up(const struct gsm48_mmlayer *mm)
+ {
+@@ -1146,6 +1225,8 @@
+ 
+ 	mm->state = state;
+ 	mm->substate = substate;
++	if (!llist_empty(&mm_waiting))
++		osmo_timer_schedule(&mm_waiting_timer, 0, 0);
+ 	mobile_prim_ntfy_mm_status(ms, mm->state, mm->substate, mm->mr_substate);
+ 
+ 	/* resend detach event, if flag is set */
+@@ -1537,6 +1618,8 @@
+ 	LOGP(DMM, LOGL_INFO, "exit Mobility Management process\n");
+ 
+ 	/* flush lists */
++	osmo_timer_del(&mm_waiting_timer);
++	msgb_queue_free(&mm_waiting);
+ 	while (!llist_empty(&mm->mm_conn)) {
+ 		conn = llist_entry(mm->mm_conn.next,
+ 			struct gsm48_mm_conn, list);
+@@ -3444,13 +3527,23 @@
+ 	if (msg_type == GSM48_MMCC_EST_REQ && mmh->emergency)
+ 		emergency = 1;
+ 
+-	/* the user's request starts a location update that was given up */
+-	if (!emergency && gsm48_mm_lupd_gave_up(mm)) {
++	/* the user's request starts a location update that failed before, and goes on after it */
++	if (!emergency && !mm_waited && (gsm48_mm_lupd_gave_up(mm)
++	 || (mm->state == GSM48_MM_ST_MM_IDLE
++	  && (mm->substate == GSM48_MM_SST_ATTEMPT_UPDATE
++	   || mm->substate == GSM48_MM_SST_LOC_UPD_NEEDED)))) {
+ 		LOGP(DMM, LOGL_INFO, "Init MM Connection, updating first.\n");
+-		mm->lupd_attempt = 0;
+-		gsm48_mm_loc_upd(ms, NULL);
+-		cause = 21;
+-		goto reject;
++		if (gsm48_mm_wait(mm, msg) < 0) {
++			cause = 17;
++			goto reject;
++		}
++		if (mm->lupd_pending) {
++			stop_mm_t3211(mm);
++			if (gsm48_mm_lupd_gave_up(mm))
++				mm->lupd_attempt = 0;
++			gsm48_mm_loc_upd(ms, NULL);
++		}
++		return -EINPROGRESS;
+ 	}
+ 
+ 	/* if sim is not updated */
+@@ -3476,7 +3569,6 @@
+ 					"attempting to update.\n");
+ 				cause = 21;
+ 				goto reject;
+-				/* TODO: implement delay and start loc upd. */
+ 			}
+ 			break;
+ 		default:
+@@ -3624,28 +3716,11 @@
+ 	return 0;
+ }
+ 
+-/* 4.5.1.1 b) delay on WAIT FOR NETWORK COMMAND state */
++/* the channel is being set up or released, or MM updates its location */
+ static int gsm48_mm_init_mm_wait(struct osmocom_ms *ms, struct msgb *msg)
+ {
+-	/* reject */
+-	gsm48_mm_init_mm_reject(ms, msg);
+-#if 0
+-	this requires handling when leaving this state...
+-
+-	struct gsm48_mmlayer *mm = &ms->mmlayer;
+-	int rc;
+-
+-	/* just create the MM connection in pending state */
+-	rc = gsm48_mm_init_mm(ms, msg, 0);
+-	if (rc)
+-		return rc;
+-
+-	/* start MM connection timer */
+-	start_mm_t3230(mm);
+-
+-	new_mm_state(mm, GSM48_MM_ST_WAIT_ADD_OUT_MM_CON, 0);
+-#endif
+-
++	if (gsm48_mm_wait(&ms->mmlayer, msg) < 0)
++		return gsm48_mm_init_mm_reject(ms, msg);
+ 	return 0;
+ }
+ 
+@@ -4571,6 +4646,12 @@
+  * state machines
+  */
+ 
++#define WAITING_STATES \
++	(SBIT(GSM48_MM_ST_LOC_UPD_INIT) | SBIT(GSM48_MM_ST_WAIT_RR_CONN_LUPD) \
++	 | SBIT(GSM48_MM_ST_LOC_UPD_REJ) | SBIT(GSM48_MM_ST_WAIT_RR_CONN_MM_CON) \
++	 | SBIT(GSM48_MM_ST_WAIT_OUT_MM_CONN) | SBIT(GSM48_MM_ST_WAIT_ADD_OUT_MM_CON) \
++	 | SBIT(GSM48_MM_ST_PROCESS_CM_SERV_P) | SBIT(GSM48_MM_ST_WAIT_NETWORK_CMD))
++
+ /* state trasitions for MMxx-SAP messages from upper layers */
+ static struct downstate {
+ 	uint32_t	states;
+@@ -4603,7 +4684,15 @@
+ 	/* 4.2.2.2 Attempt to update / Loc. Upd. needed */
+ 	{SBIT(GSM48_MM_ST_MM_IDLE), SBIT(GSM48_MM_SST_ATTEMPT_UPDATE) |
+ 				SBIT(GSM48_MM_SST_LOC_UPD_NEEDED),
+-	 GSM48_MMCC_EST_REQ, gsm48_mm_init_mm_no_rr}, /* emergency only */
++	 GSM48_MMCC_EST_REQ, gsm48_mm_init_mm_no_rr},
++
++	{SBIT(GSM48_MM_ST_MM_IDLE), SBIT(GSM48_MM_SST_ATTEMPT_UPDATE) |
++				    SBIT(GSM48_MM_SST_LOC_UPD_NEEDED),
++	 GSM48_MMSS_EST_REQ, gsm48_mm_init_mm_no_rr},
++
++	{SBIT(GSM48_MM_ST_MM_IDLE), SBIT(GSM48_MM_SST_ATTEMPT_UPDATE) |
++				    SBIT(GSM48_MM_SST_LOC_UPD_NEEDED),
++	 GSM48_MMSMS_EST_REQ, gsm48_mm_init_mm_no_rr},
+ 
+ 	{SBIT(GSM48_MM_ST_MM_IDLE), SBIT(GSM48_MM_SST_ATTEMPT_UPDATE) |
+ 				    SBIT(GSM48_MM_SST_LOC_UPD_NEEDED),
+@@ -4716,13 +4805,13 @@
+ 	{SBIT(GSM48_MM_ST_MM_CONN_ACTIVE), ALL_STATES,
+ 	 GSM48_MMSMS_EST_REQ, gsm48_mm_init_mm_more},
+ 
+-	{SBIT(GSM48_MM_ST_WAIT_NETWORK_CMD), ALL_STATES,
++	{WAITING_STATES, ALL_STATES,
+ 	 GSM48_MMCC_EST_REQ, gsm48_mm_init_mm_wait},
+ 
+-	{SBIT(GSM48_MM_ST_WAIT_NETWORK_CMD), ALL_STATES,
++	{WAITING_STATES, ALL_STATES,
+ 	 GSM48_MMSS_EST_REQ, gsm48_mm_init_mm_wait},
+ 
+-	{SBIT(GSM48_MM_ST_WAIT_NETWORK_CMD), ALL_STATES,
++	{WAITING_STATES, ALL_STATES,
+ 	 GSM48_MMSMS_EST_REQ, gsm48_mm_init_mm_wait},
+ 
+ 	/* Reject call in other states. */
+@@ -4861,6 +4950,11 @@
+ 	struct gsm48_mm_conn *conn;
+ 	int i, rc;
+ 
++	if (gsm48_mm_waiting_drop(mmh)) {
++		msgb_free(msg);
++		return 0;
++	}
++
+ 	/* keep up to date with the transaction ID */
+ 	conn = mm_conn_by_ref_and_class(mm, mmh->ref, (mmh->msg_type & GSM48_MMXX_MASK));
+ 	if (conn)

@@ -42,7 +42,7 @@ static struct osmocom_ms *phone;
 static struct gsm48_mmlayer *mm;
 static struct gsm322_cellsel *cs;
 static struct gsm_subscriber *sim;
-static unsigned requests, aborts;
+static unsigned requests, aborts, services;
 static uint8_t lupd_type;
 
 #define HOUR 3600
@@ -54,9 +54,14 @@ static int record_rr(struct osmocom_ms *ms, struct msgb *msg) {
 	if (rr->msg_type == GSM48_RR_ABORT_REQ) {
 		aborts++;
 	} else {
-		assert(rr->msg_type == GSM48_RR_EST_REQ && gh->msg_type == GSM48_MT_MM_LOC_UPD_REQUEST);
-		requests++;
-		lupd_type = gh->data[0] & 3;
+		assert(rr->msg_type == GSM48_RR_EST_REQ || rr->msg_type == GSM48_RR_DATA_REQ);
+		if (gh->msg_type == GSM48_MT_MM_CM_SERV_REQ) {
+			services++;
+		} else {
+			assert(rr->msg_type == GSM48_RR_EST_REQ && gh->msg_type == GSM48_MT_MM_LOC_UPD_REQUEST);
+			requests++;
+			lupd_type = gh->data[0] & 3;
+		}
 	}
 	msgb_free(msg);
 	return 0;
@@ -98,7 +103,8 @@ static void cell(uint16_t lac, uint16_t id) {
 
 static void start(void) {
 	if (phone) {
-		struct osmo_timer_list *timers[] = {&mm->t3210, &mm->t3211, &mm->t3212, &mm->t3213, &mm->t3240};
+		struct osmo_timer_list *timers[] = {&mm->t3210, &mm->t3211, &mm->t3212, &mm->t3213, &mm->t3230, &mm->t3240,
+		                                 &mm_waiting_timer};
 
 		for (unsigned i = 0; i < ARRAY_SIZE(timers); i++)
 			osmo_timer_del(timers[i]);
@@ -129,7 +135,8 @@ static void start(void) {
 	cell(1, 10);
 	mm->state = GSM48_MM_ST_MM_IDLE;
 	mm->substate = GSM48_MM_SST_PLMN_SEARCH;
-	requests = aborts = loci_writes = 0;
+	requests = aborts = services = loci_writes = 0;
+	msgb_queue_free(&mm_waiting);
 }
 
 /* The network doesn't answer the request, and RR reports the released channel too. */
@@ -207,16 +214,151 @@ static void test_after_t3212(void) {
 	assert(requests == 5 && mm->state == GSM48_MM_ST_WAIT_RR_CONN_LUPD);
 }
 
-static void test_user_request(void) {
-	struct msgb *msg = gsm48_mmxx_msgb_alloc(GSM48_MMCC_EST_REQ, 1, 0, 0);
+static void ask(int type, uint32_t ref, bool emergency) {
+	struct msgb *msg = gsm48_mmxx_msgb_alloc(type, ref, 0, 0);
 
+	((struct gsm48_mmxx_hdr *)msg->data)->emergency = emergency;
+	gsm48_mmxx_downmsg(phone, msg);
+	osmo_timers_update();
+}
+
+/* The cause that the upper layer got for its request, 0 while it has no answer. */
+static int refusal(uint32_t ref) {
+	struct msgb *msg = msgb_dequeue(&mm->mmxx_upqueue);
+	int cause = 0;
+
+	if (msg) {
+		const struct gsm48_mmxx_hdr *h = (void *)msg->data;
+		assert((h->msg_type & 0xff) == GSM48_MMXX_REL_IND && h->ref == ref);
+		cause = h->cause;
+		msgb_free(msg);
+	}
+	return cause;
+}
+
+static void one_failed(void) {
+	start();
+	event(GSM48_MM_EVENT_CELL_SELECTED);
+	attempt_fails(1);
+	assert(left(&mm->t3211) == 15);
+}
+
+static void accepted(void) {
+	static const uint8_t accept[] = {5, GSM48_MT_MM_LOC_UPD_ACCEPT, 0x00, 0xf1, 0x10, 0, 1};
+	struct msgb *msg = msgb_alloc(64, "accept");
+
+	gsm48_mm_est_loc_upd(phone, NULL);
+	msg->l3h = msgb_put(msg, sizeof(accept));
+	memcpy(msg->l3h, accept, sizeof(accept));
+	assert(!gsm48_mm_rx_loc_upd_acc(phone, msg));
+	msgb_free(msg);
+	assert(!services);
+	rr_message(gsm48_mm_rel_other, GSM48_RR_REL_IND, RR_REL_CAUSE_NORMAL);
+	osmo_timers_update();
+}
+
+/* A call, a USSD request or a message starts the update and goes on after it (EL71 A0E38140). */
+static void test_user_request(void) {
+	static const int types[] = {GSM48_MMCC_EST_REQ, GSM48_MMSS_EST_REQ, GSM48_MMSMS_EST_REQ};
+
+	for (unsigned i = 0; i < 2 * ARRAY_SIZE(types); i++) {
+		unsigned before = i % 2 ? 1 : 4;
+
+		if (before == 4)
+			gave_up();
+		else
+			one_failed();
+		ask(types[i / 2], 1, false);
+		assert(requests == before + 1 && mm->state == GSM48_MM_ST_WAIT_RR_CONN_LUPD);
+		assert(!refusal(1) && !services && !osmo_timer_pending(&mm->t3211));
+		accepted();
+		assert(services == 1 && !refusal(1) && mm->state == GSM48_MM_ST_WAIT_RR_CONN_MM_CON);
+		assert(llist_empty(&mm_waiting));
+	}
+
+	/* The update fails: so does the request (EL71 A0E38228). */
 	gave_up();
-	assert(gsm48_mm_init_mm_no_rr(phone, msg) < 0);
-	assert(requests == 5 && mm->state == GSM48_MM_ST_WAIT_RR_CONN_LUPD);
-	msgb_free(msg);
-	msg = msgb_dequeue(&mm->mmxx_upqueue);
-	assert(msg && ((struct gsm48_mmxx_hdr *)msg->data)->msg_type == GSM48_MMCC_REL_IND);
-	msgb_free(msg);
+	ask(GSM48_MMCC_EST_REQ, 1, false);
+	attempt_fails(5);
+	osmo_timers_update();
+	assert(refusal(1) == 21 && !services && llist_empty(&mm_waiting) && requests == 5);
+
+	/* Given up by the user meanwhile. */
+	one_failed();
+	ask(GSM48_MMCC_EST_REQ, 1, false);
+	ask(GSM48_MMCC_REL_REQ, 1, false);
+	accepted();
+	assert(!services && !refusal(1) && mm->substate == GSM48_MM_SST_NORMAL_SERVICE);
+
+	/* The update can't start here: an answer at once. */
+	one_failed();
+	cs->sel_si.cell_barr = 1;
+	ask(GSM48_MMCC_EST_REQ, 1, false);
+	assert(refusal(1) && llist_empty(&mm_waiting) && requests == 1);
+
+	/* An emergency call needs none. */
+	one_failed();
+	ask(GSM48_MMCC_EST_REQ, 1, true);
+	assert(services == 1 && requests == 1 && !refusal(1));
+}
+
+/* Network mode I: GMM's combined procedures instead of MM's own (TS 24.008 4.7.3.2, 4.7.5.2). */
+static void left_to_gmm(void) {
+	start();
+	gmm_updates = true;
+	event(GSM48_MM_EVENT_CELL_SELECTED);
+	assert(!requests && mm->state == GSM48_MM_ST_MM_IDLE && !mm->lupd_pending);
+}
+
+/* GMM updates the location for MM: the request waits for its word. */
+static void test_request_during_gmm(void) {
+	const struct osmo_mobile_identity tmsi = {.type = GSM_MI_TYPE_TMSI, .tmsi = 0x55667788};
+
+	left_to_gmm();
+	ask(GSM48_MMCC_EST_REQ, 1, false);
+	assert(!refusal(1) && !services && !requests);
+	siegsm_mm_gprs_updated(phone, &cs->sel_cgi.lai, &tmsi);
+	osmo_timers_update();
+	assert(services == 1 && !refusal(1));
+
+	left_to_gmm();
+	ask(GSM48_MMCC_EST_REQ, 1, false);
+	siegsm_mm_gprs_refused(phone, 13);
+	osmo_timers_update();
+	assert(refusal(1) && !services);
+	gmm_updates = false;
+}
+
+/* While a channel is set up or released, and during an update. */
+static void test_request_waits_for_channel(void) {
+	static const int states[] = {GSM48_MM_ST_WAIT_NETWORK_CMD, GSM48_MM_ST_WAIT_RR_CONN_MM_CON,
+	                             GSM48_MM_ST_WAIT_OUT_MM_CONN, GSM48_MM_ST_WAIT_RR_CONN_LUPD};
+
+	for (unsigned i = 0; i < 2 * ARRAY_SIZE(states); i++) {
+		start();
+		sim->ustate = GSM_SIM_U1_UPDATED;
+		sim->imsi_attached = 1;
+		sim->lai = cs->sel_cgi.lai;
+		mm->state = states[i / 2];
+		mm->substate = 0;
+		ask(GSM48_MMCC_EST_REQ, 1, i % 2);
+		assert(!services && !refusal(1));
+		rr_message(gsm48_mm_rel_other, GSM48_RR_REL_IND, RR_REL_CAUSE_NORMAL);
+		osmo_timers_update();
+		assert(services == 1 && !refusal(1) && mm->state == GSM48_MM_ST_WAIT_RR_CONN_MM_CON);
+	}
+
+	/* Two requests: the second goes out when the first has its connection. */
+	start();
+	sim->ustate = GSM_SIM_U1_UPDATED;
+	mm->substate = GSM48_MM_SST_NORMAL_SERVICE;
+	ask(GSM48_MMCC_EST_REQ, 1, false);
+	ask(GSM48_MMSMS_EST_REQ, 2, false);
+	assert(services == 1);
+	new_mm_state(mm, GSM48_MM_ST_WAIT_OUT_MM_CONN, 0);
+	gsm48_mm_rx_cm_service_acc(phone, NULL);
+	osmo_timers_update();
+	assert(services == 2 && mm->state == GSM48_MM_ST_WAIT_ADD_OUT_MM_CON);
 }
 
 /* Registered, and the periodic update fails. */
@@ -321,14 +463,6 @@ static void test_equivalent_networks(void) {
 		gsm48_mm_rel_loc_upd_rej(phone, NULL);
 		assert(siegsm_same_network(&own, &partner) == after[i].kept);
 	}
-}
-
-/* Network mode I: GMM's combined procedures instead of MM's own (TS 24.008 4.7.3.2, 4.7.5.2). */
-static void left_to_gmm(void) {
-	start();
-	gmm_updates = true;
-	event(GSM48_MM_EVENT_CELL_SELECTED);
-	assert(!requests && mm->state == GSM48_MM_ST_MM_IDLE && !mm->lupd_pending);
 }
 
 static void test_combined_update(void) {
@@ -443,6 +577,8 @@ int main(void) {
 	test_four_attempts();
 	test_after_t3212();
 	test_user_request();
+	test_request_during_gmm();
+	test_request_waits_for_channel();
 	test_periodic();
 	test_refused_area();
 	test_new_t3212();

@@ -143,6 +143,8 @@ osmocom-bb src/host/layer23, every build:
   mobile-equivalent-list.patch     the equivalent networks of LOCATION UPDATING ACCEPT
   mobile-visited-classes-mm.patch  the access classes of mobile-visited-classes.patch for updates
   mobile-combined-update.patch     location updating and IMSI detach left to GMM in network mode I
+  mobile-mm-waiting.patch          a call, a message or USSD waits for the location update that it starts
+                                   or for the channel, instead of being refused (mobile/gsm48_mm.c)
   mobile-plmn-sim-insert.patch     a SIM inserted again after it was removed, or not read at the
                                    start, starts the PLMN selection (mobile/gsm322.c, as the next
                                    eleven)
