@@ -1,0 +1,32 @@
+mobile: T310 runs only without tones of the network
+
+It was the other way round: a call to an announcement ended after 30 s, and one that
+the network never answered did not end.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_cc.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_cc.c
+@@ -649,6 +649,9 @@ static int gsm48_cc_rx_progress(struct gsm_trans *trans, struct msgb *msg)
+ 		return -EINVAL;
+ 	}
+ 
++	if (trans->cc.Tcurrent == 0x303 || trans->cc.Tcurrent == 0x310)
++		gsm48_stop_cc_timer(trans);
++
+ 	memset(&progress, 0, sizeof(struct gsm_mncc));
+ 	progress.callref = trans->callref;
+ 	/* progress */
+@@ -718,10 +721,10 @@ static int gsm48_cc_rx_call_proceeding(struct gsm_trans *trans,
+ 		trans->cc.prog_ind = call_proc.progress.descr;
+ 	}
+ 
+-	/* start T310, if last progress indicator was 1 or 2 or 64 */
+-	if (trans->cc.prog_ind == 1
+-	 || trans->cc.prog_ind == 2
+-	 || trans->cc.prog_ind == 64)
++	/* no T310 while the network sends its own tones or an announcement (1, 2 and 64) */
++	if (trans->cc.prog_ind != 1
++	 && trans->cc.prog_ind != 2
++	 && trans->cc.prog_ind != 64)
+ 		gsm48_start_cc_timer(trans, 0x310, GSM48_T310_MS);
+ 
+ 	new_cc_state(trans, GSM_CSTATE_MO_CALL_PROC);

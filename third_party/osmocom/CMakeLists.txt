@@ -492,7 +492,7 @@ endif()
 include(mobile-patch.cmake)
 # patches/common-apn-fsm.patch: an APN that is no longer active takes its interface down.
 osmo_l23_patch(l23_common common apn-fsm apn_fsm.c)
-osmo_lib(l23_mobile "${l23}/src/mobile" gsm48_cc.c
+osmo_lib(l23_mobile "${l23}/src/mobile"
 	gsm44068_gcc_bcc.c gsm414.c mnccms.c mncc_sock.c primitives.c tch.c
 	tch_data.c tch_data_sock.c tch_voice.c transaction.c vty_interface.c script_nolua.c
 	app_mobile.c)
@@ -510,6 +510,7 @@ endif()
 # mm-no-cell-quiet: MM's "no cell found" while idle at debug, two lines per power scan without it.
 osmo_mobile_patch(l23_mobile mm-no-cell-quiet gsm48_mm.c ${SIEGSM_MM_PATCHES})
 osmo_mobile_patch(l23_mobile plmn-sim-insert gsm322.c ${SIEGSM_CS_PATCHES})
+osmo_mobile_patch(l23_mobile t310 gsm48_cc.c ${SIEGSM_CC_PATCHES})
 target_link_libraries(l23_mobile PUBLIC l23_common osmo_codec osmo_isdn)
 
 if(NOT OSMO_PORT STREQUAL "inproc")

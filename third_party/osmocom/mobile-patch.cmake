@@ -6,7 +6,8 @@ set(SIEGSM_RR_PATCHES packet-page initial-report tch-period idle-meas ass-ho-fai
 set(SIEGSM_MM_PATCHES mm-time lupd-attempts no-suitable-cell t3212-change equivalent-list)
 set(SIEGSM_CS_PATCHES leave-idle-neighbour reselection idle-probe search-again search-pause
 	forbidden-la-time better-network limited-home equivalent-select)
-foreach(list SIEGSM_RR_PATCHES SIEGSM_MM_PATCHES SIEGSM_CS_PATCHES)
+set(SIEGSM_CC_PATCHES)
+foreach(list SIEGSM_RR_PATCHES SIEGSM_MM_PATCHES SIEGSM_CS_PATCHES SIEGSM_CC_PATCHES)
 	list(TRANSFORM ${list} REPLACE "(.+)" "${siegsm_patches}/mobile-\\1.patch")
 endforeach()
 

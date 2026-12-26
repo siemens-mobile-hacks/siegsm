@@ -1,0 +1,135 @@
+/* SPDX-License-Identifier: MIT */
+/* Call control's timers and the end of a call (TS 24.008 5.4): what goes to the network and to
+ * the call list. */
+#include <assert.h>
+#include <string.h>
+#include <osmocom/bb/common/l23_app.h>
+#include <osmocom/bb/common/osmocom_data.h>
+#include <osmocom/bb/common/ms.h>
+static int record_mm(struct osmocom_ms *ms, struct msgb *msg);
+#define gsm48_mmxx_downmsg record_mm
+#include "gsm48_cc.c"
+
+void *l23_ctx;
+int (*l23_app_start)(void), (*l23_app_work)(void), (*l23_app_exit)(void);
+LLIST_HEAD(ms_list);
+char *config_dir;
+int quit;
+struct l23_global_config l23_cfg;
+
+static struct osmocom_ms *phone;
+static struct gsm_trans *call;
+
+/* What went to the network, and MM's connection released with it. */
+static struct {
+	uint8_t type[4], cause[4];
+	unsigned messages, releases;
+} sent;
+
+/* What the call list was told last. */
+static struct {
+	int type, cause;
+	unsigned count;
+} told;
+
+static int record_mm(struct osmocom_ms *ms, struct msgb *msg) {
+	struct gsm48_mmxx_hdr *mmh = (void *)msg->data;
+
+	assert(ms == phone && mmh->ref == 5);
+	if (mmh->msg_type == GSM48_MMCC_REL_REQ) {
+		sent.releases++;
+	} else {
+		struct gsm48_hdr *gh = (void *)(msg->data + sizeof(*mmh));
+		const uint8_t *end = msg->data + msg->len;
+		unsigned n = sent.messages++;
+
+		assert(n < 4 && mmh->msg_type == GSM48_MMCC_DATA_REQ);
+		sent.type[n] = gh->msg_type;
+		/* DISCONNECT has the cause without its tag. */
+		const uint8_t *lv = gh->data + (gh->msg_type != GSM48_MT_CC_DISCONNECT);
+		if (lv + 2 < end)
+			sent.cause[n] = lv[2] & 0x7f;
+	}
+	msgb_free(msg);
+	return 0;
+}
+
+static int receive(struct osmocom_ms *ms, int type, void *arg) {
+	struct gsm_mncc *data = arg;
+
+	assert(data->callref == 5);
+	told.type = type;
+	told.cause = data->cause.value;
+	told.count++;
+	return 0;
+}
+
+static void start(int state) {
+	struct gsm_trans *trans, *next;
+
+	if (phone) {
+		llist_for_each_entry_safe(trans, next, &phone->trans_list, entry)
+			trans_free(trans);
+		mncc_dequeue(phone);
+		talloc_free(phone);
+	}
+	phone = talloc_zero(NULL, struct osmocom_ms);
+	INIT_LLIST_HEAD(&phone->trans_list);
+	phone->mncc_entity.mncc_recv = receive;
+	gsm48_cc_init(phone);
+	call = trans_alloc(phone, GSM48_PDISC_CC, 0, 5);
+	call->cc.state = state;
+	memset(&sent, 0, sizeof(sent));
+	memset(&told, 0, sizeof(told));
+}
+
+static void network(int type, const uint8_t *ies, size_t len) {
+	struct msgb *msg = gsm48_l3_msgb_alloc();
+	struct gsm48_hdr *gh = (void *)msgb_put(msg, sizeof(*gh));
+
+	gh->proto_discr = GSM48_PDISC_CC | 0x80;
+	gh->msg_type = type;
+	memcpy(msgb_put(msg, len), ies, len);
+	struct gsm48_mmxx_hdr *mmh = (void *)msgb_push(msg, sizeof(*mmh));
+	mmh->msg_type = GSM48_MMCC_DATA_IND;
+	mmh->ref = 5;
+	gsm48_rcv_cc(phone, msg);
+	msgb_free(msg);
+	mncc_dequeue(phone);
+}
+
+static bool running(int timer) {
+	return osmo_timer_pending(&call->cc.timer) && call->cc.Tcurrent == timer;
+}
+
+/* T310 guards the time in which the caller hears nothing. */
+static void test_t310(void) {
+	static const uint8_t own_tones[] = {1, 2, 64};
+
+	start(GSM_CSTATE_INITIATED);
+	network(GSM48_MT_CC_CALL_PROC, NULL, 0);
+	assert(running(0x310));
+	network(GSM48_MT_CC_ALERTING, NULL, 0);
+	assert(!osmo_timer_pending(&call->cc.timer));
+
+	for (unsigned i = 0; i < ARRAY_SIZE(own_tones); i++) {
+		uint8_t progress[] = {GSM48_IE_PROGR_IND, 2, 0xe0, 0x80 | own_tones[i]};
+
+		start(GSM_CSTATE_INITIATED);
+		network(GSM48_MT_CC_CALL_PROC, progress, sizeof(progress));
+		assert(call->cc.state == GSM_CSTATE_MO_CALL_PROC && !osmo_timer_pending(&call->cc.timer));
+	}
+	/* An announcement that starts later. */
+	start(GSM_CSTATE_INITIATED);
+	network(GSM48_MT_CC_CALL_PROC, NULL, 0);
+	assert(running(0x310));
+	network(GSM48_MT_CC_PROGRESS, (const uint8_t[]){2, 0xe0, 0x81}, 3);
+	assert(!osmo_timer_pending(&call->cc.timer));
+}
+
+int main(void) {
+	l23_ctx = talloc_named_const(NULL, 0, "test_cc");
+	msgb_talloc_ctx_init(l23_ctx, 0);
+	test_t310();
+	return 0;
+}
