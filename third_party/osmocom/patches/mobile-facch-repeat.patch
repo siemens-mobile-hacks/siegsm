@@ -1,0 +1,103 @@
+mobile: repeat a FACCH frame after eight blocks
+
+LAPDm's T200 was 1 s and N200 23 on every main signalling channel, so
+each lost frame on a traffic channel cost a second. TS 44.006, 5.8 gives
+both by the type of channel. T200 is set wherever a channel is activated,
+the return to the old one after a failed change included. An SDCCH keeps
+its second.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
+@@ -4058,6 +4058,37 @@ int gsm48_rr_los(struct osmocom_ms *ms)
+ 	return 0;
+ }
+ 
++/* T200 runs from the moment a frame is queued. The way to the air and the
++ * answer's way back to layer 2 come on top of the time on the channel. */
++#define T200_QUEUE_MS	60
++
++/* The repetition of frames on the main signalling link (TS 44.006, 5.8):
++ * a FACCH passes a block every 20 or 40 ms, an SDCCH every 235 ms. */
++static void gsm48_rr_set_link_timers(struct osmocom_ms *ms, uint8_t chan_nr)
++{
++	struct lapd_datalink *dl =
++		&ms->lapdm_channel.lapdm_dcch.datalink[DL_SAPI0].dl;
++	uint8_t ch_type, ch_subch, ch_ts;
++
++	if (rsl_dec_chan_nr(chan_nr, &ch_type, &ch_subch, &ch_ts) != 0)
++		return;
++	dl->t200_sec = 0;
++	switch (ch_type) {
++	case RSL_CHAN_Bm_ACCHs:
++		dl->t200_usec = (8 * 20 + T200_QUEUE_MS) * 1000;
++		dl->n200 = 34;
++		break;
++	case RSL_CHAN_Lm_ACCHs:
++		dl->t200_usec = (5 * 40 + T200_QUEUE_MS) * 1000;
++		dl->n200 = 29;
++		break;
++	default:
++		dl->t200_sec = T200_DCCH;
++		dl->t200_usec = 0;
++		dl->n200 = 23;
++	}
++}
++
+ /* activation of channel in dedicated mode */
+ static int gsm48_rr_activate_channel(struct osmocom_ms *ms,
+ 	struct gsm48_rr_cd *cd, uint16_t *ma, uint8_t ma_len)
+@@ -4076,6 +4107,7 @@ static int gsm48_rr_activate_channel(struct osmocom_ms *ms,
+ 	l1ctl_tx_param_req(ms, cd->ind_ta - set->alter_delay,
+ 			(set->alter_tx_power) ? set->alter_tx_power_value
+ 						: cd->ind_tx_power);
++	gsm48_rr_set_link_timers(ms, cd->chan_nr);
+ 
+ 	/* reset measurement and link timeout */
+ 	meas->ds_fail = 0;
+@@ -4398,11 +4430,6 @@ static int gsm48_rr_dl_est(struct osmocom_ms *ms)
+ 	gsm48_rr_activate_channel(ms, &rr->cd_now, ma, ma_len);
+ #endif
+ 
+-	/* set T200 of SAPI 0 */
+-	ms->lapdm_channel.lapdm_dcch.datalink[DL_SAPI0].dl.t200_sec =
+-		T200_DCCH;
+-	ms->lapdm_channel.lapdm_dcch.datalink[DL_SAPI0].dl.t200_usec = 0;
+-
+ 	/* start establishmnet */
+ 	return gsm48_send_rsl(ms, RSL_MT_EST_REQ, nmsg, 0);
+ }
+@@ -4814,11 +4841,6 @@ static int gsm48_rr_tx_ass_cpl(struct osmocom_ms *ms, uint8_t cause)
+ 	/* RR_CAUSE */
+ 	ac->rr_cause = cause;
+ 
+-	/* set T200 of SAPI 0 */
+-	ms->lapdm_channel.lapdm_dcch.datalink[DL_SAPI0].dl.t200_sec =
+-		T200_DCCH;
+-	ms->lapdm_channel.lapdm_dcch.datalink[DL_SAPI0].dl.t200_usec = 0;
+-
+ 	return gsm48_send_rsl(ms, RSL_MT_RES_REQ, nmsg, 0);
+ }
+ 
+@@ -5192,11 +5214,6 @@ static int gsm48_rr_tx_hando_cpl(struct osmocom_ms *ms, uint8_t cause)
+ 
+ 	// FIXME: mobile observed time
+ 
+-	/* set T200 of SAPI 0 */
+-	ms->lapdm_channel.lapdm_dcch.datalink[DL_SAPI0].dl.t200_sec =
+-		T200_DCCH;
+-	ms->lapdm_channel.lapdm_dcch.datalink[DL_SAPI0].dl.t200_usec = 0;
+-
+ 	return gsm48_send_rsl(ms, RSL_MT_RES_REQ, nmsg, 0);
+ }
+ 
+@@ -6766,9 +6783,7 @@ static int gsm48_rr_rel_ind_sapi3(struct osmocom_ms *ms, struct msgb *msg)
+ 	LOGP(DSUM, LOGL_INFO, "Radio link SAPI3 is released\n");
+ 
+ 	/* lower T200 of SAPI 0 */
+-	ms->lapdm_channel.lapdm_dcch.datalink[DL_SAPI0].dl.t200_sec =
+-		T200_DCCH;
+-	ms->lapdm_channel.lapdm_dcch.datalink[DL_SAPI0].dl.t200_usec = 0;
++	gsm48_rr_set_link_timers(ms, rr->cd_now.chan_nr);
+ 
+ 	/* send inication to upper layer */
+ 	nmsg = gsm48_rr_msgb_alloc(GSM48_RR_REL_IND);

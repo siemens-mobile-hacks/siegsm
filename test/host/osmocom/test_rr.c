@@ -168,6 +168,24 @@ static void test_assignment_fails(void) {
 	assert(ms.rrlayer.cd_now.chan_nr == 0x41);
 }
 
+/* How long layer 2 waits before it repeats a frame, and how often, follow the channel. */
+static void test_repetition(void) {
+	static const uint8_t speech[] = {0x06, GSM48_MT_RR_ASS_CMD, 0x0a, 0x00, 62, 0x05, GSM48_IE_CHANMODE_1, 0x01};
+	const struct lapd_datalink *dl = &ms.lapdm_channel.lapdm_dcch.datalink[DL_SAPI0].dl;
+
+	dedicated();
+	receive(gsm48_rr_rx_ass_cmd, speech, sizeof(speech));
+	confirm(gsm48_rr_susp_cnf_dedicated);
+	assert(seen.prim == RSL_MT_RES_REQ && ms.rrlayer.cd_now.chan_nr == 0x0a);
+	/* 8 blocks of 20 ms, and the way to the air and back */
+	assert(dl->t200_sec == 0 && dl->t200_usec == 220000 && dl->n200 == 34);
+	confirm(gsm48_rr_rel_cnf);
+	assert(ms.rrlayer.cd_now.chan_nr == 0x41);
+	assert(dl->t200_sec == 1 && dl->t200_usec == 0 && dl->n200 == 23);
+	gsm48_rr_set_link_timers(&ms, 0x12);
+	assert(dl->t200_sec == 0 && dl->t200_usec == 260000 && dl->n200 == 29);
+}
+
 static void test_assignment_refused(void) {
 	/* A TCH/F with a mode the phone doesn't have. */
 	static const uint8_t data[] = {0x06, GSM48_MT_RR_ASS_CMD, 0x0a, 0x00, 62, 0x05, GSM48_IE_CHANMODE_1, 0x77};
@@ -299,6 +317,7 @@ int main(void) {
 	test_classmark();
 	test_assignment_fails();
 	test_assignment_refused();
+	test_repetition();
 	test_handover_refused();
 	test_starting_time();
 	test_cipher();
