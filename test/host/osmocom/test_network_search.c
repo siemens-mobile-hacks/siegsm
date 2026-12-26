@@ -304,6 +304,53 @@ static void test_limited(void) {
 	assert(on(1, 1));
 }
 
+static void test_equivalents(void) {
+	static const struct osmo_plmn_id last = {.mcc = 262, .mnc = 3};
+	/* 262 07 and 262 02, which the SIM forbids */
+	static const uint8_t list[] = {0x62, 0xf2, 0x70, 0x62, 0xf2, 0x20};
+	struct gsm_sub_plmn_na *refused;
+	struct gsm322_plmn_list *entry;
+	static const uint16_t order[] = {3, 7, 4, 5};
+	unsigned i = 0;
+
+	start(262, 3);
+	prefer(262, 4);
+	refused = talloc_zero(phone, struct gsm_sub_plmn_na);
+	refused->plmn = (struct osmo_plmn_id){.mcc = 262, .mnc = 2};
+	refused->cause = 11;
+	llist_add_tail(&refused->entry, &sim->plmn_na);
+	siegsm_set_equivalents(phone, &last, list, sizeof(list));
+	air[0] = (struct air){60, 262, 5, 5};
+	air[1] = (struct air){20, 262, 7, 5};
+	air[2] = (struct air){30, 262, 4, 5};
+	air[3] = (struct air){20, 262, 3, 5};
+	event(GSM322_EVENT_SWITCH_ON);
+	assert(cs->state == GSM322_C3_CAMPED_NORMALLY);
+
+	event(GSM322_EVENT_PLMN_SEARCH_START);
+	llist_for_each_entry(entry, &plmn->sorted_plmn, entry)
+		assert(i < ARRAY_SIZE(order) && entry->plmn.mnc == order[i++]);
+	assert(i == ARRAY_SIZE(order));
+
+	assert(siegsm_same_network(&last, &(struct osmo_plmn_id){.mcc = 262, .mnc = 7}));
+	assert(!siegsm_same_network(&last, &refused->plmn));
+
+	/* A cell of the partner will do when the last network has none. */
+	air[3].level = 0;
+	event(GSM322_EVENT_SWITCH_OFF);
+	cs->state = GSM322_C0_NULL;
+	event(GSM322_EVENT_SWITCH_ON);
+	assert(on(262, 7));
+	siegsm_set_equivalents(phone, NULL, NULL, 0);
+	event(GSM322_EVENT_SWITCH_OFF);
+	cs->state = GSM322_C0_NULL;
+	event(GSM322_EVENT_SWITCH_ON);
+	assert(on(262, 4));
+	/* It fails: the next one, not the same again. */
+	event(GSM322_EVENT_REG_FAILED);
+	assert(on(262, 7) || on(262, 5));
+}
+
 int main(void) {
 	osmo_init_logging2(NULL, &log_info);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
@@ -312,5 +359,6 @@ int main(void) {
 	test_refused_area();
 	test_better_network();
 	test_limited();
+	test_equivalents();
 	return 0;
 }

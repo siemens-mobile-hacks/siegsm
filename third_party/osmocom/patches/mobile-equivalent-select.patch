@@ -1,0 +1,188 @@
+mobile: last network first, then its equivalents
+
+In the order of the stock, which takes a cell of an equivalent network like one of the
+registered network. After a failure or on the wish of the user the present network is
+left out as before; not, as upstream does with the home network, when it is back in
+range.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
+@@ -662,6 +662,44 @@ int gsm322_is_hplmn_avail(struct gsm322_cellsel *cs, char *imsi)
+ 	return 0;
+ }
+ 
++/* The registered network and the ones it calls equivalent (TS 24.008 10.5.1.13), at most five as
++ * in the stock. They count as one network. */
++static struct {
++	uint8_t count;
++	struct osmo_plmn_id plmn[6];
++} equivalent;
++
++void siegsm_set_equivalents(struct osmocom_ms *ms, const struct osmo_plmn_id *registered,
++	const uint8_t *list, unsigned len)
++{
++	equivalent.count = 0;
++	if (!list)
++		return;
++
++	equivalent.plmn[equivalent.count++] = *registered;
++	for (unsigned i = 0; i + 3 <= len && i < 15; i += 3) {
++		struct osmo_plmn_id *next = &equivalent.plmn[equivalent.count];
++
++		osmo_plmn_from_bcd(list + i, next);
++		if (!gsm_subscr_is_forbidden_plmn(&ms->subscr, next))
++			equivalent.count++;
++	}
++}
++
++static bool gsm322_is_equivalent(const struct osmo_plmn_id *plmn)
++{
++	for (unsigned i = 0; i < equivalent.count; i++)
++		if (siegsm_plmn_match(&equivalent.plmn[i], plmn))
++			return true;
++
++	return false;
++}
++
++bool siegsm_same_network(const struct osmo_plmn_id *a, const struct osmo_plmn_id *b)
++{
++	return osmo_plmn_cmp(a, b) == 0 || (gsm322_is_equivalent(a) && gsm322_is_equivalent(b));
++}
++
+ /* The stock counts 310-316 as one country. */
+ static bool gsm322_same_country(const struct osmo_plmn_id *a, const struct osmo_plmn_id *b)
+ {
+@@ -680,6 +718,10 @@ static bool gsm322_better_network(struct osmocom_ms *ms, const struct osmo_plmn_
+ 
+ 	if (gsm_match_mnc(now->mcc, now->mnc, now->mnc_3_digits, subscr->imsi))
+ 		return false;
++	for (unsigned i = 0; gsm322_is_equivalent(now) && i < equivalent.count; i++)
++		if (gsm_match_mnc(equivalent.plmn[i].mcc, equivalent.plmn[i].mnc,
++				  equivalent.plmn[i].mnc_3_digits, subscr->imsi))
++			return false;
+ 	if (subscr->always_search_hplmn || gsm_match_mcc(now->mcc, subscr->imsi))
+ 		return !found || gsm_match_mnc(found->mcc, found->mnc, found->mnc_3_digits,
+ 					       subscr->imsi);
+@@ -687,7 +729,7 @@ static bool gsm322_better_network(struct osmocom_ms *ms, const struct osmo_plmn_
+ 	llist_for_each_entry(entry, &subscr->plmn_list, entry) {
+ 		if (!gsm322_same_country(&entry->plmn, now))
+ 			continue;
+-		if (siegsm_plmn_match(&entry->plmn, now))
++		if (siegsm_plmn_match(&entry->plmn, now) || siegsm_same_network(&entry->plmn, now))
+ 			break;
+ 		if (gsm_subscr_is_forbidden_plmn(subscr, &entry->plmn))
+ 			continue;
+@@ -913,6 +955,7 @@ static void new_c_state(struct gsm322_cellsel *cs, int state)
+  *
+  * the source of entries are
+  *
++ * - last registered PLMN and its equivalents, except in a search for a better one
+  * - HPLMN
+  * - entries found in the SIM's PLMN Selector list
+  * - scanned PLMNs above -85 dB (random order)
+@@ -929,6 +972,20 @@ static void new_c_state(struct gsm322_cellsel *cs, int state)
+  * removed when selecting from the list. (In case we use manual cell selection,
+  * we need to provide non-allowed networks also.)
+  */
++static void gsm322_sort_move(struct llist_head *from, struct llist_head *to,
++	const struct osmo_plmn_id *plmn)
++{
++	struct gsm322_plmn_list *temp;
++
++	llist_for_each_entry(temp, from, entry) {
++		if (siegsm_plmn_match(&temp->plmn, plmn)) {
++			llist_del(&temp->entry);
++			llist_add_tail(&temp->entry, to);
++			return;
++		}
++	}
++}
++
+ static int gsm322_sort_list(struct osmocom_ms *ms)
+ {
+ 	struct gsm322_plmn *plmn = &ms->plmn;
+@@ -977,6 +1034,13 @@ static int gsm322_sort_list(struct osmocom_ms *ms)
+ 		}
+ 	}
+ 
++	if (ms->settings.plmn_mode == PLMN_MODE_AUTO && plmn->state != GSM322_A5_HPLMN_SEARCH
++	 && subscr->sim_valid && subscr->plmn_valid) {
++		gsm322_sort_move(&temp_list, &plmn->sorted_plmn, &subscr->plmn);
++		for (i = 0; gsm322_is_equivalent(&subscr->plmn) && i < equivalent.count; i++)
++			gsm322_sort_move(&temp_list, &plmn->sorted_plmn, &equivalent.plmn[i]);
++	}
++
+ 	/* move Home PLMN, if in list, else add it */
+ 	if (subscr->sim_valid) {
+ 		found = NULL;
+@@ -1187,10 +1251,11 @@ static int gsm322_a_no_more_plmn(struct osmocom_ms *ms, struct msgb *msg)
+ static int gsm322_a_sel_first_plmn(struct osmocom_ms *ms, struct msgb *msg)
+ {
+ 	struct gsm322_plmn *plmn = &ms->plmn;
+-	struct gsm_subscriber *subscr = &ms->subscr;
+ 	struct msgb *nmsg;
+ 	struct gsm322_plmn_list *plmn_entry;
+ 	struct gsm322_plmn_list *plmn_first = NULL;
++	int type = ((struct gsm322_msg *) msg->data)->msg_type;
++	bool leave = type == GSM322_EVENT_REG_FAILED || type == GSM322_EVENT_USER_RESEL;
+ 	int i;
+ 
+ 	/* generate list */
+@@ -1199,11 +1264,9 @@ static int gsm322_a_sel_first_plmn(struct osmocom_ms *ms, struct msgb *msg)
+ 	/* select first entry */
+ 	i = 0;
+ 	llist_for_each_entry(plmn_entry, &plmn->sorted_plmn, entry) {
+-		/* if last selected PLMN was HPLMN, we skip that */
+-		if (gsm_match_mnc(plmn_entry->plmn.mcc, plmn_entry->plmn.mnc,
+-				  plmn_entry->plmn.mnc_3_digits, subscr->imsi)
+-		    && (osmo_plmn_cmp(&plmn_entry->plmn, &plmn->plmn) == 0)) {
+-			LOGP(DPLMN, LOGL_INFO, "Skip HPLMN, because it was "
++		/* the network has just failed, or the user wants another one */
++		if (leave && osmo_plmn_cmp(&plmn_entry->plmn, &plmn->plmn) == 0) {
++			LOGP(DPLMN, LOGL_INFO, "Skip PLMN, because it was "
+ 				"previously selected.\n");
+ 			i++;
+ 			continue;
+@@ -2021,7 +2084,7 @@ static int gsm322_cs_select(struct osmocom_ms *ms, int index, const struct osmo_
+ 		}
+ 
+ 		/* if we search a specific PLMN, but it does not match */
+-		if (!any && plmn && (osmo_plmn_cmp(&s->lai.plmn, plmn) != 0)) {
++		if (!any && plmn && !siegsm_same_network(&s->lai.plmn, plmn)) {
+ 			LOGP(DCS, LOGL_INFO, "Skip ARFCN %s: PLMN of cell "
+ 				"does not match target PLMN. (mcc-mnc=%s)\n",
+ 				gsm_print_arfcn(index2arfcn(i)),
+@@ -2106,7 +2169,7 @@ static int gsm322_cs_reselect(struct osmocom_ms *ms, const struct osmo_plmn_id *
+ 	}
+ 
+ 	/* if we search a specific PLMN, but it does not match */
+-	if (!any && plmn && (osmo_plmn_cmp(plmn, &s->lai.plmn) != 0)) {
++	if (!any && plmn && !siegsm_same_network(plmn, &s->lai.plmn)) {
+ 		LOGP(DCS, LOGL_INFO, "Skip ARFCN %s: PLMN of cell "
+ 			"does not match target PLMN. (mcc-mnc=%s)\n",
+ 			gsm_print_arfcn(index2arfcn(i)),
+@@ -3430,6 +3493,7 @@ static void gsm322_any_timeout(void *arg)
+ /* sim is removed, proceed with any cell selection */
+ static int gsm322_c_sim_remove(struct osmocom_ms *ms, struct msgb *msg)
+ {
++	siegsm_set_equivalents(ms, NULL, NULL, 0);
+ 	gsm322_flush_forbidden_la(&ms->plmn);
+ 	osmo_timer_schedule(&forbidden_la_timer, FORBIDDEN_LA_TIME, 0);
+ 	return gsm322_c_any_cell_sel(ms, msg);
+@@ -4428,7 +4492,7 @@ static int gsm322_nb_check(struct osmocom_ms *ms, int any)
+ 		}
+ 
+ 		/* check if we have same PLMN */
+-		if (!any && (osmo_plmn_cmp(&cs->sel_cgi.lai.plmn, &s->lai.plmn) != 0)) {
++		if (!any && !siegsm_same_network(&cs->sel_cgi.lai.plmn, &s->lai.plmn)) {
+ 			LOGP(DNB, LOGL_INFO, "Skip cell: PLMN of cell "
+ 				"does not match target PLMN. (cell: mcc-mnc=%s)\n",
+ 				osmo_plmn_name(&s->lai.plmn));
+@@ -5307,6 +5371,7 @@ int gsm322_init(struct osmocom_ms *ms)
+ 
+ 	/* set initial state */
+ 	searched_better = false;
++	siegsm_set_equivalents(ms, NULL, NULL, 0);
+ 	plmn->state = 0;
+ 	cs->state = 0;
+ 

@@ -18,3 +18,10 @@ static inline bool siegsm_plmn_match(const struct osmo_plmn_id *a, const struct 
 		return two * 10 == three;
 	return two == three / 10;
 }
+
+struct osmocom_ms;
+
+/* The networks that the registered one calls equivalent: 3 octets each; none forgets them. */
+void siegsm_set_equivalents(struct osmocom_ms *ms, const struct osmo_plmn_id *registered,
+	const uint8_t *list, unsigned len);
+bool siegsm_same_network(const struct osmo_plmn_id *a, const struct osmo_plmn_id *b);

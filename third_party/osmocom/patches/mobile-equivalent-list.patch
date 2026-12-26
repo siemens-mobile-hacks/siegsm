@@ -1,0 +1,91 @@
+mobile: read the equivalent networks
+
+An unknown element made the parser fail: a LOCATION UPDATING ACCEPT with the list of
+equivalent networks or emergency numbers was dropped, and the update timed out.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
+@@ -43,6 +43,7 @@
+ #include <osmocom/bb/mobile/primitives.h>
+ #include <osmocom/bb/mobile/vty.h>
+ #include <osmocom/bb/mobile/gsm48_rr.h>
++#include "siegsm_plmn.h"
+ #include <osmocom/bb/mobile/gsm322.h>
+ 
+ extern void *l23_ctx;
+@@ -1456,7 +1457,7 @@ static int gsm48_mm_cell_selected(struct osmocom_ms *ms, struct msgb *msg)
+ 	 * in M3 state the PLMN is not selected for registration. */
+ 	if (set->plmn_mode == PLMN_MODE_MANUAL
+ 	 && (!cs->selected
+-	  || (osmo_plmn_cmp(&plmn->plmn, &cs->sel_cgi.lai.plmn) != 0)
++	  || !siegsm_same_network(&plmn->plmn, &cs->sel_cgi.lai.plmn)
+ 	  || plmn->state == GSM322_M3_NOT_ON_PLMN)) {
+ 		struct msgb *nmsg;
+ 
+@@ -2660,6 +2661,10 @@ static int gsm48_mm_est_loc_upd(struct osmocom_ms *ms, struct msgb *msg)
+ }
+ 
+ /* 4.4.4.6 LOCATION UPDATING ACCEPT is received */
++/* TS 24.008 table 9.2.15; libosmocore's list has neither, and its parser stops at an unknown one */
++#define IE_EQUIVALENT_PLMN	0x4a
++#define IE_EMERGENCY_NUMBERS	0x34
++
+ static int gsm48_mm_rx_loc_upd_acc(struct osmocom_ms *ms, struct msgb *msg)
+ {
+ 	struct gsm48_mmlayer *mm = &ms->mmlayer;
+@@ -2667,6 +2672,7 @@ static int gsm48_mm_rx_loc_upd_acc(struct osmocom_ms *ms, struct msgb *msg)
+ 	struct gsm48_hdr *gh = msgb_l3(msg);
+ 	struct gsm48_loc_area_id *lai = (struct gsm48_loc_area_id *) gh->data;
+ 	unsigned int payload_len = msgb_l3len(msg) - sizeof(*gh);
++	static struct tlv_definition ies;
+ 	struct tlv_parsed tp;
+ 	struct msgb *nmsg;
+ 	bool reallocated = false;
+@@ -2676,7 +2682,10 @@ short_read:
+ 		LOGP(DMM, LOGL_ERROR, "Short read of LOCATION UPDATING ACCEPT message\n");
+ 		return -EINVAL;
+ 	}
+-	if (tlv_parse(&tp, &gsm48_mm_att_tlvdef,
++	ies = gsm48_mm_att_tlvdef;
++	ies.def[IE_EQUIVALENT_PLMN].type = TLV_TYPE_TLV;
++	ies.def[IE_EMERGENCY_NUMBERS].type = TLV_TYPE_TLV;
++	if (tlv_parse(&tp, &ies,
+ 		      gh->data + sizeof(*lai),
+ 		      payload_len - sizeof(*lai), 0, 0) < 0) {
+ 		LOGP(DMM, LOGL_ERROR, "%s(): tlv_parse() failed\n", __func__);
+@@ -2720,6 +2729,9 @@ short_read:
+ 	/* remove LA from forbidden list */
+ 	gsm322_del_forbidden_la(ms, &subscr->lai);
+ 
++	siegsm_set_equivalents(ms, &subscr->lai.plmn, TLVP_VAL(&tp, IE_EQUIVALENT_PLMN),
++			       TLVP_LEN(&tp, IE_EQUIVALENT_PLMN));
++
+ 	/* MI */
+ 	if (TLVP_PRESENT(&tp, GSM48_IE_MOBILE_ID)) {
+ 		const uint8_t *mi;
+@@ -2858,6 +2870,16 @@ static int gsm48_mm_rel_loc_upd_rej(struct osmocom_ms *ms, struct msgb *msg)
+ 		mm->lupd_pending = 0;
+ 	}
+ 
++	/* the stock keeps them with 12, 14 and 15 */
++	switch (mm->lupd_rej_cause) {
++	case GSM48_REJECT_LOC_NOT_ALLOWED:
++	case GSM48_REJECT_GPRS_NOT_ALLOWED_IN_PLMN:
++	case GSM48_REJECT_NO_SUIT_CELL_IN_LA:
++		break;
++	default:
++		siegsm_set_equivalents(ms, NULL, NULL, 0);
++	}
++
+ 	/* send event to PLMN search process */
+ 	switch(mm->lupd_rej_cause) {
+ 	case GSM48_REJECT_ROAMING_NOT_ALLOWED:
+@@ -2976,6 +2998,8 @@ static int gsm48_mm_loc_upd_failed(struct osmocom_ms *ms, struct msgb *msg)
+ 			LOGP(DMM, LOGL_INFO, "Loc. upd. failed too often.\n");
+ 	}
+ 
++	siegsm_set_equivalents(ms, NULL, NULL, 0);
++
+ 	/* TMSI and LAI invalid */
+ 	subscr->tmsi = GSM_RESERVED_TMSI;
+ 	subscr->lai.lac = 0x0000;

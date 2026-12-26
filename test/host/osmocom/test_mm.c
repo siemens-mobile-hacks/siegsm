@@ -289,6 +289,31 @@ static void test_new_t3212(void) {
 		new_t3212(0, 720, 0);
 }
 
+/* The accept lists 262 07 as an equivalent of 262 01, and an emergency number. */
+static void test_equivalent_networks(void) {
+	static const uint8_t accept[] = {5, GSM48_MT_MM_LOC_UPD_ACCEPT, 0x62, 0xf2, 0x10, 0, 1,
+		0x4a, 3, 0x62, 0xf2, 0x70, 0x34, 3, 2, 0x1f, 0x11};
+	static const struct osmo_plmn_id own = {.mcc = 262, .mnc = 1}, partner = {.mcc = 262, .mnc = 7};
+	static const struct { uint8_t cause; bool kept; } after[] = {{12, true}, {15, true}, {13, false}, {17, false}};
+
+	for (unsigned i = 0; i < ARRAY_SIZE(after); i++) {
+		struct msgb *msg = msgb_alloc(64, "accept");
+
+		start();
+		event(GSM48_MM_EVENT_CELL_SELECTED);
+		gsm48_mm_est_loc_upd(phone, NULL);
+		msg->l3h = msgb_put(msg, sizeof(accept));
+		memcpy(msg->l3h, accept, sizeof(accept));
+		assert(!gsm48_mm_rx_loc_upd_acc(phone, msg));
+		msgb_free(msg);
+		assert(sim->ustate == GSM_SIM_U1_UPDATED && siegsm_same_network(&own, &partner));
+		osmo_timer_del(&mm->t3240);
+		mm->lupd_rej_cause = after[i].cause;
+		gsm48_mm_rel_loc_upd_rej(phone, NULL);
+		assert(siegsm_same_network(&own, &partner) == after[i].kept);
+	}
+}
+
 int main(void) {
 	osmo_init_logging2(NULL, &log_info);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
@@ -298,5 +323,6 @@ int main(void) {
 	test_periodic();
 	test_refused_area();
 	test_new_t3212();
+	test_equivalent_networks();
 	return 0;
 }
