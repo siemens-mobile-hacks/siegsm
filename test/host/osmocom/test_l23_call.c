@@ -20,6 +20,10 @@
 
 #include <siegsm/l23/osmo_l23_call.h>
 
+/* Fixed dialling's answer. */
+static int fdn;
+int osmo_l23_fdn_check(const char *number) { (void)number; return fdn; }
+
 LLIST_HEAD(ms_list);
 static struct osmocom_ms phone;
 static struct osmo_fd *wake;
@@ -523,8 +527,20 @@ int main(void) {
 	notify(MNCC_CALL_PROC_IND, 14);
 	notify(MNCC_REL_CNF, 14);
 	osmo_l23_call_set_sim_ecc(sim, sizeof(sim));
+	/* Fixed dialling: also when it is switched on, or the card is changed, before the thread dials.
+	 * Emergency numbers always pass. */
+	fdn = -EACCES;
+	CHECK(osmo_l23_call_dial("1002") == -EACCES);
+	fdn = -EAGAIN;
+	CHECK(osmo_l23_call_dial("1002") == -EAGAIN);
+	fdn = 0;
+	CHECK(osmo_l23_call_dial("1002") == 0);
+	fdn = -EACCES;
+	dispatch();
+	CHECK(dials == 3);
 	CHECK(osmo_l23_call_dial("456") == 0);
 	dispatch();
+	fdn = 0;
 	CHECK(dials == 4 && state() == L23_CALL_DIALING);
 	CHECK(osmo_l23_call_status(&status) == 0 && !strcmp(status.number, "456"));
 	notify(MNCC_CALL_PROC_IND, 15);

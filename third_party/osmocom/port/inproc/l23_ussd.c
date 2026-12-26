@@ -14,6 +14,7 @@
 #include <osmocom/core/timer.h>
 #include <siegsm/ussd.h>
 #include <siegsm/l23/l23_ussd_hooks.h>
+#include <siegsm/l23/osmo_l23_fdn.h>
 #include <siegsm/l23/osmo_l23_ussd.h>
 
 enum command { NONE, START, REPLY, CANCEL };
@@ -157,7 +158,10 @@ static int enqueue(enum command cmd, uint32_t id, const char *str) {
 		if (cmd == START && ((*str != '*' && *str != '#') || str[strlen(str) - 1] != '#'))
 			return -EINVAL;
 	}
-	int rc = 0;
+	/* An answer in a session isn't checked (EL71 A09C8E3E). */
+	int rc = cmd == START ? osmo_l23_fdn_check(str) : 0;
+	if (rc)
+		return rc;
 	pthread_mutex_lock(&lock);
 	if (wake_fd < 0 || !result_fn)
 		rc = -ENOTCONN;

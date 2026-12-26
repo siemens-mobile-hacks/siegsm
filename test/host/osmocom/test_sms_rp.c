@@ -19,6 +19,10 @@
 #include <siegsm/sms.h>
 #include <siegsm/l23/osmo_l23_sms.h>
 
+/* Fixed dialling's answer. */
+static int fdn;
+int osmo_l23_fdn_check(const char *number) { (void)number; return fdn; }
+
 LLIST_HEAD(ms_list);
 void *l23_ctx;
 static struct osmocom_ms *phone;

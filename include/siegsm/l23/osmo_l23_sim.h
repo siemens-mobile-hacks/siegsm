@@ -44,6 +44,11 @@ int osmo_l23_sim_insert(void);
 /* The card was reset and has no accepted PIN any more (sim_take_pin_lost()): a card that was read
  * asks for its PIN again. Any thread. */
 void osmo_l23_sim_pin_lost(void);
+/* For layer23's patched sim.c: the answer to a job's command, and what SELECT told of its file (GSM
+ * 11.11 9.2.1: the file status, the size, and a record's length or 0). */
+void osmo_l23_sim_answered(unsigned handle, uint8_t sw1);
+void osmo_l23_sim_selected(unsigned handle, uint8_t status, unsigned bytes, unsigned record);
+
 struct osmocom_ms;
 void osmo_l23_subscr_pin_lost(struct osmocom_ms *ms); /* layer23's thread, common/subscriber.c */
 

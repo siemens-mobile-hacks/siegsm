@@ -151,7 +151,9 @@ osmocom-bb src/host/layer23, every build:
 
 osmocom-bb src/host/layer23, the in-process build (OSMO_PORT=inproc) only:
   sim-sms-count.patch              reports EF-SMS's geometry and gates updates on the active request
-                                   (common/sim.c)
+                                   (common/sim.c, as the next one)
+  sim-files.patch                  brings an invalidated EF-IMSI and EF-LOCI back, and tells the port
+                                   about each file it selects
   mobile-dtmf.patch                keypad tones are queued and recover after a rejection
                                    (mobile/mnccms.c, as the next two)
   mobile-emergency-bearer.patch    EMERGENCY SETUP with the bearer capability

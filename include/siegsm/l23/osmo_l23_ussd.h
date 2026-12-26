@@ -13,7 +13,7 @@
 typedef void (*l23_ussd_result_fn)(uint32_t id, int status, const char *text, bool more);
 void osmo_l23_ussd_callback(l23_ussd_result_fn result);
 
-/* Zero means queued. Use the same nonzero ID for replies and cancellation. */
+/* Zero means queued; -EACCES and -EAGAIN for a new session are osmo_l23_fdn_check()'s. Use the same nonzero ID for replies and cancellation. */
 int osmo_l23_ussd_send(uint32_t id, const char *code);
 int osmo_l23_ussd_reply(uint32_t id, const char *text);
 int osmo_l23_ussd_cancel(uint32_t id);

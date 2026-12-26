@@ -153,6 +153,29 @@ if(TARGET l23_common)
 	target_link_options(test_sim_pin PRIVATE -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all)
 	target_link_libraries(test_sim_pin PRIVATE osmo_gsm osmo_flags pthread m)
 	add_test(NAME osmocom.sim_pin COMMAND test_sim_pin)
+	# The files beyond subscriber.c's list, with the phone's sim.c, on a card of files.
+	set(files_dir "${CMAKE_CURRENT_BINARY_DIR}/gen/patched-sim")
+	set(files_src src/host/layer23/src/common)
+	set(files_patches "${CMAKE_CURRENT_LIST_DIR}/../../../third_party/osmocom/patches/sim-sms-count.patch"
+		"${CMAKE_CURRENT_LIST_DIR}/../../../third_party/osmocom/patches/sim-files.patch")
+	add_custom_command(OUTPUT "${files_dir}/${files_src}/sim.c"
+		COMMAND ${CMAKE_COMMAND} -E remove_directory "${files_dir}"
+		COMMAND ${CMAKE_COMMAND} -E make_directory "${files_dir}/${files_src}"
+		COMMAND ${CMAKE_COMMAND} -E copy "${FW89_OSMOCOM_SRC}/osmocom-bb/${files_src}/sim.c" "${files_dir}/${files_src}"
+		COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${CMAKE_CURRENT_BINARY_DIR}"
+			git -C "${files_dir}" apply -p2 ${files_patches}
+		DEPENDS "${FW89_OSMOCOM_SRC}/osmocom-bb/${files_src}/sim.c" ${files_patches} VERBATIM)
+	add_executable(test_sim_files test_sim_files.c "${files_dir}/${files_src}/sim.c"
+		"${inproc}/l23_files.c" "${inproc}/l23_fdn.c" "${plmn_src}/networks.c")
+	add_dependencies(test_sim_files l23_common)
+	target_include_directories(test_sim_files PRIVATE "${siegsm_inc}" "${inproc}" "${plmn_src}"
+		"${FW89_OSMOCOM_SRC}/osmocom-bb/${files_src}"
+		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include" "${FW89_OSMOCOM_SRC}/osmocom-bb/include")
+	target_compile_options(test_sim_files PRIVATE -ffunction-sections -fdata-sections -UNDEBUG
+		-fsanitize=address,undefined -fno-sanitize-recover=all)
+	target_link_options(test_sim_files PRIVATE -Wl,--gc-sections -fsanitize=address,undefined)
+	target_link_libraries(test_sim_files PRIVATE osmo_gsm osmo_flags pthread m)
+	add_test(NAME osmocom.sim_files COMMAND test_sim_files)
 	add_executable(test_l23_time test_l23_time.c "${inproc}/l23_time.c")
 	target_include_directories(test_l23_time PRIVATE "${siegsm_inc}"
 		"${CMAKE_CURRENT_LIST_DIR}/../../../src")

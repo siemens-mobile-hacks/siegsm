@@ -477,18 +477,21 @@ target_link_libraries(l23_common PUBLIC osmo_vty osmo_gsm osmo_gprs_rlcmac osmo_
 	osmo_gprs_sndcp)
 if(OSMO_PORT STREQUAL "inproc")
 	# Calls go through the mobile app's MNCC handler (l23_call.c).
-	# Retain EF-SMS record count from SELECT for the asynchronous SIM reader.
+	# Retain EF-SMS record count from SELECT for the asynchronous SIM reader, and tell l23_files.c
+	# about the other files.
 	set(sim_dir "${gen}/patched-sim/src/host/layer23/src/common")
-	set(sim_patch "${CMAKE_CURRENT_LIST_DIR}/patches/sim-sms-count.patch")
+	set(sim_patch "${CMAKE_CURRENT_LIST_DIR}/patches/sim-sms-count.patch"
+		"${CMAKE_CURRENT_LIST_DIR}/patches/sim-files.patch")
 	add_custom_command(OUTPUT "${sim_dir}/sim.c"
 		COMMAND ${CMAKE_COMMAND} -E make_directory "${sim_dir}"
 		COMMAND ${CMAKE_COMMAND} -E copy "${l23}/src/common/sim.c" "${sim_dir}"
 		COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${gen}"
-			git -C "${gen}/patched-sim" apply -p2 "${sim_patch}"
-		DEPENDS "${l23}/src/common/sim.c" "${sim_patch}" VERBATIM)
+			git -C "${gen}/patched-sim" apply -p2 ${sim_patch}
+		DEPENDS "${l23}/src/common/sim.c" ${sim_patch} VERBATIM)
 	target_sources(l23_common PRIVATE "${sim_dir}/sim.c")
 	target_sources(l23_common PRIVATE "${inproc}/l1ctl_inproc.c" "${inproc}/l23_status.c" "${inproc}/l23_cell.c"
-		"${inproc}/l23_sim.c" "${inproc}/l23_call.c" "${inproc}/l23_time.c")
+		"${inproc}/l23_sim.c" "${inproc}/l23_call.c" "${inproc}/l23_time.c" "${inproc}/l23_files.c"
+		"${inproc}/l23_fdn.c")
 	target_include_directories(l23_common PUBLIC "${CMAKE_CURRENT_LIST_DIR}/../../include")
 	target_compile_definitions(l23_common PRIVATE SIEGSM_SIM_ECC)
 	# The mobile app's l23_app_info has no TUN callback; the APNs take the modem app's (the one

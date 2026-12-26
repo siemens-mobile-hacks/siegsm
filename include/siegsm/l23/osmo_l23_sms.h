@@ -18,6 +18,7 @@ typedef bool (*l23_sms_allowed_fn)(void);
 void osmo_l23_sms_init(void);
 void osmo_l23_sms_callbacks(l23_sms_receive_fn receive, l23_sms_result_fn result,
         l23_sms_allowed_fn allowed);
+/* 0: queued, the result callback follows; -EACCES, -EAGAIN: osmo_l23_fdn_check(). */
 int osmo_l23_sms_send(uint32_t id, const char *number, const struct siegsm_sms_data *data);
 
 /* Tells the network that there is room for messages again (RP-SMMA), after a receive callback

@@ -194,6 +194,7 @@ included on their own.
 | `siegsm/l23/osmo_l23_sms.h`, `siegsm/sms.h` | SMS send/receive callbacks, store-on-SIM, the UTF-8 ↔ GSM 7-bit/UCS-2 codec and splitting |
 | `siegsm/l23/osmo_l23_ussd.h`, `siegsm/ussd.h` | USSD requests and replies |
 | `siegsm/l23/osmo_l23_sim.h` | PIN and PUK entry, changing them, SIM SMS records |
+| `siegsm/l23/osmo_l23_fdn.h` | fixed dialling: whether the SIM allows a number |
 | `siegsm/l23/osmo_l23_time.h` | the network's time, zone and daylight saving |
 | `siegsm/l23/osmo_l23_cell.h`, `l23_rxqual.h` | serving and neighbour cells, quality |
 | `siegsm/l23/osmo_l23_pdp.h` | GPRS PDP follow-ups (DNS, SNDCP segment size) |

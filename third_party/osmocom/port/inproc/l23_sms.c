@@ -15,6 +15,7 @@
 #include <osmocom/core/timer.h>
 #include <osmocom/gsm/protocol/gsm_04_11.h>
 #include <siegsm/sms.h>
+#include <siegsm/l23/osmo_l23_fdn.h>
 #include <siegsm/l23/osmo_l23_sms.h>
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -220,7 +221,9 @@ int osmo_l23_sms_send(uint32_t id, const char *number, const struct siegsm_sms_d
 	        (data->udhi && (data->udl <= 7 || data->data[0] != 6 || data->data[1] != 8 ||
 	        data->data[2] != 4 || !data->data[6] || data->data[6] > data->data[5])))
 		return -EINVAL;
-	int ret = 0;
+	int ret = osmo_l23_fdn_check(number);
+	if (ret)
+		return ret;
 	pthread_mutex_lock(&lock);
 	if (wake_fd < 0 || !result_fn) {
 		ret = -ENOTCONN;

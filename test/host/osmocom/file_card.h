@@ -1,0 +1,135 @@
+/* SPDX-License-Identifier: MIT */
+/* A card as layer23's sim.c sees it: files answered command by command (GSM 11.11 section 9). */
+#pragma once
+
+#undef NDEBUG
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+struct card_file {
+	uint16_t dir, id;
+	uint8_t record; /* its length, 0: transparent */
+	unsigned size;
+	const uint8_t *data;
+	bool invalid;
+};
+
+#define CARD_FILES 32
+static struct {
+	struct card_file files[CARD_FILES];
+	unsigned n;
+	uint16_t dir;
+	struct card_file *ef;
+	uint8_t response[22];
+	unsigned commands, rehabilitated;
+	uint16_t silent; /* no answer once this file is selected */
+	bool no_rehabilitation;
+} card;
+
+static struct card_file *card_file(uint16_t id) {
+	for (unsigned i = 0; i < card.n; i++)
+		if (card.files[i].id == id)
+			return &card.files[i];
+	return NULL;
+}
+
+static void card_put(uint16_t dir, uint16_t id, uint8_t record, const void *data, unsigned size) {
+	struct card_file *f = card_file(id);
+
+	if (!f) {
+		assert(card.n < CARD_FILES);
+		f = &card.files[card.n++];
+	}
+	*f = (struct card_file){.dir = dir, .id = id, .record = record, .size = size, .data = data};
+}
+
+/* The answer to one command into out; its length. */
+static size_t card_answer(const uint8_t *c, size_t n, uint8_t *out) {
+	size_t len = 0;
+	uint8_t sw1 = 0x90, sw2 = 0;
+
+	assert(n >= 5 && c[0] == 0xa0);
+	card.commands++;
+	switch (c[1]) {
+	case 0xa4: {
+		uint16_t id = (uint16_t)(c[5] << 8 | c[6]);
+		memset(card.response, 0, sizeof(card.response));
+		if (c[5] == 0x3f || c[5] == 0x7f) {
+			card.dir = id;
+			card.ef = NULL;
+			memcpy(card.response + 4, c + 5, 2);
+			card.response[6] = c[5] == 0x3f ? 1 : 2;
+			card.response[18] = card.response[20] = 0x83;
+			sw1 = 0x9f;
+			sw2 = 22;
+			break;
+		}
+		struct card_file *f = card_file(id);
+		if (!f || f->dir != card.dir) {
+			sw1 = 0x94;
+			sw2 = 0x04;
+			break;
+		}
+		card.ef = f;
+		card.response[2] = (uint8_t)(f->size >> 8);
+		card.response[3] = (uint8_t)f->size;
+		memcpy(card.response + 4, c + 5, 2);
+		card.response[6] = 4;
+		card.response[11] = !f->invalid;
+		card.response[12] = 2;
+		card.response[13] = f->record != 0;
+		card.response[14] = f->record;
+		sw1 = 0x9f;
+		sw2 = 15;
+		break;
+	}
+	case 0xc0:
+		len = c[4];
+		assert(len <= sizeof(card.response));
+		memcpy(out, card.response, len);
+		break;
+	case 0x44:
+		assert(card.ef);
+		if (card.no_rehabilitation) {
+			sw1 = 0x98;
+			sw2 = 0x04;
+			break;
+		}
+		card.ef->invalid = false;
+		card.rehabilitated++;
+		break;
+	case 0xb0:
+	case 0xb2: {
+		size_t from = c[1] == 0xb2 ? (c[2] - 1u) * c[4] : 0;
+		assert(card.ef);
+		if (card.ef->id == card.silent) {
+			sw1 = 0x6f; /* what layer 1 tells for no answer */
+		} else if (card.ef->invalid) {
+			sw1 = 0x98;
+			sw2 = 0x10;
+		} else if (from + c[4] > card.ef->size) {
+			sw1 = 0x94;
+			sw2 = 0x02;
+		} else {
+			len = c[4];
+			memcpy(out, card.ef->data + from, len);
+		}
+		break;
+	}
+	case 0xd6:
+	case 0xdc:
+		if (card.ef->invalid) {
+			sw1 = 0x98;
+			sw2 = 0x10;
+		}
+		break;
+	default:
+		sw1 = 0x6d;
+	}
+	out[len++] = sw1;
+	out[len++] = sw2;
+	return len;
+}

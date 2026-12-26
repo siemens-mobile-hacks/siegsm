@@ -32,6 +32,7 @@
 #include <osmocom/gsm/protocol/gsm_04_80.h>
 
 #include <siegsm/l23/osmo_l23_call.h>
+#include <siegsm/l23/osmo_l23_fdn.h>
 
 enum req_op {
 	REQ_DIAL, REQ_DIAL_LIMITED, REQ_DIAL_NO_SIM, REQ_ANSWER, REQ_REJECT, REQ_HANGUP,
@@ -482,7 +483,8 @@ static void run_request(const struct req *r) {
 		/* A card change while queued must never reclassify a dial request. */
 		pthread_mutex_lock(&mutex);
 		bool allowed = dial_allowed_locked(ms, r->op, r->text) &&
-		               (r->op != REQ_DIAL || r->emergency == emergency_locked(r->text));
+		               (r->op != REQ_DIAL || r->emergency == emergency_locked(r->text)) &&
+		               (r->emergency || osmo_l23_fdn_check(r->text) == 0);
 		pthread_mutex_unlock(&mutex);
 		if (!allowed)
 			return;
@@ -718,6 +720,8 @@ static int submit(uint8_t op, const char *text) {
 	} else if ((joining && (op == REQ_JOIN || op == REQ_HOLD)) || queue_n >= QUEUE_LEN ||
 	           (is_dial(op) && (busy() || dial_pending))) {
 		ret = -EBUSY;
+	} else if (op == REQ_DIAL && !emergency_locked(text) && (ret = osmo_l23_fdn_check(text)) != 0) {
+		/* -EACCES, or -EAGAIN */
 	} else {
 		queue[queue_n].op = op;
 		queue[queue_n].emergency = is_dial(op) && (op != REQ_DIAL || emergency_locked(text));

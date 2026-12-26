@@ -129,3 +129,8 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
 - Added `osmo_l23_sim_code()` with the `code_result` callback (change the PIN, ask for it at the start
   or not, change PIN2, unblock PIN2), `l1_pin2_tries()`, `l1_puk2_tries()` and `l1_pin_on()`. After a
   reset of the card the PIN sent again is the changed one.
+- Fixed dialling: a SIM with EF-ADN invalidated lets the phone reach only the numbers of its EF-FDN.
+  Added `siegsm/l23/osmo_l23_fdn.h` (`osmo_l23_fdn_check()`, `osmo_l23_fdn_state()`);
+  `osmo_l23_call_dial()`, `osmo_l23_sms_send()` and `osmo_l23_ussd_send()` return its -EACCES and
+  -EAGAIN. Such a card registers: its EF-IMSI and EF-LOCI are rehabilitated when they are read or
+  written.

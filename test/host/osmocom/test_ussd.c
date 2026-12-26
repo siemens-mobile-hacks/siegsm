@@ -19,6 +19,10 @@
 #include <siegsm/ussd.h>
 #include <siegsm/l23/osmo_l23_ussd.h>
 
+/* Fixed dialling's answer. */
+static int fdn;
+int osmo_l23_fdn_check(const char *number) { (void)number; return fdn; }
+
 LLIST_HEAD(ms_list);
 static struct osmocom_ms *phone;
 static uint32_t ref;
@@ -108,6 +112,9 @@ int main(void) {
 	assert(osmo_l23_ussd_send(0, "*100#") == -EINVAL);
 	assert(osmo_l23_ussd_send(42, "*100") == -EINVAL);
 	assert(osmo_l23_ussd_send(42, "*A#") == -EINVAL);
+	fdn = -EACCES;
+	assert(osmo_l23_ussd_send(42, "*100#") == -EACCES);
+	fdn = 0;
 	assert(osmo_l23_ussd_send(42, "*100#") == 0);
 	osmo_select_main(1);
 	assert(results == 1 && status == -ENOTCONN);

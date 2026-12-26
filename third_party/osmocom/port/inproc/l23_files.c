@@ -1,0 +1,209 @@
+/* SPDX-License-Identifier: MIT */
+/*
+ * Reads what subscriber.c doesn't: the card's phase and service table, then the files that these
+ * announce (FW89's doc/hw/stock-sim.md, sections 2, 4 and 5). It starts once subscriber.c has read
+ * the card, file after file in the queue that everyone's SIM jobs share, and again with each card.
+ */
+#include <errno.h>
+#include <string.h>
+
+#include <osmocom/bb/common/ms.h>
+#include <osmocom/bb/common/osmocom_data.h>
+#include <osmocom/bb/common/sim.h>
+#include <osmocom/bb/common/subscriber.h>
+#include <osmocom/bb/common/vty.h>
+#include <osmocom/core/msgb.h>
+#include <osmocom/core/signal.h>
+#include <osmocom/core/timer.h>
+
+#include <siegsm/l23/osmo_l23_sim.h>
+
+#include "l23_files.h"
+
+#define RETRY_S    10
+#define RETRIES    5
+#define DF_GSM     0x7f20
+#define DF_TELECOM 0x7f10
+
+static uint8_t services[32];
+static size_t services_n;
+static unsigned phase;
+
+static struct {
+	struct osmocom_ms *ms;
+	uint32_t handle; /* a job is on its way */
+	unsigned index, record, count;
+	uint8_t sw1; /* of the last answer */
+	bool valid;
+	unsigned retries;
+	struct osmo_timer_list timer;
+} at;
+
+static void on_phase(unsigned record, unsigned count, const uint8_t *data, size_t n) {
+	(void)record;
+	(void)count;
+	phase = n ? data[0] : 0;
+}
+
+static void on_services(unsigned record, unsigned count, const uint8_t *data, size_t n) {
+	(void)record;
+	(void)count;
+	services_n = n < sizeof(services) ? n : sizeof(services);
+	memcpy(services, data, services_n);
+}
+
+bool l23_sim_service(unsigned service) {
+	unsigned byte = (service - 1) / 4, shift = (service - 1) % 4 * 2;
+
+	/* EL71 A0CEBF16: a phase 1 card has none of these, whatever its table says. */
+	if (phase < 2 && (service == 3 || service == 5 || service >= 13))
+		return false;
+	return byte < services_n && (services[byte] >> shift & 3) == 3;
+}
+
+unsigned l23_sim_phase(void) {
+	return phase;
+}
+
+static const struct l23_file files[] = {
+	{DF_GSM, 0x6fae, false, 0, NULL, on_phase, NULL},
+	{DF_GSM, 0x6f38, false, 0, NULL, on_services, NULL},
+	/* EF-ADN: only its status is of interest. */
+	{DF_TELECOM, 0x6f3a, true, 1, l23_fdn_wanted, NULL, l23_fdn_phonebook},
+	{DF_TELECOM, 0x6f3b, true, 0, l23_fdn_on, l23_fdn_record, l23_fdn_records_end},
+	{DF_TELECOM, 0x6f4b, true, 0, l23_fdn_extended, l23_fdn_extension, l23_fdn_extensions_end},
+};
+#define FILES (sizeof(files) / sizeof(files[0]))
+
+static void next(void);
+
+static void again(void *unused) {
+	(void)unused;
+	at.index = at.record = 0;
+	next();
+}
+
+static void file_end(int result) {
+	const struct l23_file *f = &files[at.index];
+
+	at.record = 0;
+	if (f->end)
+		f->end(result, at.valid);
+	if (result == -EIO) {
+		at.index = FILES;
+		if (at.retries++ < RETRIES)
+			osmo_timer_schedule(&at.timer, RETRY_S, 0);
+		return;
+	}
+	at.index++;
+	next();
+}
+
+static void reply(struct osmocom_ms *ms, struct msgb *msg) {
+	const struct sim_hdr *sh = (const struct sim_hdr *)msg->data;
+	const uint8_t *data = msg->data + sizeof(*sh);
+	size_t n = msg->len > sizeof(*sh) ? msg->len - sizeof(*sh) : 0;
+	const struct l23_file *f = &files[at.index];
+	bool ok = sh->job_type == SIM_JOB_OK;
+
+	sim_close(ms, sh->handle);
+	if (sh->handle != (int)at.handle || at.index >= FILES) {
+		msgb_free(msg);
+		return;
+	}
+	at.handle = 0;
+	if (!ok) {
+		/* 94: no such file or record; 98: not allowed, or invalidated. */
+		int result = at.sw1 == 0x94 || at.sw1 == 0x98 ? -ENOENT : -EIO;
+		msgb_free(msg);
+		file_end(result);
+		return;
+	}
+	if (f->data)
+		f->data(at.record, at.count, data, n);
+	msgb_free(msg);
+	if (f->records && at.record < at.count && (!f->most || at.record < f->most)) {
+		at.record++;
+		next();
+	} else {
+		file_end(0);
+	}
+}
+
+/* Asks for the file or record that comes next. */
+static void next(void) {
+	while (at.index < FILES && !at.record && files[at.index].wanted && !files[at.index].wanted())
+		at.index++;
+	if (at.index >= FILES || !at.ms)
+		return;
+	const struct l23_file *f = &files[at.index];
+	if (!at.record) {
+		at.record = f->records;
+		at.count = 0;
+		at.valid = true;
+	}
+	at.sw1 = 0;
+	at.handle = sim_open(at.ms, reply);
+	struct msgb *msg = at.handle ? gsm_sim_msgb_alloc(at.handle,
+	        f->records ? SIM_JOB_READ_RECORD : SIM_JOB_READ_BINARY) : NULL;
+	if (!msg) {
+		if (at.handle)
+			sim_close(at.ms, at.handle);
+		at.handle = 0;
+		file_end(-EIO);
+		return;
+	}
+	struct sim_hdr *sh = (struct sim_hdr *)msg->data;
+	sh->path[0] = f->dir;
+	sh->path[1] = 0;
+	sh->file = f->file;
+	sh->rec_no = at.record;
+	sh->rec_mode = 4; /* absolute */
+	sim_job(at.ms, msg);
+}
+
+void osmo_l23_sim_answered(unsigned handle, uint8_t sw1) {
+	if (at.handle && handle == at.handle)
+		at.sw1 = sw1;
+}
+
+void osmo_l23_sim_selected(unsigned handle, uint8_t status, unsigned bytes, unsigned record) {
+	if (!at.handle || handle != at.handle)
+		return;
+	at.valid = status & 1;
+	if (record && at.record == 1)
+		at.count = bytes / record;
+}
+
+static void forget(void) {
+	osmo_timer_del(&at.timer);
+	at.ms = NULL;
+	at.handle = 0;
+	at.index = FILES;
+	at.record = 0;
+	at.retries = 0;
+	services_n = 0;
+	phase = 0;
+	l23_fdn_forget();
+}
+
+static int on_signal(unsigned subsys, unsigned signal, void *handler, void *data) {
+	(void)subsys;
+	(void)handler;
+	if (signal != S_L23_SUBSCR_SIM_ATTACHED && signal != S_L23_SUBSCR_SIM_DETACHED)
+		return 0;
+	forget();
+	struct osmocom_ms *ms = data;
+	if (signal == S_L23_SUBSCR_SIM_ATTACHED && ms->settings.sim_type == GSM_SIM_TYPE_L1PHY) {
+		at.ms = ms;
+		at.index = 0;
+		next();
+	}
+	return 0;
+}
+
+void l23_files_init(void) {
+	osmo_timer_setup(&at.timer, again, NULL);
+	forget();
+	osmo_signal_register_handler(SS_L23_SUBSCR, on_signal, NULL);
+}

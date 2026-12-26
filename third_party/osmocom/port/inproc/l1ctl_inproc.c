@@ -31,6 +31,7 @@
 #include <osmocom/core/signal.h>
 
 #include "l23_bands.h"
+#include "l23_files.h"
 #include "l23_paging.h"
 #include <siegsm/l23/osmo_l1ctl_inproc.h>
 #include <siegsm/l23/osmo_mem.h>
@@ -262,6 +263,7 @@ int layer2_open(struct osmocom_ms *ms, const char *socket_path) {
 	rx_ms = ms;
 	paging = (struct l23_paging_cache){0};
 	osmo_l23_sim_init();
+	l23_files_init();
 	osmo_l23_call_init();
 	osmo_l23_sms_init();
 	osmo_l23_ussd_init();
