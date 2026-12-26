@@ -29,6 +29,7 @@ static struct {
 	int timer_s, timer_us;
 	unsigned int messages;
 	uint8_t prim, len, l3[64];
+	unsigned int slots; /* of the last access burst */
 	unsigned int order, est_at, crypto_at;
 } seen;
 
@@ -91,6 +92,11 @@ static int record_rslms(struct msgb *msg, struct lapdm_channel *lc) {
 	assert(rllh);
 	seen.prim = rllh->c.msg_type;
 	seen.messages++;
+	if (seen.prim == RSL_MT_CHAN_RQD) {
+		const struct abis_rsl_cchan_hdr *cch = msgb_l2(msg);
+
+		seen.slots = (cch->data[2] & 0x7f) << 8 | cch->data[3];
+	}
 	seen.len = 0;
 	if (msgb_l3(msg) && msgb_l3len(msg) <= sizeof(seen.l3)) {
 		seen.len = msgb_l3len(msg);
@@ -332,6 +338,26 @@ static void request_channel(uint8_t tx_integer, bool combined, unsigned int left
 	assert(seen.prim == RSL_MT_CHAN_RQD);
 }
 
+/* The first burst goes out in one of max(T, 8) slots, the next one S slots later. */
+static void test_burst_spread(void) {
+	static const struct {
+		uint8_t tx_integer, first;
+	} cells[] = {{3, 8}, {7, 8}, {8, 8}, {20, 20}};
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(cells); i++) {
+		unsigned int most = 0;
+
+		for (unsigned int j = 0; j < 1000; j++) {
+			request_channel(cells[i].tx_integer, false, 1);
+			if (seen.slots > most)
+				most = seen.slots;
+			assert(gsm48_rr_tx_rand_acc(&ms, NULL) == 0);
+			assert(seen.slots >= 55 && seen.slots < 217u + cells[i].tx_integer);
+		}
+		assert(most == cells[i].first - 1u);
+	}
+}
+
 /* T3126: T + 2S slots of the RACH, a frame each, and about two on a combined CCCH. */
 static void test_assignment_wait(void) {
 	static const struct {
@@ -375,6 +401,7 @@ int main(void) {
 	test_assignment_fails();
 	test_assignment_refused();
 	test_repetition();
+	test_burst_spread();
 	test_assignment_wait();
 	test_access_fails();
 	test_handover_refused();
