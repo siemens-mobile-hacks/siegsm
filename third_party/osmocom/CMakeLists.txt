@@ -282,6 +282,7 @@ target_link_libraries(osmo_gprs_rlcmac PUBLIC osmo_gprs_csn1 osmo_gsm)
 #   rlcmac-interference.patch       N_AVG_I with the cell's power parameters
 #   rlcmac-ta-index.patch           the timing advance index, for the PTCCH
 #   rlcmac-network-order.patch      NC2, for the reselection in a transfer
+#   rlcmac-ta-index-ended.patch     a timing advance index ends with its TBF
 set(rlcmac_patched "${gen}/patched-gprs")
 set(rlcmac_patched_inc "${rlcmac_patched}/include/osmocom/gprs/rlcmac")
 set(rlcmac_patched_files "${rlcmac_patched}/src/rlcmac/gre.c"
@@ -326,7 +327,8 @@ foreach(p rlcmac-n3104-freed-tbf rlcmac-t3168-single-block rlcmac-starting-time 
 		rlcmac-control-ack rlcmac-power-control rlcmac-access-retry rlcmac-invalid-messages
 		rlcmac-llc-queue llc-peer-frames sndcp-peer-frames gmm-procedures sm-procedures gmm-time
 		gmm-mobility sm-deactivate sm-modify rlcmac-leave-channel
-		rlcmac-channel-quality rlcmac-interference rlcmac-network-order rlcmac-ta-index)
+		rlcmac-channel-quality rlcmac-interference rlcmac-network-order rlcmac-ta-index
+		rlcmac-ta-index-ended)
 	set(patch "${CMAKE_CURRENT_LIST_DIR}/patches/${p}.patch")
 	list(APPEND rlcmac_patches "${patch}")
 	list(APPEND rlcmac_patch_cmds

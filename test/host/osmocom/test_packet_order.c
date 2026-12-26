@@ -1,0 +1,391 @@
+/* SPDX-License-Identifier: MIT */
+/*
+ * What RLC/MAC still sends after the messages and timers that end or move a TBF: the phone may use a
+ * block, a carrier or a timing advance index only while they are its own. Every message comes as it is
+ * coded on the air. Layer 1's side of a change is in test_l1_bridge.c and test_l1_pdch_switch.c.
+ */
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+#include <osmocom/core/application.h>
+#include <osmocom/core/logging.h>
+#include <osmocom/core/talloc.h>
+#include <osmocom/core/timer.h>
+#include <osmocom/core/timer_compat.h>
+#include <osmocom/gprs/rlcmac/csn1_defs.h>
+#include <osmocom/gprs/rlcmac/gre.h>
+#include <osmocom/gprs/rlcmac/rlcmac.h>
+#include <osmocom/gprs/rlcmac/rlcmac_dec.h>
+#include <osmocom/gprs/rlcmac/rlcmac_prim.h>
+#include <osmocom/gprs/rlcmac/rlcmac_private.h>
+#include <osmocom/gprs/rlcmac/tbf_dl.h>
+#include <osmocom/gprs/rlcmac/tbf_ul.h>
+#include <osmocom/gprs/rlcmac/types.h>
+
+#define OUR_TLLI 0x782f1988u
+#define TS       7u
+#define UL_TFI   9u
+#define UL_USF   2u
+#define DL_TFI   5u
+#define CCCH     6381u
+#define DATA     6448u /* 13 x 496: a block's first frame */
+#define NONE     0xffu
+
+static enum { NOT_READY, IDLE, ACCESS, TRANSFER } grr = IDLE;
+static unsigned requests, releases;
+static double now, grr_until;
+
+/* The last block, and its kind: an uplink control message type, or one of these. */
+#define NOTHING (-1)
+#define A_DATA  100
+#define A_BURST 101 /* a PACKET CONTROL ACKNOWLEDGEMENT in access bursts */
+static uint8_t block[64], block_len;
+
+/* What layer 1 has been told. */
+static uint8_t ta_index, ta_index_tn;
+static struct {
+	unsigned n;
+	uint8_t mask, usf;
+	uint32_t start;
+} ul_cfg, dl_cfg;
+
+void osmo_l23_packet_ta_index(uint8_t index, uint8_t tn, bool wide) {
+	ta_index = index;
+	ta_index_tn = tn;
+}
+
+static struct gprs_rlcmac_entity *gre(void) {
+	return llist_first_entry(&g_rlcmac_ctx->gre_list, struct gprs_rlcmac_entity, entry);
+}
+
+static int up(struct osmo_gprs_rlcmac_prim *p, void *data) { return 0; }
+
+/* The states are the packet radio resource FSM's; test_grr.c checks the real one. */
+static int down(struct osmo_gprs_rlcmac_prim *p, void *data) {
+	switch (p->oph.primitive) {
+	case OSMO_GPRS_RLCMAC_L1CTL_RACH:
+		if (grr != IDLE)
+			return -1;
+		grr = ACCESS;
+		grr_until = now + 0.9;
+		requests++;
+		return 0;
+	case OSMO_GPRS_RLCMAC_L1CTL_PDCH_ESTABLISH:
+		if (grr != IDLE && grr != ACCESS)
+			return -1;
+		grr = TRANSFER;
+		return 0;
+	case OSMO_GPRS_RLCMAC_L1CTL_PDCH_RELEASE:
+		if (grr != TRANSFER)
+			return -1;
+		grr = NOT_READY;
+		grr_until = now + 0.2;
+		ta_index = NONE;
+		releases++;
+		return 0;
+	case OSMO_GPRS_RLCMAC_L1CTL_PDCH_DATA:
+		if (grr != TRANSFER)
+			return -1;
+		block_len = p->l1ctl.pdch_data_req.data_len;
+		memcpy(block, p->l1ctl.pdch_data_req.data, block_len);
+		return 0;
+	case OSMO_GPRS_RLCMAC_L1CTL_CFG_UL_TBF:
+		if (grr != TRANSFER)
+			return -1;
+		ul_cfg.n++;
+		ul_cfg.mask = p->l1ctl.cfg_ul_tbf_req.ul_slotmask;
+		ul_cfg.start = p->l1ctl.cfg_ul_tbf_req.start_fn;
+		ul_cfg.usf = NONE;
+		for (unsigned i = 0; i < 8; i++)
+			if (ul_cfg.mask & 1u << i)
+				ul_cfg.usf = p->l1ctl.cfg_ul_tbf_req.ul_usf[i];
+		return 0;
+	case OSMO_GPRS_RLCMAC_L1CTL_CFG_DL_TBF:
+		if (grr != TRANSFER)
+			return -1;
+		dl_cfg.n++;
+		dl_cfg.mask = p->l1ctl.cfg_dl_tbf_req.dl_slotmask;
+		dl_cfg.start = p->l1ctl.cfg_dl_tbf_req.start_fn;
+		return 0;
+	default:
+		return grr == TRANSFER ? 0 : -1;
+	}
+}
+
+static void run(double seconds) {
+	const double end = now + seconds;
+	struct timespec *mono = osmo_clock_override_gettimespec(CLOCK_MONOTONIC);
+
+	while (now < end) {
+		now += 0.005;
+		osmo_gettimeofday_override_time = (struct timeval){1000 + (long)now, (long)((now - (long)now) * 1e6)};
+		*mono = (struct timespec){1000 + (long)now, (long)((now - (long)now) * 1e9)};
+		osmo_timers_prepare();
+		osmo_timers_update();
+		if (grr == ACCESS && now >= grr_until) {
+			grr = NOT_READY;
+			grr_until = now + 0.2;
+		} else if (grr == NOT_READY && now >= grr_until) {
+			grr = IDLE;
+			osmo_gprs_rlcmac_prim_lower_up(osmo_gprs_rlcmac_prim_alloc_l1ctl_ccch_ready_ind());
+		}
+	}
+}
+
+/* What goes out in the uplink block at fn, when the last block received named this USF. */
+static int rts_on(uint8_t tn, uint32_t fn, uint8_t usf) {
+	block_len = 0;
+	osmo_gprs_rlcmac_prim_lower_up(osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_rts_ind(tn, fn, usf));
+	if (!block_len)
+		return NOTHING;
+	if (block_len < 23)
+		return A_BURST;
+	return block[0] >> 6 == 0 ? A_DATA : block[1] >> 2;
+}
+
+static int rts(uint32_t fn, uint8_t usf) { return rts_on(TS, fn, usf); }
+
+static uint32_t next_block(uint32_t fn) {
+	do
+		fn++;
+	while (fn % 13 != 0 && fn % 13 != 4 && fn % 13 != 8);
+	return fn;
+}
+
+/* Nothing goes out in any of these blocks, whoever they are given to. */
+static void silent(uint32_t fn, unsigned blocks) {
+	for (; blocks; blocks--, fn = next_block(fn))
+		for (uint8_t usf = 0; usf < 8; usf++)
+			assert(rts(fn, usf) == NOTHING);
+}
+
+static void send_len(uint8_t mark, size_t len) {
+	uint8_t llc[1500] = {0x01, 0xc0, mark};
+	struct osmo_gprs_rlcmac_prim *p;
+
+	memset(llc + 3, mark, sizeof(llc) - 3);
+	p = osmo_gprs_rlcmac_prim_alloc_grr_unitdata_req(OUR_TLLI, llc, len);
+	p->grr.unitdata_req.sapi = OSMO_GPRS_RLCMAC_LLC_SAPI_SNDCP3;
+	p->grr.unitdata_req.radio_prio = 1;
+	assert(osmo_gprs_rlcmac_prim_upper_down(p) == 0);
+}
+
+static void send(uint8_t mark) { send_len(mark, 10); }
+
+static uint8_t *out;
+static unsigned bit;
+
+static void put(uint32_t value, unsigned bits) {
+	while (bits--) {
+		out[bit / 8] = (uint8_t)((out[bit / 8] & ~(0x80u >> bit % 8)) |
+		                         ((value >> bits & 1) ? 0x80u >> bit % 8 : 0));
+		bit++;
+	}
+}
+
+/* An IMMEDIATE ASSIGNMENT's rest octets start at octet 12, their padding is 0x2b. */
+static void assign_uplink(uint8_t index) {
+	uint8_t ia[23] = {0x2d, 0x06, 0x3f, 0x10, 0x0f, 0x02, 0x00, 0x78, 0x25, 0xa0, 33, 0x00};
+
+	memset(ia + 12, 0x2b, sizeof(ia) - 12);
+	out = ia;
+	bit = 96;
+	put(3, 2); /* HH */
+	put(0, 2); /* a packet uplink assignment */
+	put(1, 1); /* with a TFI */
+	put(UL_TFI, 5);
+	put(0, 2); /* no polling, dynamic allocation */
+	put(UL_USF, 3);
+	put(0, 1); /* USF_GRANULARITY */
+	put(0, 1); /* no P0 */
+	put(0, 2); /* CS-1 */
+	put(0, 1); /* TLLI_BLOCK_CHANNEL_CODING */
+	put(0, 1); /* no alpha */
+	put(0, 5); /* gamma */
+	put(index != NONE, 1);
+	if (index != NONE)
+		put(index, 4);
+	put(0, 1); /* no starting time */
+	osmo_gprs_rlcmac_prim_lower_up(osmo_gprs_rlcmac_prim_alloc_l1ctl_ccch_data_ind(CCCH, ia));
+	assert(grr == TRANSFER && gre()->ul_tbf && gre()->ul_tbf->cur_alloc.ul_tfi == UL_TFI);
+}
+
+static void pacch_on(uint8_t tn, RlcMacDownlink_t *msg, uint8_t type, uint32_t fn) {
+	uint8_t data[23];
+	struct bitvec v = {.data = data, .data_len = sizeof(data)};
+
+	memset(data, 0x2b, sizeof(data));
+	msg->PAYLOAD_TYPE = 1;
+	msg->USF = 7;
+	msg->u.MESSAGE_TYPE = type;
+	assert(osmo_gprs_rlcmac_encode_downlink(&v, msg) == 0);
+	osmo_gprs_rlcmac_prim_lower_up(
+	        osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_data_ind(tn, fn, 0, 0, 0, data, sizeof(data)));
+}
+
+static void pacch(RlcMacDownlink_t *msg, uint8_t type, uint32_t fn) { pacch_on(TS, msg, type, fn); }
+
+static RlcMacDownlink_t *uplink_ack(uint8_t ssn, bool final) {
+	static RlcMacDownlink_t msg;
+	Packet_Uplink_Ack_Nack_t *ack = &msg.u.Packet_Uplink_Ack_Nack;
+	Ack_Nack_Description_t *d = &ack->u.PU_AckNack_GPRS_Struct.Ack_Nack_Description;
+
+	memset(&msg, 0, sizeof(msg));
+	ack->UPLINK_TFI = UL_TFI;
+	d->FINAL_ACK_INDICATION = final;
+	d->STARTING_SEQUENCE_NUMBER = ssn;
+	memset(d->RECEIVED_BLOCK_BITMAP, 0xff, sizeof(d->RECEIVED_BLOCK_BITMAP));
+	return &msg;
+}
+
+#define ACK_NACK OSMO_GPRS_RLCMAC_DL_MSGT_PACKET_UPLINK_ACK_NACK
+
+static void assign_downlink_pacch(uint32_t fn, uint8_t index) {
+	RlcMacDownlink_t msg = {0};
+	Packet_Downlink_Assignment_t *a = &msg.u.Packet_Downlink_Assignment;
+
+	a->ID.UnionType = 1;
+	a->ID.u.TLLI = OUR_TLLI;
+	a->TIMESLOT_ALLOCATION = 0x80 >> TS;
+	a->Exist_DOWNLINK_TFI_ASSIGNMENT = 1;
+	a->DOWNLINK_TFI_ASSIGNMENT = DL_TFI;
+	if (index != NONE) {
+		a->Packet_Timing_Advance.Exist_IndexAndtimeSlot = 1;
+		a->Packet_Timing_Advance.TIMING_ADVANCE_INDEX = index;
+		a->Packet_Timing_Advance.TIMING_ADVANCE_TIMESLOT_NUMBER = TS;
+	}
+	pacch(&msg, OSMO_GPRS_RLCMAC_DL_MSGT_PACKET_DOWNLINK_ASSIGNMENT, fn);
+	assert(gre()->dl_tbf);
+}
+
+/* A downlink data block, the last one polled for with an RRBP of 13 frames. */
+static void downlink_data(uint32_t fn, unsigned bsn, bool last) {
+	uint8_t d[23];
+
+	memset(d, 0x2b, sizeof(d));
+	d[0] = last ? 0x0f : 0x07;
+	d[1] = (uint8_t)(DL_TFI << 1 | last);
+	d[2] = (uint8_t)(bsn << 1);
+	d[3] = 5 << 2 | 1;
+	osmo_gprs_rlcmac_prim_lower_up(osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_data_ind(TS, fn, 0, 0, 0, d, sizeof(d)));
+}
+
+/* An uplink TBF past its contention resolution, that has more to send than the test needs. */
+static uint32_t uplink_runs(uint8_t index) {
+	send_len(0x11, 1500);
+	assign_uplink(index);
+	assert(rts(DATA, UL_USF) == A_DATA);
+	pacch(uplink_ack(1, false), ACK_NACK, DATA + 4);
+	assert(!gprs_rlcmac_ul_tbf_in_contention_resolution(gre()->ul_tbf));
+	assert(rts(DATA + 17, UL_USF) == A_DATA);
+	return DATA + 17;
+}
+
+static uint32_t both_run(uint8_t ul_index, uint8_t dl_index) {
+	uint32_t fn = uplink_runs(ul_index);
+
+	assign_downlink_pacch(fn, dl_index);
+	downlink_data(fn + 13, 0, false);
+	return fn + 13;
+}
+
+/* RAD2-1, TS 45.010 6.5.2: the index is the TBF's. */
+static void index_downlink_ends(void) {
+	uint32_t fn = both_run(3, 12);
+
+	assert(ta_index == 12 && ta_index_tn == TS);
+	downlink_data(fn, 1, true);
+	assert(rts(fn + 13, 7) == OSMO_GPRS_RLCMAC_UL_MSGT_PACKET_DOWNLINK_ACK_NACK && ta_index == 12);
+	run(0.1); /* T3192, 0 here */
+	assert(!gre()->dl_tbf && gre()->ul_tbf && ta_index == 3 && ta_index_tn == TS);
+}
+
+static void index_uplink_ends(void) {
+	uint32_t fn;
+
+	send(0x11);
+	assign_uplink(3);
+	assert(ta_index == 3);
+	fn = DATA;
+	assign_downlink_pacch(fn - 26, NONE);
+	assert(ta_index == 3);
+	assert(rts(fn, UL_USF) == A_DATA);
+	pacch(uplink_ack(1, true), ACK_NACK, fn + 4);
+	assert(!gre()->ul_tbf && gre()->dl_tbf && ta_index == NONE);
+}
+
+/* A TBF that only waits for its assignment has none, whatever the last one's was. */
+static void index_new_uplink(void) {
+	RlcMacDownlink_t *ack;
+
+	send(0x11);
+	assign_uplink(3);
+	assert(rts(DATA, UL_USF) == A_DATA);
+	send(0x22);
+	ack = uplink_ack(1, true);
+	ack->SP = 1;
+	ack->u.Packet_Uplink_Ack_Nack.u.PU_AckNack_GPRS_Struct.Exist_AdditionsR99 = 1;
+	ack->u.Packet_Uplink_Ack_Nack.u.PU_AckNack_GPRS_Struct.AdditionsR99.TBF_EST = 1;
+	pacch(ack, ACK_NACK, DATA + 13);
+	assert(ta_index == 3);
+	assert(rts(DATA + 26, 7) == OSMO_GPRS_RLCMAC_UL_MSGT_PACKET_RESOURCE_REQUEST);
+	assert(gre()->ul_tbf && ta_index == NONE);
+}
+
+/* Both end, 28 ms before the channel does. */
+static void index_both_end(void) {
+	uint32_t fn;
+
+	send(0x11);
+	assign_uplink(3);
+	assert(rts(DATA, UL_USF) == A_DATA);
+	fn = DATA + 4;
+	pacch(uplink_ack(1, true), ACK_NACK, fn);
+	assert(!gre()->ul_tbf && !releases && ta_index == NONE);
+	silent(fn + 13, 6);
+}
+
+/* The downlink TBF's successor keeps the one it was given. */
+static void index_downlink_again(void) {
+	uint32_t fn = both_run(3, 12);
+
+	assign_downlink_pacch(fn, 7);
+	run(0.1);
+	assert(gre()->dl_tbf && ta_index == 7);
+	assign_downlink_pacch(fn + 13, NONE);
+	assert(ta_index == 3);
+}
+
+int main(int argc, char **argv) {
+	static const struct log_info_cat cats[] = {{.name = "DRLCMAC", .enabled = 1, .loglevel = LOGL_FATAL}};
+	static const struct log_info logs = {.cat = cats, .num_cat = 1};
+	static const struct {
+		const char *name;
+		void (*run)(void);
+	} tests[] = {
+#define T(name) {#name, name}
+		T(index_downlink_ends), T(index_uplink_ends), T(index_new_uplink), T(index_both_end),
+		T(index_downlink_again),
+	};
+
+	assert(argc == 2);
+	osmo_clock_override_enable(CLOCK_MONOTONIC, true);
+	*osmo_clock_override_gettimespec(CLOCK_MONOTONIC) = (struct timespec){.tv_sec = 1000};
+	osmo_gettimeofday_override = true;
+	osmo_gettimeofday_override_time = (struct timeval){.tv_sec = 1000};
+	osmo_init_logging2(talloc_named_const(NULL, 1, "test_packet_order"), &logs);
+	for (int c = OSMO_GPRS_RLCMAC_LOGC_RLCMAC; c <= OSMO_GPRS_RLCMAC_LOGC_TBFDL; c++)
+		osmo_gprs_rlcmac_set_log_cat(c, 0);
+	assert(!osmo_gprs_rlcmac_init(OSMO_GPRS_RLCMAC_LOCATION_MS));
+	osmo_gprs_rlcmac_prim_set_up_cb(up, NULL);
+	osmo_gprs_rlcmac_prim_set_down_cb(down, NULL);
+	assert(!osmo_gprs_rlcmac_prim_upper_down(osmo_gprs_rlcmac_prim_alloc_gmmrr_assign_req(0xffffffffu, OUR_TLLI)));
+	for (unsigned i = 0; i < ARRAY_SIZE(tests); i++) {
+		if (strcmp(tests[i].name, argv[1]))
+			continue;
+		tests[i].run();
+		return 0;
+	}
+	return 2;
+}
