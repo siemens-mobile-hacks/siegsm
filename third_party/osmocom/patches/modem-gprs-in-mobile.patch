@@ -47,7 +47,7 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
 
 --- a/osmocom-bb/src/host/layer23/src/modem/grr.c
 +++ b/osmocom-bb/src/host/layer23/src/modem/grr.c
-@@ -51,6 +51,22 @@
+@@ -51,6 +51,26 @@
  #include <osmocom/bb/mobile/gsm48_rr.h>
  
  #include <l1ctl_proto.h>
@@ -66,11 +66,15 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
 +	struct osmo_timer_list pause;
 +	uint16_t pause_arfcn;
 +	bool waiting;
++	uint8_t failures; /* accesses in a row without an answer */
 +} grr_ra;
++
++/* mobile/gsm322.c (mobile-deaf-cell.patch) */
++void gsm322_packet_access_failed(struct osmocom_ms *ms);
  
  static uint32_t _gsm48_req_ref2fn(const struct gsm48_req_ref *ref)
  {
-@@ -76,13 +92,23 @@
+@@ -76,13 +96,23 @@
  	return 0x78 | (rnd & 0x07);
  }
  
@@ -99,7 +103,7 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
  		if (!hist->valid)
  			continue;
  		if (memcmp(&hist->ref, ref, sizeof(*ref)) == 0)
-@@ -190,9 +216,10 @@
+@@ -190,9 +220,10 @@
  
  	if (msgb_l3len(msg) != GSM_MACBLOCK_LEN)
  		return -EINVAL;
@@ -112,7 +116,7 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
  	rc = gsm48_decode_sysinfo13(&cs->sel_si, msgb_l3(msg), msgb_l3len(msg));
  	if (rc != 0)
  		return rc;
-@@ -224,10 +251,37 @@
+@@ -224,10 +255,37 @@
  	};
  }
  
@@ -151,7 +155,7 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
  
  	/* 3GPP TS 44.018, section 10.5.2.25b "Dedicated mode or TBF".
  	 * As per table 9.1.18.1, only the value part (4 bits) is present in the
-@@ -250,16 +304,25 @@
+@@ -250,16 +308,25 @@
  		return 0;
  	}
  
@@ -180,7 +184,7 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
  			LOGP(DRR, LOGL_INFO,
  			     "%s(): req_ref mismatch (RA=0x%02x, T1=%u, T3=%u, T2=%u, FN=%u)\n",
  			     __func__, ia->req_ref.ra, ia->req_ref.t1,
-@@ -272,6 +335,27 @@
+@@ -272,6 +339,27 @@
  	return forward_to_rlcmac(ms, msg);
  }
  
@@ -208,7 +212,7 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
  /* TS 44.018 9.1.22 "Paging request type 1" */
  static int grr_rx_pag_req_1(struct osmocom_ms *ms, struct msgb *msg)
  {
-@@ -347,6 +431,8 @@
+@@ -347,6 +435,8 @@
  	switch (sih->system_information) {
  	case GSM48_MT_RR_IMM_ASS:
  		return grr_rx_imm_ass(ms, msg);
@@ -217,7 +221,7 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
  	case GSM48_MT_RR_PAG_REQ_1:
  		return grr_rx_pag_req_1(ms, msg);
  	case GSM48_MT_RR_PAG_REQ_2:
-@@ -449,29 +535,87 @@
+@@ -449,29 +539,87 @@
  
  #include <osmocom/gsm/gsm0502.h> // XXX
  
@@ -318,13 +322,14 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
  }
  
  static void handle_pdch_establish_req(struct osmo_fsm_inst *fi,
-@@ -479,16 +623,20 @@
+@@ -479,16 +627,21 @@
  {
  	struct osmocom_ms *ms = fi->priv;
  
 +	/* The assignment's timing advance (INPROC_TA_NONE when it has none), at the power of the
 +	 * access. RLC/MAC's alpha and gamma come after it (rlcmac-power-control.patch). */
 +	osmo_l1ctl_inproc_pdch_param(ms, lp->pdch_est_req.ta, ms->cellsel.sel_si.ms_txpwr_max_cch);
++	grr_ra.failures = 0;
 +
  	if (!lp->pdch_est_req.fh) {
  		LOGPFSML(fi, LOGL_INFO,
@@ -341,7 +346,7 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
  		uint16_t ma[64];
  
  		LOGPFSML(fi, LOGL_INFO,
-@@ -497,18 +645,8 @@
+@@ -497,18 +650,8 @@
  			 lp->pdch_est_req.fhp.hsn,
  			 lp->pdch_est_req.fhp.maio);
  
@@ -362,7 +367,7 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
  
  		l1ctl_tx_dm_est_req_h1(ms,
  				       lp->pdch_est_req.fhp.maio,
-@@ -609,6 +747,8 @@
+@@ -609,6 +752,8 @@
  	struct osmocom_ms *ms = fi->priv;
  	struct osmo_gprs_rlcmac_prim *prim;
  
@@ -371,7 +376,7 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
  	prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_ccch_ready_ind();
  	osmo_gprs_rlcmac_prim_lower_up(prim);
  
-@@ -645,26 +785,27 @@
+@@ -645,26 +790,32 @@
  static void grr_st_packet_access_onenter(struct osmo_fsm_inst *fi, uint32_t prev_state)
  {
  	struct osmocom_ms *ms = fi->priv;
@@ -382,6 +387,11 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
  		LOGPFSML(fi, LOGL_ERROR, "Packet access failed (no more attempts left)\n");
 -		osmo_fsm_inst_state_chg(fi, GRR_ST_PACKET_NOT_READY, 0, 0);
 +		grr_access_ended(ms, GRR_PACKET_ACCESS_PAUSE);
++		/* The second one in a row: another cell, if there is one, as the EL71 stock firmware. */
++		if (++grr_ra.failures >= 2) {
++			grr_ra.failures = 0;
++			gsm322_packet_access_failed(ms);
++		}
  		return;
  	}
  
@@ -409,7 +419,7 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
  			  ms->cellsel.ccch_mode == CCCH_MODE_COMBINED, 0xff);
  }
  
-@@ -686,26 +827,25 @@
+@@ -686,26 +837,25 @@
  		break;
  	case GRR_EV_CHAN_ACCESS_CNF:
  	{
@@ -443,7 +453,7 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
  		break;
  	}
  	case GRR_EV_PDCH_ESTABLISH_REQ:
-@@ -716,20 +856,6 @@
+@@ -716,20 +866,6 @@
  	}
  }
  
@@ -464,7 +474,7 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
  static void grr_st_packet_transfer_action(struct osmo_fsm_inst *fi,
  					  uint32_t event, void *data)
  {
-@@ -739,10 +865,9 @@
+@@ -739,10 +875,9 @@
  	case GRR_EV_PDCH_UL_TBF_CFG_REQ:
  	{
  		const struct osmo_gprs_rlcmac_l1ctl_prim *lp = data;
@@ -478,7 +488,7 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
  		break;
  	}
  	case GRR_EV_PDCH_DL_TBF_CFG_REQ:
-@@ -787,9 +912,10 @@
+@@ -787,9 +922,10 @@
  {
  	switch (fi->state) {
  	case GRR_ST_PACKET_ACCESS:
@@ -492,7 +502,7 @@ vty.h   The APN node's number can be given (MODEM_APN_NODE): the mobile
  		return 0;
  	default:
  		OSMO_ASSERT(0);
-@@ -839,8 +965,6 @@
+@@ -839,8 +975,6 @@
  				| S(GRR_EV_PDCH_RTS_IND)
  				| S(GRR_EV_PDCH_RELEASE_REQ),
  		.action = &grr_st_packet_transfer_action,

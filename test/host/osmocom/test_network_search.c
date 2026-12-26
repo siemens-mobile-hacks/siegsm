@@ -399,6 +399,42 @@ static void test_deaf_cell(void) {
 	}
 }
 
+/* The same after packet accesses, from the camped cell. */
+static void test_deaf_packet_cell(void) {
+	for (unsigned i = 0; i < 4; i++) {
+		const bool limited = i & 1, other = i < 2;
+		struct gsm322_neighbour *nb;
+
+		start(1, 1);
+		air[0] = (struct air){50, 1, 1, 5};
+		air[1] = (struct air){40, 1, 1, 5};
+		event(GSM322_EVENT_SWITCH_ON);
+		assert(on(1, 1) && cs->sel_arfcn == FIRST);
+		nb = gsm322_nb_alloc(cs, FIRST + 1);
+		nb->state = GSM322_NB_SYSINFO;
+		time(&nb->when);
+		nb->suitable_allowable = other;
+		if (limited)
+			cs->state = GSM322_C7_CAMPED_ANY_CELL;
+		/* It reads a neighbour, or has to find its own cell again: not now. */
+		cs->sync_pending = 1;
+		gsm322_packet_access_failed(phone);
+		assert(cs->selected && cs->sel_arfcn == FIRST);
+		cs->sync_pending = 0;
+		gsm322_packet_access_failed(phone);
+		run();
+		assert(cs->selected && cs->sel_arfcn == (other ? FIRST + 1 : FIRST));
+		if (other)
+			assert(cs->last_serving_valid && cs->last_serving_arfcn == FIRST);
+		else
+			assert(cs->state == (limited ? GSM322_C7_CAMPED_ANY_CELL : GSM322_C3_CAMPED_NORMALLY));
+	}
+	/* In a call the choice comes afterwards. */
+	gsm322(GSM322_EVENT_LEAVE_IDLE, false);
+	gsm322_packet_access_failed(phone);
+	assert(!access_failed);
+}
+
 int main(void) {
 	osmo_init_logging2(NULL, &log_info);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
@@ -409,5 +445,6 @@ int main(void) {
 	test_limited();
 	test_equivalents();
 	test_deaf_cell();
+	test_deaf_packet_cell();
 	return 0;
 }

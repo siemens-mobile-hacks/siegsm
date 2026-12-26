@@ -171,6 +171,7 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
   and `rf_off_frames`.
 - The phone asks for the end of a PDP context up to five times, 8 s apart, until the network answers.
 - The network may change a running PDP context (MODIFY PDP CONTEXT REQUEST): SAPI, quality, address.
+- Two packet accesses in a row without an answer make the phone leave the cell.
 - A circuit-switched connection of the phone's own ends the packet channel at once and suspends the packet
   service (GPRS SUSPENSION REQUEST); a routing area update resumes it when the network did not.
 - The phone tells the packet network where it is: routing area and cell updates, combined attach,

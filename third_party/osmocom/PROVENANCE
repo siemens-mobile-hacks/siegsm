@@ -149,6 +149,7 @@ osmocom-bb src/host/layer23, every build:
   mobile-limited-home.patch        without a last network, the home network is waited for
   mobile-equivalent-select.patch   the last network first, then its equivalents
   mobile-deaf-cell.patch           another cell after a random access without an answer
+  mobile-deaf-packet-cell.patch    the same after two packet accesses in a row
   mobile-visited-classes.patch     which special access classes count in a network
   mobile-t310.patch                T310 only runs without tones of the network (mobile/gsm48_cc.c,
                                    as the next two)
