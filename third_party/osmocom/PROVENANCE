@@ -115,6 +115,8 @@ osmocom-bb src/host/layer23, every build:
   mobile-pin-log.patch             the PIN and the PUK are not logged (common/subscriber.c)
   mobile-sim-pin-retry.patch       a PIN or PUK without a verdict keeps the SIM and waits for the next
                                    entry; a card that lost its PIN is asked again (common/subscriber.c)
+  mobile-fplmn-read.patch          the forbidden networks are written to the card only when its file was
+                                   read (common/subscriber.c)
   mobile-no-a5-2.patch             no A5/2 (3GPP TS 43.020) and no railway bands in the support
                                    defaults. test/emu/telephony.py --both decodes the classmarks
                                    on the air (common/support.c, as the next three)

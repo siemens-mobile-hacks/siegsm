@@ -68,9 +68,10 @@ static void check_record(unsigned index, unsigned mcc, unsigned mnc, bool three)
 	assert(decoded.mcc == mcc && decoded.mnc == mnc && decoded.mnc_3_digits == three);
 }
 
+static const uint8_t imsi[] = {8, 0x09, 0x10, 0x10, 0, 0, 0, 0, 0};
+
 static void insert(struct osmocom_ms *ms, uint16_t missing) {
-	static const uint8_t imsi[] = {8, 0x09, 0x10, 0x10, 0, 0, 0, 0, 0},
-	        loci[] = {1, 2, 3, 4, 0x00, 0xf1, 0x10, 0, 7, 0xff, 0};
+	static const uint8_t loci[] = {1, 2, 3, 4, 0x00, 0xf1, 0x10, 0, 7, 0xff, 0};
 	struct gsm_subscriber *sub = &ms->subscr;
 	memset(sub, 0, sizeof(*sub));
 	sub->ms = ms;
@@ -113,6 +114,18 @@ static void missing_files(struct osmocom_ms *ms) {
 	assert(attached == -1 && !sub->sim_valid && asked == 0x6f07);
 }
 
+/* EF-FPLMN could not be read: the file keeps its networks, the phone still knows the new one. */
+static void unread_fplmn(struct osmocom_ms *ms) {
+	struct osmo_plmn_id refused = {.mcc = 262, .mnc = 3};
+	unsigned before = writes;
+
+	insert(ms, 0x6f7b);
+	reading = false;
+	assert(!gsm_subscr_add_forbidden_plmn(&ms->subscr, &refused, 11));
+	assert(writes == before && gsm_subscr_is_forbidden_plmn(&ms->subscr, &refused));
+	reading = true;
+}
+
 static void locigprs(struct osmocom_ms *ms) {
 	uint8_t file[14] = {0xc1, 2, 3, 4, 0xab, 0xcd, 0xef, 0x62, 0xf2, 0x10, 0x12, 0x34, 5, 0};
 	struct gsm_subscriber *sub = &ms->subscr;
@@ -126,7 +139,7 @@ static void locigprs(struct osmocom_ms *ms) {
 	assert(subscr_sim_locigprs(ms, file, sizeof(file) - 1) < 0);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
 	struct osmocom_ms *ms = talloc_zero(NULL, struct osmocom_ms);
 	assert(ms);
 	struct gsm_subscriber *sub = &ms->subscr;
@@ -215,7 +228,10 @@ int main(void) {
 	assert(!subscr_sim_ecc(ms, data, sizeof(data)));
 	assert(!ecc_bytes);
 	missing_files(ms);
-	locigprs(ms);
+	void (*const tests[])(struct osmocom_ms *) = {unread_fplmn, locigprs};
+	for (unsigned i = 0; i < sizeof(tests) / sizeof(tests[0]); i++)
+		if (argc < 2 || i == strtoul(argv[1], NULL, 0))
+			tests[i](ms);
 	talloc_free(ms);
 	return 0;
 }

@@ -1,0 +1,44 @@
+layer23: EF-FPLMN is written only when it was read
+
+EF-FPLMN is optional at the start. After a failed read the next refused network was written into the
+file alone, over up to four others.
+
+Against osmocom-bb 168b8c5 after mobile-sim-pin-retry.patch.
+
+--- a/osmocom-bb/src/host/layer23/src/common/subscriber.c
++++ b/osmocom-bb/src/host/layer23/src/common/subscriber.c
+@@ -1045,6 +1045,9 @@
+ 	return 0;
+ }
+ 
++/* EF-FPLMN was read. Else writing the list would drop the networks in the file. */
++static bool fplmn_read;
++
+ static int subscr_sim_fplmn(struct osmocom_ms *ms, uint8_t *data,
+ 	uint8_t length)
+ {
+@@ -1063,6 +1066,7 @@
+ 		talloc_free(lh);
+ 	}
+ 
++	fplmn_read = length >= 12;
+ 	/* Only the four records in the twelve-byte EF belong to the card list. */
+ 	if (length > 12)
+ 		length = 12;
+@@ -1339,6 +1343,7 @@
+ 	/* start with first index */
+ 	subscr->sim_state = PLMN_LEGACY;
+ 	subscr->sim_file_index = 0;
++	fplmn_read = false;
+ 	return subscr_sim_request(ms);
+ }
+ 
+@@ -1355,6 +1360,8 @@
+ #ifdef TEST_EMPTY_FPLMN
+ 	return 0;
+ #endif
++	if (!fplmn_read)
++		return 0;
+ 
+ 	/* get tail list from "PLMN not allowed" */
+ 	llist_for_each_entry(na, &subscr->plmn_na, entry) {
