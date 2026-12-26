@@ -70,7 +70,7 @@
  *   telephony: l1 unsupported <type>, once per type
  *   telephony: l1 receive only: request <gsm_l1 type> refused, once per type (transmitting off)
  *   telephony: tch tn <n> tsc <n> tch_mode <n> | telephony: tch end facch=<n>/<n> sacch=<n>/<n>
- *              bad=<n> ta=<n> fn=<n>
+ *              bad=<n> ta=<n> fn=<n> dtx=<n> neighbours=<searches that read a BSIC>/<all of them>
  *   (debug) telephony: fbsb <arfcn> fn=<n> result=<n> try=<n> ... [afc=<hex>] per try of a search
  *              (afc: the AFCVAL the AFC loop wrote after the try's FCCH) that found
  *              a cell or began a sweep, at most one search of each kind a minute; telephony:
@@ -112,7 +112,10 @@ static pthread_cond_t ready = PTHREAD_COND_INITIALIZER;
 static int started; /* 0 booting, 1 up, negative errno when the boot failed */
 static uint32_t unsupported[64 / 32];
 static uint32_t dropped;
+static uint32_t neighbours_read, neighbour_searches; /* in this call or packet transfer */
 static uint8_t dm_chan_nr; /* the dedicated channel, for the requests that don't name it */
+/* Layer 1 left the cell the upper layers searched for, or may have: only a search tells again. */
+static bool handed_over;
 static struct gsm_l1_assignment packet_assignment;
 static uint8_t packet_tsc;
 static struct osmo_l1ctl_usf ul_usf;
@@ -666,14 +669,15 @@ static void pdch_end_report(void) {
 	gsm_l1_pdch_trace(&t);
 	printf("telephony: pdch end armed=%lu read=%lu lost=%lu rts=%lu ul_req=%lu tx=%lu control=%lu "
 	       "tx_late=%lu tx_full=%lu refused=%lu/%lu/%lu rejected=%lu tx_busy=%lu tx_fail=%lu "
-	       "last fn=%lu+%lu status=%04x selected=%lu/%lu ptcch=%lu/%lu\n", (unsigned long)t.armed, (unsigned long)t.read,
+	       "last fn=%lu+%lu status=%04x selected=%lu/%lu ptcch=%lu/%lu neighbours=%lu/%lu\n", (unsigned long)t.armed, (unsigned long)t.read,
 	       (unsigned long)t.lost, (unsigned long)t.rts, (unsigned long)t.ul_req, (unsigned long)t.tx,
 	       (unsigned long)t.tx_control, (unsigned long)t.tx_late, (unsigned long)t.tx_full,
 	       (unsigned long)t.arm_busy, (unsigned long)t.arm_setup, (unsigned long)t.arm_refused,
 	       (unsigned long)t.rejected, (unsigned long)t.tx_busy, (unsigned long)t.tx_fail,
 	       (unsigned long)t.last_fn, (unsigned long)t.read_offset, t.last_status,
 	       (unsigned long)(t.tx - t.tx_control), (unsigned long)t.tx_staged, (unsigned long)t.ptcch_ta,
-	       (unsigned long)t.ptcch_tx);
+	       (unsigned long)t.ptcch_tx, (unsigned long)neighbours_read, (unsigned long)neighbour_searches);
+	neighbours_read = neighbour_searches = 0;
 }
 
 static int queue(const struct gsm_l1_msg *req);
@@ -770,6 +774,7 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 			break;
 		}
 		/* A new search: another cell may use the same channel. */
+		handed_over = false;
 		si_forget();
 		cbch_active = false;
 		cbch_resync();
@@ -948,6 +953,30 @@ static void on_ind(void *ctx, const struct gsm_l1_msg *ind) {
 		if (ul_confs++ == 0 || (ul_confs & 0xFu) == 0 ||
 		    resource_request(ind->pdch_conf.block, ind->pdch_conf.len))
 			printf("telephony: gprs ul block cnf fn %u tn %u\n", (unsigned)ind->pdch_conf.fn, ind->pdch_conf.tn);
+		break;
+	}
+	case GSM_L1_HANDOVER_IND: {
+		struct osmo_l1ctl_handover_ind r = {
+			.event = ind->handover_ind.event,
+			.fn = ind->handover_ind.fn,
+			.frames = ind->handover_ind.frames,
+			.ticks = ind->handover_ind.ticks,
+		};
+
+		printf("telephony: handover event %u fn %lu\n", r.event, (unsigned long)r.fn);
+		send_l23(L1CTL_FBSB_CONF, INPROC_HANDOVER, &r, sizeof(r));
+		break;
+	}
+	case GSM_L1_NEIGH_ID_IND: {
+		struct osmo_l1ctl_neighbour_id r = {
+			.arfcn = band_arfcn_of(ind->neigh_id.cell.band, ind->neigh_id.cell.arfcn),
+			.bsic = ind->neigh_id.bsic,
+		};
+
+		neighbour_searches++;
+		if (r.bsic != GSM_L1_BSIC_NONE)
+			neighbours_read++;
+		send_l23(L1CTL_FBSB_CONF, INPROC_NEIGHBOUR_ID, &r, sizeof(r));
 		break;
 	}
 	case GSM_L1_NEIGH_PM_IND:
@@ -1277,6 +1306,27 @@ static int probe_from_l23(uint16_t serving, uint16_t target, uint32_t token) {
 	return rc;
 }
 
+static int handover_from_l23(const struct osmo_l1ctl_handover *h) {
+	struct gsm_l1_msg m = {.type = GSM_L1_HANDOVER_REQ};
+
+	m.handover.step = h->step;
+	if (h->step == GSM_L1_HANDOVER_SYNC && !channel_of(h->arfcn, &m.handover.cell))
+		return -EINVAL;
+	m.handover.bsic = h->bsic;
+	m.handover.timeout_frames = h->timeout_frames;
+	m.handover.reference = h->reference;
+	m.handover.until_advance = h->until_advance;
+	m.handover.timing_advance = h->timing_advance;
+	pthread_mutex_lock(&radio_lock);
+	int rc = radio_up ? queue(&m) : -ENOTCONN;
+	if (!rc && h->step == GSM_L1_HANDOVER_SYNC)
+		handed_over = true;
+	else if (!rc && h->step == GSM_L1_HANDOVER_RETURN)
+		handed_over = false;
+	pthread_mutex_unlock(&radio_lock);
+	return rc;
+}
+
 static int paging_from_l23(const struct osmo_l1ctl_paging *p) {
 	struct gsm_l1_msg m = {.type = GSM_L1_CBCH_REQ};
 	if (!channel_of(p->arfcn, &m.cbch.cell))
@@ -1428,7 +1478,7 @@ static int request(const uint8_t *msg, size_t len) {
 		 * search of half a second and more, for a cell the layer never lost. While camped the
 		 * reset is held and the FBSB_REQ that follows, for the same cell, is answered at once
 		 * (l1_fbsb_shortcut). */
-		if (gsm_l1_camped(&held_cell, &held_bsic, NULL, &held_freq_err)) {
+		if (!handed_over && gsm_l1_camped(&held_cell, &held_bsic, NULL, &held_freq_err)) {
 			reset_held = true;
 			held_resets = 1;
 			return 0;
@@ -1596,11 +1646,12 @@ static int request(const uint8_t *msg, size_t len) {
 			printf("telephony: tch periods=%lu quality=%d first_bad=%lu errors=%u last_bad=%lu\n",
 			       (unsigned long)t.periods, t.periods ? t.last_quality : -1, (unsigned long)t.first_bad,
 			       t.first_errors, (unsigned long)t.last_bad);
-			printf("telephony: tch end facch=%lu/%lu sacch=%lu/%lu bad=%lu ta=%u fn=%lu dtx=%lu\n",
+			printf("telephony: tch end facch=%lu/%lu sacch=%lu/%lu bad=%lu ta=%u fn=%lu dtx=%lu neighbours=%lu/%lu\n",
 			       (unsigned long)t.facch_tx, (unsigned long)t.facch_rx, (unsigned long)t.sacch_tx,
 			       (unsigned long)t.sacch_rx, (unsigned long)t.bad, t.ta, (unsigned long)t.fn,
-			       (unsigned long)t.dtx);
+			       (unsigned long)t.dtx, (unsigned long)neighbours_read, (unsigned long)neighbour_searches);
 		}
+		neighbours_read = neighbour_searches = 0;
 		dm_chan_nr = 0;
 		break;
 	}
@@ -1903,6 +1954,7 @@ static void session_forget(void) {
 	pdch_tn = GSM_L1_PDCH_NONE;
 	ul_slotmask = dl_slotmask = 0;
 	dm_chan_nr = 0;
+	handed_over = false;
 	pthread_mutex_unlock(&radio_lock);
 	si_forget();
 }
@@ -2017,6 +2069,7 @@ int l1_start(void) {
 	osmo_l1ctl_inproc_set_bands(gsm_l1_band_mask());
 	osmo_l1ctl_inproc_set_sink(from_l23, NULL);
 	osmo_l1ctl_inproc_set_probe_sink(probe_from_l23);
+	osmo_l1ctl_inproc_set_handover_sink(handover_from_l23);
 	osmo_l1ctl_inproc_set_paging_sink(paging_from_l23);
 	/* The worker carries layer 1's requests to the stack as they come: the stack answers them
 	 * within ten frames, so the worker must not wait behind an app (traced: the browser's TLS

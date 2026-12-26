@@ -407,6 +407,15 @@ if(TARGET l23_mobile)
 	target_link_libraries(test_rr PRIVATE l23_mobile l23_common osmo_flags pthread m)
 	add_test(NAME osmocom.rr COMMAND test_rr)
 
+	add_executable(test_handover_link test_handover_link.c)
+	add_dependencies(test_handover_link test_rr_source)
+	target_include_directories(test_handover_link PRIVATE "${rr_dir}" "${inproc}" "${siegsm_inc}" "${l23}/include"
+		"${FW89_OSMOCOM_SRC}/osmocom-bb/include")
+	target_compile_options(test_handover_link PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
+	target_link_options(test_handover_link PRIVATE -Wl,--gc-sections)
+	target_link_libraries(test_handover_link PRIVATE l23_mobile l23_common osmo_flags pthread m)
+	add_test(NAME osmocom.handover_link COMMAND test_handover_link)
+
 	add_executable(test_mm_disabled test_mm_disabled.c)
 	osmo_mobile_patch(test_mm_disabled mm-no-cell-quiet gsm48_mm.c ${SIEGSM_MM_PATCHES})
 	set(mm_dir "${CMAKE_CURRENT_BINARY_DIR}/gen/patched-mm-no-cell-quiet/src/host/layer23/src/mobile")
@@ -448,4 +457,15 @@ if(TARGET l23_mobile)
 	target_link_options(test_cc PRIVATE -Wl,--gc-sections)
 	target_link_libraries(test_cc PRIVATE l23_mobile osmo_flags pthread m)
 	add_test(NAME osmocom.cc COMMAND test_cc)
+
+	# MM, CC, the call list and the call glue as the phone has them; RR is played.
+	add_executable(test_reestablish test_reestablish.c call_list.c)
+	add_dependencies(test_reestablish test_dtmf)
+	target_include_directories(test_reestablish PRIVATE "${dtmf_dir}" "${inproc}" "${siegsm_inc}" "${l23}/include"
+		"${FW89_OSMOCOM_SRC}/osmocom-bb/include")
+	target_compile_options(test_reestablish PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
+	target_link_options(test_reestablish PRIVATE -Wl,--gc-sections -Wl,--wrap=gsm48_rr_downmsg
+		-Wl,--wrap=l23_vty_ms_notify -Wl,--wrap=mobile_prim_ntfy_mm_status -Wl,--wrap=gsm_subscr_write_loci)
+	target_link_libraries(test_reestablish PRIVATE l23_mobile l23_common osmo_flags pthread m)
+	add_test(NAME osmocom.reestablish COMMAND test_reestablish)
 endif()

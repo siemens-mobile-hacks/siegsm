@@ -34,8 +34,17 @@ enum l23_call_state {
 	L23_CALL_TWO,          /* active call with another party held */
 	L23_CALL_JOINING,      /* waiting for a BuildMPTY result */
 	L23_CALL_CONFERENCE,   /* network confirmed both legs joined */
+	L23_CALL_LOST,         /* the radio link of the connected calls failed and a cell is looked
+	                        * for: next the state before, or ENDED. Only hanging up is
+	                        * possible; it ends all calls */
 	L23_CALL_DIALING_HELD, /* a second number is being called while the first call is held */
 	L23_CALL_ALERTING_HELD, /* the second number's phone rings; the first call is held */
+};
+
+/* From CC to l23_call.c, next to layer23's MNCC messages: the radio link of an active call. */
+enum {
+	L23_MNCC_LINK_LOST = 0x7F01,
+	L23_MNCC_LINK_BACK = 0x7F02,
 };
 
 struct l23_call {

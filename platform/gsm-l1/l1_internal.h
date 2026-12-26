@@ -115,6 +115,8 @@ void l1_dsp_rx_reference(uint16_t state);
 void l1_dsp_fcch_arm(void);
 /* Once the status word changed: out[5] is the job's result. */
 bool l1_dsp_fcch_done(uint16_t out[5]);
+/* The position in bits of the FCCH found by a window that is over; false without one. */
+bool l1_dsp_fcch_position(uint16_t *start);
 bool l1_dsp_sch_busy(void);
 void l1_dsp_sch_arm(void);
 bool l1_dsp_sch_done(uint16_t out[4], int16_t *position);
@@ -260,6 +262,9 @@ enum l1_fcch_step {
 void l1_publish_idle(unsigned int bank);
 void l1_publish_fcch(unsigned int bank, enum l1_fcch_step step);
 void l1_publish_sch(unsigned int bank);
+/* A search in a traffic channel's lengthened idle frame; at: the SCH's tick in it. */
+void l1_publish_neighbour_fcch(unsigned int bank);
+void l1_publish_neighbour_sch(unsigned int bank, uint16_t at);
 void l1_publish_rf_init(unsigned int bank, bool first);
 void l1_publish_quiet(unsigned int bank);
 /* The scan's window: four monitors, the first three the camp's neighbour monitors. */
@@ -327,6 +332,7 @@ enum l1_tx_kind {
 	L1_TX_NONE = 0,
 	L1_TX_RACH,
 	L1_TX_BLOCK, /* the first or a later burst of an uplink block */
+	L1_TX_ACCESS, /* a handover's access burst on the dedicated channel */
 };
 
 enum l1_fbsb_phase {
@@ -399,6 +405,9 @@ struct l1_sched_state {
 	volatile uint32_t frames; /* interrupts so far */
 	volatile uint32_t fn;     /* the frame that just started, once have_fn */
 	volatile bool have_fn;
+	/* Ticks to the start of the frame that runs, modulo 2^32, and its length: the handover's clock
+	 * across two cells. Not kept over an SCCU sleep, which no dedicated channel has. */
+	uint32_t clock, frame_len;
 	volatile uint8_t reset_wait; /* RESET_REQ pending: 1 until a block is read, 2 until its BB_OFF is taken */
 	uint8_t reset_frames;    /* the frames the reset waited for a block (thirty at most) */
 	bool reset_conf;         /* its confirmation follows the BB_OFF */
@@ -588,6 +597,27 @@ struct l1_sched_state {
 	uint8_t rach_ra;
 	uint32_t rach_fn;
 
+	/* a handover (l1_handover.c) */
+	struct {
+		enum l1_handover_phase {
+			L1_HO_OFF,
+			L1_HO_LEAVING,   /* the old channel, until the DSP can be stopped */
+			L1_HO_SYNC,      /* the search for the new cell, or its failure */
+			L1_HO_ON,        /* on the new cell */
+			L1_HO_RETURNING, /* the new channel, as LEAVING */
+		} phase;
+		enum l1_handover_access {
+			L1_ACCESS_OFF,
+			L1_ACCESS_ON,   /* access bursts and nothing else */
+			L1_ACCESS_MUTE, /* nothing at all */
+		} access;
+		uint8_t frames; /* waited so far, LEAVING and RETURNING */
+		struct gsm_l1_channel cell;
+		uint8_t bsic, reference;
+		bool until_advance;
+		uint16_t timeout_frames, bursts;
+	} ho;
+
 	/* neighbour cells measured in the free frames */
 	uint8_t nb_n;
 	struct {
@@ -653,11 +683,16 @@ static inline bool l1_rf_waking(void) {
 	return (l1.mode == L1_MODE_CAMP || l1.mode == L1_MODE_IDLE) && (l1.rf_off || l1.drx_wake);
 }
 
+static inline void l1_frame_length(uint32_t ticks) {
+	l1.frame_len = ticks;
+	l1hw_tpu_frame_ticks(ticks);
+}
+
 /* Another length for this frame, to move the frame start to or from a timeslot. CORRECTION holds
  * one value a frame, so the timing tracking leaves such a frame alone. */
 static inline void l1_frame_shift(uint32_t ticks) {
 	l1.shift_frame = l1.frames;
-	l1hw_tpu_frame_ticks(ticks);
+	l1_frame_length(ticks);
 }
 
 /* Scheduler start and end (l1_sched.c): the RF board, the AFC and the TPU with its interrupt. */
@@ -665,6 +700,8 @@ int l1_sched_start(void);
 void l1_sched_stop(void);
 /* The frame interrupt: takes the requests, runs the mode's step, publishes the next window. */
 void l1_sched_frame(void);
+void l1_to_idle(void);
+void l1_fbsb_begin(void); /* the search on l1.cell, its limit and the AFC set */
 
 /* l1_sched_sync.c: the power scan's frame step (false when done) and FCCH/SCH's. */
 void l1_sched_scan_reset(void); /* at the radio's start: every channel's first scan is to come */
@@ -690,6 +727,21 @@ static inline void l1_probe_reply(struct gsm_l1_channel cell, uint32_t token, in
 }
 
 bool l1_probe_frame(void);
+/* An SCH result's BSIC (gsm-l1-dsp.md fact 13). */
+static inline uint8_t l1_sch_bsic(const uint16_t sch[4]) {
+	return (uint8_t)(sch[2] >> 2 & 0x3Fu);
+}
+
+/* l1_neighbour.c: the neighbours' identities, searched for in the idle frame of a traffic or packet
+ * channel. */
+void l1_neighbour_reset(void);
+void l1_neighbour_stop(void);                  /* the channel's frames are others now */
+void l1_neighbour_level(unsigned int i, uint8_t rxlev); /* of l1.nb[i], 0xFF: not measured */
+void l1_neighbour_frame(void);                 /* the frame start's step */
+bool l1_neighbour_waits(void);                 /* the search's frame starts: requests stay queued */
+bool l1_neighbour_quiet(uint32_t next);        /* no monitor in next: the frame may be cut short */
+bool l1_neighbour_window(unsigned int bank);   /* the search's window published for the next frame */
+bool l1_neighbour_idle(void);                  /* the search's window runs in this frame */
 void l1_sched_fbsb_frame(unsigned int bank);
 void l1_flush_scan(void); /* the PM_IND being filled, as the last */
 
@@ -703,10 +755,32 @@ void l1_tch_frame_start(void);
 bool l1_tch_frame_step(unsigned int bank);
 void l1_tch_release(void); /* DM_REL_REQ */
 void l1_tch_off(void);    /* the camp ends */
+void l1_tch_cut(void);    /* the same, with the frame left on the channel's timeslot */
 /* Bursts of a silent call were left out since the last report (DTX-USED). */
 bool l1_tch_dtx_used(void);
 void l1_tch_xram_release(void); /* layer 1 stops */
 void l1_pdch_staging_release(void); /* layer 1 stops */
+
+/*
+ * l1_handover.c: a handover. l1_handover_apply() takes the steps, l1_handover_frame() at the end of
+ * every frame interrupt leaves a cell where the DSP can be stopped; the search tells its end
+ * with l1_handover_found() or l1_handover_failed(). l1_handover_access(): an access burst goes out in the
+ * next frame, one of the channel's own. l1_handover_end(): whatever runs is forgotten.
+ */
+void l1_handover_apply(const struct gsm_l1_msg *m);
+void l1_handover_frame(void);
+void l1_handover_found(void);
+void l1_handover_failed(void);
+bool l1_handover_access(void);
+void l1_handover_end(void);
+/* Requests wait: they are for the cell being gone to. */
+static inline bool l1_handover_waits(void) {
+	return l1.ho.phase == L1_HO_LEAVING || l1.ho.phase == L1_HO_RETURNING;
+}
+/* Between the channels of a handover nothing is received or sent. */
+static inline bool l1_handover_between(void) {
+	return l1.ho.phase != L1_HO_OFF && !l1.dm;
+}
 
 /* l1_sched_camp.c: camped on the cell. */
 void l1_camp(void);
@@ -790,6 +864,8 @@ bool l1_pdch_busy(void);
 /* Whether the TPU frame runs on the channel's timeslot; then l1_pdch_window() is the mid-frame
  * step's window instead of the camp's. */
 bool l1_pdch_moved(void);
+/* It runs as asked for, with no command, change or end under way. */
+bool l1_pdch_steady(void);
 void l1_pdch_window(unsigned int bank);
 /* l1_sched.c's PDCH_REQ and PDCH_UL_REQ; the channel off (at the start, back in idle). */
 void l1_pdch_apply(const struct gsm_l1_msg *m);
@@ -874,6 +950,10 @@ void l1_afc_radio_start(void);
 /* EL71 A0B22A50: the serving cell's level varies. */
 bool l1_afc_level_varies(void);
 void l1_afc_search_start(uint8_t band);
+/* A handover's search goes on from the correction in use; back on the old cell it is that cell's
+ * again. The AFCVAL to write, or 0. */
+uint16_t l1_afc_handover_start(uint8_t band);
+uint16_t l1_afc_handover_return(void);
 uint16_t l1_afc_sync(int16_t freq);
 void l1_afc_camp_start(uint8_t band, uint8_t n);
 enum l1_sync_use {

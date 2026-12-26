@@ -273,6 +273,18 @@ bool l1_dsp_fcch_done(uint16_t out[5]) {
 	return true;
 }
 
+/* EL71 A0A754C6: with bit 4 still set the burst is found and only its frequency is being measured. */
+bool l1_dsp_fcch_position(uint16_t *start) {
+	uint16_t flags = l1hw_dsp_flags(), result[2];
+
+	if (flags & FLAG_SCH)
+		return false;
+	l1hw_dsp_shared_read(L1_W_FCCH_RESULT, result, 2);
+	*start = result[1];
+	return result[1] != FCCH_SENTINEL + 1u &&
+	       ((flags & FLAGS_FCCH) != 0 || result[0] == 1 || result[0] == 2 || result[0] == 4);
+}
+
 bool l1_dsp_sch_busy(void) {
 	return (l1hw_dsp_flags() & FLAG_SCH) != 0;
 }

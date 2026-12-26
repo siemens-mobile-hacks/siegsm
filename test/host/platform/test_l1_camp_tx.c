@@ -5,6 +5,7 @@
 #include "l1_internal.h"
 #include <errno.h>
 #include "fake_agc.h"
+#include "fake_neighbour.h"
 struct l1_sched_state l1;
 static int writes, commands;
 static uint8_t sent[2], control_header[2];
@@ -79,6 +80,10 @@ int l1_dsp_tch_dl(uint8_t block[GSM_L1_BLOCK_BYTES], bool facch, uint16_t *error
 	block[2] = 0x0d; /* SAPI 3 */
 	*errors = 7;
 	return ++sacch_reads == 1 ? 1 : sacch_reads == 2 ? -1 : 0;
+}
+
+bool l1_handover_access(void) {
+	return false;
 }
 
 bool l1_dsp_pending(void) {

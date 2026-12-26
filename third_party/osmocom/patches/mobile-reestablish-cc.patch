@@ -1,0 +1,103 @@
+mobile: keep active calls while MM re-establishes the radio link
+
+TS 24.008, 5.2.5 and 5.3: only a call in the active state waits. What can't
+be sent meanwhile is refused, and clearing such a call is local.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_cc.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_cc.c
+@@ -21,6 +21,7 @@
+ #include <string.h>
+ #include <stdlib.h>
+ 
++#include <siegsm/l23/osmo_l23_call.h>
+ #include <osmocom/core/msgb.h>
+ #include <osmocom/core/utils.h>
+ #include <osmocom/gsm/gsm48.h>
+@@ -2004,6 +2005,53 @@ static struct downstate {
+ #define DOWNSLLEN \
+ 	(sizeof(downstatelist) / sizeof(struct downstate))
+ 
++struct gsm48_mm_conn *mm_conn_by_ref_and_class(struct gsm48_mmlayer *mm,
++	uint32_t ref, uint16_t cls);
++
++/* The call's MM connection waits for the radio link to be re-established. */
++static bool gsm48_cc_suspended(const struct gsm_trans *trans)
++{
++	const struct gsm48_mm_conn *conn = mm_conn_by_ref_and_class(
++		&trans->ms->mmlayer, trans->callref, GSM48_MMCC_CLASS);
++
++	return conn && conn->state == GSM48_MMXX_ST_REESTPEND;
++}
++
++static int gsm48_cc_request_suspended(struct gsm_trans *trans, int msg_type)
++{
++	struct gsm_mncc rej = { .callref = trans->callref };
++	int answer;
++
++	switch (msg_type) {
++	case MNCC_HOLD_REQ:
++		answer = MNCC_HOLD_REJ;
++		break;
++	case MNCC_RETRIEVE_REQ:
++		answer = MNCC_RETRIEVE_REJ;
++		break;
++	case MNCC_START_DTMF_REQ:
++		answer = MNCC_START_DTMF_REJ;
++		break;
++	case MNCC_DISC_REQ:
++	case MNCC_REL_REQ:
++		mncc_release_ind(trans->ms, trans, trans->callref,
++			GSM48_CAUSE_LOC_USER, GSM48_CC_CAUSE_NORM_CALL_CLEAR);
++		return gsm48_rel_null_free(trans);
++	default:
++		LOGP(DCC, LOGL_NOTICE, "No radio link for message %d\n", msg_type);
++		return 0;
++	}
++	mncc_set_cause(&rej, GSM48_CAUSE_LOC_USER, GSM48_CC_CAUSE_TEMP_FAILURE);
++	return mncc_recvmsg(trans->ms, trans, answer, &rej);
++}
++
++static int gsm48_cc_link(struct gsm_trans *trans, int msg_type)
++{
++	struct gsm_mncc link = { .callref = trans->callref };
++
++	return mncc_recvmsg(trans->ms, trans, msg_type, &link);
++}
++
+ int mncc_tx_to_cc(void *inst, int msg_type, void *arg)
+ {
+ 	struct osmocom_ms *ms = (struct osmocom_ms *) inst;
+@@ -2085,6 +2133,9 @@ int mncc_tx_to_cc(void *inst, int msg_type, void *arg)
+ 		return 0;
+ 	}
+ 
++	if (gsm48_cc_suspended(trans))
++		return gsm48_cc_request_suspended(trans, msg_type);
++
+ 	/* Find function for current state and message */
+ 	for (i = 0; i < DOWNSLLEN; i++)
+ 		if ((msg_type == downstatelist[i].type)
+@@ -2277,7 +2328,22 @@ int gsm48_rcv_cc(struct osmocom_ms *ms, struct msgb *msg)
+ 			LOGP(DCC, LOGL_ERROR, "Oops, MMCC-EST-CONF in state "
+ 				"%d?\n", trans->cc.state);
+ 		break;
+-	case GSM48_MMCC_ERR_IND: /* no supporting re-establishment */
++	case GSM48_MMCC_REEST_CNF:
++		rc = gsm48_cc_link(trans, L23_MNCC_LINK_BACK);
++		break;
++	case GSM48_MMCC_ERR_IND:
++		if (gsm48_cc_suspended(trans)) {
++			if (trans->cc.state == GSM_CSTATE_ACTIVE) {
++				rc = gsm48_cc_link(trans, L23_MNCC_LINK_LOST);
++				break;
++			}
++			mncc_release_ind(trans->ms, trans, trans->callref,
++				GSM48_CAUSE_LOC_PRN_S_LU, mmh->cause);
++			rc = gsm48_rel_null_free(trans);
++			break;
++		}
++		/* the connection has gone */
++		/* fall through */
+ 	case GSM48_MMCC_REL_IND:
+ 		/* release L4, release transaction */
+ 		mncc_release_ind(trans->ms, trans, trans->callref,

@@ -63,6 +63,8 @@ __attribute__((weak)) bool osmo_l23_gprs_full_ccch(const struct osmocom_ms *ms);
 
 static osmo_probe_sink_t probe_sink;
 extern void gsm322_idle_probe_result(struct osmocom_ms *, uint32_t, int) __attribute__((weak));
+extern void gsm48_rr_handover_ind(struct osmocom_ms *, const struct osmo_l1ctl_handover_ind *) __attribute__((weak));
+extern void gsm322_neighbour_id(struct osmocom_ms *, uint16_t, uint8_t) __attribute__((weak));
 
 void osmo_l1ctl_inproc_set_probe_sink(osmo_probe_sink_t callback) {
 	probe_sink = callback;
@@ -71,6 +73,16 @@ void osmo_l1ctl_inproc_set_probe_sink(osmo_probe_sink_t callback) {
 int osmo_l1ctl_idle_probe(uint16_t serving, uint16_t target, uint32_t token) {
 	return probe_sink && gsm322_idle_probe_result ?
 	       probe_sink(serving, target, token) : -ENOTSUP;
+}
+
+static osmo_l1ctl_handover_sink_t handover_sink;
+
+void osmo_l1ctl_inproc_set_handover_sink(osmo_l1ctl_handover_sink_t callback) {
+	handover_sink = callback;
+}
+
+int osmo_l1ctl_handover(const struct osmo_l1ctl_handover *req) {
+	return handover_sink ? handover_sink(req) : -ENOTSUP;
 }
 
 static osmo_l1ctl_paging_sink_t paging_sink;
@@ -224,6 +236,26 @@ static int efd_cb(struct osmo_fd *ofd, unsigned int what) {
 			msgb_free(msg);
 			if (gsm322_idle_probe_result)
 				gsm322_idle_probe_result(rx_ms, r.token, r.carrier);
+			continue;
+		}
+		if (n == sizeof(struct l1ctl_hdr) + sizeof(struct osmo_l1ctl_handover_ind) &&
+		    msg->l1h[0] == L1CTL_FBSB_CONF && msg->l1h[1] == INPROC_HANDOVER) {
+			struct osmo_l1ctl_handover_ind ind;
+
+			memcpy(&ind, msg->l1h + sizeof(struct l1ctl_hdr), sizeof(ind));
+			msgb_free(msg);
+			if (gsm48_rr_handover_ind)
+				gsm48_rr_handover_ind(rx_ms, &ind);
+			continue;
+		}
+		if (n == sizeof(struct l1ctl_hdr) + sizeof(struct osmo_l1ctl_neighbour_id) &&
+		    msg->l1h[0] == L1CTL_FBSB_CONF && msg->l1h[1] == INPROC_NEIGHBOUR_ID) {
+			struct osmo_l1ctl_neighbour_id id;
+
+			memcpy(&id, msg->l1h + sizeof(struct l1ctl_hdr), sizeof(id));
+			msgb_free(msg);
+			if (gsm322_neighbour_id)
+				gsm322_neighbour_id(rx_ms, id.arfcn, id.bsic);
 			continue;
 		}
 		/* L1 ignores schedules queued while searching. Republish after

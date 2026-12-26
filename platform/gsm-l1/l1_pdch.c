@@ -109,6 +109,7 @@ void l1_pdch_reset(void) {
 		l1_frame_shift(L1HW_TPU_FRAME_TICKS + TS_TICKS * (8u - l1.pdch_tn));
 		l1.fn++;
 		moved = false;
+		l1_neighbour_stop();
 	}
 	again.on = false;
 	l1_pktqual_reset(&quality);
@@ -137,6 +138,11 @@ bool l1_pdch_busy(void) {
 
 bool l1_pdch_moved(void) {
 	return moved;
+}
+
+bool l1_pdch_steady(void) {
+	return moved && l1.pdch_phase == PHASE_ON && l1.pdch_cmd_frames == 0 && !again.on &&
+	       l1.pdch_new_usf == l1.pdch_dsp_usf;
 }
 
 bool l1_pdch_block_start(uint32_t fn) {
@@ -266,8 +272,8 @@ static void interference_start(void) {
 }
 
 /*
- * The PTCCH's frame, when it has no burst for this phone, and the idle frame of a 26-multiframe
- * measure the interference (EL71 A0BAF732, A0B1BF04,
+ * The PTCCH's frame, when it has no burst for this phone, and the idle frame of a 26-multiframe, when
+ * the search for neighbours leaves it, measure the interference (EL71 A0BAF732, A0BAF70C, A0B1BF04,
  * FW89's doc/hw/gsm-l1.md): never the BCCH carrier's, whose timeslots are all sent.
  */
 static bool interference_frame(uint32_t next, struct gsm_l1_channel c) {
@@ -661,6 +667,9 @@ void l1_pdch_frame_step(uint32_t next) {
 
 	(void)next;
 	select_candidate(); /* A0BAFCC0 schedules the mask read at tick 8000 */
+	/* The frame before was short: its block may have come too late for the frame start. */
+	if (l1_neighbour_idle() && l1.pdch_phase == PHASE_ON)
+		downlink();
 	if (l1.pdch_phase != PHASE_ON || !l1.pdch_ul)
 		return;
 	if (l1_pdch_block_start(from) && from > l1.pdch_rts_fn && from >= l1.pdch_on_fn)
@@ -707,7 +716,8 @@ void l1_pdch_window(unsigned int bank) {
 	l1_read_monitors(hist);
 	memset(hist, 0, sizeof(*hist));
 	interference_read();
-	l1_sync_burst(L1_SYNC_PACKET);
+	if (!l1_neighbour_idle()) /* another cell's burst */
+		l1_sync_burst(L1_SYNC_PACKET);
 	burst_level();
 	if (l1_pdch_block_start(next))
 		l1_call_gain_move();
@@ -720,6 +730,10 @@ void l1_pdch_window(unsigned int bank) {
 	l1_win_frame(w);
 	if (on)
 		l1.pdch_carrier = l1_assigned_carrier(&l1.packet, l1.cell, next);
+	if (on && l1_neighbour_window(bank)) {
+		l1_dsp_mon_index(UINT16_MAX);
+		return;
+	}
 	struct l1_ptcch_frame ptcch = {0};
 	if (l1.pdch_phase == PHASE_ON)
 		ptcch = l1_ptcch_frame(&l1.ptcch, next, l1.pdch_tn);
@@ -743,8 +757,10 @@ void l1_pdch_window(unsigned int bank) {
 			l1_slots_transmit(bank, l1.pdch_carrier);
 			l1_win_tx(w, l1_high_band(l1.pdch_carrier.band), access ? 0 : l1.pdch_ta, !access);
 		}
-		l1_packet_slots(bank);
-		l1_win_monitor(w);
+		if (!l1_neighbour_quiet(next)) {
+			l1_packet_slots(bank);
+			l1_win_monitor(w);
+		}
 	}
 	l1_win_close(w);
 	/* The index stays while the interference's results come in. */

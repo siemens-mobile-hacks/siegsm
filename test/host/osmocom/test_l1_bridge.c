@@ -12,6 +12,8 @@ static enum siegsm_pin_result told;
 static uint8_t told_tries;
 static struct gsm_l1_channel camped = {.band = GSM_L1_BAND_DCS1800, .arfcn = 600};
 
+static struct osmo_l1ctl_neighbour_id identified;
+
 void cbch_resync(void) {}
 void cbch_si3(const uint8_t block[23]) { (void)block; }
 bool cbch_si4(const uint8_t block[23], uint16_t arfcn, uint8_t *tsc) {
@@ -38,6 +40,10 @@ int osmo_l1ctl_inproc_rx(const uint8_t *msg, size_t len) {
 	if (msg[0] == L1CTL_DATA_IND) {
 		replayed++;
 		return 0;
+	}
+	if (msg[0] == L1CTL_FBSB_CONF && msg[1] == INPROC_NEIGHBOUR_ID) {
+		assert(len == sizeof(struct l1ctl_hdr) + sizeof(identified));
+		memcpy(&identified, msg + sizeof(struct l1ctl_hdr), sizeof(identified));
 	}
 	if (msg[0] == L1CTL_RESET_CONF || msg[0] == L1CTL_FBSB_CONF)
 		return 0;
@@ -326,6 +332,51 @@ static void uplink_blocks(void) {
 	}
 }
 
+/* A step reaches layer 1 whole, and on the new cell a reset is a real one: layer 1 hasn't read
+ * that cell's BCCH, so the search that follows can't be answered without one. */
+static void handover(void) {
+	const struct l1ctl_reset full = {.type = L1CTL_RES_T_FULL};
+	struct osmo_l1ctl_handover h = {
+		.step = GSM_L1_HANDOVER_SYNC, .arfcn = 600 | ARFCN_PCS, .bsic = 21, .timeout_frames = 867};
+	const struct gsm_l1_msg found = {.type = GSM_L1_FBSB_CONF};
+
+	assert(!handover_from_l23(&h) && last.type == GSM_L1_HANDOVER_REQ);
+	assert(last.handover.step == GSM_L1_HANDOVER_SYNC && last.handover.cell.band == GSM_L1_BAND_PCS1900);
+	assert(last.handover.cell.arfcn == 600 && last.handover.bsic == 21 && last.handover.timeout_frames == 867);
+	h = (struct osmo_l1ctl_handover){.step = GSM_L1_HANDOVER_ACCESS, .reference = 9, .until_advance = true};
+	assert(!handover_from_l23(&h) && last.handover.reference == 9 && last.handover.until_advance);
+	h = (struct osmo_l1ctl_handover){.step = GSM_L1_HANDOVER_ADVANCE, .timing_advance = 7};
+	assert(!handover_from_l23(&h) && last.handover.timing_advance == 7);
+	assert(!submit(L1CTL_RESET_REQ, &full, sizeof(full)) && last.type == GSM_L1_RESET_REQ && !reset_held);
+
+	h.step = GSM_L1_HANDOVER_RETURN;
+	assert(!handover_from_l23(&h));
+	assert(!submit(L1CTL_RESET_REQ, &full, sizeof(full)) && reset_held);
+	reset_held = false;
+	held_resets = 0;
+
+	h = (struct osmo_l1ctl_handover){.step = GSM_L1_HANDOVER_SYNC, .arfcn = 62};
+	assert(!handover_from_l23(&h));
+	on_ind(NULL, &found);
+	assert(!handed_over);
+	assert(!submit(L1CTL_RESET_REQ, &full, sizeof(full)) && reset_held);
+	reset_held = false;
+	held_resets = 0;
+
+	h.arfcn = 300; /* no such channel */
+	assert(handover_from_l23(&h) == -EINVAL);
+	h.arfcn = 62;
+	refusal = -EPERM;
+	assert(handover_from_l23(&h) == -EPERM && !handed_over);
+	refusal = 0;
+
+	const struct gsm_l1_msg neighbour = {.type = GSM_L1_NEIGH_ID_IND,
+		.neigh_id = {.cell = {.band = GSM_L1_BAND_PCS1900, .arfcn = 600}, .bsic = 33}};
+
+	on_ind(NULL, &neighbour);
+	assert(identified.arfcn == (600 | ARFCN_PCS) && identified.bsic == 33);
+}
+
 /* RLC/MAC gets a block's bit error rate (TS 45.008 8.2.4 grades it) whole, however bad the block. */
 static void downlink_blocks(void) {
 	pdch_tn = 2;
@@ -396,6 +447,7 @@ int main(void) {
 	puk_counter();
 	pin_gone();
 	system_information();
+	handover();
 	return 0;
 }
 

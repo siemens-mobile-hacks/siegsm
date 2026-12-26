@@ -224,6 +224,24 @@ void l1_afc_search_start(uint8_t band) {
 }
 
 
+static struct l1_afc_track trk_left; /* the old cell's */
+
+uint16_t l1_afc_handover_start(uint8_t band) {
+	trk_left = trk;
+	if (status != L1_AFC_OK)
+		return 0;
+	l1_afc_track_enter(&trk, L1_AFC_TRACK_SEARCH, band, 0, false);
+	l1_afc_track_reset(&trk, trk.f);
+	learn_enter(L1_AFC_TRACK_SEARCH);
+	return track_apply(trk.f);
+}
+
+uint16_t l1_afc_handover_return(void) {
+	trk = trk_left;
+	trk_frames = 0;
+	return status == L1_AFC_OK ? track_apply(trk.f) : 0;
+}
+
 /*
  * Frame interrupt: a found FCCH's frequency word (refused for being too far off, or accepted with
  * its SCH decoded), the stock's sync sample and update. The AFCVAL to write with the output

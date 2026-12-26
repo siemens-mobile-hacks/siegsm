@@ -168,6 +168,14 @@ static void notify(int kind, unsigned ref) {
 	CHECK(notifications == before + 1);
 }
 
+/* CC's word on the radio link isn't for the app. */
+static void radio_link(int kind) {
+	struct gsm_mncc m = {0};
+	int before = notifications;
+
+	CHECK(phone.mncc_entity.mncc_recv(&phone, kind, &m) == 0 && notifications == before);
+}
+
 static int state(void) {
 	struct l23_call c;
 	CHECK(osmo_l23_call_status(&c) == 0);
@@ -310,6 +318,15 @@ static void conference(void) {
 	dispatch();
 	join_reply(8, 0xa2, stale);
 	CHECK(state() == L23_CALL_JOINING);
+	/* A lost link takes the network's answer with it; the calls come back as they were. */
+	radio_link(L23_MNCC_LINK_LOST);
+	CHECK(state() == L23_CALL_LOST && !join_deadline);
+	CHECK(osmo_l23_call_join() == -EINVAL && osmo_l23_call_hold() == -EINVAL);
+	CHECK(osmo_l23_call_dtmf("1") == -EINVAL && osmo_l23_call_dial("1002") == -EBUSY);
+	radio_link(L23_MNCC_LINK_BACK);
+	CHECK(state() == L23_CALL_TWO && peer.hold);
+	CHECK(osmo_l23_call_join() == 0);
+	dispatch();
 	join_reply(8, 0xa2, invoke);
 	CHECK(state() == L23_CALL_CONFERENCE && !peer.hold && !join_deadline);
 	CHECK(osmo_l23_call_hold() == -EINVAL);
@@ -431,6 +448,17 @@ static void second_dial(void) {
 	CHECK(hangups == ended + 1);
 	notify(MNCC_REL_CNF, 52);
 	CHECK(party(L23_CALL_HELD, "1001", GSM48_CC_CAUSE_NORM_CALL_CLEAR));
+
+	/* The radio link is lost: no dial then, and a second one that was being dialled is over. */
+	radio_link(L23_MNCC_LINK_LOST);
+	CHECK(state() == L23_CALL_LOST && osmo_l23_call_dial("1008") == -EBUSY);
+	radio_link(L23_MNCC_LINK_BACK);
+	second(54, MNCC_ALERT_IND);
+	radio_link(L23_MNCC_LINK_LOST);
+	disconnect(54, 0, 47);
+	CHECK(state() == L23_CALL_LOST);
+	radio_link(L23_MNCC_LINK_BACK);
+	CHECK(party(L23_CALL_HELD, "1001", 47));
 
 	/* The held call goes on without that cause, and has its tones. */
 	ask(osmo_l23_call_retrieve);

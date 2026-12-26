@@ -119,6 +119,8 @@ static void probe(unsigned detection, unsigned delay) {
 	assert(misses == !hit && searches == !!hit);
 }
 
+void l1_handover_found(void) { assert(0); }
+void l1_handover_failed(void) { assert(0); }
 bool l1_ring_put(struct l1_ring *ring, const struct gsm_l1_msg *m) {
 	assert(ring == &l1.ind);
 	if (m->type == GSM_L1_FBSB_CONF) {
