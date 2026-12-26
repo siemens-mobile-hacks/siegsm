@@ -359,6 +359,10 @@ static int on_signal(unsigned subsys, unsigned signal, void *handler, void *data
 	return 0;
 }
 
+bool l23_files_card(void) {
+	return at.ms != NULL;
+}
+
 void l23_files_init(void) {
 	osmo_timer_setup(&at.timer, again, NULL);
 	forget();

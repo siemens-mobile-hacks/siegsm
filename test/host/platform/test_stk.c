@@ -116,6 +116,12 @@ static void on_text(const char *text) {
 static void on_poll(unsigned s) { seconds = s; }
 static const struct siegsm_stk_app app = {card, on_menu, on_text, on_poll};
 
+static int refresh_rc, refreshes;
+int osmo_l23_sim_refresh(void) {
+	refreshes++;
+	return refresh_rc;
+}
+
 bool siegsm_event_toolkit(void) {
 	events++;
 	return !no_application;
@@ -248,12 +254,39 @@ static void labels(void) {
 	assert(!has_menu && !results[0]);
 }
 
+/* The stock's answers (doc/hw/stock-sim.md, REFRESH). */
+static void refreshing(void) {
+	reset();
+	PUT(HEAD(0, 0x01, 0));
+	PUT(HEAD(9, 0x01, 1), 0x92, 7, 1, 0x3f, 0, 0x7f, 0x20, 0x6f, 7);
+	PUT(HEAD(0, 0x01, 2));
+	PUT(HEAD(0, 0x01, 3));
+	go();
+	assert(refreshes == 4 && !results[0] && !results[1] && !results[2] && !results[3]);
+	reset();
+	PUT(HEAD(0, 0x01, 4));
+	PUT(HEAD(0, 0x01, 5));
+	go();
+	assert(refreshes == 4 && results[0] == 0x30 && results[1] == 0x32);
+	reset();
+	refresh_rc = -EBUSY;
+	PUT(HEAD(0, 0x01, 0));
+	go();
+	assert(results[0] == 0x20 && last_response_n == 18 && last_response[15] == 2 && last_response[17] == 2);
+	reset();
+	refresh_rc = -ENOTCONN;
+	PUT(HEAD(0, 0x01, 0));
+	go();
+	assert(results[0] == 0x20 && last_response[17] == 0);
+	refresh_rc = 0;
+}
+
 /* Each command gets one answer, whatever it is. */
 static void refusals(void) {
 	reset();
 	PUT(HEAD(3, 0x05, 0), 0x99, 1, 4);
 	PUT(HEAD(0, 0x10, 0)); /* SET UP CALL */
-	PUT(HEAD(0, 0x01, 1)); /* REFRESH */
+	PUT(HEAD(0, 0x01, 4)); /* REFRESH: reset */
 	PUT(HEAD(0, 0x77, 0));
 	PUT(HEAD(0, 0x02, 0));
 	PUT(0x55, 0);
@@ -358,6 +391,7 @@ int main(void) {
 	start();
 	polling();
 	labels();
+	refreshing();
 	refusals();
 	selection();
 	messages();

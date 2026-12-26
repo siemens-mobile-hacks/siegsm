@@ -28,6 +28,8 @@ bool l23_sim_service(unsigned service);
 unsigned l23_sim_phase(void);
 
 void l23_files_init(void);
+/* The card is in use: subscriber.c has read all that it wants. */
+bool l23_files_card(void);
 /* Writes a file, or a record (from 1), of the card that was read last. A failure stays unknown. */
 void l23_sim_update(uint16_t dir, uint16_t file, uint8_t record, const uint8_t *data, size_t n);
 

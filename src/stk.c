@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <siegsm/l23/osmo_l23_sim.h>
 #include <siegsm/l23/osmo_l23_sms.h>
 #include <siegsm/sim.h>
 #include <siegsm/stk.h>
@@ -24,6 +25,9 @@
 #define UNKNOWN 0x31
 #define BAD     0x32
 #define MISSING 0x36
+
+/* Additional information of UNABLE. */
+#define ON_CALL 2
 
 #define POLL_MIN_S 5u
 
@@ -149,6 +153,17 @@ static uint8_t poll_interval(struct cursor c, unsigned *seconds) {
 	return DONE;
 }
 
+/* Kinds 0 to 3: the card changed its files. All are read again, whichever it names. */
+static uint8_t refresh(uint8_t kind, unsigned *why) {
+	if (kind == 4) /* a reset */
+		return BEYOND;
+	if (kind > 4)
+		return BAD;
+	int rc = osmo_l23_sim_refresh();
+	*why = rc == -EBUSY ? ON_CALL : 0;
+	return rc ? UNABLE : DONE;
+}
+
 /* The types that GSM 11.14 13.4 names. */
 static bool known(uint8_t type) {
 	return (type >= 0x01 && type <= 0x05) || (type >= 0x10 && type <= 0x15) ||
@@ -160,9 +175,9 @@ static uint8_t waiting(const uint8_t *rx, int n) {
 	return n >= 2 && rx[n - 2] == 0x91 ? rx[n - 1] : 0;
 }
 
-/* seconds: the poll interval used, else 0. The length of the card's next command, or an error. */
+/* extra: the poll interval used, or with UNABLE what is in the way (11.14 12.12.2), else 0. The length of the card's next command, or an error. */
 static int respond(const struct siegsm_stk_app *app, const uint8_t *d, uint8_t result,
-        unsigned seconds) {
+        unsigned extra) {
 	uint8_t cmd[22] = {0xa0, 0x14, 0, 0, 12, 0x81, 3, d[0], d[1], d[2],
 	                   0x82, 2, 0x82, 0x81, 0x83, 1, result};
 	uint8_t rx[2];
@@ -170,10 +185,9 @@ static int respond(const struct siegsm_stk_app *app, const uint8_t *d, uint8_t r
 
 	if (result == UNABLE) {
 		cmd[15] = 2;
-		cmd[len++] = 0; /* no specific cause */
-	}
-	if (seconds) {
-		memcpy(cmd + len, (uint8_t[]){0x84, 2, 1, (uint8_t)seconds}, 4);
+		cmd[len++] = (uint8_t)extra;
+	} else if (extra) {
+		memcpy(cmd + len, (uint8_t[]){0x84, 2, 1, (uint8_t)extra}, 4);
 		len += 4;
 	}
 	cmd[4] = (uint8_t)(len - 5);
@@ -190,7 +204,7 @@ static int serve(const struct siegsm_stk_app *app, uint8_t next, char *text, uin
 	for (unsigned i = 0; next && i < FETCHES; i++) {
 		uint8_t rx[258], fetch[] = {0xa0, 0x12, 0, 0, next}, d[3] = {0}, result;
 		struct cursor c;
-		unsigned seconds = 0;
+		unsigned extra = 0;
 		int n = app->send(fetch, sizeof(fetch), rx, sizeof(rx));
 
 		if (n < 0)
@@ -200,12 +214,15 @@ static int serve(const struct siegsm_stk_app *app, uint8_t next, char *text, uin
 		result = head((struct cursor){rx, (size_t)n - 2}, &c, d);
 		if (result == DONE) {
 			switch (d[1]) {
+			case 0x01:
+				result = refresh(d[2], &extra);
+				break;
 			case 0x02: /* MORE TIME */
 				break;
 			case 0x03:
-				result = poll_interval(c, &seconds);
+				result = poll_interval(c, &extra);
 				if (result == DONE)
-					app->poll(seconds);
+					app->poll(extra);
 				break;
 			case 0x04: /* POLLING OFF */
 				app->poll(0);
@@ -238,7 +255,7 @@ static int serve(const struct siegsm_stk_app *app, uint8_t next, char *text, uin
 				result = known(d[1]) ? BEYOND : UNKNOWN;
 			}
 		}
-		int rc = respond(app, d, result, seconds);
+		int rc = respond(app, d, result, extra);
 		if (rc < 0)
 			return rc;
 		next = (uint8_t)rc;
@@ -296,10 +313,10 @@ void toolkit_card(bool has) {
 }
 
 /* GSM 11.14 5.2: profile and SMS-PP download, menu selection, 9E xx; UCS-2 on the display; DISPLAY
- * TEXT, MORE TIME, POLL INTERVAL, POLLING OFF; SET UP MENU. A card that finds this too long gets the
+ * TEXT, MORE TIME, POLL INTERVAL, POLLING OFF, REFRESH; SET UP MENU. A card that finds this too long gets the
  * first 9 bytes. */
 static void profile(const struct siegsm_stk_app *app) {
-	uint8_t cmd[5 + 17] = {0xa0, 0x10, 0, 0, 17, 0x1b, 0x40, 0x69, 0x20}, rx[258];
+	uint8_t cmd[5 + 17] = {0xa0, 0x10, 0, 0, 17, 0x1b, 0x40, 0xe9, 0x20}, rx[258];
 	int n = app->send(cmd, sizeof(cmd), rx, sizeof(rx));
 
 	if (n >= 2 && rx[n - 2] == 0x67) {

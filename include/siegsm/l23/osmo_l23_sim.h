@@ -46,6 +46,11 @@ int osmo_l23_sim_code(enum l23_sim_code code, const char *now, const char *new_c
  * "sim reader" would, unless it already has one. 0: queued; -ENOTCONN: no app running. */
 int osmo_l23_sim_insert(void);
 
+/* The card says that its files changed (SIM Toolkit's REFRESH): once it is read and no call is on, the
+ * phone leaves the network, reads the whole card again and registers. The card isn't reset, so no
+ * PIN is needed. 0: queued; -EBUSY: during a call; -ENOTCONN: no app running. Any thread. */
+int osmo_l23_sim_refresh(void);
+
 /* The card was reset and has no accepted PIN any more (sim_take_pin_lost()): a card that was read
  * asks for its PIN again. Any thread. */
 void osmo_l23_sim_pin_lost(void);

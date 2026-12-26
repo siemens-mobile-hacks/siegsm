@@ -11,6 +11,8 @@
 #include <osmocom/bb/common/subscriber.h>
 #include <osmocom/bb/common/vty.h>
 #include <osmocom/core/select.h>
+#include <osmocom/core/timer.h>
+#include <siegsm/l23/osmo_l23_call.h>
 #include <siegsm/l23/osmo_l23_sim.h>
 #include <siegsm/siegsm.h>
 
@@ -48,6 +50,25 @@ int gsm_subscr_insert(struct osmocom_ms *ms) {
 	ms->subscr.sim_valid = true;
 	inserts++;
 	return 0;
+}
+
+static enum l23_call_state call;
+int osmo_l23_call_status(struct l23_call *out) {
+	*out = (struct l23_call){.state = call};
+	return 0;
+}
+
+static bool card_read = true;
+bool l23_files_card(void) { return card_read; }
+
+static struct osmo_timer_list *waiting;
+void osmo_timer_setup(struct osmo_timer_list *timer, void (*cb)(void *), void *data) {
+	timer->cb = cb;
+	timer->data = data;
+}
+void osmo_timer_schedule(struct osmo_timer_list *timer, int s, int us) {
+	assert(s == 1 && !us);
+	waiting = timer;
 }
 
 static int lost;
@@ -298,6 +319,69 @@ static void multipart_sms(void) {
 	}
 }
 
+static void second_passes(void) {
+	struct osmo_timer_list *timer = waiting;
+
+	assert(timer);
+	waiting = NULL;
+	timer->cb(timer->data);
+	dispatch();
+}
+
+/* The card is taken out and put in again, without a word about its PIN. */
+static void refresh(void) {
+	int out = removes, in = inserts, codes = pins;
+
+	assert(!osmo_l23_sim_refresh());
+	dispatch();
+	assert(removes == out + 1 && inserts == in && !waiting);
+	/* Once more while the network is told. */
+	assert(!osmo_l23_sim_refresh());
+	dispatch();
+	assert(removes == out + 1 && inserts == in && !waiting);
+	phone.subscr.sim_valid = false;
+	osmo_l23_sim_detached();
+	dispatch();
+	assert(removes == out + 1 && inserts == in + 1);
+
+	/* It waits for the files that are being read, and for a call begun meanwhile. */
+	card_read = false;
+	assert(!osmo_l23_sim_refresh());
+	dispatch();
+	second_passes();
+	assert(removes == out + 1 && waiting);
+	card_read = true;
+	call = L23_CALL_DIALING;
+	assert(osmo_l23_sim_refresh() == -EBUSY);
+	second_passes();
+	assert(removes == out + 1 && waiting);
+	call = L23_CALL_ENDED;
+	second_passes();
+	assert(removes == out + 2 && !waiting);
+	phone.subscr.sim_valid = false;
+	osmo_l23_sim_detached();
+	dispatch();
+	assert(inserts == in + 2);
+
+	/* A card that the network had refused. */
+	phone.subscr.sim_valid = false;
+	assert(!osmo_l23_sim_refresh());
+	dispatch();
+	assert(removes == out + 2 && inserts == in + 3 && !waiting);
+
+	/* GSM off meanwhile: the card is read when it comes on again anyway. */
+	osmo_l23_sim_suspend();
+	dispatch();
+	phone.subscr.sim_valid = false;
+	osmo_l23_sim_detached();
+	assert(!osmo_l23_sim_refresh());
+	dispatch();
+	assert(inserts == in + 3);
+	osmo_l23_sim_resume();
+	dispatch();
+	assert(removes == out + 3 && inserts == in + 4 && !waiting && pins == codes);
+}
+
 int main(void) {
 	osmo_l23_sim_init();
 	uint32_t ticket;
@@ -339,6 +423,7 @@ int main(void) {
 	osmo_l23_sim_detached();
 	dispatch();
 	assert(inserts == 2);
+	refresh();
 	pin_and_puk();
 	return 0;
 }

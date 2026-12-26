@@ -20,7 +20,9 @@
 #include <osmocom/bb/common/vty.h>
 #include <osmocom/core/linuxlist.h>
 #include <osmocom/core/select.h>
+#include <osmocom/core/timer.h>
 
+#include <siegsm/l23/osmo_l23_call.h>
 #include <siegsm/l23/osmo_l23_sim.h>
 
 #include "../../../../src/events.h"
@@ -43,7 +45,9 @@ static struct l23_fdn_change *change_pending;
 static bool insert_pending;
 static bool pin_lost;
 static bool suspended, detaching;
+static bool refresh_due;
 static bool removed; /* layer23 thread only */
+static struct osmo_timer_list refresh_timer; /* while refresh_due has to wait */
 
 /* Only the select loop owns SIM handles. pin_mutex protects the mailbox.
  * One active job at a time, including while the caller stops polling. */
@@ -325,6 +329,18 @@ static void code_reply(struct osmocom_ms *ms, struct msgb *msg) {
 	msgb_free(msg);
 }
 
+static bool on_call(void) {
+	struct l23_call call;
+
+	return osmo_l23_call_status(&call) == 0 && call.state != L23_CALL_NONE &&
+	       call.state != L23_CALL_ENDED;
+}
+
+static void refresh_again(void *data) {
+	(void)data;
+	(void)eventfd_write(wake_fd, 1);
+}
+
 static void code_run(struct osmocom_ms *ms, const struct sim_code *c) {
 	static const uint8_t jobs[] = {
 	        [L23_SIM_CHANGE_PIN] = SIM_JOB_PIN1_CHANGE,
@@ -348,6 +364,35 @@ static void code_run(struct osmocom_ms *ms, const struct sim_code *c) {
 	memcpy(msgb_put(msg, strlen(c->now) + 1), c->now, strlen(c->now) + 1);
 	memcpy(msgb_put(msg, strlen(c->next) + 1), c->next, strlen(c->next) + 1);
 	sim_job(ms, msg);
+}
+
+int osmo_l23_sim_refresh(void) {
+	if (wake_fd < 0)
+		return -ENOTCONN;
+	if (on_call())
+		return -EBUSY;
+	pthread_mutex_lock(&pin_mutex);
+	refresh_due = true;
+	pthread_mutex_unlock(&pin_mutex);
+	return eventfd_write(wake_fd, 1) == 0 ? 0 : -EIO;
+}
+
+/* True: the card is to be read right away, because the network had refused it. */
+static bool refresh(struct osmocom_ms *ms) {
+	bool wait = ms->started && ms->subscr.sim_valid && !removed;
+
+	if (wait && l23_files_card() && !on_call()) {
+		removed = gsm_subscr_remove(ms) == 0;
+		wait = false;
+	}
+	if (wait) {
+		osmo_timer_schedule(&refresh_timer, 1, 0);
+		return false;
+	}
+	pthread_mutex_lock(&pin_mutex);
+	refresh_due = false;
+	pthread_mutex_unlock(&pin_mutex);
+	return !ms->subscr.sim_valid;
 }
 
 static int wake_read(struct osmo_fd *ofd, unsigned int what) {
@@ -374,6 +419,7 @@ static int wake_read(struct osmo_fd *ofd, unsigned int what) {
 	pin_lost = false;
 	insert = insert_pending;
 	insert_pending = false;
+	bool changed = refresh_due;
 	sms_dispatch(llist_empty(&ms_list) ? NULL :
 	        llist_first_entry(&ms_list, struct osmocom_ms, entity));
 	pthread_mutex_unlock(&pin_mutex);
@@ -399,6 +445,8 @@ static int wake_read(struct osmo_fd *ofd, unsigned int what) {
 			osmo_l23_sim_detached();
 		return 0;
 	}
+	if (changed && refresh(ms))
+		insert = true;
 	if (removed && !ms->subscr.sim_valid) {
 		removed = false;
 		insert = true;
@@ -423,6 +471,7 @@ void osmo_l23_sim_init(void) {
 	fd = eventfd(0, EFD_NONBLOCK);
 	if (fd < 0)
 		return;
+	osmo_timer_setup(&refresh_timer, refresh_again, NULL);
 	osmo_fd_setup(&wake_oftd, fd, OSMO_FD_READ, wake_read, NULL, 0);
 	if (osmo_fd_register(&wake_oftd) != 0) {
 		close(fd);
