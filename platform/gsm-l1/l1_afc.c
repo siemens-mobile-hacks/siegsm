@@ -60,7 +60,7 @@ static uint8_t lrn_pending[L1_AFC_LEARN_LEN];
 static volatile bool lrn_dirty;
 static uint32_t lrn_saves;
 static int32_t lrn_save_err;
-static int16_t lrn_level; /* the serving cell's first level since the last update */
+static uint16_t lrn_level; /* the serving cell's first level since the last update */
 static bool lrn_have_level;
 
 /* The Bright 6PLA's sub-range (l1_afc.h): read at the first radio start that has the chip, then
@@ -142,9 +142,9 @@ static void learn_enter(uint8_t state) {
 	lrn_have_level = false;
 }
 
-void l1_afc_serving_level(int16_t level) {
+void l1_afc_serving_level(uint16_t eighths) {
 	if (!lrn_have_level) {
-		lrn_level = level;
+		lrn_level = eighths;
 		lrn_have_level = true;
 	}
 }
@@ -266,13 +266,12 @@ bool l1_afc_camp_block(uint16_t freq, uint16_t level, uint16_t quality, bool ded
 }
 
 /* Mid-frame interrupt, before an update (A0B211F0): the idle receive's level variability once a
- * paging period (FUN_a0b22dbe; the DSP's reading is a quarter dB, the stock's level an eighth, and
- * only differences count), then the learning with the update's mean word. */
+ * paging period (FUN_a0b22dbe), then the learning with the update's mean word. */
 static void learn_update(uint8_t state, uint32_t frames) {
 	if (!lrn_ready)
 		return;
 	if (state == L1_AFC_TRACK_IDLE && lrn_have_level)
-		l1_afc_learn_level(&lrn, (uint16_t)(2 * lrn_level));
+		l1_afc_learn_level(&lrn, lrn_level);
 	lrn_have_level = false;
 	int32_t x = trk.count ? trk.sum / trk.count : 0;
 

@@ -319,8 +319,10 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			 * in l1_tch_release() instead (gsm-l1-dsp.md facts 44, 46). */
 			if (l1.dm && !l1.dm_tch)
 				(void)l1_dsp_send(L1_CMD_BB_OFF, NULL, 0);
-			if (l1.dm)
+			if (l1.dm) {
 				l1_clear_neighbours();
+				l1_camp_gain_start();
+			}
 			l1.dm = false;
 			l1_tch_release();
 			clear_dedicated_blocks();

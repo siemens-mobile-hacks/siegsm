@@ -82,7 +82,8 @@ uint8_t l1_agc_measured(struct gsm_l1_channel c, uint16_t used, int16_t level) {
 
 	if (!AGC_ON || i >= L1HW_RF_CHANNELS || load_result == 1)
 		return l1_rxlev_of(level);
-	gain[i] = l1_agc_next(&cal, c.band, i, used, level);
+	if (gain[i] == used) /* else the window ran before the last move (A0B220FE) */
+		gain[i] = l1_agc_next(&cal, c.band, i, used, level);
 	return l1_agc_rxlev(l1_agc_power_x8(&cal, c.band, i, used, level));
 }
 

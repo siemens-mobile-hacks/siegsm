@@ -2,7 +2,8 @@
 /*
  * The power level and the timing advance the transmit windows get (TS 45.008 10.2.1, TS 45.010
  * 6.5.2 and 6.6) from the orders of a call and of the packet channel, which must not mix; and the
- * length of the frame a CBCH on another timeslot gives back. The scheduler, the camp, the packet
+ * length of the frame a CBCH on another timeslot gives back; and the receive gains of the camp. The
+ * scheduler, the camp, the packet
  * channel and the power code are the real ones: only the ramp's calibration is a fake.
  */
 #include <assert.h>
@@ -59,7 +60,8 @@ volatile bool l1_tx_allowed = true;
 void l1_afc_tx_level(uint8_t pcl) { (void)pcl; }
 bool l1_afc_camp_block(uint16_t f, uint16_t l, uint16_t q, bool d) { (void)f; (void)l; (void)q; (void)d; return false; }
 void l1_afc_search_start(uint8_t band) { (void)band; }
-void l1_afc_serving_level(int16_t level) { (void)level; }
+static uint16_t learnt_level;
+void l1_afc_serving_level(uint16_t eighths) { learnt_level = eighths; }
 uint16_t l1_afc_start(void) { return 0; }
 uint16_t l1_afc_word_taken(uint16_t w) { return w; }
 static struct { unsigned count; uint8_t algo, key0; } cipher_sent;
@@ -71,7 +73,30 @@ void l1_cipher_key(uint8_t algo, const uint8_t key[GSM_L1_KEY_BYTES], uint8_t le
 }
 bool l1_cipher_poll(void) { return false; }
 static int16_t monitor_level = L1_LEVEL_NONE;
-int16_t l1_dsp_camp_level(unsigned int region) { return region ? L1_LEVEL_NONE : monitor_level; }
+/* The camp's radio (check_camp_gain): what the windows of the last frames measured, at which gain. */
+static struct {
+	bool on;
+	unsigned power_x8[3]; /* ARFCN 30, 60, 61 */
+	struct radio_window {
+		bool rx;
+		uint16_t rx_gain;
+		uint16_t arfcn[3], gain[3];
+	} window[4];
+} radio;
+static struct radio_window *published(void) { return &radio.window[l1.frames & 3u]; }
+static int16_t radio_level(uint16_t arfcn, uint16_t gain) {
+	return fake_level(radio.power_x8[arfcn == 30 ? 0 : arfcn - 59], gain);
+}
+int16_t l1_dsp_camp_level(unsigned int region) {
+	if (!radio.on)
+		return region ? L1_LEVEL_NONE : monitor_level;
+	struct radio_window *w = &radio.window[(l1.frames - 3u) & 3u];
+	unsigned k = region & 3u;
+	uint16_t arfcn = w->arfcn[k];
+
+	w->arfcn[k] = 0; /* marked taken */
+	return arfcn ? radio_level(arfcn, w->gain[k]) : L1_LEVEL_NONE;
+}
 int l1_dsp_cch_rx(unsigned int tsc, enum l1_blk_class cls, uint32_t fn) { (void)tsc; (void)cls; (void)fn; return 0; }
 /* The command pipe: with pipe_one a command fills it until the test empties it. */
 static bool pipe_one, pipe_full;
@@ -138,10 +163,20 @@ bool l1_sched_scan_frame(unsigned int bank) { (void)bank; return false; }
 static struct gsm_l1_channel monitored;
 static uint16_t monitor_gain;
 void l1_slots_monitor_at(unsigned int bank, struct gsm_l1_channel c, uint16_t state) { (void)bank; monitored = c; monitor_gain = state; }
-void l1_slots_monitor(unsigned int bank, struct gsm_l1_channel c) { (void)bank; (void)c; }
-uint16_t l1_slots_neighbour(unsigned int bank, unsigned int k, struct gsm_l1_channel c) { (void)bank; (void)k; (void)c; return 0; }
+uint16_t l1_slots_neighbour(unsigned int bank, unsigned int k, struct gsm_l1_channel c) {
+	(void)bank;
+	published()->arfcn[k] = c.arfcn;
+	return published()->gain[k] = l1_agc_gain(c);
+}
+uint16_t l1_slots_monitor(unsigned int bank, struct gsm_l1_channel c) { return l1_slots_neighbour(bank, 0, c); }
 static uint16_t receive_gain;
-void l1_slots_receive(unsigned int bank, struct gsm_l1_channel c, uint16_t state) { (void)bank; (void)c; receive_gain = state; }
+void l1_slots_receive(unsigned int bank, struct gsm_l1_channel c, uint16_t state) {
+	(void)bank;
+	(void)c;
+	receive_gain = state;
+	published()->rx = true;
+	published()->rx_gain = state;
+}
 void l1_slots_transmit(unsigned int bank, struct gsm_l1_channel c) { (void)bank; (void)c; }
 struct l1_win *l1_win_begin(void) { return NULL; }
 void l1_win_close(struct l1_win *w) { (void)w; }
@@ -719,6 +754,105 @@ static void check_cipher(void) {
 	assert(cipher_sent.count == 2 && cipher_sent.algo == 0 && cipher_sent.key0 == 0x5a);
 }
 
+/* n camped frames; how often the cell's gain moved. */
+static unsigned radio_frames(unsigned n, bool words) {
+	unsigned moves = 0;
+
+	while (n--) {
+		const struct radio_window *ran = &radio.window[l1.frames & 3u];
+		uint16_t before = fake_gain[30];
+		struct gsm_l1_msg ind;
+
+		l1.frames++;
+		l1.fn++;
+		level_word = ran->rx && words ? (uint16_t)(radio_level(30, ran->rx_gain) * 4) : 0xFFD5;
+		if (!words)
+			memset(radio.window[(l1.frames - 3u) & 3u].arfcn, 0, sizeof(ran->arfcn));
+		*published() = (struct radio_window){0};
+		l1_sched_camp_frame(0);
+		moves += fake_gain[30] != before;
+		while (l1_ring_get(&l1.ind, &ind))
+			if (ind.type == GSM_L1_NEIGH_PM_IND)
+				for (unsigned i = 0; i < ind.neigh_pm_ind.n; i++)
+					monitored.arfcn = ind.neigh_pm_ind.cells[i].c.arfcn,
+					heard[monitored.arfcn].pcl = ind.neigh_pm_ind.cells[i].rxlev;
+	}
+	return moves;
+}
+
+static bool settled(uint16_t arfcn, unsigned power_x8) {
+	int16_t level = fake_level(power_x8, fake_gain[arfcn]);
+	return level >= FAKE_REF - 4 && level <= FAKE_REF + 4;
+}
+
+/* The gains of the camp follow the cell's and the neighbours' levels (EL71 A0B22A64, A0BB4D66,
+ * A0B220FE), and RXLEV is the received power at any gain. */
+static void check_camp_gain(void) {
+	struct gsm_l1_msg nb = {.type = GSM_L1_NEIGH_PM_REQ, .neigh_pm_req.n = 2};
+
+	camp(GSM_L1_BAND_GSM900, 30);
+	l1.dsp_ready = true;
+	l1.ccch_mode = GSM_L1_CCCH_NON_COMBINED;
+	for (unsigned i = 0; i < 2; i++)
+		nb.neigh_pm_req.slots[i] = gsm_l1_neigh_slot((struct gsm_l1_channel){GSM_L1_BAND_GSM900, 60 + i}, 0);
+	l1_set_neighbours(&nb);
+	memset(&radio, 0, sizeof(radio));
+	radio.on = block_there = true;
+	radio.power_x8[0] = 400;
+	radio.power_x8[1] = 300;
+	radio.power_x8[2] = 200;
+	fake_gain[30] = 40;
+	fake_gain[60] = fake_gain[61] = 15;
+
+	/* From the search's gain to the level's, in one step and then no more. */
+	(void)radio_frames(51, true);
+	assert(settled(30, 400) && l1.rxlev == l1_agc_rxlev(400) && learnt_level == 400);
+	assert(radio_frames(204 * 10, true) == 0);
+	assert(receive_gain == fake_gain[30]);
+	assert(settled(60, 300) && heard[60].pcl == l1_agc_rxlev(300));
+	assert(settled(61, 200) && heard[61].pcl == l1_agc_rxlev(200));
+
+	/* 20 dB up and down again: followed within a multiframe, without a swing. */
+	static const unsigned step[] = {240, 400};
+	for (unsigned i = 0; i < 2; i++) {
+		radio.power_x8[0] = step[i];
+		assert(radio_frames(51, true) <= 2 && settled(30, step[i]) && l1.rxlev == l1_agc_rxlev((int32_t)step[i]));
+		assert(radio_frames(204, true) == 0);
+	}
+
+	/* Bursts alone move it too, at their block's end. */
+	radio.power_x8[0] = 320;
+	l1.nb_n = 0;
+	l1.fn += 51 - l1.fn % 51;
+	memset(l1.hist, 0, sizeof(l1.hist));
+	(void)radio_frames(6, true);
+	assert(settled(30, 320) && learnt_level == 320);
+
+	/* Not while an access waits for its channel (A0B2307E). */
+	uint16_t held = fake_gain[30];
+	radio.power_x8[0] = 100;
+	l1.afc_access = true;
+	l1.fn += 51 - l1.fn % 51;
+	assert(radio_frames(6, true) == 0 && fake_gain[30] == held);
+	l1.afc_access = false;
+	l1_camp_gain_start();
+
+	/* Words the DSP or the ARM has marked taken say nothing. */
+	radio.power_x8[0] = 100;
+	assert(radio_frames(51 * 8, false) == 0);
+
+	/* A gain from before a channel doesn't come back with its old samples. */
+	struct gsm_l1_msg end = {.type = GSM_L1_DM_REL_REQ};
+	radio.power_x8[0] = 320;
+	l1.dm = true;
+	struct l1_burst stale = {.c = l1.cell, .gain = fake_gain[30], .level = 800};
+	assert(l1_call_gain_add(&stale) == 1);
+	l1_sched_apply(&end);
+	assert(l1_call_gain_add(&stale) == 1);
+	l1_camp_gain_start();
+	radio.on = block_there = false;
+}
+
 int main(void) {
 	fake_agc_on = true;
 	check_orders();
@@ -741,5 +875,6 @@ int main(void) {
 	check_serving_monitors(GSM_L1_CHAN_SDCCH4(0), 0, 3, 30);
 	check_serving_monitors(GSM_L1_CHAN_TCHF | 2, 1, 0, 0);
 	check_cbch_correction();
+	check_camp_gain();
 	return 0;
 }

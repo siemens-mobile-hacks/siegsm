@@ -245,10 +245,10 @@ void l1_publish_scan(unsigned int bank);
 /* The receive window at gain state (the S68: its fixed R2). */
 void l1_slots_receive(unsigned int bank, struct gsm_l1_channel c, uint16_t state);
 uint16_t l1_slots_receive_sync(unsigned int bank, struct gsm_l1_channel c);
-void l1_slots_monitor(unsigned int bank, struct gsm_l1_channel c);
+uint16_t l1_slots_monitor(unsigned int bank, struct gsm_l1_channel c);
 void l1_slots_monitor_at(unsigned int bank, struct gsm_l1_channel c, uint16_t state);
-/* The sync and scan slots return the gain state they were written with (l1_agc_gain()), for
- * the reading that comes of them; the camp's neighbour slots 0. */
+/* The sync, scan and camp slots return the gain state they were written with (l1_agc_gain()), for
+ * the reading that comes of them. */
 uint16_t l1_slots_neighbour(unsigned int bank, unsigned int k, struct gsm_l1_channel c);
 void l1_slots_transmit(unsigned int bank, struct gsm_l1_channel c);
 void l1_slots_rf_init(unsigned int bank);
@@ -418,7 +418,7 @@ struct l1_sched_state {
 		bool neighbours; /* or the neighbours of nb_slots (words 192..) */
 		uint8_t nb_slots[L1_NB_PER_FRAME];
 		uint16_t scan_req[L1_NB_PER_FRAME]; /* the scan's channel indices */
-		uint16_t gain[L1_NB_PER_FRAME]; /* the gain state each scan monitor ran at */
+		uint16_t gain[L1_NB_PER_FRAME]; /* the gain state each monitor ran at */
 	} hist[3];
 	unsigned int scan_pass;  /* the scan's passes over its channels; only the last one is reported */
 	uint16_t rx_gain;        /* the gain state of the camp's receive windows, set at a block's first */
@@ -726,7 +726,7 @@ uint8_t l1_rxlev_of(int16_t level); /* of a monitor level in quarter dB, uncalib
  * The receive gains (l1_agc.c, l1_agc.h): l1_agc_load() at the layer's start reads the phone's
  * calibration once and puts every channel at the start-up gain; l1_agc_gain() is a channel's
  * state, l1_agc_measured() takes a level read at state used, moves the channel's state as the
- * stock does and returns the reading's RXLEV. l1_agc_status(): 0 calibrated, -ENOENT or -EINVAL
+ * stock does, unless it moved since used, and returns the reading's RXLEV. l1_agc_status(): 0 calibrated, -ENOENT or -EINVAL
  * (nominal gains; *bad_block_id the block at fault), 1 not loaded.
  */
 void l1_agc_load(void);
@@ -827,10 +827,10 @@ void l1_subrange_camp(bool camped);
 void l1_subrange_measured(void);
 void l1_subrange_save(void);
 /* The AFC learning (l1_afc.c, gsm-l1-rf.md facts 48-49): l1_afc_temperature() with the thread's
- * 30 s reading (the model again), l1_afc_serving_level() with each serving-cell monitor reading
- * of the camp (interrupt), l1_afc_learn_save_now() from gsm_l1_work() (a sample's EEFULL write). */
+ * 30 s reading (the model again), l1_afc_serving_level() with the camp's first level of the cell in
+ * each paging period, in eighths of a dB (interrupt; only differences count), l1_afc_learn_save_now() from gsm_l1_work() (a sample's EEFULL write). */
 void l1_afc_temperature(int err, int dk);
-void l1_afc_serving_level(int16_t level);
+void l1_afc_serving_level(uint16_t eighths);
 void l1_afc_learn_save_now(void);
 /* The uplink's power control level whenever it is set or stepped (the drift predictor's index). */
 void l1_afc_tx_level(uint8_t pcl);

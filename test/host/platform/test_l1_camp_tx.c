@@ -33,10 +33,10 @@ uint8_t l1_rxlev_of(int16_t level) {
 }
 
 static unsigned int serving_levels;
-static int16_t serving_last;
-void l1_afc_serving_level(int16_t level) {
+static uint16_t serving_last;
+void l1_afc_serving_level(uint16_t eighths) {
 	serving_levels++;
-	serving_last = level;
+	serving_last = eighths;
 }
 
 void l1_afc_tx_level(uint8_t pcl) {
@@ -600,7 +600,7 @@ static int check_monitor_round(void) {
 	h.nb_slots[0] = L1_NB_SERVING;
 	l1.frames = 0;
 	l1_read_monitors(&h);
-	int bad = serving_levels != 1 || serving_last != 30 || l1.rxlev != 30 || l1.nb[0].count != 1 ||
+	int bad = serving_levels != 1 || serving_last != 60 || l1.rxlev != 30 || l1.nb[0].count != 1 ||
 	          cells;
 	reads = reads_before; /* the later checks count their own reads */
 	sample = sample_before;

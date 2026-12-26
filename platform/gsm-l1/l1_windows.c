@@ -340,14 +340,10 @@ static void slot_end(unsigned int bank) {
 }
 
 /*
- * The scan's monitors and the search's windows take their channel's gain state (l1_agc.c), as the
- * stock's do: its scan starts each channel at the start-up gain and moves it after every
- * measurement, and the FCCH search runs at the state the scan left (T-S75-IDLE: R2 0x8F, then
- * 0x1A-0x1F and 0x2D on empty channels, 0x15 for the search). Camped, the receive window keeps the
- * state the search found; the camp's monitors stay at R2 0x2D, read as before the AGC: their
- * levels didn't follow the gain in the emulator, and moved by them the AGC drove the cell's gain
- * to either end (gsm-l1-rf.md fact 22). A call's monitors run at their carrier's gain
- * (l1_slots_monitor_at()). The S68 keeps its stock trace's fixed gains: R2 0x12 in
+ * Every window takes its channel's gain state (l1_agc.c), as the stock's do: its scan starts each
+ * channel at the start-up gain and moves it after every measurement, the FCCH search runs at the
+ * state the scan left (T-S75-IDLE: R2 0x8F, then 0x1A-0x1F and 0x2D on empty channels, 0x15 for the
+ * search), and the camp's bursts and monitors move it on (gsm-l1-rf.md fact 54). The S68 keeps its stock trace's fixed gains: R2 0x12 in
  * the receive window, 0x2D in the monitors, the start-up gain in the search and the scan
  * (board-s68.md fact 76).
  */
@@ -382,18 +378,25 @@ static void slots_monitor(unsigned int bank, struct gsm_l1_channel c, uint32_t r
 	slot_end(bank);
 }
 
-void l1_slots_monitor(unsigned int bank, struct gsm_l1_channel c) {
-	slots_monitor(bank, c, l1hw_rf_gain_r2(L1_MON_R2));
+uint16_t l1_slots_monitor(unsigned int bank, struct gsm_l1_channel c) {
+	uint16_t state;
+	uint32_t r2 = gain_telegram(c, &state);
+
+	slots_monitor(bank, c, l1_agc_on() ? r2 : l1hw_rf_gain_r2(L1_MON_R2));
+	return state;
 }
 
 void l1_slots_monitor_at(unsigned int bank, struct gsm_l1_channel c, uint16_t state) {
 	slots_monitor(bank, c, l1hw_rf_gain(state));
 }
 
-/* The scan's monitors at the channel's state; the camp's neighbour monitors at 0x2D. */
+/* The S68's monitors in the camp stay at 0x2D, its scan's at the start-up gain. */
 uint16_t l1_slots_neighbour(unsigned int bank, unsigned int k, struct gsm_l1_channel c) {
-	uint16_t state = 0;
-	uint32_t r2 = l1.mode == L1_MODE_CAMP ? l1hw_rf_gain_r2(L1_MON_R2) : gain_telegram(c, &state);
+	uint16_t state;
+	uint32_t r2 = gain_telegram(c, &state);
+
+	if (!l1_agc_on() && l1.mode == L1_MODE_CAMP)
+		r2 = l1hw_rf_gain_r2(L1_MON_R2);
 
 	l1hw_tpu_slot(bank, L1_SLOT_NB_CHANNEL + k, l1hw_rf_receive(c.band, c.arfcn, L1HW_RF_MODE_MONITOR), 3);
 	l1hw_tpu_slot(bank, L1_SLOT_NB_GAIN + k, r2, 2);

@@ -563,9 +563,13 @@ void l1_pdch_window(unsigned int bank) {
 			l1_slots_transmit(bank, l1.pdch_carrier);
 			l1_win_tx(w, l1_high_band(l1.pdch_carrier.band), access ? 0 : l1.pdch_ta, !access);
 		}
-		l1_slots_monitor(bank, l1.pdch_carrier);
+		if (l1_agc_on())
+			l1_slots_monitor_at(bank, l1.pdch_carrier, gain);
+		else
+			(void)l1_slots_monitor(bank, l1.pdch_carrier);
 		l1_win_monitor(w);
-		hist->serving = true;
+		hist->serving = l1.pdch_carrier.band == l1.cell.band && l1.pdch_carrier.arfcn == l1.cell.arfcn;
+		hist->gain[0] = gain;
 	}
 	l1_win_close(w);
 	l1_dsp_mon_index(UINT16_MAX);

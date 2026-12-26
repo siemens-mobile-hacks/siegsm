@@ -29,11 +29,14 @@ bool l1_level_take(struct l1_burst *b);
  * validity check). */
 uint16_t l1_level_word(void);
 
+/* The camp starts or a channel ends: the serving cell's record is empty. */
+void l1_camp_gain_start(void);
 /* A dedicated or packet channel starts: the gain of its carriers other than the serving cell's
  * comes from the serving cell's. */
 void l1_call_gain_start(struct gsm_l1_channel first);
 uint16_t l1_call_gain(struct gsm_l1_channel c);
-void l1_call_gain_add(const struct l1_burst *b);
+/* The samples its record holds now; 0 when the burst's gain isn't the record's any more. */
+unsigned int l1_call_gain_add(const struct l1_burst *b);
 /* Moves the gains by the mean of the levels added since. */
 void l1_call_gain_move(void);
 /* A burst of a dedicated channel: taken and added, and every fourteenth moves the gains. One that may
