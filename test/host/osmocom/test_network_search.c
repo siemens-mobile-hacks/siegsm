@@ -168,6 +168,13 @@ static void start(uint16_t last_mcc, uint16_t last_mnc) {
 	gsm322_init(phone);
 }
 
+static void prefer(uint16_t mcc, uint16_t mnc) {
+	struct gsm_sub_plmn_list *entry = talloc_zero(phone, struct gsm_sub_plmn_list);
+
+	entry->plmn = (struct osmo_plmn_id){.mcc = mcc, .mnc = mnc};
+	llist_add_tail(&entry->entry, &sim->plmn_list);
+}
+
 /* MM gives up: all networks are searched once more, and the last one is taken again. */
 static void test_search_again(void) {
 	start(1, 1);
@@ -232,11 +239,66 @@ static void test_refused_area(void) {
 	gsm322_init(phone);
 }
 
+static void test_better_network(void) {
+	/* In the home country: the home network. */
+	start(1, 2);
+	air[0] = (struct air){40, 1, 2, 5};
+	event(GSM322_EVENT_SWITCH_ON);
+	event(GSM322_EVENT_REG_SUCCESS);
+	assert(on(1, 2) && left(&plmn->timer) == 120);
+	fire(&plmn->timer);
+	assert(on(1, 2) && plmn->state == GSM322_A2_ON_PLMN && left(&plmn->timer) == 2 * 360);
+	/* A channel that was silent in the last search. */
+	air[3] = (struct air){20, 1, 1, 7};
+	air[4] = (struct air){60, 1, 3, 7};
+	fire(&plmn->timer);
+	assert(on(1, 1));
+	event(GSM322_EVENT_REG_SUCCESS);
+	assert(!osmo_timer_pending(&plmn->timer));
+
+	/* Abroad: the lists of the SIM, down to the present network. */
+	start(262, 3);
+	prefer(208, 1);
+	prefer(262, 1);
+	prefer(262, 2);
+	prefer(262, 3);
+	prefer(262, 4);
+	sim->t6m_hplmn = 81;
+	air[0] = (struct air){40, 262, 3, 5};
+	air[1] = (struct air){60, 262, 4, 5};
+	event(GSM322_EVENT_SWITCH_ON);
+	event(GSM322_EVENT_REG_SUCCESS);
+	assert(on(262, 3) && left(&plmn->timer) == 120);
+	fire(&plmn->timer);
+	assert(on(262, 3) && left(&plmn->timer) == 10 * 360);
+	air[2] = (struct air){20, 262, 2, 5};
+	fire(&plmn->timer);
+	assert(on(262, 2));
+	event(GSM322_EVENT_REG_SUCCESS);
+	assert(left(&plmn->timer) == 10 * 360);
+
+	/* The best one of the country, or the SIM asks for no search. */
+	start(262, 1);
+	prefer(262, 1);
+	prefer(262, 2);
+	air[0] = (struct air){40, 262, 1, 5};
+	event(GSM322_EVENT_SWITCH_ON);
+	event(GSM322_EVENT_REG_SUCCESS);
+	assert(on(262, 1) && !osmo_timer_pending(&plmn->timer));
+	start(1, 2);
+	sim->t6m_hplmn = 0;
+	air[0] = (struct air){40, 1, 2, 5};
+	event(GSM322_EVENT_SWITCH_ON);
+	event(GSM322_EVENT_REG_SUCCESS);
+	assert(on(1, 2) && !osmo_timer_pending(&plmn->timer));
+}
+
 int main(void) {
 	osmo_init_logging2(NULL, &log_info);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
 	test_search_again();
 	test_pause();
 	test_refused_area();
+	test_better_network();
 	return 0;
 }

@@ -1,0 +1,119 @@
+mobile: search for a better network as the stock does
+
+First after 2 minutes, then at the interval of the SIM; abroad also for the networks
+that the lists of the SIM prefer in the visited country. The search left out channels
+that had no signal in an earlier one, and a network found by it was missing from the
+sorted list.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
+@@ -662,6 +662,42 @@ int gsm322_is_hplmn_avail(struct gsm322_cellsel *cs, char *imsi)
+ 	return 0;
+ }
+ 
++/* The stock counts 310-316 as one country. */
++static bool gsm322_same_country(const struct osmo_plmn_id *a, const struct osmo_plmn_id *b)
++{
++	return a->mcc == b->mcc
++	 || (a->mcc >= 310 && a->mcc <= 316 && b->mcc >= 310 && b->mcc <= 316);
++}
++
++/* Whether found is better than the present network, or with NULL whether there may be a better one:
++ * in the home country the home network, abroad an earlier entry of the SIM's lists for the
++ * country. */
++static bool gsm322_better_network(struct osmocom_ms *ms, const struct osmo_plmn_id *found)
++{
++	struct gsm_subscriber *subscr = &ms->subscr;
++	const struct osmo_plmn_id *now = &ms->plmn.plmn;
++	struct gsm_sub_plmn_list *entry;
++
++	if (gsm_match_mnc(now->mcc, now->mnc, now->mnc_3_digits, subscr->imsi))
++		return false;
++	if (subscr->always_search_hplmn || gsm_match_mcc(now->mcc, subscr->imsi))
++		return !found || gsm_match_mnc(found->mcc, found->mnc, found->mnc_3_digits,
++					       subscr->imsi);
++
++	llist_for_each_entry(entry, &subscr->plmn_list, entry) {
++		if (!gsm322_same_country(&entry->plmn, now))
++			continue;
++		if (siegsm_plmn_match(&entry->plmn, now))
++			break;
++		if (gsm_subscr_is_forbidden_plmn(subscr, &entry->plmn))
++			continue;
++		if (!found || siegsm_plmn_match(&entry->plmn, found))
++			return true;
++	}
++
++	return false;
++}
++
+ static const struct value_string gsm322_nb_state_names[] = {
+ 	{ GSM322_NB_NEW,	"new" },
+ 	{ GSM322_NB_NOT_SUP,	"not sup" },
+@@ -682,6 +718,10 @@ const char *get_nb_state_name(int value)
+  * timer
+  */
+ 
++/* s until the first search for a better network; the SIM's value counts from then on */
++#define FIRST_HPLMN_SEARCH	120
++static bool searched_better;
++
+ /*plmn search timer event */
+ static void plmn_timer_timeout(void *arg)
+ {
+@@ -1041,13 +1081,13 @@ static int gsm322_a_go_on_plmn(struct osmocom_ms *ms, struct msgb *msg)
+ 
+ 	new_a_state(plmn, GSM322_A2_ON_PLMN);
+ 
+-	/* start timer, if on VPLMN of home country OR special case */
+-	if (!gsm_match_mnc(plmn->plmn.mcc, plmn->plmn.mnc, plmn->plmn.mnc_3_digits, subscr->imsi)
+-	 && (subscr->always_search_hplmn
+-	  || gsm_match_mcc(plmn->plmn.mcc, subscr->imsi))
+-	 && subscr->sim_valid && subscr->t6m_hplmn)
+-		start_plmn_timer(plmn, subscr->t6m_hplmn * 360);
+-	else
++	/* the SIM's value is in steps of 6 minutes; the stock takes 10 above 8 hours */
++	if (subscr->sim_valid && subscr->t6m_hplmn && gsm322_better_network(ms, NULL)) {
++		int steps = subscr->t6m_hplmn > 80 ? 10 : subscr->t6m_hplmn;
++
++		start_plmn_timer(plmn, searched_better ? steps * 360 : FIRST_HPLMN_SEARCH);
++		searched_better = true;
++	} else
+ 		stop_plmn_timer(plmn);
+ 
+ 	return 0;
+@@ -2402,13 +2442,16 @@ indicate_plmn_avail:
+ 
+ 	/* special case for HPLMN search */
+ 	if (cs->state == GSM322_HPLMN_SEARCH) {
+-		struct gsm_subscriber *subscr = &ms->subscr;
+ 		struct msgb *nmsg;
+ 
+-		if (!gsm322_is_hplmn_avail(cs, subscr->imsi))
++		if (!gsm322_better_network(ms, &s->lai.plmn)
++		 || gsm322_cs_select(ms, cs->arfci, &s->lai.plmn, 0) < 0)
+ 			/* tune to next cell */
+ 			return gsm322_cs_scan(ms);
+ 
++		/* the PLMN process sorts what is available and allowable */
++		gsm322_cs_select(ms, -1, NULL, 0);
++
+ 		nmsg = gsm322_msgb_alloc(GSM322_EVENT_CELL_FOUND);
+ 		LOGP(DCS, LOGL_INFO, "HPLMN search finished, cell found.\n");
+ 		if (!nmsg)
+@@ -3230,7 +3273,6 @@ static int gsm322_c_hplmn_search(struct osmocom_ms *ms, struct msgb *msg)
+ 	/* mark all frequencies except our own BA as unscanned */
+ 	for (i = 0; i <= 1023+299; i++) {
+ 		if (i != sel_i
+-		 && (cs->list[i].flags & GSM322_CS_FLAG_SYSINFO)
+ 		 && !(cs->list[i].flags & GSM322_CS_FLAG_BA)) {
+ 			cs->list[i].flags &= ~(GSM322_CS_FLAG_POWER
+ 						| GSM322_CS_FLAG_SIGNAL
+@@ -5248,6 +5290,7 @@ int gsm322_init(struct osmocom_ms *ms)
+ 	cs->ms = ms;
+ 
+ 	/* set initial state */
++	searched_better = false;
+ 	plmn->state = 0;
+ 	cs->state = 0;
+ 
