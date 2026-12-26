@@ -40,7 +40,7 @@ int l1_dsp_reply(void) {
 
 static struct {
 	bool pending;
-	uint8_t mode; /* the A5 algorithm number, 1..3 */
+	uint8_t mode; /* the A5 algorithm number, 1..3; 0: off */
 	uint8_t key[GSM_L1_KEY_BYTES];
 	uint8_t len;
 } cipher;

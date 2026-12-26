@@ -340,9 +340,10 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			break;
 		case GSM_L1_CRYPTO_REQ:
 			l1.dm_cipher = m->crypto.algo;
-			memcpy(l1.dm_key, m->crypto.key, GSM_L1_KEY_BYTES);
-			if (l1.dm_cipher)
-				l1_cipher_key(l1.dm_cipher, l1.dm_key, m->crypto.key_len);
+			if (m->crypto.key_len)
+				memcpy(l1.dm_key, m->crypto.key, GSM_L1_KEY_BYTES);
+			/* "Off" is a command too: the DSP goes on ciphering until it has one (fact 66). */
+			l1_cipher_key(l1.dm_cipher, l1.dm_key, m->crypto.key_len);
 			break;
 		case GSM_L1_PDCH_REQ:
 		case GSM_L1_PDCH_UL_REQ:

@@ -62,7 +62,13 @@ void l1_afc_search_start(uint8_t band) { (void)band; }
 void l1_afc_serving_level(int16_t level) { (void)level; }
 uint16_t l1_afc_start(void) { return 0; }
 uint16_t l1_afc_word_taken(uint16_t w) { return w; }
-void l1_cipher_key(uint8_t algo, const uint8_t key[GSM_L1_KEY_BYTES], uint8_t len) { (void)algo; (void)key; (void)len; }
+static struct { unsigned count; uint8_t algo, key0; } cipher_sent;
+void l1_cipher_key(uint8_t algo, const uint8_t key[GSM_L1_KEY_BYTES], uint8_t len) {
+	(void)len;
+	cipher_sent.count++;
+	cipher_sent.algo = algo;
+	cipher_sent.key0 = key[0];
+}
 bool l1_cipher_poll(void) { return false; }
 static int16_t monitor_level = L1_LEVEL_NONE;
 int16_t l1_dsp_camp_level(unsigned int region) { return region ? L1_LEVEL_NONE : monitor_level; }
@@ -700,9 +706,23 @@ static void check_cbch_correction(void) {
 	assert(frame_ticks == L1HW_TPU_FRAME_TICKS + 40);
 }
 
+/* "Off" reaches the DSP as well, with the key left in place. */
+static void check_cipher(void) {
+	struct gsm_l1_msg on = {.type = GSM_L1_CRYPTO_REQ, .crypto = {.algo = 1, .key_len = 8, .key = {0x5a}}};
+	struct gsm_l1_msg off = {.type = GSM_L1_CRYPTO_REQ};
+
+	camp(GSM_L1_BAND_GSM900, 30);
+	cipher_sent.count = 0;
+	l1_sched_apply(&on);
+	assert(cipher_sent.count == 1 && cipher_sent.algo == 1 && cipher_sent.key0 == 0x5a);
+	l1_sched_apply(&off);
+	assert(cipher_sent.count == 2 && cipher_sent.algo == 0 && cipher_sent.key0 == 0x5a);
+}
+
 int main(void) {
 	fake_agc_on = true;
 	check_orders();
+	check_cipher();
 	check_classes();
 	check_access_ack();
 	check_late_control();
