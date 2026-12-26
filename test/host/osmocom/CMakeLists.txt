@@ -75,7 +75,8 @@ if(TARGET osmo_gprs_rlcmac)
 	foreach(mode index_downlink_ends index_uplink_ends index_new_uplink index_both_end index_downlink_again
 			release_uplink release_uplink_polled release_poll_lost release_uplink_of_both release_downlink
 			release_downlink_alone release_uplink_normal release_uplink_at_once release_others slot_released slot_kept
-			window_lost window_acknowledged window_lost_both)
+			window_lost window_acknowledged window_lost_both
+			reject_request reject_without_wait reject_new_cell reject_in_downlink reject_others)
 		add_test(NAME osmocom.packet_order_${mode} COMMAND test_packet_order ${mode})
 	endforeach()
 endif()

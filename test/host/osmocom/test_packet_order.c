@@ -272,6 +272,18 @@ static void downlink_data(uint32_t fn, unsigned bsn, bool last) {
 	osmo_gprs_rlcmac_prim_lower_up(osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_data_ind(TS, fn, 0, 0, 0, d, sizeof(d)));
 }
 
+/* One in the middle that asks for an acknowledgement 13 frames later. */
+static void downlink_data_polled(uint32_t fn, unsigned bsn) {
+	uint8_t d[23];
+
+	memset(d, 0x2b, sizeof(d));
+	d[0] = 0x0f;
+	d[1] = DL_TFI << 1;
+	d[2] = (uint8_t)(bsn << 1);
+	d[3] = 5 << 2 | 1;
+	osmo_gprs_rlcmac_prim_lower_up(osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_data_ind(TS, fn, 0, 0, 0, d, sizeof(d)));
+}
+
 /* An uplink TBF past its contention resolution, that has more to send than the test needs. */
 static uint32_t uplink_runs(uint8_t index) {
 	send_len(0x11, 1500);
@@ -590,6 +602,133 @@ static void window_lost_both(void) {
 	silent(fn, 20);
 }
 
+/* RAD2-7, TS 44.060 7.1.3.2.2, 8.1.1.1.3a and 11.2.1: PACKET ACCESS REJECT. The entry before ours is
+ * another phone's. wait: in s, or with fine in units of 20 ms; negative: none. */
+void osmo_l23_rlcmac_new_cell(void) __attribute__((weak));
+
+static void reject(uint32_t fn, RejectID_t id, int wait, bool fine) {
+	RlcMacDownlink_t msg = {0};
+	Packet_Access_Reject_t *r = &msg.u.Packet_Access_Reject;
+
+	r->Count_Reject = 2;
+	r->Reject[0] = (Reject_t){.ID = {.u.TLLI = OUR_TLLI ^ 1}, .Exist_Wait = 1, .WAIT_INDICATION = 200};
+	r->Reject[1].ID = id;
+	if (wait >= 0) {
+		r->Reject[1].Exist_Wait = 1;
+		r->Reject[1].WAIT_INDICATION = (uint8_t)wait;
+		r->Reject[1].WAIT_INDICATION_SIZE = fine;
+	}
+	pacch(&msg, OSMO_GPRS_RLCMAC_DL_MSGT_PACKET_ACCESS_REJECT, fn);
+}
+
+#define BY_TLLI        ((RejectID_t){.UnionType = 0, .u.TLLI = OUR_TLLI})
+#define BY_DL_TFI(tfi) ((RejectID_t){.UnionType = 2, .u.Global_TFI = {.UnionType = 1, .u.DOWNLINK_TFI = (tfi)}})
+#define BY_UL_TFI(tfi) ((RejectID_t){.UnionType = 2, .u.Global_TFI = {.UnionType = 0, .u.UPLINK_TFI = (tfi)}})
+#define BY_REQUEST     ((RejectID_t){.UnionType = 1})
+
+/* A PACKET RESOURCE REQUEST, in the poll of the last TBF's final acknowledgement. */
+static uint32_t request_uplink(void) {
+	RlcMacDownlink_t *ack;
+
+	send(0x11);
+	assign_uplink(NONE);
+	assert(rts(DATA, UL_USF) == A_DATA);
+	send(0x22);
+	ack = uplink_ack(1, true);
+	ack->SP = 1;
+	ack->u.Packet_Uplink_Ack_Nack.u.PU_AckNack_GPRS_Struct.Exist_AdditionsR99 = 1;
+	ack->u.Packet_Uplink_Ack_Nack.u.PU_AckNack_GPRS_Struct.AdditionsR99.TBF_EST = 1;
+	pacch(ack, ACK_NACK, DATA + 13);
+	assert(rts(DATA + 26, 7) == OSMO_GPRS_RLCMAC_UL_MSGT_PACKET_RESOURCE_REQUEST);
+	return DATA + 39;
+}
+
+static void reject_request(void) {
+	uint32_t fn = request_uplink();
+
+	reject(fn, BY_TLLI, 3, false);
+	assert(!gre()->ul_tbf);
+	silent(fn + 13, 20);
+	run(2.9);
+	send(0x33);
+	assert(releases == 1 && requests == 1);
+	run(0.2);
+	assert(requests == 2);
+	assign_uplink(NONE);
+	assert(rts(DATA + 1300, UL_USF) == A_DATA);
+}
+
+static void reject_without_wait(void) {
+	uint32_t fn = request_uplink();
+
+	reject(fn, BY_TLLI, -1, false);
+	silent(fn + 13, 20);
+	access_again(0x22, DATA + 1300);
+}
+
+static void reject_new_cell(void) {
+	reject(request_uplink(), BY_TLLI, 255, false);
+	run(1);
+	assert(requests == 1);
+	osmo_l23_rlcmac_new_cell();
+	send(0x33);
+	assert(requests == 2);
+}
+
+/* The request in a PACKET DOWNLINK ACK/NACK: the downlink TBF goes on, and asks again after the wait. */
+static void reject_in_downlink(void) {
+	uint32_t fn = DATA;
+
+	send(0x11);
+	assign_uplink(NONE);
+	assign_downlink_pacch(fn - 26, NONE);
+	assert(rts(fn, UL_USF) == A_DATA);
+	pacch(uplink_ack(1, true), ACK_NACK, fn + 4);
+	assert(!gre()->ul_tbf);
+	send(0x22);
+	fn += 26;
+	for (unsigned i = 0; i < 3; i++) {
+		downlink_data_polled(fn + 13, i);
+		assert(rts(fn + 26, 7) == OSMO_GPRS_RLCMAC_UL_MSGT_PACKET_DOWNLINK_ACK_NACK);
+		assert((gre()->ul_tbf != NULL) == (i != 1));
+		if (i == 0)
+			reject(fn + 39, BY_DL_TFI(DL_TFI), 60, true);
+		assert(gre()->dl_tbf);
+		assert(i == 2 || !gre()->ul_tbf);
+		silent(fn + 52, 3);
+		run(i == 0 ? 1.1 : 0.2);
+		fn += 130;
+	}
+	assert(!releases);
+}
+
+/* Another phone's, a PRACH request's, one that isn't one, and one without a request. */
+static void reject_others(void) {
+	uint8_t garbage[23];
+	uint32_t fn = request_uplink();
+
+	reject(fn, (RejectID_t){.u.TLLI = OUR_TLLI ^ 2}, 5, false);
+	reject(fn, BY_REQUEST, 5, false);
+	reject(fn, BY_DL_TFI(DL_TFI), 5, false);
+	reject(fn, BY_UL_TFI(UL_TFI), 5, false);
+	memset(garbage, 0xff, sizeof(garbage));
+	garbage[0] = 0x47;
+	garbage[1] = OSMO_GPRS_RLCMAC_DL_MSGT_PACKET_ACCESS_REJECT << 2;
+	osmo_gprs_rlcmac_prim_lower_up(
+	        osmo_gprs_rlcmac_prim_alloc_l1ctl_pdch_data_ind(TS, fn, 0, 0, 0, garbage, sizeof(garbage)));
+	assert(gre()->ul_tbf);
+	reject(fn, BY_TLLI, 0, false);
+	assert(!gre()->ul_tbf);
+	access_again(0x22, DATA + 1300);
+	reject(DATA + 1300, BY_TLLI, 5, false);
+	reject(DATA + 1300, BY_UL_TFI(UL_TFI), 5, false);
+	assert(gre()->ul_tbf);
+	send(0x33);
+	pacch(uplink_ack(1, true), ACK_NACK, DATA + 1304);
+	run(0.5);
+	assert(requests == 3);
+}
+
 int main(int argc, char **argv) {
 	static const struct log_info_cat cats[] = {{.name = "DRLCMAC", .enabled = 1, .loglevel = LOGL_FATAL}};
 	static const struct log_info logs = {.cat = cats, .num_cat = 1};
@@ -605,6 +744,8 @@ int main(int argc, char **argv) {
 		T(release_uplink_normal), T(release_uplink_at_once), T(release_others),
 		T(slot_released), T(slot_kept),
 		T(window_lost), T(window_acknowledged), T(window_lost_both),
+		T(reject_request), T(reject_without_wait), T(reject_new_cell),
+		T(reject_in_downlink), T(reject_others),
 	};
 
 	assert(argc == 2);
