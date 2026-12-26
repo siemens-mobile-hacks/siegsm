@@ -622,7 +622,10 @@ int main(void) {
 	strcpy(phone->subscr.sms_sca, "+1234");
 	receive(0, 0);
 	receive(-ENOSPC, GSM411_RP_CAUSE_MT_MEM_EXCEEDED);
-	receive(-ENOTSUP, GSM411_RP_CAUSE_SEMANT_INC_MSG);
+	/* Only a full mailbox makes the network hold messages back. */
+	const int others[] = {-ENOTSUP, -EINVAL, -EILSEQ, -EIO, -ENOMEM, -ESTALE};
+	for (unsigned i = 0; i < sizeof(others) / sizeof(others[0]); i++)
+		receive(others[i], GSM411_RP_CAUSE_PROTOCOL_ERR);
 	submit(GSM411_RP_CAUSE_MO_SMS_REJECTED);
 	submit(0);
 	memory(0);

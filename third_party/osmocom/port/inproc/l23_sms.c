@@ -59,12 +59,9 @@ int osmo_l23_sms_deliver(const uint8_t *sca, size_t sca_len, const uint8_t *tpdu
 	pthread_mutex_lock(&lock);
 	l23_sms_receive_fn receive = receive_fn;
 	pthread_mutex_unlock(&lock);
-	if (!receive)
-		return GSM411_RP_CAUSE_MT_MEM_EXCEEDED;
-	int rc = receive(sca, sca_len, tpdu, bytes);
-	if (rc == -ENOTSUP || rc == -EILSEQ || rc == -EINVAL)
-		return GSM411_RP_CAUSE_SEMANT_INC_MSG;
-	return rc ? GSM411_RP_CAUSE_MT_MEM_EXCEEDED : 0;
+	int rc = receive ? receive(sca, sca_len, tpdu, bytes) : -ENODEV;
+	/* EL71 A0E2F1AC, A0D9F69A: after "memory exceeded" the network holds everything back. */
+	return rc == -ENOSPC ? GSM411_RP_CAUSE_MT_MEM_EXCEEDED : rc ? GSM411_RP_CAUSE_PROTOCOL_ERR : 0;
 }
 
 /* ---- messages for the card itself (EL71 A0D9F1A4, A09BBFB4) ---- */

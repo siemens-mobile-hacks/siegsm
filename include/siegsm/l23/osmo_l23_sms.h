@@ -8,7 +8,8 @@
 struct siegsm_sms_data;
 
 /* Stack callbacks run on the layer23 thread. Incoming text must be stored before
- * returning success. Completion reports RP cause, 0 on ACK, or a negative errno. */
+ * returning 0. -ENOSPC refuses it for lack of room: the network holds messages back until
+ * osmo_l23_sms_memory_available(). Any other error is RP cause 111. Completion reports RP cause, 0 on ACK, or a negative errno. */
 typedef int (*l23_sms_receive_fn)(const uint8_t *sca, size_t sca_len,
         const uint8_t *tpdu, size_t bytes);
 typedef void (*l23_sms_result_fn)(uint32_t id, int result);
