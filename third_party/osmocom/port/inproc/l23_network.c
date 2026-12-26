@@ -33,6 +33,7 @@
 #define TICK_MS  250
 #define SEARCH_S 300
 #define TRY_S    180
+#define WAIT_S   15 /* more than T3240, for a channel the network is slow to release */
 
 /* l23_gprs.c: a packet transfer or access ends, for another cell. */
 __attribute__((weak)) void osmo_l23_gprs_leave_channel(struct osmocom_ms *ms);
@@ -61,6 +62,8 @@ static struct {
 	struct osmo_plmn_id plmn;
 } before;
 static struct osmo_plmn_id trying;
+static uint8_t later; /* OP_SEARCH or OP_CHOOSE until the channel is released */
+static struct osmo_plmn_id later_plmn;
 
 static struct osmocom_ms *first_ms(void) {
 	if (!ms_list.next || llist_empty(&ms_list))
@@ -110,6 +113,16 @@ static void send(struct osmocom_ms *ms, int type, const struct osmo_plmn_id *plm
 static bool idle(const struct osmocom_ms *ms) {
 	return ms->rrlayer.state == GSM48_RR_ST_IDLE && ms->mmlayer.state == GSM48_MM_ST_MM_IDLE &&
 	       ms->cellsel.state != GSM322_CONNECTED_MODE_1 && ms->cellsel.state != GSM322_CONNECTED_MODE_2;
+}
+
+static bool in_call(const struct osmocom_ms *ms) {
+	const struct gsm48_mm_conn *conn;
+
+	llist_for_each_entry(conn, &ms->mmlayer.mm_conn, list) {
+		if (conn->protocol == GSM48_PDISC_CC)
+			return true;
+	}
+	return false;
 }
 
 /* gsm322.c has nothing left to take up. */
@@ -219,6 +232,8 @@ static void trying_one(struct osmocom_ms *ms) {
 	}
 }
 
+static void run(uint8_t op, const struct osmo_plmn_id *plmn);
+
 static void tick(void *data) {
 	struct osmocom_ms *ms = first_ms();
 
@@ -226,10 +241,13 @@ static void tick(void *data) {
 	ticks++;
 	osmo_timer_schedule(&timer, 0, TICK_MS * 1000);
 	if (!ms || !ms->subscr.sim_valid) {
+		later = OP_NONE;
 		go(L23_NETWORK_IDLE);
 		if (ms)
 			automatic_mode(ms);
 		tell(L23_NETWORK_NO_SIM, false);
+	} else if (later) {
+		run(later, &later_plmn);
 	} else if (phase == L23_NETWORK_SEARCHING) {
 		searching(ms);
 	} else if (phase == L23_NETWORK_TRYING) {
@@ -265,6 +283,10 @@ static void run(uint8_t op, const struct osmo_plmn_id *plmn) {
 		tell(L23_NETWORK_NO_SIM, false);
 		return;
 	}
+	if (later && (op == OP_CANCEL || op == OP_AUTOMATIC)) {
+		later = OP_NONE;
+		go(phase);
+	}
 	if (op == OP_CANCEL) {
 		if (phase != L23_NETWORK_IDLE)
 			back(ms, L23_NETWORK_IDLE);
@@ -281,7 +303,22 @@ static void run(uint8_t op, const struct osmo_plmn_id *plmn) {
 		tell(L23_NETWORK_NO_SIM, ms->settings.plmn_mode == PLMN_MODE_MANUAL);
 		return;
 	}
+	if (!idle(ms) && !in_call(ms) && (later != op || ticks <= WAIT_S * 1000 / TICK_MS)) {
+		osmo_timer_schedule(&timer, 0, TICK_MS * 1000);
+		later_plmn = *plmn;
+		if (later == op)
+			return;
+		later = op;
+		ticks = 0;
+		if (op == OP_CHOOSE)
+			trying = *plmn;
+		tell(op == OP_CHOOSE ? L23_NETWORK_TRYING : L23_NETWORK_SEARCHING,
+		     ms->settings.plmn_mode == PLMN_MODE_MANUAL);
+		return;
+	}
+	later = OP_NONE;
 	if (!idle(ms)) {
+		go(phase);
 		tell(L23_NETWORK_BUSY, ms->settings.plmn_mode == PLMN_MODE_MANUAL);
 		return;
 	}
@@ -306,7 +343,7 @@ static void run(uint8_t op, const struct osmo_plmn_id *plmn) {
 void osmo_l23_network_update(void) {
 	struct osmocom_ms *ms = first_ms();
 
-	if (!ms || phase != L23_NETWORK_IDLE || !settled(ms))
+	if (!ms || later || phase != L23_NETWORK_IDLE || !settled(ms))
 		return;
 	/* As the configuration has it, at the start */
 	if (choice.manual != (ms->settings.plmn_mode == PLMN_MODE_MANUAL))

@@ -25,7 +25,7 @@ enum l23_network_state {
 	L23_NETWORK_NONE,      /* the search found nothing */
 	L23_NETWORK_NOT_FOUND, /* the chosen one can't be reached */
 	L23_NETWORK_REFUSED,   /* it does not accept the phone, also later */
-	L23_NETWORK_BUSY,      /* a call or a message is on its way */
+	L23_NETWORK_BUSY,      /* a call, or a message that takes long, is on its way */
 	L23_NETWORK_NO_SIM,
 };
 

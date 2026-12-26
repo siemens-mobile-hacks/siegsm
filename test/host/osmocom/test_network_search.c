@@ -165,6 +165,7 @@ static void start(uint16_t last_mcc, uint16_t last_mnc) {
 	sim->any_timeout = 30;
 	INIT_LLIST_HEAD(&sim->plmn_na);
 	INIT_LLIST_HEAD(&sim->plmn_list);
+	INIT_LLIST_HEAD(&phone->mmlayer.mm_conn);
 	if (last_mcc) {
 		sim->plmn_valid = 1;
 		sim->plmn = (struct osmo_plmn_id){.mcc = last_mcc, .mnc = last_mnc};
@@ -704,11 +705,33 @@ static void test_choice_fails(void) {
 /* In a call or without a SIM nothing changes. */
 static void test_choice_not_now(void) {
 	at_home();
+	struct gsm48_mm_conn conn = {.protocol = GSM48_PDISC_CC};
+	llist_add(&conn.list, &phone->mmlayer.mm_conn);
 	phone->rrlayer.state = GSM48_RR_ST_DEDICATED;
 	assert(osmo_l23_network_search() == 0);
 	loop(500);
 	assert(told.state == L23_NETWORK_BUSY && automatic() && on(1, 1) && scans == 1);
+	/* The call is over, its channel is released later: the search waits for that. */
+	llist_del(&conn.list);
+	assert(osmo_l23_network_search() == 0);
+	loop(4000);
+	assert(told.state == L23_NETWORK_SEARCHING && scans == 1);
+	assert(osmo_l23_network_cancel() == 0);
+	loop(500);
+	assert(told.state == L23_NETWORK_IDLE && automatic());
+	assert(osmo_l23_network_search() == 0);
+	loop(14000);
+	assert(told.state == L23_NETWORK_SEARCHING && scans == 1);
+	loop(2000);
+	assert(told.state == L23_NETWORK_BUSY && automatic() && scans == 1);
+	assert(osmo_l23_network_search() == 0);
+	loop(1000);
 	phone->rrlayer.state = GSM48_RR_ST_IDLE;
+	loop(20000);
+	assert(told.state == L23_NETWORK_LIST && scans > 1);
+	assert(osmo_l23_network_cancel() == 0);
+	loop(1000);
+	assert(told.state == L23_NETWORK_IDLE && automatic() && on(1, 1));
 	sim->sim_valid = 0;
 	assert(osmo_l23_network_search() == 0);
 	loop(500);
