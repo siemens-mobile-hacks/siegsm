@@ -163,6 +163,12 @@ if(TARGET l23_common)
 	target_compile_options(test_l23_status PRIVATE -UNDEBUG)
 	target_link_libraries(test_l23_status PRIVATE osmo_flags l23_common osmo_gsm)
 	add_test(NAME osmocom.registration COMMAND test_l23_status)
+	add_executable(test_paging_loss test_paging_loss.c)
+	target_include_directories(test_paging_loss PRIVATE "${l23}/include"
+		"${FW89_OSMOCOM_SRC}/osmocom-bb/include")
+	target_compile_options(test_paging_loss PRIVATE -UNDEBUG)
+	target_link_libraries(test_paging_loss PRIVATE l23_common osmo_flags pthread m)
+	add_test(NAME osmocom.paging_loss COMMAND test_paging_loss)
 	add_executable(test_l23_call test_l23_call.c "${inproc}/l23_call.c")
 	target_include_directories(test_l23_call PRIVATE "${siegsm_inc}"
 		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include")

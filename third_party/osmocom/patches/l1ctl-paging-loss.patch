@@ -1,0 +1,56 @@
+layer23: count lost paging blocks by the phone's own block
+
+Only the first CCCH block of a multiframe counted, which a dozing phone reads on one
+SIM in nine. The counter starts at 90 / BS_PA_MFRMS instead of 90.
+
+--- a/osmocom-bb/src/host/layer23/src/common/l1ctl.c
++++ b/osmocom-bb/src/host/layer23/src/common/l1ctl.c
+@@ -47,6 +47,8 @@
+ #include <osmocom/bb/common/l1l2_interface.h>
+ #include <osmocom/bb/common/logging.h>
+ 
++#include "l23_paging.h"
++
+ /* determine the CCCH block number based on the frame number */
+ static unsigned int fn2ccch_block(uint32_t fn)
+ {
+@@ -190,6 +192,7 @@ static int rx_ph_data_ind(struct osmocom_ms *ms, struct msgb *msg)
+ 	struct rx_meas_stat *meas = &ms->meas;
+ 	uint8_t chan_type, chan_ts, chan_ss;
+ 	uint8_t gsmtap_chan_type;
++	int dsc_start;
+ 	uint8_t bs_ag_blks_res;
+ 	struct gsm_time tm;
+ 
+@@ -227,22 +230,22 @@ static int rx_ph_data_ind(struct osmocom_ms *ms, struct msgb *msg)
+ 	if (!(dl->link_id & 0x40)) {
+ 		switch (chan_type) {
+ 		case RSL_CHAN_PCH_AGCH:
+-			/* only look at one CCCH frame in each 51 multiframe.
+-			 * FIXME: implement DRX
+-			 * - select correct paging block that is for us.
+-			 * - initialize ds_fail according to BS_PA_MFRMS.
+-			 */
+-			if ((meas->last_fn % 51) != 6)
++			/* The phone's own paging block, the only one that DRX reads: down from
++			 * 90 / BS_PA_MFRMS (3GPP TS 45.008 6.5). */
++			if (!l23_paging_starts(ms, meas->last_fn))
+ 				break;
+ 			if (!meas->ds_fail)
+ 				break;
++			dsc_start = meas->ds_fail / l23_paging_period(ms);
++			if (meas->dsc > dsc_start)
++				meas->dsc = dsc_start;
+ 			if (dl->fire_crc >= 2)
+ 				meas->dsc -= 4;
+ 			else
+ 				meas->dsc += 1;
+-			if (meas->dsc > meas->ds_fail)
+-				meas->dsc = meas->ds_fail;
+-			if (meas->dsc < meas->ds_fail)
++			if (meas->dsc > dsc_start)
++				meas->dsc = dsc_start;
++			if (meas->dsc < dsc_start)
+ 				LOGP(DL1C, LOGL_INFO, "LOSS counter for CCCH %d\n", meas->dsc);
+ 			if (meas->dsc > 0)
+ 				break;

@@ -451,9 +451,16 @@ add_custom_command(OUTPUT "${support_patched_file}"
 	${support_apply}
 	DEPENDS "${l23}/src/common/support.c" ${support_patches} VERBATIM)
 target_sources(l23_common PRIVATE "${support_patched_file}")
-# l1ctl.c likewise (patches/l1ctl-fbsb-fail-info.patch: a cell search that finds nothing is
-# logged at info, not as an error).
-set(l1ctl_patch "${CMAKE_CURRENT_LIST_DIR}/patches/l1ctl-fbsb-fail-info.patch")
+# l1ctl.c likewise: a cell search that finds nothing is logged at info, not as an error, and the
+# phone's own paging blocks tell when the cell is lost.
+set(l1ctl_patches l1ctl-fbsb-fail-info l1ctl-paging-loss)
+list(TRANSFORM l1ctl_patches REPLACE "(.+)" "${CMAKE_CURRENT_LIST_DIR}/patches/\\1.patch")
+set(l1ctl_apply)
+foreach(p ${l1ctl_patches})
+	list(APPEND l1ctl_apply
+		COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${gen}"
+			git -C "${gen}/patched-l1ctl" apply -p2 "${p}")
+endforeach()
 set(l1ctl_patched "${gen}/patched-l1ctl")
 set(l1ctl_patched_file "${l1ctl_patched}/src/host/layer23/src/common/l1ctl.c")
 add_custom_command(OUTPUT "${l1ctl_patched_file}"
@@ -461,12 +468,10 @@ add_custom_command(OUTPUT "${l1ctl_patched_file}"
 	COMMAND ${CMAKE_COMMAND} -E make_directory "${l1ctl_patched}/src/host/layer23/src/common"
 	COMMAND ${CMAKE_COMMAND} -E copy "${l23}/src/common/l1ctl.c"
 		"${l1ctl_patched}/src/host/layer23/src/common"
-	COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${gen}" git -C "${l1ctl_patched}"
-		apply -p2 --check "${l1ctl_patch}"
-	COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${gen}" git -C "${l1ctl_patched}"
-		apply -p2 "${l1ctl_patch}"
-	DEPENDS "${l23}/src/common/l1ctl.c" "${l1ctl_patch}" VERBATIM)
+	${l1ctl_apply}
+	DEPENDS "${l23}/src/common/l1ctl.c" ${l1ctl_patches} VERBATIM)
 target_sources(l23_common PRIVATE "${l1ctl_patched_file}")
+target_include_directories(l23_common PRIVATE "${inproc}" "${CMAKE_CURRENT_LIST_DIR}/../../include")
 target_include_directories(l23_common PUBLIC "${l23}/include")
 target_link_libraries(l23_common PUBLIC osmo_vty osmo_gsm osmo_gprs_rlcmac osmo_gprs_llc
 	osmo_gprs_sndcp)
