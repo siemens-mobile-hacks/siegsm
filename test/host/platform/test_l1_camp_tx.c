@@ -48,6 +48,7 @@ static unsigned sacch_reads, sacch_skips, sacch_data, report_periods;
 static uint32_t sacch_fn;
 static unsigned sacch_crc;
 
+void l1_dsp_modulator_band(unsigned int band) { (void)band; }
 bool l1_dsp_setup_poll(void) { return true; }
 void l1_dsp_rach_words(uint8_t ra, uint8_t bsic) {
 	(void)ra;

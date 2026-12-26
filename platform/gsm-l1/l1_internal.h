@@ -99,6 +99,8 @@ void l1_dsp_release(void);
  * offsets (EELITE 65, l1_modu_cal.h), as the stock's does after a change of band (A0BADF62).
  */
 void l1_dsp_rearm_modulator(unsigned int band);
+/* The band sent on from now: another MODU_INIT when it isn't the last one's (A09847F6). */
+void l1_dsp_modulator_band(unsigned int band);
 bool l1_dsp_setup_poll(void);
 /* BB_OFF and IDLE, as the stock ends a session. */
 void l1_dsp_sleep(void);

@@ -835,6 +835,7 @@ void l1_camp_frame_start(void) {
 	l1.tx_kind = L1_TX_NONE;
 	if (!l1.have_fn || l1.mode != L1_MODE_CAMP)
 		return;
+	l1_dsp_modulator_band(l1.dm ? l1_assigned_carrier(&l1.dedicated, l1.cell, l1.fn + 1u).band : l1.cell.band);
 	l1.dsp_ready = l1_dsp_setup_poll();
 	next = l1.fn + 1u;
 	t3 = next % MF;

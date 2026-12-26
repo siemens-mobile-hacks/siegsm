@@ -121,6 +121,8 @@ static const struct {
 	  0x0C80, 0x0CC6, 0x0B54, 0x0C80, 0x0C85, 0x0B68, 0x0C80, 0x0C6C, 0x2CEC}, 21},
 };
 
+static uint8_t modu_band; /* the last MODU_INIT's */
+
 int l1_dsp_setup(void) {
 	static const uint16_t scal[] = {0x2000, 0x2000};
 	const uint16_t on = 1;
@@ -159,6 +161,7 @@ int l1_dsp_setup(void) {
 		uint16_t again[L1_MODU_WORDS];
 
 		l1_modu_params(modu, 0u, true, l1hw_rf_tx_layout(), again);
+		modu_band = 0;
 		ret = l1_dsp_cmd(L1_CMD_MODU_INIT, again, L1_MODU_WORDS);
 	}
 	if (ret == 0)
@@ -198,9 +201,19 @@ static uint16_t rearm_modu[L1_MODU_WORDS]; /* MODU_INIT for the cell's band (the
 static uint8_t rearm_step; /* 0: nothing; 1..: the delay, then the commands */
 static const uint8_t REARM_DELAY = 3; /* the stock leaves two frames before its next receive */
 
-void l1_dsp_rearm_modulator(unsigned int band) {
+static void rearm(unsigned int band, unsigned int step) {
 	l1_modu_params(modu, band, true, l1hw_rf_tx_layout(), rearm_modu);
-	rearm_step = 1;
+	modu_band = (uint8_t)band;
+	rearm_step = (uint8_t)step;
+}
+
+void l1_dsp_rearm_modulator(unsigned int band) {
+	rearm(band, 1);
+}
+
+void l1_dsp_modulator_band(unsigned int band) {
+	if (!rearm_step && band != modu_band)
+		rearm(band, REARM_DELAY + 3u); /* the MODU_INIT alone */
 }
 
 bool l1_dsp_setup_poll(void) {

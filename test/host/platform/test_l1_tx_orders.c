@@ -152,6 +152,8 @@ bool l1_dsp_pending(void) { return false; }
 void l1_dsp_rach_words(uint8_t ra, uint8_t bsic) { (void)ra; (void)bsic; }
 int l1_dsp_reply(void) { return 0; }
 int l1_dsp_send(uint16_t id, const uint16_t *p, size_t n) { (void)id; (void)p; (void)n; return pipe_send(); }
+static unsigned int modulator_band;
+void l1_dsp_modulator_band(unsigned int band) { modulator_band = band; }
 bool l1_dsp_setup_poll(void) { return true; }
 int l1_dsp_tch26(unsigned int tn, unsigned int tsc, uint32_t fn, uint8_t type, uint8_t sub) { (void)tn; (void)tsc; (void)fn; (void)type; (void)sub; return 0; }
 int l1_dsp_tch_dl(uint8_t b[GSM_L1_BLOCK_BYTES], bool facch, uint16_t *errors) { (void)b; (void)facch; (void)errors; return 0; }
@@ -1021,6 +1023,23 @@ static void check_channel_timing(void) {
 	}
 }
 
+/* EL71 A0BADF62: a channel on another band is sent with that band's modulator values, and the cell
+ * with its own again. */
+static void check_modulator(void) {
+	struct gsm_l1_msg m = {.type = GSM_L1_DM_EST_REQ, .dm_est.chan_nr = GSM_L1_CHAN_SDCCH8(0) | 1,
+	                       .dm_est.assignment = {.fixed = true, .carrier = {GSM_L1_BAND_DCS1800, 600}}};
+	camp(GSM_L1_BAND_GSM900, 30);
+	l1_camp_frame_start();
+	assert(modulator_band == GSM_L1_BAND_GSM900);
+	l1_sched_apply(&m);
+	l1_camp_frame_start();
+	assert(modulator_band == GSM_L1_BAND_DCS1800);
+	m.type = GSM_L1_DM_REL_REQ;
+	l1_sched_apply(&m);
+	l1_camp_frame_start();
+	assert(modulator_band == GSM_L1_BAND_GSM900);
+}
+
 int main(void) {
 	fake_agc_on = true;
 	check_orders();
@@ -1046,5 +1065,6 @@ int main(void) {
 	check_camp_gain();
 	check_sync_uses();
 	check_channel_timing();
+	check_modulator();
 	return 0;
 }
