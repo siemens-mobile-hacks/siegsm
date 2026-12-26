@@ -1,0 +1,80 @@
+mobile: rest between searches without a cell
+
+The end of a search without any cell started the next one at once, for ever. The
+stock waits 20 s first.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
+@@ -61,6 +61,9 @@ static void gsm322_cs_loss(void *arg);
+ static int gsm322_nb_meas_ind(struct osmocom_ms *ms, uint16_t arfcn,
+ 	uint8_t rx_lev);
+ 
++/* s without a cell between two searches of all bands, as the stock's */
++#define SIEGSM_SEARCH_PAUSE	20
++
+ #define SYNC_RETRIES		1
+ #define SYNC_RETRIES_SERVING	2
+ 
+@@ -2759,6 +2762,25 @@ static void gsm322_cs_timeout(void *arg)
+  * power scan process
+  */
+ 
++static int gsm322_cs_powerscan(struct osmocom_ms *ms);
++
++static void gsm322_pause_over(void *arg)
++{
++	struct gsm322_cellsel *cs = arg;
++
++	gsm322_cs_powerscan(cs->ms);
++}
++
++/* Nothing was found: rest before the next scan. Every state change ends the pause. */
++static int gsm322_pause(struct gsm322_cellsel *cs)
++{
++	LOGP(DCS, LOGL_INFO, "No cell, search again in %d s.\n", SIEGSM_SEARCH_PAUSE);
++	osmo_timer_setup(&cs->timer, gsm322_pause_over, cs);
++	osmo_timer_schedule(&cs->timer, SIEGSM_SEARCH_PAUSE, 0);
++
++	return 0;
++}
++
+ /* search for block of unscanned frequencies and start scanning */
+ static int gsm322_cs_powerscan(struct osmocom_ms *ms)
+ {
+@@ -2768,8 +2790,6 @@ static int gsm322_cs_powerscan(struct osmocom_ms *ms)
+ 	char s_text[ARFCN_TEXT_LEN], e_text[ARFCN_TEXT_LEN];
+ 	uint8_t mask, flags;
+ 
+-	again:
+-
+ 	mask = GSM322_CS_FLAG_SUPPORT | GSM322_CS_FLAG_POWER;
+ 	flags = GSM322_CS_FLAG_SUPPORT;
+ 
+@@ -2821,7 +2841,7 @@ static int gsm322_cs_powerscan(struct osmocom_ms *ms)
+ 						| GSM322_CS_FLAG_SIGNAL
+ 						| GSM322_CS_FLAG_SYSINFO);
+ 				}
+-				goto again;
++				return gsm322_pause(cs);
+ 			}
+ 
+ 			/* freq. scan process done, process (negative) result */
+@@ -3260,6 +3280,8 @@ static int gsm322_c_any_cell_sel(struct osmocom_ms *ms, struct msgb *msg)
+ 	struct gsm322_cellsel *cs = &ms->cellsel;
+ 	struct gsm322_msg *gm = (struct gsm322_msg *) msg->data;
+ 	int msg_type = gm->msg_type;
++	/* the search that has just ended was for any cell, or for more */
++	bool pause = cs->state == GSM322_C0_NULL && msg_type == GSM322_EVENT_NO_CELL_FOUND;
+ 
+ 	/* in case we already tried any cell (re-)selection, power scan again */
+ 	if (cs->state == GSM322_C0_NULL
+@@ -3296,6 +3318,9 @@ static int gsm322_c_any_cell_sel(struct osmocom_ms *ms, struct msgb *msg)
+ 	/* unset selected cell */
+ 	gsm322_unselect_cell(cs);
+ 
++	if (pause)
++		return gsm322_pause(cs);
++
+ 	/* start power scan */
+ 	return gsm322_cs_powerscan(ms);
+ }

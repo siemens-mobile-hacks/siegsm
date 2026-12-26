@@ -118,6 +118,20 @@ static bool on(uint16_t mcc, uint16_t mnc) {
 	       cs->sel_cgi.lai.plmn.mnc == mnc;
 }
 
+/* Rounded up: some microseconds have passed already. */
+static int left(struct osmo_timer_list *timer) {
+	struct timeval rest;
+
+	return osmo_timer_remaining(timer, NULL, &rest) ? 0 : (int)rest.tv_sec + (rest.tv_usec > 0);
+}
+
+static void fire(struct osmo_timer_list *timer) {
+	assert(osmo_timer_pending(timer));
+	osmo_timer_del(timer);
+	timer->cb(timer->data);
+	run();
+}
+
 /* A SIM of 001 01; its lists prefer the networks given. */
 static void start(uint16_t last_mcc, uint16_t last_mnc) {
 	if (phone) {
@@ -172,9 +186,36 @@ static void test_search_again(void) {
 	assert(scans == 3);
 }
 
+static void test_pause(void) {
+	start(1, 1);
+	event(GSM322_EVENT_SWITCH_ON);
+	assert(!mm_last && scans == 1);
+	for (unsigned i = 0; i < 3; i++) {
+		unsigned before = scans;
+
+		assert(left(&cs->timer) == 20);
+		fire(&cs->timer);
+		assert(scans == before + 1);
+	}
+
+	/* A command of the user doesn't wait, and the pause is gone. */
+	air[2] = (struct air){40, 1, 1, 5};
+	fire(&cs->timer);
+	assert(on(1, 1) || cs->state == GSM322_C7_CAMPED_ANY_CELL);
+	assert(!osmo_timer_pending(&cs->timer));
+
+	/* Without a SIM too. */
+	start(0, 0);
+	sim->sim_valid = 0;
+	event(GSM322_EVENT_SWITCH_ON);
+	event(GSM322_EVENT_SIM_REMOVE);
+	assert(left(&cs->timer) == 20);
+}
+
 int main(void) {
 	osmo_init_logging2(NULL, &log_info);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
 	test_search_again();
+	test_pause();
 	return 0;
 }
