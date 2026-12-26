@@ -10,7 +10,7 @@ set(SIEGSM_MM_PATCHES mm-time lupd-attempts no-suitable-cell t3212-change equiva
 set(SIEGSM_CS_PATCHES leave-idle-neighbour reselection idle-probe search-again search-pause
 	forbidden-la-time better-network limited-home equivalent-select
 	deaf-cell visited-classes deaf-packet-cell transfer-reselection call-neighbour reestablish-cs
-	transfer-bsic)
+	transfer-bsic ba-kept)
 set(SIEGSM_CC_PATCHES call-timers status-null reestablish-cc)
 set(SIEGSM_MNCC_PATCHES emergency-bearer refuse-data-calls dialled-ref modify-reject)
 set(SIEGSM_SMS_PATCHES sms-send sms-download)

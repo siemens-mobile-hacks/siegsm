@@ -501,7 +501,7 @@ if(OSMO_PORT STREQUAL "inproc")
 	target_sources(l23_common PRIVATE "${inproc}/l1ctl_inproc.c" "${inproc}/l23_status.c" "${inproc}/l23_cell.c"
 		"${inproc}/l23_sim.c" "${inproc}/l23_call.c" "${inproc}/l23_time.c" "${inproc}/l23_files.c"
 		"${inproc}/l23_fdn.c" "${inproc}/l23_fdn_edit.c" "${inproc}/l23_waiting.c" "${inproc}/l23_names.c"
-		"${inproc}/l23_network.c")
+		"${inproc}/l23_network.c" "${inproc}/l23_channels.c")
 	target_include_directories(l23_common PUBLIC "${CMAKE_CURRENT_LIST_DIR}/../../include")
 	target_compile_definitions(l23_common PRIVATE SIEGSM_SIM_ECC)
 	# The mobile app's l23_app_info has no TUN callback; the APNs take the modem app's (the one

@@ -17,7 +17,10 @@ static int mm_event(struct osmocom_ms *ms, struct msgb *msg);
 #define l23_vty_ms_notify ignore_notify
 #include "gsm322.c"
 #include <errno.h>
+#include <stdio.h>
+#include <unistd.h>
 #include <osmocom/core/timer.h>
+#include <siegsm/l23/osmo_l23_channels.h>
 #include <siegsm/l23/osmo_l23_network.h>
 #include "l23_network.h"
 
@@ -54,6 +57,7 @@ static struct air {
 static unsigned scan_from, scan_to; /* channel indices, 0 without a scan */
 static int tuned;
 static unsigned scans;
+static unsigned first_from, first_to; /* of the first scan */
 static int mm_last;
 static unsigned mm_no_cell;
 static int tried[16];
@@ -63,7 +67,10 @@ static int scan(struct osmocom_ms *ms, uint16_t from, uint16_t to) {
 	assert(from >= FIRST && to >= from && to < FIRST + CHANNELS);
 	scan_from = from;
 	scan_to = to;
-	scans++;
+	if (!scans++) {
+		first_from = from;
+		first_to = to;
+	}
 	return 0;
 }
 
@@ -232,6 +239,61 @@ static void test_pause(void) {
 	event(GSM322_EVENT_SWITCH_ON);
 	event(GSM322_EVENT_SIM_REMOVE);
 	assert(left(&cs->timer) == 20);
+}
+
+/* The cell in service tells its neighbours. */
+static void neighbours(uint16_t mcc, uint16_t mnc, uint16_t arfcn) {
+	static struct gsm48_sysinfo si;
+
+	memset(&si, 0, sizeof(si));
+	si.lai.plmn = (struct osmo_plmn_id){.mcc = mcc, .mnc = mnc};
+	si.freq[arfcn].mask = FREQ_TYPE_NCELL;
+	cs->arfcn = cs->sel_arfcn = arfcn;
+	cs->arfci = arfcn2index(arfcn);
+	gsm322_store_ba_list(cs, &si);
+}
+
+static void test_channels(void) {
+	uint8_t file[L23_CHANNELS_MAX], same[L23_CHANNELS_MAX];
+	char dir[] = "/tmp/ba-XXXXXX", path[sizeof(dir) + 16];
+	char *before = config_dir;
+
+	assert(!osmo_l23_channels(file, sizeof(file)));
+	start(1, 1);
+	air[2] = (struct air){40, 1, 1, 5};
+	event(GSM322_EVENT_SWITCH_ON);
+	assert(on(1, 1) && first_from == FIRST && first_to == FIRST + CHANNELS - 1);
+	neighbours(1, 1, FIRST + 2);
+	size_t n = osmo_l23_channels(file, sizeof(file));
+	assert(n == 14 + 170 && osmo_l23_channels_valid(file, n));
+	assert(!osmo_l23_channels_valid(file, n - 1) && !osmo_l23_channels_valid(file, 14));
+	assert(!osmo_l23_channels(same, n - 1));
+
+	/* The next start looks there first, and everywhere when nothing is there any more. */
+	assert(mkdtemp(dir));
+	snprintf(path, sizeof(path), "%s/test.ba", dir);
+	FILE *f = fopen(path, "wb");
+	assert(f && fwrite(file, n, 1, f) == 1 && !fclose(f));
+	config_dir = dir;
+	start(1, 1);
+	air[2] = (struct air){40, 1, 1, 5};
+	event(GSM322_EVENT_SWITCH_ON);
+	assert(on(1, 1) && scans == 1 && first_from == FIRST + 2 && first_to == FIRST + 2);
+	start(1, 1);
+	air[5] = (struct air){40, 1, 1, 5};
+	event(GSM322_EVENT_SWITCH_ON);
+	assert(on(1, 1) && first_from == FIRST + 2 && scans > 1);
+	config_dir = before;
+	assert(!unlink(path) && !rmdir(dir));
+
+	/* The networks used last, the newest first. */
+	for (unsigned i = 1; i <= 6; i++)
+		neighbours(2, i, FIRST + i);
+	n = osmo_l23_channels(file, sizeof(file));
+	assert(n == sizeof(file) && file[14 + 2] == 0 && file[14 + 3] == 0x6f);
+	assert(file[14 + 3 * 170 + 3] == 0x3f);
+	neighbours(2, 4, FIRST + 4); /* known already */
+	assert(osmo_l23_channels(same, sizeof(same)) == n && !memcmp(file, same, n));
 }
 
 static void test_refused_area(void) {
@@ -1047,6 +1109,7 @@ int main(void) {
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
 	test_search_again();
 	test_pause();
+	test_channels();
 	test_refused_area();
 	test_better_network();
 	test_limited();

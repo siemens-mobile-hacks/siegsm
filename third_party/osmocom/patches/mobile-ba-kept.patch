@@ -1,0 +1,63 @@
+mobile: hand the channel lists to the application whenever they change
+
+They were written only by gsm322_exit(), which nothing calls on the phone (l23_channels.c).
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
+@@ -46,6 +46,7 @@
+ 
+ #include <l1ctl_proto.h>
+ #include "siegsm_plmn.h"
++#include <siegsm/l23/osmo_l23_channels.h>
+ 
+ const char *ba_version = "osmocom BA V1\n";
+ 
+@@ -642,6 +643,32 @@
+ 	osmo_timer_schedule(&forbidden_la_timer, FORBIDDEN_LA_TIME, 0);
+ }
+ 
++static uint8_t *gsm322_ba_entry(uint8_t *p, const struct gsm322_ba_list *ba)
++{
++	osmo_store16be(gsm_mcc_to_hex(ba->plmn.mcc), p);
++	osmo_store16be(gsm_mnc_to_hex(ba->plmn.mnc, ba->plmn.mnc_3_digits), p + 2);
++	memcpy(p + 4, ba->freq, sizeof(ba->freq));
++	return p + 4 + sizeof(ba->freq);
++}
++
++/* The network goes to the front, and the first ones to l23_channels.c, as gsm322_init() reads them. */
++static void gsm322_ba_changed(struct gsm322_cellsel *cs, struct gsm322_ba_list *ba)
++{
++	static uint8_t file[L23_CHANNELS_MAX];
++	uint8_t *p = file + strlen(ba_version);
++	unsigned int n = 0;
++
++	llist_del(&ba->entry);
++	llist_add(&ba->entry, &cs->ba_list);
++	memcpy(file, ba_version, strlen(ba_version));
++	llist_for_each_entry(ba, &cs->ba_list, entry) {
++		if (n++ == L23_CHANNELS_NETWORKS)
++			break;
++		p = gsm322_ba_entry(p, ba);
++	}
++	l23_channels_set(file, p - file);
++}
++
+ /* search for PLMN in all BA lists */
+ static struct gsm322_ba_list *gsm322_find_ba_list(struct gsm322_cellsel *cs, const struct osmo_plmn_id *plmn)
+ {
+@@ -2705,6 +2732,7 @@
+ 				gsm_get_mcc(ba->plmn.mcc),
+ 				gsm_get_mnc(&ba->plmn));
+ 			memcpy(ba->freq, freq, sizeof(freq));
++			gsm322_ba_changed(cs, ba);
+ 		}
+ 	}
+ 
+@@ -2748,6 +2776,7 @@
+ 			gsm_get_mcc(ba->plmn.mcc),
+ 			gsm_get_mnc(&ba->plmn));
+ 		memcpy(ba->freq, freq, sizeof(freq));
++		gsm322_ba_changed(cs, ba);
+ 	}
+ 
+ 	return 0;

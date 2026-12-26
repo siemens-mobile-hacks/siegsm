@@ -147,7 +147,7 @@ osmocom-bb src/host/layer23, every build:
                                    or for the channel, instead of being refused (mobile/gsm48_mm.c)
   mobile-plmn-sim-insert.patch     a SIM inserted again after it was removed, or not read at the
                                    start, starts the PLMN selection (mobile/gsm322.c, as the next
-                                   eleven)
+                                   twelve)
   mobile-leave-idle-neighbour.patch  leaving idle while a neighbour cell is being synced returns to
                                    the serving cell
   mobile-reselection.patch         only fresh neighbour wins count, only the monitored set ages
@@ -159,6 +159,9 @@ osmocom-bb src/host/layer23, every build:
   mobile-better-network.patch      when and for which networks a better one is searched
   mobile-limited-home.patch        without a last network, the home network is waited for
   mobile-equivalent-select.patch   the last network first, then its equivalents
+  mobile-ba-kept.patch             the channels of the networks used last are handed to
+                                   port/inproc/l23_channels.c instead of being written to a file at
+                                   each change
   mobile-deaf-cell.patch           another cell after a random access without an answer
   mobile-deaf-packet-cell.patch    the same after two packet accesses in a row
   mobile-transfer-reselection.patch  another cell during a packet transfer
