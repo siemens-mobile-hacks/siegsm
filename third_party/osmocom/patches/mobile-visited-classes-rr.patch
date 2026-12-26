@@ -1,0 +1,30 @@
+mobile: apply the access classes of a visited network to a request
+
+A special class also got a request through where it isn't valid. For an
+emergency call the ordinary classes no longer count: the cell's bit 10
+speaks for them (TS 44.018, 3.3.1.1.1).
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
+@@ -129,6 +129,7 @@
+ 
+ #include <osmocom/bb/mobile/vty.h>
+ #include <osmocom/bb/mobile/gsm48_rr.h>
++#include "siegsm_plmn.h"
+ 
+ #include <l1ctl_proto.h>
+ 
+@@ -5826,10 +5827,10 @@ static int gsm48_rr_est_req(struct osmocom_ms *ms, struct msgb *msg)
+ 	 	cause = RR_REL_CAUSE_NOT_AUTHORIZED;
+ 		goto reject;
+ 	}
++	acc_class = siegsm_access_classes(subscr, &cs->sel_cgi.lai.plmn) & 0xfbff;
++	/* bit 10 speaks for classes 0 to 9 */
+ 	if (rrh->cause == RR_EST_CAUSE_EMERGENCY)
+-		acc_class = subscr->acc_class | 0x0400;
+-	else
+-		acc_class = subscr->acc_class & 0xfbff;
++		acc_class = (acc_class & 0xf800) | 0x0400;
+ 	if (!subscr->acc_barr && !(acc_class & (s->class_barr ^ 0xffff))) {
+ 		LOGP(DRR, LOGL_INFO, "Cell barred for our access class (access "
+ 			"%04x barred %04x)!\n", acc_class, s->class_barr);

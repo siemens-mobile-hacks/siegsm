@@ -437,6 +437,33 @@ static void test_reject_wait(void) {
 	}
 }
 
+/* The special access classes count at home (11 to 15) and in the home country (12 to 14). */
+static void test_access_classes(void) {
+	static const struct {
+		uint16_t mcc, mnc, classes, barred;
+		bool emergency, allowed;
+	} cases[] = {
+	        {262, 1, 0x0801, 0x0001, false, true},  {262, 2, 0x0801, 0x0001, false, false},
+	        {262, 2, 0x8001, 0x0001, false, false}, {262, 2, 0x1001, 0x0001, false, true},
+	        {208, 1, 0x1001, 0x0001, false, false}, {208, 1, 0x1001, 0x0002, false, true},
+	        /* Bit 10 bars emergency calls of the ordinary classes, and only it does. */
+	        {262, 1, 0x0001, 0x0400, true, false},  {262, 1, 0x0001, 0x0001, true, true},
+	        {262, 1, 0x0801, 0x0400, true, true},   {262, 1, 0x0801, 0x0c00, true, false},
+	        {208, 1, 0x1001, 0x0400, true, false},
+	};
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(cases); i++) {
+		request_channel(10, false, 0);
+		ms.cellsel.state = GSM322_C3_CAMPED_NORMALLY;
+		strcpy(ms.subscr.imsi, "262010000000001");
+		ms.subscr.acc_class = cases[i].classes;
+		ms.cellsel.sel_si.class_barr = cases[i].barred;
+		ms.cellsel.sel_cgi.lai.plmn = (struct osmo_plmn_id){.mcc = cases[i].mcc, .mnc = cases[i].mnc};
+		assert(establish(cases[i].emergency ? RR_EST_CAUSE_EMERGENCY : RR_EST_CAUSE_OTHER_SDCCH) ==
+		       (cases[i].allowed ? 0 : RR_REL_CAUSE_NOT_AUTHORIZED));
+	}
+}
+
 int main(void) {
 	osmo_init_logging2(NULL, &log_info);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
@@ -449,6 +476,7 @@ int main(void) {
 	test_assignment_wait();
 	test_access_fails();
 	test_reject_wait();
+	test_access_classes();
 	test_handover_refused();
 	test_starting_time();
 	test_cipher();

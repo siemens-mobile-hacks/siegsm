@@ -3,11 +3,12 @@
 set(siegsm_patches "${CMAKE_CURRENT_LIST_DIR}/patches")
 set(SIEGSM_RR_PATCHES packet-page initial-report tch-period idle-meas ass-ho-failure refuse-handover
 	starting-time assigned-cipher classmark3-bit facch-repeat access-failed
-	t3126 first-burst t3122-cell)
-set(SIEGSM_MM_PATCHES mm-time lupd-attempts no-suitable-cell t3212-change equivalent-list)
+	t3126 first-burst t3122-cell visited-classes-rr)
+set(SIEGSM_MM_PATCHES mm-time lupd-attempts no-suitable-cell t3212-change equivalent-list
+	visited-classes-mm)
 set(SIEGSM_CS_PATCHES leave-idle-neighbour reselection idle-probe search-again search-pause
 	forbidden-la-time better-network limited-home equivalent-select
-	deaf-cell)
+	deaf-cell visited-classes)
 set(SIEGSM_CC_PATCHES call-timers status-null)
 set(SIEGSM_MNCC_PATCHES emergency-bearer refuse-data-calls)
 foreach(list SIEGSM_RR_PATCHES SIEGSM_MM_PATCHES SIEGSM_CS_PATCHES SIEGSM_CC_PATCHES

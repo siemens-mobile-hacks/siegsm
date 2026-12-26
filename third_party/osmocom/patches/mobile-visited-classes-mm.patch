@@ -1,0 +1,24 @@
+mobile: apply the access classes of a visited network to updates
+
+As mobile-visited-classes-rr.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
+@@ -1341,7 +1341,7 @@ static int gsm48_mm_return_idle(struct osmocom_ms *ms, struct msgb *msg)
+ 		} else
+ 		/* 4.4.4.9 if cell is barred, don't start */
+ 		if ((!subscr->acc_barr && s->cell_barr)
+-		 || (!subscr->acc_barr && !((subscr->acc_class & 0xfbff) &
++		 || (!subscr->acc_barr && !((siegsm_access_classes(subscr, &cs->sel_cgi.lai.plmn) & 0xfbff) &
+ 					(s->class_barr ^ 0xffff)))) {
+ 			LOGP(DMM, LOGL_INFO, "Loc. upd. no access.\n");
+ 			new_mm_state(mm, GSM48_MM_ST_MM_IDLE, GSM48_MM_SST_LIMITED_SERVICE);
+@@ -2443,7 +2443,7 @@ static int gsm48_mm_loc_upd(struct osmocom_ms *ms, struct msgb *msg)
+ 
+ 	/* 4.4.4.9 if cell is barred, don't start */
+ 	if ((!subscr->acc_barr && s->cell_barr)
+-	 || (!subscr->acc_barr && !((subscr->acc_class & 0xfbff) &
++	 || (!subscr->acc_barr && !((siegsm_access_classes(subscr, &cs->sel_cgi.lai.plmn) & 0xfbff) &
+ 	 				(s->class_barr ^ 0xffff)))) {
+ 		LOGP(DMM, LOGL_INFO, "Loc. upd. no access.\n");
+ 		msg_type = GSM322_EVENT_REG_FAILED;

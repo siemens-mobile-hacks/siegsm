@@ -1,0 +1,26 @@
+mobile: the special access classes that a visited network accepts
+
+TS 22.011, 4.3: classes 11 and 15 are valid in the home network only, 12
+to 14 in the home country. RR's and MM's checks, which use this, are in
+mobile-visited-classes-rr and -mm.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
+@@ -707,6 +707,17 @@ static bool gsm322_same_country(const struct osmo_plmn_id *a, const struct osmo_
+ 	 || (a->mcc >= 310 && a->mcc <= 316 && b->mcc >= 310 && b->mcc <= 316);
+ }
+ 
++uint16_t siegsm_access_classes(struct gsm_subscriber *subscr, const struct osmo_plmn_id *network)
++{
++	struct osmo_plmn_id home;
++
++	if (gsm_match_mnc(network->mcc, network->mnc, network->mnc_3_digits, subscr->imsi))
++		return subscr->acc_class;
++	if (sscanf(subscr->imsi, "%3hu", &home.mcc) == 1 && gsm322_same_country(&home, network))
++		return subscr->acc_class & 0x73ff;
++	return subscr->acc_class & 0x03ff;
++}
++
+ /* Whether found is better than the present network, or with NULL whether there may be a better one:
+  * in the home country the home network, abroad an earlier entry of the SIM's lists for the
+  * country. */
