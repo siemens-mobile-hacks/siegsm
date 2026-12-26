@@ -1,0 +1,121 @@
+mobile: wait for the answer to RELEASE
+
+Every timer freed the call at once, the one that had just sent DISCONNECT or RELEASE
+too. Now, as in the stock, T305 sends RELEASE, T308 repeats it once, and T303 sends
+RELEASE COMPLETE. The user sees the call end at the first timer. The cause really is
+102: the diagnostics with the number of the timer took its place.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_cc.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_cc.c
+@@ -252,45 +252,69 @@ static void new_cc_state(struct gsm_trans *trans, int state)
+  * timers
+  */
+ 
++/* RELEASE COMPLETE without a RELEASE, and the call ends */
++static void gsm48_cc_give_up(struct gsm_trans *trans, int mo_cause, int l4_cause)
++{
++	struct msgb *nmsg = gsm48_l3_msgb_alloc();
++
++	if (nmsg) {
++		struct gsm48_hdr *gh = (struct gsm48_hdr *) msgb_put(nmsg, sizeof(*gh));
++		struct gsm_mncc rel = {};
++
++		LOGP(DCC, LOGL_INFO, "sending RELEASE COMPLETE (cause %d)\n", mo_cause);
++		gh->msg_type = GSM48_MT_CC_RELEASE_COMPL;
++		mncc_set_cause(&rel, GSM48_CAUSE_LOC_USER, mo_cause);
++		gsm48_encode_cause(nmsg, 0, &rel.cause);
++		gsm48_cc_to_mm(nmsg, trans, GSM48_MMCC_DATA_REQ);
++	}
++	mncc_release_ind(trans->ms, trans, trans->callref, GSM48_CAUSE_LOC_PRN_S_LU, l4_cause);
++	gsm48_rel_null_free(trans);
++}
++
+ /* timeout events of all timers */
+ static void gsm48_cc_timeout(void *arg)
+ {
+ 	struct gsm_trans *trans = arg;
+-	int disconnect = 0, release = 0, abort = 1;
++	int disconnect = 0, release = 0, abort = 0;
+ 	int mo_cause = GSM48_CC_CAUSE_RECOVERY_TIMER;
+ 	int mo_location = GSM48_CAUSE_LOC_PRN_S_LU;
+ 	int l4_cause = GSM48_CC_CAUSE_NORMAL_UNSPEC;
+ 	int l4_location = GSM48_CAUSE_LOC_PRN_S_LU;
+-	struct gsm_mncc mo_rel, l4_rel;
++	struct gsm_mncc mo_rel;
+ 
+ 	memset(&mo_rel, 0, sizeof(struct gsm_mncc));
+ 	mo_rel.callref = trans->callref;
+-	memset(&l4_rel, 0, sizeof(struct gsm_mncc));
+-	l4_rel.callref = trans->callref;
+ 
+ 	LOGP(DCC, LOGL_INFO, "Timer T%x has fired.\n", trans->cc.Tcurrent);
+ 
+ 	switch(trans->cc.Tcurrent) {
+ 	case 0x303:
+ 		/* abort if connection is not already esablished */
+-		if (trans->cc.state == GSM_CSTATE_MM_CONNECTION_PEND)
+-			abort = 1;
+-		else
+-			release = 1;
++		if (trans->cc.state != GSM_CSTATE_MM_CONNECTION_PEND) {
++			gsm48_cc_give_up(trans, GSM48_CC_CAUSE_RECOVERY_TIMER,
++					 GSM48_CC_CAUSE_USER_NOTRESPOND);
++			return;
++		}
++		abort = 1;
+ 		l4_cause = GSM48_CC_CAUSE_USER_NOTRESPOND;
+ 		break;
+ 	case 0x305:
+ 		release = 1;
+-		mo_cause = trans->cc.msg.cause.value;
+-		mo_location = trans->cc.msg.cause.location;
++		/* the network's cause; our own DISCONNECT has left none */
++		if (trans->cc.msg.fields & MNCC_F_CAUSE) {
++			mo_cause = trans->cc.msg.cause.value;
++			mo_location = trans->cc.msg.cause.location;
++		}
+ 		break;
+ 	case 0x308:
+ 		if (!trans->cc.T308_second) {
+ 			/* restart T308 a second time */
+ 			gsm48_cc_tx_release(trans, &trans->cc.msg);
+ 			trans->cc.T308_second = 1;
+-			break; /* stay in release state */
++			return; /* stay in release state */
+ 		}
++		/* upper layers that know the call by now ended ignore this */
++		mncc_release_ind(trans->ms, trans, trans->callref, l4_location, l4_cause);
+ 		/* release MM conn, got NULL state, free trans */
+ 		gsm48_rel_null_free(trans);
+ 
+@@ -307,27 +331,16 @@ static void gsm48_cc_timeout(void *arg)
+ 		release = 1;
+ 	}
+ 
+-	if ((release || abort) && trans->callref) {
+-		/* process release towards layer 4 */
++	if (trans->callref) {
++		/* process release towards layer 4: it has nothing left to do for the clearing */
+ 		mncc_release_ind(trans->ms, trans, trans->callref,
+ 				 l4_location, l4_cause);
+ 	}
+ 
+-	if (disconnect && trans->callref) {
+-		/* process disconnect towards layer 4 */
+-		mncc_set_cause(&l4_rel, l4_location, l4_cause);
+-		mncc_recvmsg(trans->ms, trans, MNCC_DISC_IND, &l4_rel);
+-	}
+-
+ 	/* process disconnect towards mobile station */
+ 	if (disconnect || release || abort) {
+ 		mncc_set_cause(&mo_rel, mo_location, mo_cause);
+-		mo_rel.cause.diag[0] =
+-			((trans->cc.Tcurrent & 0xf00) >> 8) + '0';
+-		mo_rel.cause.diag[1] =
+-			((trans->cc.Tcurrent & 0x0f0) >> 4) + '0';
+-		mo_rel.cause.diag[2] = (trans->cc.Tcurrent & 0x00f) + '0';
+-		mo_rel.cause.diag_len = 3;
++		/* no diagnostics: gsm48_encode_cause() writes them over the cause */
+ 
+ 		if (disconnect)
+ 			gsm48_cc_tx_disconnect(trans, &mo_rel);

@@ -75,6 +75,7 @@ static void start(int state) {
 	}
 	phone = talloc_zero(NULL, struct osmocom_ms);
 	INIT_LLIST_HEAD(&phone->trans_list);
+	phone->started = true;
 	phone->mncc_entity.mncc_recv = receive;
 	gsm48_cc_init(phone);
 	call = trans_alloc(phone, GSM48_PDISC_CC, 0, 5);
@@ -127,9 +128,75 @@ static void test_t310(void) {
 	assert(!osmo_timer_pending(&call->cc.timer));
 }
 
+/* The running timer ends. */
+static void expire(int timer) {
+	assert(running(timer));
+	osmo_timer_del(&call->cc.timer);
+	memset(&sent, 0, sizeof(sent));
+	memset(&told, 0, sizeof(told));
+	gsm48_cc_timeout(call);
+	mncc_dequeue(phone);
+}
+
+/* RELEASE has just gone out: it is repeated once, then the call is gone. */
+static void test_t308(void) {
+	assert(sent.messages == 1 && sent.type[0] == GSM48_MT_CC_RELEASE && !sent.releases);
+	uint8_t cause = sent.cause[0];
+
+	expire(0x308);
+	assert(sent.messages == 1 && sent.type[0] == GSM48_MT_CC_RELEASE && !sent.releases);
+	assert(sent.cause[0] == cause && !told.count);
+	expire(0x308);
+	assert(!sent.messages && sent.releases == 1 && llist_empty(&phone->trans_list));
+}
+
+static void test_clearing_timers(void) {
+	/* No answer to SETUP. */
+	start(GSM_CSTATE_INITIATED);
+	gsm48_start_cc_timer(call, 0x303, GSM48_T303_MS);
+	expire(0x303);
+	assert(sent.messages == 1 && sent.type[0] == GSM48_MT_CC_RELEASE_COMPL && sent.cause[0] == 102);
+	assert(sent.releases == 1 && llist_empty(&phone->trans_list));
+	assert(told.count == 1 && told.type == MNCC_REL_IND);
+
+	/* Not even a connection to send SETUP on. */
+	start(GSM_CSTATE_MM_CONNECTION_PEND);
+	gsm48_start_cc_timer(call, 0x303, GSM48_T303_MS);
+	expire(0x303);
+	assert(!sent.messages && sent.releases == 1 && llist_empty(&phone->trans_list));
+	assert(told.count == 1 && told.type == MNCC_REL_IND);
+
+	/* No ringing, then no answer to DISCONNECT and RELEASE. */
+	start(GSM_CSTATE_MO_CALL_PROC);
+	gsm48_start_cc_timer(call, 0x310, GSM48_T310_MS);
+	expire(0x310);
+	assert(sent.messages == 1 && sent.type[0] == GSM48_MT_CC_DISCONNECT && sent.cause[0] == 102);
+	assert(!sent.releases && told.count == 1 && told.type == MNCC_REL_IND);
+	expire(0x305);
+	assert(sent.cause[0] == 102);
+	test_t308();
+
+	/* The user ends the call. */
+	struct gsm_mncc end = {.callref = 5};
+	start(GSM_CSTATE_ACTIVE);
+	mncc_set_cause(&end, GSM48_CAUSE_LOC_USER, GSM48_CC_CAUSE_NORM_CALL_CLEAR);
+	mncc_tx_to_cc(phone, MNCC_DISC_REQ, &end);
+	expire(0x305);
+	assert(told.count == 1 && told.type == MNCC_REL_IND);
+	test_t308();
+
+	/* An answered RELEASE ends the wait. */
+	start(GSM_CSTATE_ACTIVE);
+	mncc_tx_to_cc(phone, MNCC_REL_REQ, &end);
+	assert(running(0x308) && !told.count);
+	network(GSM48_MT_CC_RELEASE_COMPL, NULL, 0);
+	assert(sent.releases == 1 && llist_empty(&phone->trans_list));
+}
+
 int main(void) {
 	l23_ctx = talloc_named_const(NULL, 0, "test_cc");
 	msgb_talloc_ctx_init(l23_ctx, 0);
 	test_t310();
+	test_clearing_timers();
 	return 0;
 }
