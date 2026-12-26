@@ -477,7 +477,7 @@ static void reject_attach(uint8_t cause) {
 	cell(1, 1, 1);
 	cell(1, 1, 2);
 	modem_gprs_attach_if_needed(ms);
-	wait_s(12 * 3600);
+	wait_s(11 * 3600);
 	assert(sent[ATT_REQ] == 1);
 }
 
@@ -494,6 +494,7 @@ static void t_refused_sim(void) {
 static void t_refused_plmn(void) {
 	reject_attach(14);
 	cell(1, 2, 1);
+	wait_s(12 * 3600);
 	assert(sent[ATT_REQ] == 1);
 	cell(2, 1, 1);
 	assert(sent[ATT_REQ] == 2);
@@ -506,7 +507,9 @@ static void t_refused_area(void) {
 	GMM(8, 4, 15);
 	cell(1, 1, 1);
 	assert(sent[ATT_REQ] == 2);
-	wait_s(25 * 3600); /* forgotten after a day */
+	wait_s(3500);
+	assert(sent[ATT_REQ] == 2);
+	wait_s(200); /* forgotten 12 hours after the first one was refused, as for calls */
 	assert(sent[ATT_REQ] > 2);
 }
 

@@ -8,8 +8,8 @@
  *                deleted and T3302 waited for (TS 24.008 4.7.3.1.5). Another routing area ends the
  *                wait. A congested network's T3346 is waited out wherever the phone is.
  *   refusals     causes 3, 6, 7 and 8 end packet service until the SIM is removed or GSM switched
- *                off; 11 and 14 forbid the network, 12, 13 and 15 the location area (4.7.3.1.4),
- *                for a day at most.
+ *                off; 11 and 14 forbid the network for a day at most, 12, 13 and 15 the location
+ *                area (4.7.3.1.4) for 12 hours at most, as MM does for calls.
  *   detach by    attached again at once if the network asks for it, but not in a tight loop: a
  *   the network  registration that did not last counts as a failure. Without a cause, T3302.
  *   PDP context  tried again after 1, 2, 4, 8 and then every 12 minutes, at once (and once) if the
@@ -50,11 +50,13 @@
 #define PDP_FIRST_WAIT_S 60u
 #define PDP_MAX_WAIT_S 720u
 #define LASTED_S 60          /* a registration or a context this old was not a failure */
-#define FORGET_S (24 * 3600) /* TS 24.008 4.1.1.2.1, 4.4.4.7: 12 to 24 hours */
+/* TS 24.008 4.1.1.2.1, 4.4.4.7: 12 to 24 hours. EL71 A0D4345A clears the areas every 12. */
+#define FORGET_PLMN_S (24 * 3600)
+#define FORGET_LA_S   (12 * 3600)
 #define FORBIDDEN 4
 
 static struct {
-	struct osmo_timer_list attach, pdp, forget;
+	struct osmo_timer_list attach, pdp, forget_plmn, forget_la;
 	bool due;           /* inside the attach timer's call */
 	bool blocked;       /* no packet service with this SIM */
 	bool any_area_wait; /* another routing area does not end the wait */
@@ -108,21 +110,30 @@ static void delete_identity(struct osmocom_ms *ms) {
 
 /* ---- forbidden networks and areas ---- */
 
-static void forget(void *data) {
-	r.plmns = r.las = 0;
-	if (data)
-		modem_gprs_attach_if_needed(data);
+static void forget_plmn(void *ms) {
+	r.plmns = 0;
+	modem_gprs_attach_if_needed(ms);
+}
+
+static void forget_la(void *ms) {
+	r.las = 0;
+	modem_gprs_attach_if_needed(ms);
 }
 
 static void forbid(struct osmocom_ms *ms, bool plmn) {
 	const struct osmo_location_area_id *lai = &ms->cellsel.sel_cgi.lai;
 
-	if (plmn)
+	if (plmn) {
 		r.plmn[r.plmns++ % FORBIDDEN] = lai->plmn;
-	else
+		osmo_timer_setup(&r.forget_plmn, forget_plmn, ms);
+		osmo_timer_schedule(&r.forget_plmn, FORGET_PLMN_S, 0);
+	} else {
 		r.la[r.las++ % FORBIDDEN] = *lai;
-	osmo_timer_setup(&r.forget, forget, ms);
-	osmo_timer_schedule(&r.forget, FORGET_S, 0);
+		if (!osmo_timer_pending(&r.forget_la)) {
+			osmo_timer_setup(&r.forget_la, forget_la, ms);
+			osmo_timer_schedule(&r.forget_la, FORGET_LA_S, 0);
+		}
+	}
 	LOGP(DGMM, LOGL_NOTICE, "No packet service in %s\n",
 	     plmn ? osmo_plmn_name(&lai->plmn) : osmo_lai_name(lai));
 }
@@ -413,7 +424,8 @@ void osmo_l23_gprs_sim_removed(struct osmocom_ms *ms) {
 	ms->subscr.gprs.rai_valid = false; /* the next card's is read */
 	packet_down(ms);
 	osmo_timer_del(&r.attach);
-	osmo_timer_del(&r.forget);
+	osmo_timer_del(&r.forget_plmn);
+	osmo_timer_del(&r.forget_la);
 	memset(&r, 0, sizeof(r));
 }
 
