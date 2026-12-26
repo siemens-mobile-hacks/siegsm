@@ -315,13 +315,17 @@ static bool speech_channel(const struct osmocom_ms *ms) {
 	       mode == GSM48_CMODE_SPEECH_AMR;
 }
 
+/* Progress indicator 8, in-band information, with a speech channel to hear it on. */
+static bool network_sound(const struct osmocom_ms *ms, const struct gsm_mncc *data) {
+	return (data->fields & MNCC_F_PROGRESS) && data->progress.descr == 8 && speech_channel(ms);
+}
+
 /* EL71 A0F0033A and A0D9DE98: the announcement is heard until the user or the network releases
  * the call, without a limit of the phone's own. A call without a speech channel, on hold or in
  * a conference is released at once. So is one with a second caller waiting, who then rings. */
 static bool announcement(const struct osmocom_ms *ms, const struct gsm_mncc *data) {
-	return (data->fields & MNCC_F_PROGRESS) && data->progress.descr == 8 && !hung_up &&
-	       data->callref == callref && other.state == L23_CALL_NONE &&
-	       current.state != L23_CALL_HELD && busy() && speech_channel(ms);
+	return network_sound(ms, data) && !hung_up && data->callref == callref &&
+	       other.state == L23_CALL_NONE && current.state != L23_CALL_HELD && busy();
 }
 
 /* The app refuses data and fax calls; the phone must not ring for them. */
@@ -409,7 +413,7 @@ static int call_recv(struct osmocom_ms *ms, int msg_type, void *arg) {
 		callref = data->callref;
 		current.state = L23_CALL_INCOMING;
 		current.dir = 1;
-		current.cause = 0;
+		current.cause = current.inband = 0;
 		number_from(current.number, &data->calling);
 		break;
 	case MNCC_CALL_PROC_IND:
@@ -421,8 +425,10 @@ static int call_recv(struct osmocom_ms *ms, int msg_type, void *arg) {
 	case MNCC_ALERT_IND:
 		have_ref = true;
 		callref = data->callref;
-		if (current.state != L23_CALL_INCOMING)
+		if (current.state != L23_CALL_INCOMING) {
 			current.state = L23_CALL_ALERTING;
+			current.inband = network_sound(ms, data);
+		}
 		break;
 	case MNCC_SETUP_COMPL_IND: /* Incoming CONNECT ACKNOWLEDGE. */
 		if (current.state == L23_CALL_INCOMING) {
@@ -564,7 +570,7 @@ static void run_request(const struct req *r) {
 			have_ref = rejecting = hung_up = false;
 			current.state = L23_CALL_DIALING;
 			current.dir = 0;
-			current.cause = 0;
+			current.cause = current.inband = 0;
 			memcpy(current.number, r->text, sizeof(current.number));
 			pthread_mutex_unlock(&mutex);
 		}

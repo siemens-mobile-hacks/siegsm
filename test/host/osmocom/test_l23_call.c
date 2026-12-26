@@ -181,6 +181,18 @@ static void disconnect(unsigned ref, int progress, int cause) {
 	CHECK(phone.mncc_entity.mncc_recv(&phone, MNCC_DISC_IND, &m) == 0);
 }
 
+static void alert(unsigned ref, int progress, int mode) {
+	struct gsm_mncc m = {.callref = ref, .fields = MNCC_F_PROGRESS, .progress.descr = progress};
+	phone.rrlayer.cd_now.mode = mode;
+	CHECK(phone.mncc_entity.mncc_recv(&phone, MNCC_ALERT_IND, &m) == 0);
+}
+
+static bool in_band(void) {
+	struct l23_call c;
+	CHECK(osmo_l23_call_status(&c) == 0);
+	return c.inband;
+}
+
 static bool is(int state, int cause) {
 	struct l23_call c;
 	CHECK(osmo_l23_call_status(&c) == 0);
@@ -647,7 +659,13 @@ int main(void) {
 	notify(MNCC_REL_CNF, 9);
 	CHECK(state() == L23_CALL_DIALING);
 	notify(MNCC_ALERT_IND, 10);
-	CHECK(state() == L23_CALL_ALERTING);
+	CHECK(state() == L23_CALL_ALERTING && !in_band());
+	alert(10, 1, GSM48_CMODE_SPEECH_V1); /* another indicator */
+	CHECK(!in_band());
+	alert(10, 8, GSM48_CMODE_SIGN); /* no channel to hear it on */
+	CHECK(!in_band());
+	alert(10, 8, GSM48_CMODE_SPEECH_V1);
+	CHECK(state() == L23_CALL_ALERTING && in_band());
 	notify(MNCC_SETUP_CNF, 10);
 	CHECK(state() == L23_CALL_ACTIVE);
 	CHECK(osmo_l23_call_dtmf("1") == 0);

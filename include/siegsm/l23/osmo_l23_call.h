@@ -43,6 +43,8 @@ struct l23_call {
 	uint8_t dir;     /* 0: outgoing, 1: incoming */
 	uint8_t cause;   /* of an ended or ending call: the GSM 04.08 cause value the network or the
 	                  * stack gave, 0 when none */
+	uint8_t inband;  /* ALERTING, ALERTING_HELD: the network sends the ringing tone itself, on the
+	                  * open channel */
 	char number[L23_NUMBER_MAX + 1]; /* the other party: "+" or "0-" and the digits; "" when
 	                                  * anonymous or none */
 };
