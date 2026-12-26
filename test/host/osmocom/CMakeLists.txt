@@ -429,6 +429,31 @@ if(TARGET l23_mobile)
 	add_dependencies(test_packet_carriers test_packet_data)
 	add_test(NAME osmocom.packet_carriers COMMAND test_packet_carriers)
 
+	# A change of the packet channel through RLC/MAC, the port, the bridge and layer 1 (l1_pdch.c).
+	set(l1 "${CMAKE_CURRENT_LIST_DIR}/../../../platform/gsm-l1")
+	add_library(packet_change_l1 OBJECT packet_change_l1.c "${l1}/l1_pdch.c" "${l1}/l1_ptcch.c"
+		"${l1}/l1_pktqual.c" "${l1}/l1_level.c")
+	target_include_directories(packet_change_l1 PRIVATE "${siegsm_inc}" "${l1}" ../platform
+		"${CMAKE_CURRENT_LIST_DIR}/../../../platform/sim")
+	add_library(packet_change_port OBJECT packet_change_port.c "${inproc}/l23_packet_carriers.c"
+		"${inproc}/l1ctl_inproc.c")
+	add_executable(test_packet_change test_packet_change.c $<TARGET_OBJECTS:packet_change_l1>
+		$<TARGET_OBJECTS:packet_change_port>)
+	foreach(target packet_change_port test_packet_change)
+		target_include_directories(${target} BEFORE PRIVATE ${gprs_inc})
+		target_include_directories(${target} PRIVATE "${inproc}" "${siegsm_inc}" ../../../include
+			"${l23}/include" "${FW89_OSMOCOM_SRC}/osmocom-bb/include")
+		target_link_libraries(${target} PRIVATE osmo_gprs_rlcmac l23_common osmo_flags pthread m)
+		add_dependencies(${target} test_packet_data)
+	endforeach()
+	foreach(target packet_change_l1 packet_change_port test_packet_change)
+		target_compile_options(${target} PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
+	endforeach()
+	target_link_options(test_packet_change PRIVATE -Wl,--gc-sections -Wl,--wrap=osmo_l1ctl_inproc_rx)
+	foreach(case slot carrier hopping both)
+		add_test(NAME osmocom.packet_change_${case} COMMAND test_packet_change ${case})
+	endforeach()
+
 	add_executable(test_rr test_rr.c)
 	add_dependencies(test_rr test_rr_source)
 	target_include_directories(test_rr PRIVATE "${rr_dir}" "${inproc}" "${siegsm_inc}" "${l23}/include"
