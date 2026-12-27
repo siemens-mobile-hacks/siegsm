@@ -143,7 +143,7 @@ unsigned int l1_txpwr_channel(uint8_t band, uint16_t arfcn) {
 	switch (band) {
 		case L1HW_RF_GSM900:
 			if (arfcn <= 124)
-				return arfcn;
+				return arfcn ? arfcn : 125u; /* the stocks' order: 1-124, 0, 975-1023 */
 			return arfcn >= 975 && arfcn <= 1023 ? 126u + (arfcn - 975u) : L1_TXPWR_CHANNELS;
 		case L1HW_RF_DCS1800:
 			return arfcn >= 512 && arfcn <= 885 ? 175u + (arfcn - 512u) : L1_TXPWR_CHANNELS;
