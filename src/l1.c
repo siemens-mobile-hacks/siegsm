@@ -96,6 +96,7 @@
 #include <siegsm/l23/osmo_l1ctl_inproc.h>
 #include <siegsm/l23/osmo_l23_sim.h>
 #include <siegsm/gsm_l1.h>
+#include <siegsm/port/l1hw.h>
 #include <siegsm/sim.h>
 
 #include <siegsm/l1.h>
@@ -2040,6 +2041,7 @@ static int request(const uint8_t *msg, size_t len) {
 /* ---- the worker ---- */
 
 static volatile bool stopping; /* l1_stop() seen by the worker */
+static volatile bool switching; /* the worker turns the layer on or off (lock) */
 static bool worker_runs;       /* from l1_start() to the worker's end (lock) */
 
 #define DETACH_MS 5000u /* as T3220 (TS 24.008) and the EL71 stock (A0DA6E00) */
@@ -2132,10 +2134,11 @@ static void worker_end(void) {
 
 static void *worker(void *arg) {
 	/* GSM off (the user's setting): the layer is not started until it is turned on. */
-	int ret = radio_wanted ? gsm_l1_start(on_ind, NULL) : 0;
+	const bool on = radio_wanted;
+	int ret = on ? gsm_l1_start(on_ind, NULL) : 0;
 
 	(void)arg;
-	radio_up = ret == 0 && radio_wanted;
+	radio_up = ret == 0 && on;
 	pthread_mutex_lock(&lock);
 	started = ret == 0 ? 1 : ret;
 	pthread_cond_broadcast(&ready);
@@ -2149,7 +2152,10 @@ static void *worker(void *arg) {
 		return NULL;
 	}
 	while (!stopping) {
-		if (radio_wanted != radio_up) {
+		pthread_mutex_lock(&lock);
+		switching = radio_wanted != radio_up;
+		pthread_mutex_unlock(&lock);
+		if (switching) {
 			bool was_up = radio_up;
 
 			if (radio_up)
@@ -2158,8 +2164,12 @@ static void *worker(void *arg) {
 				radio_on();
 			if (!was_up && !radio_up) /* failed start */
 				radio_wanted = radio_up;
+			switching = false;
 		} else if (radio_up) {
 			gsm_l1_work(WORK_MS);
+			/* The frame interrupt found out and can't tell the application, which starts the layer again. */
+			if (l1hw_dsp_hung())
+				siegsm_event_radio(true);
 			subrange_watch();
 			afc_track_watch();
 		} else {
@@ -2207,10 +2217,20 @@ int l1_radio(bool on) {
 	return radio_switch(on, 3u * WORK_MS + (on ? 0u : DETACH_MS));
 }
 
+/* Also while the layer starts, at the phone's start or again: it goes off as soon as it is up. */
 int l1_radio_off(uint32_t detach) {
 	detach_ms = detach < DETACH_MS ? detach : DETACH_MS;
+	pthread_mutex_lock(&lock);
+	int ret = started < 0 ? started : worker_runs && !stopping ? 0 : -ENOTCONN;
+	if (ret == 0)
+		radio_wanted = false;
+	pthread_mutex_unlock(&lock);
+	if (ret != 0)
+		return ret;
 	/* A turn until the worker sees it, and one for the layer to stop. */
-	return radio_switch(false, 2u * WORK_MS + detach_ms);
+	for (unsigned int i = 0; i < (2u * WORK_MS + detach_ms) / 50u && (!started || switching || radio_up); i++)
+		usleep(50 * 1000);
+	return !started || switching || radio_up ? -EIO : 0;
 }
 
 bool l1_radio_on(void) {

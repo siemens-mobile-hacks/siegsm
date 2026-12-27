@@ -19,6 +19,10 @@ static int test_clock(clockid_t id, struct timespec *now) {
 
 static atomic_int starts, stops, layer_up;
 static int refusal;
+static atomic_bool slow; /* the layer takes 300 ms to start */
+static atomic_bool hung; /* the DSP */
+static atomic_int radio_events;
+bool l1hw_dsp_hung(void) { return hung; }
 static atomic_int detaching, waits;
 /* The network answers the detach after this many of the layer's turns; 0: never. */
 static atomic_int answer_after;
@@ -31,6 +35,8 @@ int gsm_l1_start(gsm_l1_indication_t cb, void *ctx) {
 		return refusal;
 	layer_up = 1;
 	starts++;
+	if (slow)
+		usleep(300 * 1000);
 	return 0;
 }
 
@@ -107,7 +113,7 @@ void osmo_l1ctl_inproc_set_probe_sink(osmo_probe_sink_t callback) {
 }
 
 void siegsm_event_radio(bool on) {
-	(void)on;
+	radio_events += on;
 }
 
 bool gsm_l1_can_probe(struct gsm_l1_channel target) {
@@ -258,6 +264,25 @@ int main(void) {
 	while (l1_radio_on())
 		usleep(1000);
 	assert(l1_radio(true) == 0);
+	/* Off for good while the layer starts again: it is off when the call comes back, and stays off. */
+	assert(l1_radio(false) == 0);
+	int begun = starts;
+	slow = true;
+	assert(l1_radio_set(true) == 0);
+	while (starts == begun)
+		usleep(1000);
+	assert(!l1_radio_on());
+	assert(l1_radio_off(0) == 0 && !layer_up);
+	usleep(100 * 1000);
+	assert(!layer_up && starts == begun + 1);
+	slow = false;
+	assert(l1_radio(true) == 0);
+	/* The application hears of a DSP that hangs. */
+	int events = radio_events;
+	hung = true;
+	while (radio_events == events)
+		usleep(1000);
+	hung = false;
 	l1_stop();
 	while (layer_up)
 		usleep(1000);

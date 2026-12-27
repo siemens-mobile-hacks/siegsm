@@ -831,6 +831,7 @@ void l1_queue_data(const struct gsm_l1_msg *m) {
 	if (!l1.dm || m->data_req.chan_nr != l1.dm_chan_nr)
 		return;
 	struct l1_tx_slot *slot = (m->data_req.link_id & GSM_L1_LINK_SACCH) ? &l1.tx_acch : &l1.tx_dcch;
+	l1.old_reports = 0;
 	if (slot->fill && !slot->written)
 		slot->pending = slot->fill = false; /* layer 2's block takes its place */
 	if (slot->pending) {
@@ -861,11 +862,16 @@ void l1_queue_data(const struct gsm_l1_msg *m) {
 	slot->pending = true;
 }
 
+/* Layer 3 has a report for every SACCH period. This many without one (9.6 s) and it is dead: the channel falls
+ * silent and the network releases it. The stock's watchdog restarts the phone then. */
+#define FILL_PERIODS 20u
+
 /* The SACCH sends its last report again, the other channels a fill frame. Nothing before layer 2's
  * first block: the stocks' first is the SABM. */
 void l1_fill_uplink(struct l1_tx_slot *slot) {
-	if (slot->pending || !slot->used)
+	if (slot->pending || !slot->used || l1.old_reports >= FILL_PERIODS)
 		return;
+	l1.old_reports += slot == &l1.tx_acch;
 	if (slot != &l1.tx_acch)
 		l1_fill_frame(slot->block);
 	else if (!measurement_report(slot->block)) {

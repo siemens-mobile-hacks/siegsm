@@ -194,6 +194,26 @@ static int check_fill(void) {
 		fprintf(stderr, "uplink fill: %u blocks, %u wrong, %u confirmed\n", blocks, wrong, confirmations);
 		return 1;
 	}
+	/* A layer 3 without a report for 20 periods is dead: silence, until it comes back. */
+	for (; l1.fn < 90 + 23 * 102; l1.fn++) {
+		l1_camp_frame_tx();
+		l1_camp_frame_start();
+	}
+	int before = commands;
+	for (; l1.fn < 90 + 26 * 102; l1.fn++) {
+		l1_camp_frame_tx();
+		l1_camp_frame_start();
+	}
+	const bool silent = commands == before;
+	l1_queue_data(&m);
+	for (; l1.fn < 90 + 29 * 102; l1.fn++) {
+		l1_camp_frame_tx();
+		l1_camp_frame_start();
+	}
+	if (!silent || commands - before != 9 || before < 9 + 2 * 18) {
+		fprintf(stderr, "uplink fill: %d blocks before, silent %d, %d after\n", before, silent, commands - before);
+		return 1;
+	}
 	return 0;
 }
 
