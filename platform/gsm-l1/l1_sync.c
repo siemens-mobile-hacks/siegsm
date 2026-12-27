@@ -194,9 +194,10 @@ static uint16_t fcch_tick(uint16_t start) {
  * CORRECTION sets the length of the frame the TPU is in. Written once the frame has passed the
  * tick, it moves to the next frame instead (emulator tpu.c: a correction at or below the counter
  * is the next frame's), which would misplace the window by a frame. Within the margin the frame
- * is cut a whole frame later and the SCH is a FCCH period out (below).
+ * is cut a whole frame later.
  */
 #define L1_CUT_MARGIN 8u
+#define L1_CUT_LEAST  2500u /* A0A6BD5A: a shorter frame leaves no time for the SCH window */
 
 /* This frame's length, which the search's clock takes over. */
 static void frame_ticks(uint32_t ticks) {
@@ -204,35 +205,11 @@ static void frame_ticks(uint32_t ticks) {
 	l1_frame_length(ticks);
 }
 
-static bool cut_frame(uint32_t tick) {
-	bool late = (uint32_t)l1hw_tpu_counter() + L1_CUT_MARGIN >= tick;
+static bool cut_frame(uint32_t tick, uint32_t least) {
+	bool late = tick < least || (uint32_t)l1hw_tpu_counter() + L1_CUT_MARGIN >= tick;
 
 	frame_ticks(late ? tick + L1HW_TPU_FRAME_TICKS : tick);
 	return late;
-}
-
-/*
- * The SCH burst comes a frame after the FCCH, at the same tick of the frame the result interrupt
- * is in -- when the DSP got its result out before that frame began. A burst late in the frame
- * may still be being decoded then, and the interrupt comes a frame later with the SCH gone by;
- * one that runs into the next frame, or starts within the cut's advance, always is. The next SCH is
- * ten frames after that one, eleven after a multiframe's last. The tries take the possibilities
- * in turn.
- */
-#define L1_SCH_LATE_TICKS 7000u
-#define L1_SCH_WAIT_FRAMES 9u /* interrupts from the cut to the next SCH's window */
-#define L1_BURST_TICKS 1184u
-
-/* 0: the SCH is in the next frame. */
-static unsigned int sch_wait(uint16_t start) {
-	uint32_t tick = fcch_burst_tick(start);
-
-	if (tick >= L1_FRAME_ADVANCE && tick < L1_SCH_LATE_TICKS)
-		return 0;
-	bool gone = tick < L1_FRAME_ADVANCE || tick + L1_BURST_TICKS > L1HW_TPU_FRAME_TICKS;
-	unsigned int way = gone ? 1u + l1.fc_tries % 2u : l1.fc_tries % 3u;
-
-	return way ? L1_SCH_WAIT_FRAMES + way - 1u : 0;
 }
 
 struct sch_info {
@@ -304,7 +281,7 @@ static void fc_command(unsigned int bank);
 /* The next try, or the search's end with result (gsm-l1.md fact 33). */
 static void fbsb_retry(unsigned int bank, uint8_t result, bool wait) {
 	l1.fbsb_trace[l1.fc_tries].outcome = result;
-	if (l1_fcch_over(&l1.fc_search, l1.fc_clock - l1.fc_waited) || l1.fc_tries + 1u >= L1_FBSB_TRIES) {
+	if (l1_fcch_over(&l1.fc_search, l1.fc_clock) || l1.fc_tries + 1u >= L1_FBSB_TRIES) {
 		fbsb_fail(result);
 		return;
 	}
@@ -391,28 +368,18 @@ void l1_sched_fbsb_frame(unsigned int bank) {
 				l1.fc_from = l1.fc_clock;
 			if (l1_dsp_fcch_done(l1.fcch) && l1.fcch[0] == 2) {
 				/* This frame ends where the SCH frame starts: the SCH window goes out
-				 * now, for the frame that begins at the correction. */
-				unsigned int wait = sch_wait(l1.fcch[1]);
-
+				 * now, for the frame that begins at the correction. Cut late, or with a
+				 * result that came late, the SCH is gone and the next try finds the burst
+				 * in the middle of a frame (L1_FBSB_SCH_READ). */
 				l1_fcch_found(&l1.fc_search, l1.fcch[2], (int16_t)l1.fcch[4],
 				              l1.fc_from + (uint32_t)l1.fcch[1] * TICKS_PER_BIT);
 
 				l1.fc_tick = fcch_tick(l1.fcch[1]);
-				late = cut_frame(l1.fc_tick);
+				late = cut_frame(l1.fc_tick, L1_CUT_LEAST);
 				l1.fbsb_trace[l1.fc_tries] = (struct gsm_l1_fbsb_trace){
 					.start = l1.fcch[1], .tick = l1.fc_tick, .counter = l1hw_tpu_counter(),
 					.late = late, .outcome = 0xFF, .gain = l1.fbsb_trace[l1.fc_tries].gain,
 					.fc_quality = l1.fcch[2], .fc_freq = (int16_t)l1.fcch[4] };
-				if (wait || late) {
-					/* After a late cut the one missed started where the cut frame ends, a frame
-					 * later than one gone by: the same wait. The FCCH job ends here so the
-					 * equaliser's starts clean after the idle frames. */
-					l1.sch_wait = wait ? wait : L1_SCH_WAIT_FRAMES;
-					(void)l1_dsp_send(L1_CMD_BB_OFF, NULL, 0);
-					l1.fbsb = L1_FBSB_SCH_WAIT;
-					l1_publish_idle(bank);
-					return;
-				}
 				l1_dsp_sch_arm();
 				l1_publish_sch(bank);
 				l1.count = 0; /* frames whole since the SCH burst's */
@@ -431,20 +398,6 @@ void l1_sched_fbsb_frame(unsigned int bank) {
 			l1_fcch_missed(&l1.fc_search);
 			fbsb_retry(bank, GSM_L1_FBSB_NOT_FOUND, false);
 			return;
-		case L1_FBSB_SCH_WAIT:
-			/* To the next SCH: the window goes out for the frame it is in. */
-			l1.fc_waited += L1HW_TPU_FRAME_TICKS;
-			if (--l1.sch_wait > 0) {
-				l1_publish_idle(bank);
-				return;
-			}
-			l1_slots_receive_sync(bank, l1.cell);
-			l1_dsp_sch_arm();
-			l1_publish_sch(bank);
-			l1.count = 0;
-			l1.sch_reads = 0;
-			l1.fbsb = L1_FBSB_SCH_RX;
-			return;
 		case L1_FBSB_SCH_RX:
 			/* The SCH burst's frame: once the DSP's job is over, it ends at the stock's boundary
 			 * and the next frame is the one after the SCH. Until then the frames run on. */
@@ -454,20 +407,13 @@ void l1_sched_fbsb_frame(unsigned int bank) {
 				return;
 			}
 			/* After a late cut the frame ends at that boundary of the next one. */
-			if (cut_frame(L1_SCH_BOUNDARY))
+			if (cut_frame(L1_SCH_BOUNDARY, 0))
 				l1.count++;
 			l1_publish_idle(bank);
 			l1.fbsb = L1_FBSB_SCH_READ;
 			return;
 		case L1_FBSB_SCH_READ:
-			if (l1.sch_reads++ == 0) {
-				/* This frame runs to the stock's long boundary: the rest of the SCH frame
-				 * and the whole frame after it, moved by the equaliser's position (word 103,
-				 * there once the DSP's job is over, as the stock reads it: A0A6BC22). The
-				 * decoded burst comes later, so the position is read here and kept. */
-				l1.sch_position = (int16_t)l1hw_dsp_shared_get(L1_W_SCH_POSITION);
-				frame_ticks(l1_after_sch_ticks(l1.sch_position));
-			}
+			l1.sch_reads++;
 			l1_publish_idle(bank);
 			/* The DSP decodes the burst in its own time: the stock reads the result a few
 			 * frames after the window. */
@@ -493,6 +439,12 @@ void l1_sched_fbsb_frame(unsigned int bank) {
 				return;
 			}
 			if (good) {
+				/* This frame runs to the stock's long boundary: the rest of the one it is in and
+				 * the whole next one, moved by the equaliser's position. Only now, as in A0A6BC22:
+				 * after a bad SCH the frames stay where L1_SCH_BOUNDARY put them, and the next
+				 * FCCH comes at tick 6320, in good time for a cut. In step with the cell it would
+				 * come at 48, and each try would miss the SCH behind it. */
+				frame_ticks(l1_after_sch_ticks(l1.sch_position));
 				l1.sch_tries++;
 				l1.bsic = s.bsic;
 				/* The first read is in the (count + 1)th frame after the SCH's, each further one

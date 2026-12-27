@@ -177,6 +177,8 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
 - `gsm_l1_sleep_frames()` also gives frames while layer 1 has no job (no cell, no SIM): the receiver and
   the DSP are off then, and the transceiver is initialised again before the next request. The pause
   between two searches without a cell is the stock's 30 s (was 20 s).
+- The search for a cell cuts its frames as the stock does: never one shorter than 2500 ticks, and in step
+  with the cell only after a good SCH. Before, one bad SCH made all later tries of that search fail too.
 - The phone asks for the end of a PDP context up to five times, 8 s apart, until the network answers.
 - The network may change a running PDP context (MODIFY PDP CONTEXT REQUEST): SAPI, quality, address.
 - The packet channel's quality reports carry the level, its variance, the bit errors and the interference

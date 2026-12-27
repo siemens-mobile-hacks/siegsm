@@ -341,7 +341,6 @@ enum l1_fbsb_phase {
 	L1_FBSB_FC_PREP,
 	L1_FBSB_FC_WAIT_CMD,
 	L1_FBSB_FC_WAIT,
-	L1_FBSB_SCH_WAIT,
 	L1_FBSB_SCH_RX,
 	L1_FBSB_SCH_READ,
 };
@@ -470,10 +469,8 @@ struct l1_sched_state {
 	uint32_t fc_clock;       /* ticks of the search so far, to this frame's start */
 	uint32_t fc_length;      /* this frame's */
 	uint32_t fc_from;        /* fc_clock where the try's window began */
-	uint32_t fc_waited;      /* ticks spent waiting for the next SCH, not counted */
 	unsigned int sch_tries;
 	unsigned int sch_reads; /* interrupts since the SCH frame was cut */
-	unsigned int sch_wait;  /* interrupts before a late SCH window goes out */
 	bool fc_sent;
 	bool rf_init_sent; /* an RF init window went out since the start: later ones send .again */
 	uint16_t fcch[5];

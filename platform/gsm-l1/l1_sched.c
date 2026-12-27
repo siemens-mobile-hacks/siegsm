@@ -125,7 +125,7 @@ void l1_to_idle(void) {
 void l1_fbsb_begin(void) {
 	l1.fc_tries = 0;
 	l1_fcch_start(&l1.fc_search);
-	l1.fc_clock = l1.fc_waited = 0;
+	l1.fc_clock = 0;
 	l1.fc_length = 0;
 	memset(l1.fbsb_trace, 0, sizeof(l1.fbsb_trace));
 	l1.sch_tries = 0;
