@@ -3,6 +3,9 @@ mobile: rest between searches without a cell
 The end of a search without any cell started the next one at once, for ever. The
 stock waits first: 30 s, or 10 s with its fast search on (EL71 A0D4435C, A0D443FA).
 
+The radio switched on again in such a rest reports a loss: the next search starts then. The loss's
+own way ended the search once more: another rest, or after the user's search for networks none at all.
+
 --- a/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
 +++ b/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
 @@ -61,6 +61,9 @@ static void gsm322_cs_loss(void *arg);
@@ -59,7 +62,19 @@ stock waits first: 30 s, or 10 s with its fast search on (EL71 A0D4435C, A0D443F
  			}
  
  			/* freq. scan process done, process (negative) result */
-@@ -3260,6 +3280,8 @@ static int gsm322_c_any_cell_sel(struct osmocom_ms *ms, struct msgb *msg)
+@@ -3030,6 +3050,11 @@ int gsm322_l1_signal(unsigned int subsys, unsigned int signal,
+ 	case S_L1CTL_LOSS_IND:
+ 		ms = signal_data;
+ 		cs = &ms->cellsel;
++		if (osmo_timer_pending(&cs->timer) && cs->timer.cb == gsm322_pause_over) {
++			stop_cs_timer(cs);
++			gsm322_cs_powerscan(ms);
++			break;
++		}
+ 		LOGP(DCS, LOGL_INFO, "Loss of CCCH.\n");
+ 		if (cs->selected && cs->sel_arfcn == cs->arfcn) {
+ 			/* do not unselect cell */
+@@ -3260,6 +3285,8 @@ static int gsm322_c_any_cell_sel(struct osmocom_ms *ms, struct msgb *msg)
  	struct gsm322_cellsel *cs = &ms->cellsel;
  	struct gsm322_msg *gm = (struct gsm322_msg *) msg->data;
  	int msg_type = gm->msg_type;
@@ -68,7 +83,7 @@ stock waits first: 30 s, or 10 s with its fast search on (EL71 A0D4435C, A0D443F
  
  	/* in case we already tried any cell (re-)selection, power scan again */
  	if (cs->state == GSM322_C0_NULL
-@@ -3296,6 +3318,9 @@ static int gsm322_c_any_cell_sel(struct osmocom_ms *ms, struct msgb *msg)
+@@ -3296,6 +3323,9 @@ static int gsm322_c_any_cell_sel(struct osmocom_ms *ms, struct msgb *msg)
  	/* unset selected cell */
  	gsm322_unselect_cell(cs);
  
