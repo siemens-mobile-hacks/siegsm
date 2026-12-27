@@ -394,6 +394,9 @@ def both_pass(board, name, args):
 			# (Back steps through the pages loaded first).
 			emu("key", inst, "f4")
 			emu("wait", inst, "--seconds", 2)
+			if board == "e71":  # its END opens the switcher, and from there the idle screen
+				emu("key", inst, "f4")
+				emu("wait", inst, "--seconds", 2)
 		# Receive only (D38): camp and stay idle without requesting access.
 		elif not await_(CAMPED.pattern.decode(), "no cell camped on (telephony: unregistered ... signal)",
 		                600) or not await_(r"telephony: summary 30 ", "no 'telephony: summary 30'", 300):
