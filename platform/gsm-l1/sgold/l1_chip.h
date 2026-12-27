@@ -75,3 +75,6 @@
 #define L1_INTERFERENCE_LAST 0x218u
 #define L1_MODE_SERVING      (l1hw_rf_chip() == L1HW_RF_HD155155 ? L1HW_RF_MODE_MONITOR : L1HW_RF_MODE_RX)
 #define L1_MODE_MONITOR      L1HW_RF_MODE_RX
+
+/* The running clock's cap is lifted while the radio is on (S65 v58's trace, doc/hw/sgold-s66-clocks.md). */
+#define L1_CPU_FULL_ON_AIR 1

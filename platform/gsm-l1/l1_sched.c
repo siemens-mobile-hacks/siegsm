@@ -380,12 +380,13 @@ static enum l1hw_cpu_level cpu_held, cpu_lifted;
 /* The scan, the synchronisation and a dedicated or packet channel keep the idle clock up (D70);
  * the camp's idle frames don't, as on the stock (doc/hw/clocks.md fact 18). A dedicated or packet
  * channel also lifts a 52 MHz cap to 104: at 52 the emulator's GPRS after a call failed on every
- * board (D70, 2026-12-11; the owner: "lift the cap for radio/data too"). */
+ * board (D70, 2026-12-11; the owner: "lift the cap for radio/data too"). The SGOLD stocks run at 104
+ * whenever the radio does and only divide in waits, so there the cap is lifted all the time it is on. */
 static void cpu_hold(void) {
 	bool channel = l1.mode == L1_MODE_CAMP && (l1.dm || l1.pdch_tn != GSM_L1_PDCH_NONE);
 	bool busy = l1.probe.phase > PROBE_QUEUED || l1.mode == L1_MODE_SCAN || l1.mode == L1_MODE_FBSB || channel;
 	enum l1hw_cpu_level want = busy ? L1HW_CPU_52M : L1HW_CPU_LOW;
-	enum l1hw_cpu_level lift = channel ? L1HW_CPU_104M : L1HW_CPU_LOW;
+	enum l1hw_cpu_level lift = channel || L1_CPU_FULL_ON_AIR ? L1HW_CPU_104M : L1HW_CPU_LOW;
 
 	if (want != cpu_held) {
 		cpu_held = want;

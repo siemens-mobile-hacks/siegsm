@@ -84,3 +84,6 @@
 #define L1_INTERFERENCE_LAST 0x212u
 #define L1_MODE_SERVING      L1HW_RF_MODE_MONITOR
 #define L1_MODE_MONITOR      L1HW_RF_MODE_MONITOR
+
+/* A lower cap of the running clock holds in the camp (../sgold/l1_chip.h). */
+#define L1_CPU_FULL_ON_AIR 0
