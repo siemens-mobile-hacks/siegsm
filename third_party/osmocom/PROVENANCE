@@ -31,6 +31,7 @@ Local changes: none to the fetched trees. The build applies patches/*.patch to i
 files. Patches to one file apply in the order listed.
 
 libosmocore, every build:
+  core-monotonic-timers.patch      the timers don't follow the clock when it is set
   plmn-unset.patch                 the all-FF PLMN of an unused SIM location record stays unset
                                    (gsm/gsm23003.c)
   rai-plmn.patch                   the same PLMN encoding for routing areas (gsm/gsm48.c)

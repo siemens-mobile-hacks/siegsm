@@ -137,7 +137,7 @@ set(core_src application.c backtrace.c base64.c bits.c bitvec.c bitcomp.c contex
 	logging_file.c logging_gsmtap.c loggingrb.c macaddr.c msgb.c osmo_io.c osmo_io_poll.c panic.c
 	prbs.c prim.c rate_ctr.c rbtree.c select.c sercomm.c signal.c sockaddr_str.c socket.c
 	soft_uart.c stat_item.c stats.c stats_statsd.c stats_tcp.c strrb.c tdef.c thread.c time_cc.c
-	timer.c timer_gettimeofday.c timer_clockgettime.c use_count.c utils.c write_queue.c)
+	timer.c timer_clockgettime.c use_count.c utils.c write_queue.c)
 if(OSMO_PORT STREQUAL "inproc")
 	# Replaced by port/inproc/osmo_stubs.c: no osmo_sock_*, fork/exec, TCP statistics or MAC
 	# addresses.
@@ -149,6 +149,12 @@ endif()
 osmo_lib(osmo_core "${core}/src/core" ${core_src})
 target_sources(osmo_core PRIVATE "${gen}/src/crc8gen.c" "${gen}/src/crc16gen.c"
 	"${gen}/src/crc32gen.c" "${gen}/src/crc64gen.c")
+set(timers "${core}/src/core/timer_gettimeofday.c")
+set(timers_patch "${CMAKE_CURRENT_LIST_DIR}/patches/core-monotonic-timers.patch")
+add_custom_command(OUTPUT "${gen}/timer_gettimeofday.c"
+	COMMAND patch -s -o "${gen}/timer_gettimeofday.c" "${timers}" "${timers_patch}"
+	DEPENDS "${timers}" "${timers_patch}" VERBATIM)
+target_sources(osmo_core PRIVATE "${gen}/timer_gettimeofday.c")
 target_include_directories(osmo_core PRIVATE "${core}/src/core")
 target_link_libraries(osmo_core PUBLIC osmo_talloc)
 if(OSMO_PORT STREQUAL "inproc")

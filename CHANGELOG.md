@@ -181,6 +181,8 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
   with the cell only after a good SCH. Before, one bad SCH made all later tries of that search fail too.
 - The radio switched on again between two searches without a cell searches at once. Before, it waited
   another pause, and after the user's search for networks it never searched again.
+- The stack's timers no longer follow the clock. Set back by an hour, it held all of them up for an hour,
+  the next search for a cell included; set forward, it ended them all.
 - The phone asks for the end of a PDP context up to five times, 8 s apart, until the network answers.
 - The network may change a running PDP context (MODIFY PDP CONTEXT REQUEST): SAPI, quality, address.
 - The packet channel's quality reports carry the level, its variance, the bit errors and the interference

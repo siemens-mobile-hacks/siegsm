@@ -241,6 +241,29 @@ static void test_pause(void) {
 	assert(left(&cs->timer) == 30);
 }
 
+/* The user sets the clock back in a pause: the search comes in its time all the same. */
+static int clock_moved;
+
+int gettimeofday(struct timeval *restrict tv, void *restrict tz) {
+	struct timespec now;
+
+	(void)tz;
+	clock_gettime(CLOCK_REALTIME, &now);
+	*tv = (struct timeval){.tv_sec = now.tv_sec + clock_moved, .tv_usec = now.tv_nsec / 1000};
+	return 0;
+}
+
+static void test_clock_set_in_pause(void) {
+	start(1, 1);
+	event(GSM322_EVENT_SWITCH_ON);
+	assert(left(&cs->timer) == 30);
+	clock_moved = -3600;
+	assert(left(&cs->timer) == 30);
+	clock_moved = 3600;
+	assert(left(&cs->timer) == 30);
+	clock_moved = 0;
+}
+
 /* The radio comes on again in a pause: layer 1 only reports that nothing is received. */
 static void check_radio_on(void) {
 	unsigned before = scans;
@@ -1150,6 +1173,7 @@ int main(void) {
 	test_search_again();
 	test_pause();
 	test_radio_on_in_pause();
+	test_clock_set_in_pause();
 	test_channels();
 	test_refused_area();
 	test_better_network();
