@@ -115,6 +115,9 @@ void l1_to_idle(void) {
 	l1.drx_wake = l1.drx_monitors = l1.drx_dsp = 0;
 	l1.drx_measured = false;
 	l1.idle_frames = 0;
+	/* Between two paging blocks the receiver is off already: the rest goes on. */
+	l1.idle_rest = l1.rf_off;
+	l1.drx_dsp = l1.rf_off;
 	l1.grant_wait = 0;
 	l1.mode = L1_MODE_IDLE;
 }
@@ -455,8 +458,9 @@ static void on_mid(int irq, void *arg) {
 	l1.ind_tail_seen = l1.ind.tail;
 }
 
-/* Between two searches the receiver is off, as after the stock's scan (A0BB1D7C); the next request
- * waits for it. */
+/* Without a job the receiver and the DSP are off, as after the stock's scan (A0BB1D7C, A098449C), and
+ * the platform sleeps (gsm_l1_sleep_frames()). The next request waits for the RF init, also on a phone
+ * whose supply stays on. */
 #define IDLE_RF_FRAMES 8u
 
 static void idle_frame(unsigned int bank) {
@@ -465,15 +469,20 @@ static void idle_frame(unsigned int bank) {
 		return;
 	}
 	l1_publish_idle(bank);
-	if (l1.rf_off) {
+	if (l1.idle_rest) {
 		if (l1.req.head != l1.req.tail) {
 			l1_rf_power(true);
+			l1.idle_rest = false;
+			l1.drx_dsp = 0;
 			l1.drx_wake = 2;
-			l1.idle_frames = 0;
+		} else {
+			l1_rest_dsp();
 		}
 	} else if (!l1.drx_wake && ++l1.idle_frames > IDLE_RF_FRAMES) {
 		l1_rf_power(false);
 		l1.idle_frames = 0;
+		l1.idle_rest = true;
+		l1.drx_dsp = 1;
 	}
 }
 
@@ -610,8 +619,8 @@ int l1_sched_start(void) {
 	boot_frames = 0;
 	l1.mode = L1_MODE_OFF;
 	l1.rf_init_sent = false;
-	l1.rf_off = false;
-	l1.drx_wake = 0;
+	l1.rf_off = l1.idle_rest = false;
+	l1.drx_wake = l1.drx_dsp = 0;
 	l1_agc_load();
 	l1_sched_scan_reset();
 	l1_neighbour_reset();

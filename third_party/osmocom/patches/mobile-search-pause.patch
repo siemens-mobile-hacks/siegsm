@@ -1,7 +1,7 @@
 mobile: rest between searches without a cell
 
 The end of a search without any cell started the next one at once, for ever. The
-stock waits 20 s first.
+stock waits first: 30 s, or 10 s with its fast search on (EL71 A0D4435C, A0D443FA).
 
 --- a/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
 +++ b/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
@@ -10,7 +10,7 @@ stock waits 20 s first.
  	uint8_t rx_lev);
  
 +/* s without a cell between two searches of all bands, as the stock's */
-+#define SIEGSM_SEARCH_PAUSE	20
++#define SIEGSM_SEARCH_PAUSE	30
 +
  #define SYNC_RETRIES		1
  #define SYNC_RETRIES_SERVING	2

@@ -46,6 +46,7 @@ static unsigned int ccch_block(unsigned int t3, bool combined) {
 
 #define DRX_WAKE        3u    /* frames from the wake to the block: the empty window, the RF init */
 #define DRX_MONITORS    3u    /* monitor windows after a block; the last one's results never come */
+#define REST_FRAMES     457u  /* EL71 A09844BE: 459 without a receive, less the 2 the stock leaves */
 #define DRX_BCCH_FRAMES 6400u /* about 29.5 s: a BCCH block at least every 30 s */
 
 /* The paging plan of layer 23, checked against the cell's SI3 as layer 1 read it since the
@@ -144,6 +145,8 @@ static uint32_t drx_rest(void) {
 uint32_t gsm_l1_sleep_frames(void) {
 	if (l1.drx_dsp || l1_dsp_pending())
 		return 0;
+	if (l1.mode == L1_MODE_IDLE)
+		return l1.idle_rest && !l1.reset_wait && !l1.reset_conf && l1.req.head == l1.req.tail ? REST_FRAMES : 0;
 	for (unsigned int i = 0; i < 3; i++)
 		if (l1.hist[i].serving || l1.hist[i].neighbours)
 			return 0;
@@ -174,8 +177,8 @@ static void drx_wake_up(void) {
 
 /* EL71 A0A6F874: BB_OFF and IDLE once a block is read, where they are safe (gsm-l1-dsp.md fact 30);
  * no IDLE while sound runs, which it can stop for good (A0A763F4, fact 69). */
-static void drx_dsp_idle(void) {
-	if (!drx_active())
+void l1_rest_dsp(void) {
+	if (!l1.idle_rest && !drx_active())
 		l1.drx_dsp = 0;
 	if (l1.drx_dsp == 2u && !l1hw_dsp_idle_ok())
 		l1.drx_dsp = 0;
@@ -200,12 +203,14 @@ void gsm_l1_slept(uint32_t frames) {
 	for (unsigned int i = 0; i < 3; i++)
 		l1.hist[i].serving = l1.hist[i].neighbours = false;
 	l1.rf_off_at -= frames;
+	l1.drx_info.sleeps++;
+	l1.drx_info.frames += frames;
+	if (l1.mode == L1_MODE_IDLE) /* idle_frame() starts the receiver for a request */
+		return;
 	if (!l1.rf_off) /* otherwise drx_wake_up() finds the block */
 		l1.drx_wake = 2;
 	l1_timing_slept(frames);
 	l1_afc_slept(frames);
-	l1.drx_info.sleeps++;
-	l1.drx_info.frames += frames;
 }
 
 void gsm_l1_sleep_info(struct gsm_l1_sleep_info *out) {
@@ -1143,7 +1148,7 @@ void l1_sched_camp_frame(unsigned int bank) {
 	if (l1.dm)
 		dedicated_level();
 	poll_dl_block(false);
-	drx_dsp_idle();
+	l1_rest_dsp();
 	memset(hist, 0, sizeof(*hist));
 
 	/* ---- the next frame's transmit: decided at the frame start (l1_camp_frame_start) ---- */

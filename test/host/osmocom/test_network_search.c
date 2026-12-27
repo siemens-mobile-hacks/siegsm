@@ -222,7 +222,7 @@ static void test_pause(void) {
 	for (unsigned i = 0; i < 3; i++) {
 		unsigned before = scans;
 
-		assert(left(&cs->timer) == 20);
+		assert(left(&cs->timer) == 30);
 		fire(&cs->timer);
 		assert(scans == before + 1);
 	}
@@ -238,7 +238,7 @@ static void test_pause(void) {
 	sim->sim_valid = 0;
 	event(GSM322_EVENT_SWITCH_ON);
 	event(GSM322_EVENT_SIM_REMOVE);
-	assert(left(&cs->timer) == 20);
+	assert(left(&cs->timer) == 30);
 }
 
 /* The cell in service tells its neighbours. */
