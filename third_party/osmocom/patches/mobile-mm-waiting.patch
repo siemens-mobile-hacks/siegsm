@@ -2,15 +2,17 @@ layer23: a request for a connection waits for the location update or the channel
 
 A call, a message or a USSD request in "attempting to update" was refused, although MM started the
 update for it; the user had to ask again after it. The same happened while MM set up or released a
-channel, so also right after a call. The request is kept now and goes on when MM is idle in normal
-service or has a connection. When the update fails, it ends with cause 21, and it is dropped when the
-upper layer gives it up. An emergency call doesn't wait for an update that has not started.
+channel, so also right after a call. When the network had released a connection's channel and the
+cell wasn't selected again yet, it was sent on that channel, and lost: a message then stayed
+"sending". The request is kept now and goes on when MM is idle in normal service or has a
+connection. When the update fails, it ends with cause 21, and it is dropped when the upper layer
+gives it up. An emergency call doesn't wait for an update that has not started.
 
 Against osmocom-bb 168b8c5 after mobile-detach-connection.patch.
 
 --- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
 +++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
-@@ -1043,6 +1043,85 @@
+@@ -1043,6 +1043,93 @@
  	struct osmo_cell_global_id cell;
  } lupd_failed;
  
@@ -27,6 +29,13 @@ Against osmocom-bb 168b8c5 after mobile-detach-connection.patch.
 +{
 +	return mm->state == GSM48_MM_ST_MM_IDLE && !mm->lupd_pending
 +	 && mm->substate == GSM48_MM_SST_ATTEMPT_UPDATE;
++}
++
++/* The channel of the connections is gone; MM is idle when the cell is selected again. */
++static bool gsm48_mm_channel_gone(const struct gsm48_mmlayer *mm)
++{
++	return mm->state == GSM48_MM_ST_MM_CONN_ACTIVE
++	 && mm->ms->rrlayer.state != GSM48_RR_ST_DEDICATED;
 +}
 +
 +static bool gsm48_mm_is_emergency(const struct msgb *msg)
@@ -48,7 +57,8 @@ Against osmocom-bb 168b8c5 after mobile-detach-connection.patch.
 +		 && mm->state != GSM48_MM_ST_MM_CONN_ACTIVE
 +		 && mm->state != GSM48_MM_ST_RR_CONN_RELEASE_NA)
 +			return;
-+		if (gsm48_mm_gmm_updates(mm) && !gsm48_mm_is_emergency(msg))
++		if (gsm48_mm_channel_gone(mm)
++		 || (gsm48_mm_gmm_updates(mm) && !gsm48_mm_is_emergency(msg)))
 +			return;
 +		llist_del(&msg->list);
 +		mm_waited = true;
@@ -96,7 +106,7 @@ Against osmocom-bb 168b8c5 after mobile-detach-connection.patch.
  /* No retry is due: only another cell, T3212 or the user starts the next attempt. */
  static bool gsm48_mm_lupd_gave_up(const struct gsm48_mmlayer *mm)
  {
-@@ -1146,6 +1225,8 @@
+@@ -1146,6 +1233,8 @@
  
  	mm->state = state;
  	mm->substate = substate;
@@ -105,7 +115,7 @@ Against osmocom-bb 168b8c5 after mobile-detach-connection.patch.
  	mobile_prim_ntfy_mm_status(ms, mm->state, mm->substate, mm->mr_substate);
  
  	/* resend detach event, if flag is set */
-@@ -1537,6 +1618,8 @@
+@@ -1537,6 +1626,8 @@
  	LOGP(DMM, LOGL_INFO, "exit Mobility Management process\n");
  
  	/* flush lists */
@@ -114,7 +124,7 @@ Against osmocom-bb 168b8c5 after mobile-detach-connection.patch.
  	while (!llist_empty(&mm->mm_conn)) {
  		conn = llist_entry(mm->mm_conn.next,
  			struct gsm48_mm_conn, list);
-@@ -3444,13 +3527,23 @@
+@@ -3444,13 +3535,23 @@
  	if (msg_type == GSM48_MMCC_EST_REQ && mmh->emergency)
  		emergency = 1;
  
@@ -144,7 +154,7 @@ Against osmocom-bb 168b8c5 after mobile-detach-connection.patch.
  	}
  
  	/* if sim is not updated */
-@@ -3476,7 +3569,6 @@
+@@ -3476,7 +3577,6 @@
  					"attempting to update.\n");
  				cause = 21;
  				goto reject;
@@ -152,7 +162,20 @@ Against osmocom-bb 168b8c5 after mobile-detach-connection.patch.
  			}
  			break;
  		default:
-@@ -3624,28 +3716,11 @@
+@@ -3611,6 +3711,12 @@
+ 	struct gsm48_mmlayer *mm = &ms->mmlayer;
+ 	int rc;
+ 
++	if (gsm48_mm_channel_gone(mm)) {
++		if (gsm48_mm_wait(mm, msg) < 0)
++			return gsm48_mm_init_mm_reject(ms, msg);
++		return 0;
++	}
++
+ 	/* start MM connection by sending data */
+ 	rc = gsm48_mm_init_mm(ms, msg, GSM48_RR_DATA_REQ);
+ 	if (rc)
+@@ -3624,28 +3730,11 @@
  	return 0;
  }
  
@@ -184,7 +207,7 @@ Against osmocom-bb 168b8c5 after mobile-detach-connection.patch.
  	return 0;
  }
  
-@@ -4571,6 +4646,12 @@
+@@ -4571,6 +4660,12 @@
   * state machines
   */
  
@@ -197,7 +220,7 @@ Against osmocom-bb 168b8c5 after mobile-detach-connection.patch.
  /* state trasitions for MMxx-SAP messages from upper layers */
  static struct downstate {
  	uint32_t	states;
-@@ -4603,7 +4684,15 @@
+@@ -4603,7 +4698,15 @@
  	/* 4.2.2.2 Attempt to update / Loc. Upd. needed */
  	{SBIT(GSM48_MM_ST_MM_IDLE), SBIT(GSM48_MM_SST_ATTEMPT_UPDATE) |
  				SBIT(GSM48_MM_SST_LOC_UPD_NEEDED),
@@ -214,7 +237,7 @@ Against osmocom-bb 168b8c5 after mobile-detach-connection.patch.
  
  	{SBIT(GSM48_MM_ST_MM_IDLE), SBIT(GSM48_MM_SST_ATTEMPT_UPDATE) |
  				    SBIT(GSM48_MM_SST_LOC_UPD_NEEDED),
-@@ -4716,13 +4805,13 @@
+@@ -4716,13 +4819,13 @@
  	{SBIT(GSM48_MM_ST_MM_CONN_ACTIVE), ALL_STATES,
  	 GSM48_MMSMS_EST_REQ, gsm48_mm_init_mm_more},
  
@@ -231,7 +254,7 @@ Against osmocom-bb 168b8c5 after mobile-detach-connection.patch.
  	 GSM48_MMSMS_EST_REQ, gsm48_mm_init_mm_wait},
  
  	/* Reject call in other states. */
-@@ -4861,6 +4950,11 @@
+@@ -4861,6 +4964,11 @@
  	struct gsm48_mm_conn *conn;
  	int i, rc;
  

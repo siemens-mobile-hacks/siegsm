@@ -302,6 +302,34 @@ static void test_user_request(void) {
 	assert(services == 1 && requests == 1 && !refusal(1));
 }
 
+/* The network released a connection's channel, and the cell isn't selected again yet: a request made now
+ * goes on after that. */
+static void test_request_after_release(void) {
+	static const int types[] = {GSM48_MMCC_EST_REQ, GSM48_MMSS_EST_REQ, GSM48_MMSMS_EST_REQ};
+
+	for (unsigned i = 0; i < ARRAY_SIZE(types); i++) {
+		one_failed();
+		ask(types[i], 1, false);
+		accepted();
+		assert(services == 1);
+		cs->state = GSM322_CONNECTED_MODE_1;
+		phone->rrlayer.state = GSM48_RR_ST_DEDICATED;
+		llist_first_entry(&mm->mm_conn, struct gsm48_mm_conn, list)->state = GSM48_MMXX_ST_DEDICATED;
+		new_mm_state(mm, GSM48_MM_ST_MM_CONN_ACTIVE, 0);
+		phone->rrlayer.state = GSM48_RR_ST_IDLE;
+		rr_message(gsm48_mm_rel_other, GSM48_RR_REL_IND, RR_REL_CAUSE_NORMAL);
+		msgb_queue_free(&mm->mmxx_upqueue);
+		assert(mm->state == GSM48_MM_ST_MM_CONN_ACTIVE);
+		ask(types[i], 2, false);
+		assert(services == 1 && !refusal(2));
+		cs->state = GSM322_C3_CAMPED_NORMALLY;
+		event(GSM48_MM_EVENT_CELL_SELECTED);
+		osmo_timers_update();
+		assert(services == 2 && !refusal(2) && mm->state == GSM48_MM_ST_WAIT_RR_CONN_MM_CON);
+		assert(llist_empty(&mm_waiting));
+	}
+}
+
 /* Network mode I: GMM's combined procedures instead of MM's own (TS 24.008 4.7.3.2, 4.7.5.2). */
 static void left_to_gmm(void) {
 	start();
@@ -355,6 +383,7 @@ static void test_request_waits_for_channel(void) {
 	ask(GSM48_MMCC_EST_REQ, 1, false);
 	ask(GSM48_MMSMS_EST_REQ, 2, false);
 	assert(services == 1);
+	phone->rrlayer.state = GSM48_RR_ST_DEDICATED;
 	new_mm_state(mm, GSM48_MM_ST_WAIT_OUT_MM_CONN, 0);
 	gsm48_mm_rx_cm_service_acc(phone, NULL);
 	osmo_timers_update();
@@ -577,6 +606,7 @@ int main(void) {
 	test_four_attempts();
 	test_after_t3212();
 	test_user_request();
+	test_request_after_release();
 	test_request_during_gmm();
 	test_request_waits_for_channel();
 	test_periodic();

@@ -208,6 +208,7 @@ static void active(void) {
 	alerting();
 	NETWORK(0x83, GSM48_MT_CC_CONNECT);
 	assert(status().state == L23_CALL_ACTIVE && mm->state == GSM48_MM_ST_MM_CONN_ACTIVE);
+	ms->rrlayer.state = GSM48_RR_ST_DEDICATED;
 	memset(&rr, 0, sizeof(rr));
 }
 
