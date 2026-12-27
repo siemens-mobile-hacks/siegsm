@@ -54,7 +54,8 @@ static void check_channel(uint8_t tn, unsigned int n) {
 	unsigned int idle = tn & 1 ? 12 : 25;
 
 	for (unsigned int f = 0; f < 26; f++)
-		assert(f == idle || sent.f26[f] == n * 4u);
+		assert(f == idle ? !L1_IDLE_FRAME_EMPTY || !sent.f26[f] : sent.f26[f] == n * 4u);
+	assert(!L1_IDLE_FRAME_EMPTY || sent.monitors == n * 96u); /* none in the frame before it either */
 }
 
 static void check_every_phase(void) {

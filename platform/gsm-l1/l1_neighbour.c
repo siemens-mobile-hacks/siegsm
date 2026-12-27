@@ -10,7 +10,7 @@
 
 #include "l1_internal.h"
 
-#define SHIFT      1948u /* ticks the idle frame starts early */
+#define SHIFT      L1_IDLE_SHIFT /* ticks the idle frame starts early */
 #define WINDOWS    11u   /* idle frames until every FCCH has gone by once */
 #define STRONGEST  6u
 #define START_BIAS 6     /* bits, as dsp_fc_get_start_adjusted */
@@ -102,8 +102,10 @@ static bool wanted(void) {
 bool l1_neighbour_quiet(uint32_t next) {
 	if (search.cut)
 		return true;
-	if (to_idle(next) != 1u || !wanted())
+	if (to_idle(next) != 1u)
 		return false;
+	if (!wanted())
+		return L1_IDLE_FRAME_EMPTY && l1.dm_tch && !gsm_l1_half_rate(l1.dm_chan_nr);
 	search.quiet = l1.frames + 1u;
 	return true;
 }

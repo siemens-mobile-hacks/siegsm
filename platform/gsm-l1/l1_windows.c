@@ -305,7 +305,7 @@ uint16_t l1_slots_monitor(unsigned int bank, struct gsm_l1_channel c) {
 }
 
 void l1_slots_monitor_at(unsigned int bank, struct gsm_l1_channel c, uint16_t state) {
-	slots_write(bank, SLOTS_MON, c, L1_MODE_MONITOR, L1_USE_SYNC, state);
+	slots_write(bank, SLOTS_MON, c, L1_MODE_SERVING, L1_USE_SYNC, state);
 }
 
 uint16_t l1_slots_neighbour(unsigned int bank, unsigned int k, struct gsm_l1_channel c) {

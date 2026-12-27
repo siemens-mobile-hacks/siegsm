@@ -207,11 +207,14 @@ static void dtx_order(void) {
 		l1.dtx_on = on;
 }
 
+/* A full-rate channel's idle frame. */
+static bool idle_frame(uint32_t fn) {
+	return !gsm_l1_half_rate(l1.dm_chan_nr) && l1_sacch_age(fn, traffic_phase()) % MF == 13u;
+}
+
 /* EL71 A0BB0B5C: a silent burst stays out; the SACCH's, the SID frame's and the idle frame's never. */
 static bool dtx_skip(uint32_t fn) {
-	bool idle = !gsm_l1_half_rate(l1.dm_chan_nr) && l1_sacch_age(fn, traffic_phase()) % MF == 13u;
-
-	return l1.dtx_on && !idle && !subset_burst(fn) && l1hw_dsp_shared_get(L1_W_DTX_SKIP) != 0;
+	return l1.dtx_on && !idle_frame(fn) && !subset_burst(fn) && l1hw_dsp_shared_get(L1_W_DTX_SKIP) != 0;
 }
 
 bool l1_tch_dtx_used(void) {
@@ -220,7 +223,6 @@ bool l1_tch_dtx_used(void) {
 
 static void measure_burst(uint32_t fn) {
 	struct l1_burst b;
-	bool idle = !gsm_l1_half_rate(l1.dm_chan_nr) && l1_sacch_age(fn, traffic_phase()) % MF == 13u;
 
 	if (fn % SACCH_MF == 13u * traffic_phase()) {
 		if (levels.sub_n) {
@@ -233,7 +235,7 @@ static void measure_burst(uint32_t fn) {
 		}
 		memset(&levels, 0, sizeof(levels));
 	}
-	if (idle || !l1_tch_burst(fn, l1.dm_chan_nr))
+	if (idle_frame(fn) || !l1_tch_burst(fn, l1.dm_chan_nr))
 		return;
 	bool sub = subset_burst(fn);
 	bool sent = sub || (l1.tch_rx.arfcn == l1.cell.arfcn && l1.tch_rx.band == l1.cell.band) ||
@@ -447,7 +449,7 @@ static void access_burst(struct l1_win *w, uint32_t fn) {
 bool l1_tch_frame_step(unsigned int bank) {
 	uint32_t next = l1.fn + 1u;
 	struct l1_mon_hist *hist = &l1.hist[l1.frames % 3u];
-	bool on = l1.tch_phase == 2u;
+	bool on = l1.tch_phase == 2u, empty = L1_IDLE_FRAME_EMPTY && idle_frame(next);
 	struct l1_win *w = l1_win_begin();
 
 	if (on) {
@@ -463,7 +465,7 @@ bool l1_tch_frame_step(unsigned int bank) {
 		return true;
 	}
 	l1_win_frame(w);
-	if (on && l1_tch_burst(next, l1.dm_chan_nr)) {
+	if (on && !empty && l1_tch_burst(next, l1.dm_chan_nr)) {
 		/* Retain the carrier of the frame reported to layer 23 across a retune. */
 		l1.tch_rx = l1.dm_carrier;
 		if (l1_sacch_age(next, traffic_phase()) == 0)
@@ -482,7 +484,7 @@ bool l1_tch_frame_step(unsigned int bank) {
 			l1_win_tx(w, l1_high_band(l1.dm_carrier.band), l1.dm_ta, true);
 	}
 	if (on) {
-		if (!l1_neighbour_quiet(next)) {
+		if (!l1_neighbour_quiet(next) && !empty) {
 			l1_dedicated_slots(bank, false);
 			l1_win_monitor(w);
 		}

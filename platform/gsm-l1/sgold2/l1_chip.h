@@ -89,3 +89,7 @@
 #define L1_CPU_FULL_ON_AIR 0
 /* The stock fills them too; not changed here yet. */
 #define L1_FILL_UPLINK 0
+/* A call's idle frame is one like the others (gsm-l1.md fact 23). */
+#define L1_IDLE_FRAME_EMPTY 0
+/* How early a neighbour's idle frame starts (gsm-l1.md, "Neighbours during a call"). */
+#define L1_IDLE_SHIFT 1948u

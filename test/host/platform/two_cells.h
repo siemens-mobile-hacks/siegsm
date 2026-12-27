@@ -61,7 +61,7 @@ static struct {
 } air;
 
 static struct {
-	unsigned normal, access, blocks;
+	unsigned normal, access, blocks, monitors;
 	uint8_t ta, pcl;
 	unsigned t3[51], f26[26];
 } sent;
@@ -448,6 +448,7 @@ static void frame(void) {
 	air.start += air.length;
 	air.length = FRAME;
 	air.measured = run.mon_arfcn;
+	sent.monitors += run.mon_arfcn != 0;
 	run = next;
 	if (run.rf_reset)
 		air.initialised = false;
