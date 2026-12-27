@@ -7,6 +7,7 @@ SieGSM's API (`include/siegsm/`) and port (`include/siegsm/port/`), as versioned
 
 First versioned API: SieGSM no longer depends on FW89 or NuttX.
 
+- The log no longer has the SIM's ICCID and IMSI.
 - `siegsm/l23/osmo_l23_call.h`: a second number can be dialled while the only call is held. New states
   `L23_CALL_DIALING_HELD` and `L23_CALL_ALERTING_HELD`; `L23_CALL_HELD` carries the cause when the second
   number wasn't reached.

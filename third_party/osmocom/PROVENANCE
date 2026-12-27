@@ -136,6 +136,7 @@ osmocom-bb src/host/layer23, every build:
   mobile-imsi-length.patch         an IMSI shorter than its file is accepted, an empty one detaches the
                                    card
   mobile-key-number.patch          the ciphering key's number changes with the key
+  mobile-number-log.patch          the ICCID and the IMSI are not logged
   mobile-no-a5-2.patch             no A5/2 (3GPP TS 43.020) and no railway bands in the support
                                    defaults. test/emu/telephony.py --both decodes the classmarks
                                    on the air (common/support.c, as the next three)
@@ -161,6 +162,7 @@ osmocom-bb src/host/layer23, every build:
   mobile-combined-update.patch     location updating and IMSI detach left to GMM in network mode I
   mobile-mm-waiting.patch          a call, a message or USSD waits for the location update that it starts
                                    or for the channel, instead of being refused (mobile/gsm48_mm.c)
+  mobile-number-log-mm.patch       the IMSI is not logged (mobile/gsm48_mm.c)
   mobile-plmn-sim-insert.patch     a SIM inserted again after it was removed, or not read at the
                                    start, starts the PLMN selection (mobile/gsm322.c, as the next
                                    twelve)
