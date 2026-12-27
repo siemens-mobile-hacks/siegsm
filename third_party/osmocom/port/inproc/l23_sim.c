@@ -43,6 +43,7 @@ static struct sim_code {
 } code_pending;
 static struct l23_fdn_change *change_pending;
 static bool insert_pending;
+static bool look_pending, look_all;
 static bool pin_lost;
 static bool suspended, detaching;
 static bool refresh_due;
@@ -419,6 +420,8 @@ static int wake_read(struct osmo_fd *ofd, unsigned int what) {
 	pin_lost = false;
 	insert = insert_pending;
 	insert_pending = false;
+	bool look = look_pending, all = look_all;
+	look_pending = look_all = false;
 	bool changed = refresh_due;
 	sms_dispatch(llist_empty(&ms_list) ? NULL :
 	        llist_first_entry(&ms_list, struct osmocom_ms, entity));
@@ -431,6 +434,11 @@ static int wake_read(struct osmo_fd *ofd, unsigned int what) {
 	if (change)
 		l23_fdn_change_run(off || llist_empty(&ms_list) ? NULL :
 		        llist_first_entry(&ms_list, struct osmocom_ms, entity), change);
+	if (off)
+		l23_look_stop();
+	else if (look)
+		l23_look_run(llist_empty(&ms_list) ? NULL :
+		        llist_first_entry(&ms_list, struct osmocom_ms, entity), all);
 	if (llist_empty(&ms_list)) {
 		pthread_mutex_lock(&pin_mutex);
 		detaching = false;
@@ -572,6 +580,24 @@ void osmo_l23_sim_pin_lost(void) {
 		(void)eventfd_write(wake_fd, 1);
 	}
 	pthread_mutex_unlock(&pin_mutex);
+}
+
+int osmo_l23_sim_look(bool all) {
+	int ret;
+
+	if (wake_fd < 0)
+		return -ENOTCONN;
+	if (on_call())
+		return -EBUSY;
+	pthread_mutex_lock(&pin_mutex);
+	ret = eventfd_write(wake_fd, 1) == 0 ? 0 : -EIO;
+	if (ret == 0) {
+		look_pending = true;
+		look_all |= all;
+		l23_look_queued();
+	}
+	pthread_mutex_unlock(&pin_mutex);
+	return ret;
 }
 
 int osmo_l23_sim_insert(void) {

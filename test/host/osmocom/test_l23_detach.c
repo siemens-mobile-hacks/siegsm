@@ -26,6 +26,14 @@ struct l23_fdn_change;
 void l23_fdn_change_run(struct osmocom_ms *ms, struct l23_fdn_change *c) { (void)ms; (void)c; abort(); }
 
 static struct osmocom_ms phone;
+static int looks, looks_nobody, looks_stopped;
+void l23_look_queued(void) {}
+void l23_look_stop(void) { looks_stopped++; }
+void l23_look_run(struct osmocom_ms *ms, bool all) {
+	assert(all);
+	looks += ms == &phone;
+	looks_nobody += !ms;
+}
 static struct osmo_fd *wake;
 static int removes, inserts;
 
@@ -394,7 +402,22 @@ int main(void) {
 	assert(!osmo_l23_sim_detaching());
 	osmo_l23_sim_resume();
 	dispatch();
+	assert(!osmo_l23_sim_look(true));
+	dispatch();
+	assert(looks_nobody == 1);
+	int stopped = looks_stopped;
+	osmo_l23_sim_suspend();
+	dispatch();
+	assert(looks_stopped == stopped + 1);
+	osmo_l23_sim_resume();
+	dispatch();
 	llist_add(&phone.entity, &ms_list);
+	assert(!osmo_l23_sim_look(true));
+	dispatch();
+	call = L23_CALL_ACTIVE;
+	assert(osmo_l23_sim_look(true) == -EBUSY);
+	call = L23_CALL_NONE;
+	assert(looks == 1);
 	phone.started = phone.subscr.sim_valid = true;
 	sim_sms();
 	copy_sms();

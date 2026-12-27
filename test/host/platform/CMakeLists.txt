@@ -47,8 +47,10 @@ siegsm_l1_test(test_l1_level "${l1}/l1_level.c")
 siegsm_l1_test(test_l1_stop "${l1}/gsm_l1.c")
 siegsm_l1_test(test_sim_pps "${siegsm_root}/platform/sim/pps.c")
 siegsm_l1_test(test_sim_recovery "${siegsm_root}/platform/sim/card.c"
-	"${siegsm_root}/platform/sim/pps.c")
-siegsm_l1_test(test_sim_chv)
+	"${siegsm_root}/platform/sim/pps.c" "${siegsm_root}/platform/sim/sim_info.c")
+siegsm_l1_test(test_sim_chv "${siegsm_root}/platform/sim/sim_info.c")
 siegsm_l1_test(test_sim_pin_replay "${siegsm_root}/platform/sim/card.c"
-	"${siegsm_root}/platform/sim/pps.c")
+	"${siegsm_root}/platform/sim/pps.c" "${siegsm_root}/platform/sim/sim_info.c")
+siegsm_l1_test(test_sim_info "${siegsm_root}/platform/sim/card.c"
+	"${siegsm_root}/platform/sim/pps.c" "${siegsm_root}/platform/sim/sim_info.c")
 siegsm_l1_test(test_stk "${siegsm_root}/src/stk.c" "${siegsm_root}/src/sms.c")

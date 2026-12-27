@@ -7,6 +7,7 @@
  */
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 /* osmo_l23_sim_init() runs in layer23's thread, from the L1CTL transport's layer2_open(). */
@@ -50,6 +51,15 @@ int osmo_l23_sim_insert(void);
  * phone leaves the network, reads the whole card again and registers. The card isn't reset, so no
  * PIN is needed. 0: queued; -EBUSY: during a call; -ENOTCONN: no app running. Any thread. */
 int osmo_l23_sim_refresh(void);
+
+/* Reads the card's files for siegsm/sim_info.h, all of them again or only those that nobody has read
+ * yet: its data, the network lists, and every record of the messages, the contacts and the other
+ * number lists, to count them. File after
+ * file in the queue of all SIM jobs, between a registration's and never during a call, which ends it.
+ * Files that need the PIN are left out until it was given. 0: queued, or going on already; -EBUSY:
+ * during a call; -ENOTCONN: no app running. Any thread, as the question whether it goes on. */
+int osmo_l23_sim_look(bool all);
+bool osmo_l23_sim_looking(void);
 
 /* The card was reset and has no accepted PIN any more (sim_take_pin_lost()): a card that was read
  * asks for its PIN again. Any thread. */
