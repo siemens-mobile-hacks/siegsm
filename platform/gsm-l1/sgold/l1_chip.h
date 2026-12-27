@@ -78,3 +78,5 @@
 
 /* The running clock's cap is lifted while the radio is on (S65 v58's trace, doc/hw/sgold-s66-clocks.md). */
 #define L1_CPU_FULL_ON_AIR 1
+/* No uplink block of a signalling channel stays empty (gsm-l1-sgold.md, "Signalling channels"). */
+#define L1_FILL_UPLINK 1

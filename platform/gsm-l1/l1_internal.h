@@ -9,6 +9,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #include <siegsm/port/l1hw.h>
 #include <siegsm/port/os.h>
@@ -320,6 +321,9 @@ struct l1_tx_slot {
 	uint8_t next[GSM_L1_BLOCK_BYTES];
 	bool written; /* the words are in the shared RAM, the command is not sent yet */
 	bool active;
+	bool used;        /* layer 2 has sent a block on this channel */
+	bool fill;        /* the pending block is layer 1's own */
+	bool unconfirmed; /* the active one is: layer 2 waits for no confirmation */
 	uint32_t last_fn;
 	uint8_t block[GSM_L1_BLOCK_BYTES];
 };
@@ -752,6 +756,14 @@ void l1_camp(void);
 void l1_queue_data(const struct gsm_l1_msg *m);
 void uplink_tch(void);
 void l1_tch_downlink(void);
+/* LAPDm's, without a SACCH header. */
+static inline void l1_fill_frame(uint8_t block[GSM_L1_BLOCK_BYTES]) {
+	memset(block, 0x2b, GSM_L1_BLOCK_BYTES);
+	block[0] = 1;
+	block[1] = 3;
+	block[2] = 1;
+}
+void l1_fill_uplink(struct l1_tx_slot *slot); /* a block of layer 1's own where layer 2 has none */
 void l1_block_started(struct l1_tx_slot *slot, uint32_t last_fn);
 void l1_camp_frame_tx(void);    /* the frame start before an uplink block: it goes to the DSP */
 void l1_camp_frame_start(void); /* the mid-frame interrupt's first part: the uplink the next frame carries */

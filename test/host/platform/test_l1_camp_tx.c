@@ -8,9 +8,10 @@
 #include "fake_neighbour.h"
 struct l1_sched_state l1;
 static int writes, commands;
-static uint8_t sent[2], control_header[2];
+static uint8_t sent[2], control_header[2], control_block[GSM_L1_BLOCK_BYTES];
 void l1_dsp_ul_block(const uint8_t block[GSM_L1_BLOCK_BYTES]) {
 	memcpy(control_header, block, sizeof(control_header));
+	memcpy(control_block, block, sizeof(control_block));
 	if (writes < 2)
 		sent[writes] = block[0];
 	writes++;
@@ -127,7 +128,7 @@ static int check_slot(bool eight, unsigned int sub, unsigned int dcch, unsigned 
 	l1.tx_level = 10;
 	l1.dm_ta = 4;
 	writes = commands = 0;
-	for (l1.fn = 101; l1.fn < 203; l1.fn++) {
+	for (l1.fn = 101; l1.fn < 202; l1.fn++) {
 		l1_camp_frame_tx();
 		if (l1.fn + 2 == 102 + acch && (control_header[0] != 9 || control_header[1] != 4))
 			return 1;
@@ -135,7 +136,8 @@ static int check_slot(bool eight, unsigned int sub, unsigned int dcch, unsigned 
 		    l1.tx_acch.active != (l1.fn + 1 >= 102 + acch))
 			return 1;
 	}
-	return writes != 2 || commands != 2;
+	int blocks = 2 + L1_FILL_UPLINK; /* the channel's own comes twice */
+	return writes != blocks || commands != blocks;
 }
 
 static int check_burst(bool late) {
@@ -153,6 +155,47 @@ static int check_burst(bool late) {
 		l1_camp_frame_tx();
 	return writes != 2 || commands != 2 || sent[0] != 3 || sent[1] != 1 ||
 	       l1.tx_dcch.pending || l1.tx_dcch.queued;
+}
+
+/* The stocks leave no uplink block of a signalling channel empty (../../../platform/gsm-l1/sgold/l1_chip.h):
+ * fill frames, and the last measurement report on the SACCH. Not before layer 2's first block, and
+ * without a confirmation. */
+static int check_fill(void) {
+	static const uint8_t report[] = {1, 3, 0x49, 6, 0x15, 42};
+	l1 = (struct l1_sched_state){.mode = L1_MODE_CAMP, .have_fn = true, .dm = true, .dsp_ready = true,
+	                             .dm_sdcch8 = true, .dm_chan_nr = 0x40, .dm_ta = 3};
+	struct gsm_l1_msg m = {.type = GSM_L1_DATA_REQ, .data_req.chan_nr = l1.dm_chan_nr};
+	unsigned int blocks = 0, wrong = 0;
+
+	confirmations = commands = 0;
+	for (l1.fn = 0; l1.fn < 408; l1.fn++) {
+		int before = commands;
+
+		if (l1.fn == 90) {
+			m.data_req.block[0] = 0x3f;
+			l1_queue_data(&m);
+			m.data_req.link_id = GSM_L1_LINK_SACCH;
+			memcpy(m.data_req.block + 2, report, sizeof(report));
+			l1_queue_data(&m);
+		}
+		l1_camp_frame_tx();
+		l1_camp_frame_start();
+		if (commands == before)
+			continue;
+		unsigned int t3 = (l1.fn + 1) % 51;
+		if (++blocks == 1 && (t3 != 15 || control_block[0] != 0x3f))
+			wrong++;
+		if (blocks > 1 && t3 == 15 && (memcmp(control_block, (uint8_t[]){1, 3, 1, 0x2b}, 4) || control_block[22] != 0x2b))
+			wrong++;
+		if (t3 == 47 && (control_block[1] != 3 || memcmp(control_block + 2, report, sizeof(report))))
+			wrong++;
+	}
+	/* From frame 102: six blocks of the channel and three of its SACCH, of which layer 2 sent one each. */
+	if (wrong || blocks != (L1_FILL_UPLINK ? 9u : 2u) || confirmations != 2) {
+		fprintf(stderr, "uplink fill: %u blocks, %u wrong, %u confirmed\n", blocks, wrong, confirmations);
+		return 1;
+	}
+	return 0;
 }
 
 /* A block queued in the middle of its four frames waits for the next one: the DSP sends four bursts
@@ -175,7 +218,7 @@ static int check_late_block(void) {
 			if (l1.tx_kind == L1_TX_BLOCK && !windows++)
 				first = l1.fn + 1;
 		}
-		if (windows != 4 || commands != 1 || first % 51 != start) {
+		if (!commands || commands > 1 + L1_FILL_UPLINK || windows != 4u * (unsigned)commands || first % 51 != start) {
 			fprintf(stderr, "block queued %u frames late: %u windows from T3 %u\n", late, windows, first % 51);
 			return 1;
 		}
@@ -659,6 +702,7 @@ static int check_facch_schedule(void) {
 int main(void) {
 	int errors = check_burst(false) + check_burst(true) + check_facch() + check_sync_rules();
 	errors += check_late_block();
+	errors += check_fill();
 	errors += check_sacch_signalling();
 	errors += check_sacch_result();
 	errors += check_report_snapshot();

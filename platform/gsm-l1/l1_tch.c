@@ -356,10 +356,7 @@ static bool facch_due(uint32_t fn) {
  * without a transmit request. */
 static void fill_facch(void) {
 	uint8_t fill[GSM_L1_BLOCK_BYTES];
-	memset(fill, 0x2b, sizeof(fill));
-	fill[0] = 1;
-	fill[1] = 3;
-	fill[2] = 1;
+	l1_fill_frame(fill);
 	l1_dsp_tch_ul(fill, L1_W_TCH_UL_FACCH);
 }
 
@@ -383,6 +380,7 @@ void uplink_tch(void) {
 	/* A0BAE506 starts a complete reception period. SieGSM can have
 	 * no new report queued at this preparation opportunity. */
 	l1.tch_sacch_started = true;
+	l1_fill_uplink(&l1.tx_acch);
 	if (l1.tx_acch.pending && !l1.tx_acch.active && !l1.ho.access) {
 		l1_tx_sacch_header(l1.tx_acch.block);
 		l1_dsp_tch_ul(l1.tx_acch.block, L1_W_TCH_UL_SACCH);

@@ -87,3 +87,5 @@
 
 /* A lower cap of the running clock holds in the camp (../sgold/l1_chip.h). */
 #define L1_CPU_FULL_ON_AIR 0
+/* The stock fills them too; not changed here yet. */
+#define L1_FILL_UPLINK 0
