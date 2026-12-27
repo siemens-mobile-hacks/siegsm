@@ -189,11 +189,12 @@ included on their own.
 | `siegsm/l1.h` | layer 1 lifecycle: `l1_start`, `l1_stop`, radio on/off (`l1_radio`, `l1_radio_off` with a limit for the detach, `l1_radio_set`, `l1_radio_initial`, `l1_radio_on`), tries left of the PIN, PIN2 and their PUKs and whether the PIN is on (`l1_pin_tries`, `l1_pin_on`), reports |
 | `siegsm/gsm_l1.h` | layer 1's own API (cells, measurements, channels, temperature state, SIM access through layer 1) |
 | `siegsm/sim.h` | SIM card: start, stop, APDU exchange, status with the ATR, preparing a reset |
+| `siegsm/sim_info.h` | What is known of the SIM card and how its line has worked, for a diagnostics screen |
 | `siegsm/l23/osmo_l23_status.h` | registration state |
 | `siegsm/l23/osmo_l23_call.h` | calls: dial, answer, hang up, hold, DTMF, call waiting, multiparty, emergency numbers, re-establishment after a radio link failure |
 | `siegsm/l23/osmo_l23_sms.h`, `siegsm/sms.h` | SMS send/receive callbacks, store-on-SIM, the UTF-8 ↔ GSM 7-bit/UCS-2 codec and splitting |
 | `siegsm/l23/osmo_l23_ussd.h`, `siegsm/ussd.h` | USSD requests and replies |
-| `siegsm/l23/osmo_l23_sim.h` | PIN and PUK entry, changing them, SIM SMS records |
+| `siegsm/l23/osmo_l23_sim.h` | PIN and PUK entry, changing them, SIM SMS records, reading the card again for `sim_info.h` |
 | `siegsm/l23/osmo_l23_waiting.h` | what waits in the network's mailboxes, on the SIM |
 | `siegsm/l23/osmo_l23_fdn.h` | fixed dialling: whether the SIM allows a number, switching it, its list |
 | `siegsm/l23/osmo_l23_apn.h` | the access point with user and password |

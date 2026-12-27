@@ -1541,6 +1541,52 @@ static void camp_at_rest(bool fixed) {
 	level_word = 0x100;
 }
 
+/* EL71 A098449C, A09844BE: without a job the receiver and the DSP go off, then the platform may
+ * sleep; the next search finds the receiver initialised, also on a phone whose supply stays on. */
+static void check_idle_sleep(bool fixed) {
+	struct gsm_l1_msg scan = {.type = GSM_L1_PM_REQ, .pm_req.band = GSM_L1_BAND_ANY};
+
+	camp_at_rest(fixed);
+	l1_to_idle();
+	dsp_sends = 0;
+	unsigned frames = 0;
+	while (!gsm_l1_sleep_frames()) {
+		(void)rest_frames(1);
+		assert(++frames < 16);
+	}
+	assert(frames > 8 && supply.switched == fixed);
+	assert(dsp_sends == 2 && dsp_sent[0] == L1_CMD_BB_OFF && dsp_sent[1] == L1_CMD_IDLE);
+	for (unsigned i = 0; i < 20; i++) {
+		assert(gsm_l1_sleep_frames() == 457);
+		gsm_l1_slept(i & 1u ? 457 : 30);
+		(void)rest_frames(1);
+	}
+	assert(dsp_sends == 2 && !supply.rf_inits);
+
+	/* A reset is confirmed, and a request taken, before the next sleep. */
+	l1.reset_wait = 2;
+	assert(!gsm_l1_sleep_frames());
+	l1.reset_wait = 0;
+	scans = 0;
+	assert(l1_ring_put(&l1.req, &scan));
+	assert(!gsm_l1_sleep_frames());
+	for (frames = 0; !scans; frames++) {
+		assert(frames < 4);
+		(void)rest_frames(1);
+		assert(scans || !gsm_l1_sleep_frames());
+	}
+	assert(supply.switched && supply.rf_inits == 1);
+
+	/* Sound keeps the DSP from its IDLE: only BB_OFF. */
+	camp_at_rest(fixed);
+	l1_to_idle();
+	dsp_sends = 0;
+	sound = true;
+	(void)rest_frames(20);
+	assert(dsp_sends == 1 && dsp_sent[0] == L1_CMD_BB_OFF);
+	sound = false;
+}
+
 /* EL71 A0A6F874, A0A6F9FA, A0A6FBA4: between two paging blocks the receiver and the DSP rest, the
  * neighbours are measured at every other wake-up, and whatever comes finds the receiver ready. */
 static void check_rest(void) {
@@ -1626,6 +1672,8 @@ static void check_rest(void) {
 	assert(l1_ring_put(&l1.req, &scan));
 	(void)rest_frames(4);
 	assert(scans == 1 && supply.switched && supply.rf_inits == 1);
+	check_idle_sleep(false);
+	check_idle_sleep(true);
 	memset(&supply, 0, sizeof(supply));
 	early_there = block_there = false;
 }

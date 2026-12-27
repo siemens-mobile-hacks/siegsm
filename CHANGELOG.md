@@ -7,6 +7,11 @@ SieGSM's API (`include/siegsm/`) and port (`include/siegsm/port/`), as versioned
 
 First versioned API: SieGSM no longer depends on FW89 or NuttX.
 
+- Added `siegsm/sim_info.h`: `sim_info()` tells what passed between the phone and the SIM card: its
+  files, the PINs' tries, the line's failures and repairs, the status words. A firmware's build adds
+  `platform/sim/sim_info.c` next to `card.c`. `osmo_l23_sim_look()` in `siegsm/l23/osmo_l23_sim.h`
+  reads the card's files again for it.
+- The log no longer has the SIM's ICCID and IMSI.
 - `siegsm/l23/osmo_l23_call.h`: a second number can be dialled while the only call is held. New states
   `L23_CALL_DIALING_HELD` and `L23_CALL_ALERTING_HELD`; `L23_CALL_HELD` carries the cause when the second
   number wasn't reached.
@@ -174,6 +179,15 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
   searches; a port that returns false keeps it on. Added `l1hw_dsp_idle_ok()`: false while anyone but
   layer 1 uses the DSP. `struct gsm_l1_sleep_info` has `rounds`, `rf_off`
   and `rf_off_frames`.
+- `gsm_l1_sleep_frames()` also gives frames while layer 1 has no job (no cell, no SIM): the receiver and
+  the DSP are off then, and the transceiver is initialised again before the next request. The pause
+  between two searches without a cell is the stock's 30 s (was 20 s).
+- The search for a cell cuts its frames as the stock does: never one shorter than 2500 ticks, and in step
+  with the cell only after a good SCH. Before, one bad SCH made all later tries of that search fail too.
+- The radio switched on again between two searches without a cell searches at once. Before, it waited
+  another pause, and after the user's search for networks it never searched again.
+- The stack's timers no longer follow the clock. Set back by an hour, it held all of them up for an hour,
+  the next search for a cell included; set forward, it ended them all.
 - The phone asks for the end of a PDP context up to five times, 8 s apart, until the network answers.
 - The network may change a running PDP context (MODIFY PDP CONTEXT REQUEST): SAPI, quality, address.
 - The packet channel's quality reports carry the level, its variance, the bit errors and the interference

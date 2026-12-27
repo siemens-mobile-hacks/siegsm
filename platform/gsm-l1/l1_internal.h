@@ -306,7 +306,6 @@ enum l1_fbsb_phase {
 	L1_FBSB_FC_PREP,
 	L1_FBSB_FC_WAIT_CMD,
 	L1_FBSB_FC_WAIT,
-	L1_FBSB_SCH_WAIT,
 	L1_FBSB_SCH_RX,
 	L1_FBSB_SCH_READ,
 };
@@ -435,10 +434,8 @@ struct l1_sched_state {
 	uint32_t fc_clock;       /* ticks of the search so far, to this frame's start */
 	uint32_t fc_length;      /* this frame's */
 	uint32_t fc_from;        /* fc_clock where the try's window began */
-	uint32_t fc_waited;      /* ticks spent waiting for the next SCH, not counted */
 	unsigned int sch_tries;
 	unsigned int sch_reads; /* interrupts since the SCH frame was cut */
-	unsigned int sch_wait;  /* interrupts before a late SCH window goes out */
 	bool fc_sent;
 	bool rf_init_sent; /* an RF init window went out since the start: later ones send .again */
 	uint16_t fcch[5];
@@ -470,6 +467,7 @@ struct l1_sched_state {
 	bool rf_off;          /* the receiver's supply is off: no window until drx_wake has run */
 	uint32_t rf_off_at;
 	uint8_t idle_frames;
+	bool idle_rest;       /* no job: receiver and DSP off until a request, and the sleep may run */
 	uint8_t drx_monitors; /* monitor windows still to go after a block */
 	uint32_t drx_win_fn;  /* the frame the window published last runs in */
 	bool drx_win_empty;   /* and whether it carries nothing */
@@ -642,10 +640,12 @@ static inline bool l1_level_counts(struct gsm_l1_channel c) {
 }
 
 void l1_rf_power(bool on);
+void l1_rest_dsp(void);
 
 /* No request is taken while the receiver is off or starting: each finds it ready. */
 static inline bool l1_rf_waking(void) {
-	return (l1.mode == L1_MODE_CAMP || l1.mode == L1_MODE_IDLE) && (l1.rf_off || l1.drx_wake);
+	return (l1.mode == L1_MODE_CAMP || l1.mode == L1_MODE_IDLE) &&
+	       (l1.rf_off || l1.drx_wake || l1.idle_rest);
 }
 
 static inline void l1_frame_length(uint32_t ticks) {

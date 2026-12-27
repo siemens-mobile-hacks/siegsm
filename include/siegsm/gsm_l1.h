@@ -687,7 +687,8 @@ void gsm_l1_rx_info(struct gsm_l1_rx_info *out);
  * reorganisation) and a BCCH block every 30 s (TS 45.008 6.6.1), measuring in the frames right
  * after each block; the frames between carry empty windows. After a sleep it publishes an empty
  * window, then the RF init, then the block's first receive, as the stock does
- * (doc/hw/clocks.md fact 39). IRQ masked, from the idle thread:
+ * (doc/hw/clocks.md fact 39). Without a job (between two searches, no SIM) the receiver and the DSP
+ * are off and only a request ends the rest. IRQ masked, from the idle thread:
  * gsm_l1_sleep_frames(): how many frame interrupts, from the next one on, may go by without
  * layer 1 (the empty window it published last runs in the next frame); 0 when not now.
  * gsm_l1_slept(): right after the sleep, the frame interrupts that went by.

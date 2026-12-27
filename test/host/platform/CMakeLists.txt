@@ -57,8 +57,10 @@ siegsm_l1_test(test_l1_sgold_radio "${l1}/sgold/l1_radio.c" "${l1}/sgold/l1_dsp_
 set(SIEGSM_TEST_CHIP "${chip}")
 siegsm_l1_test(test_sim_pps "${siegsm_root}/platform/sim/pps.c")
 siegsm_l1_test(test_sim_recovery "${siegsm_root}/platform/sim/card.c"
-	"${siegsm_root}/platform/sim/pps.c")
-siegsm_l1_test(test_sim_chv)
+	"${siegsm_root}/platform/sim/pps.c" "${siegsm_root}/platform/sim/sim_info.c")
+siegsm_l1_test(test_sim_chv "${siegsm_root}/platform/sim/sim_info.c")
 siegsm_l1_test(test_sim_pin_replay "${siegsm_root}/platform/sim/card.c"
-	"${siegsm_root}/platform/sim/pps.c")
+	"${siegsm_root}/platform/sim/pps.c" "${siegsm_root}/platform/sim/sim_info.c")
+siegsm_l1_test(test_sim_info "${siegsm_root}/platform/sim/card.c"
+	"${siegsm_root}/platform/sim/pps.c" "${siegsm_root}/platform/sim/sim_info.c")
 siegsm_l1_test(test_stk "${siegsm_root}/src/stk.c" "${siegsm_root}/src/sms.c")

@@ -64,6 +64,13 @@ unsigned l23_fdn_written(unsigned record, const uint8_t *data, size_t n);
 void l23_fdn_switched(bool on);
 void l23_fdn_unsure(void);
 
+/* l23_look.c: reads the card's files for siegsm/sim_info.h, all or those not known yet; ms NULL: no phone
+ * to read with. */
+struct osmocom_ms;
+void l23_look_run(struct osmocom_ms *ms, bool all);
+void l23_look_queued(void);
+void l23_look_stop(void); /* GSM is turned off */
+
 /* l23_fdn_edit.c. A job's end is told on layer23's thread. */
 struct osmocom_ms;
 struct l23_fdn_change;

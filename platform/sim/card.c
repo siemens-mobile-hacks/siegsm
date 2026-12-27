@@ -22,6 +22,7 @@
 #include <siegsm/sim.h>
 
 #include "pps.h"
+#include "record.h"
 
 /* Timeouts: the ATR's first byte comes within 40 000 clocks of the reset (12.3 ms at 3.25 MHz;
  * the stock waits 13.8 ms); its other bytes within 9600 ETU of each other (ISO 7816-3 8.2); the
@@ -293,6 +294,7 @@ static int attempt(struct sim_atr *atr, uint8_t *tries, bool *extra) {
 	status.classes = 0;
 	status.first_byte_us = 0;
 	status.etu = SIMHW_ETU_DEFAULT;
+	sim_record_parity(simhw_parity_errors());
 	status.supply = simhw_activate();
 	etu_us = simhw_etu_us();
 	ret = atr_read(atr);
@@ -334,6 +336,7 @@ static int attempt(struct sim_atr *atr, uint8_t *tries, bool *extra) {
 	status.con = d.con;
 	if (ret == 0)
 		simhw_error_signal(true);
+	sim_record_attempt(ret == 0);
 	return ret;
 }
 
@@ -372,6 +375,7 @@ static int power_up(struct sim_atr *atr) {
 	characteristics = 0;
 	if (up)
 		activations++;
+	sim_record_start(&status);
 	log_change();
 	return ret;
 }
@@ -436,6 +440,7 @@ void sim_stop(void) {
 	lock_take();
 	if (!resetting) {
 		simhw_off();
+		sim_record_stop();
 		stopped(0);
 	}
 	siegsm_mutex_unlock(&lock);
@@ -612,6 +617,7 @@ static int transfer(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max) 
 		goto out;
 	}
 out:
+	sim_record_exchange(apdu, len, resp, ret, nulls, (uint32_t)(siegsm_time_us() - start));
 	if (ret < 0)
 		apdu_failed(apdu, ret, step, out, nulls, start, last);
 	return ret;
@@ -673,9 +679,23 @@ int sim_clock_poll(void) {
 	if (stop) {
 		simhw_clock_stop((characteristics & CLOCK_HIGH) != 0);
 		clock_stopped = true;
+		sim_record_clock_stop();
 	}
 	siegsm_mutex_unlock(&lock);
 	return stop ? -1 : (int)CLOCK_IDLE_MS;
+}
+
+void sim_info(struct sim_info *out) {
+	struct simhw_counters c;
+
+	sim_record_read(out);
+	simhw_counters(&c);
+	out->parity += c.parity;
+	out->overruns = c.line_overruns + c.ring_overruns;
+	out->up &= up;
+	out->clock_stopped = clock_stopped;
+	/* The record's: a reset to repair clears card.c's until the next SELECT. */
+	out->pin_open = out->up && ((out->characteristics & CHV1_OFF) != 0 || chv1_known);
 }
 
 /* A directory's answer to STATUS or to the GET RESPONSE after its SELECT. */
@@ -860,6 +880,7 @@ static int recover(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max, i
 	for (unsigned int n = 1; !resetting && n <= RECOVER_TRIES && repeatable(apdu[1]); n++) {
 		int r;
 
+		sim_record_reset(ret);
 		simhw_off();
 		siegsm_msleep(RETRY_MS);
 		r = power_up(&atr);
@@ -953,8 +974,11 @@ int sim_apdu(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max) {
 	}
 	exchange(true);
 	ret = transfer(apdu, len, resp, max);
-	if (!resetting && (ret == -ETIMEDOUT || ret == -EIO))
+	if (!resetting && (ret == -ETIMEDOUT || ret == -EIO)) {
+		sim_record_failed(apdu, ret);
 		ret = recover(apdu, len, resp, max, ret);
+		sim_record_repair(ret >= 0, up);
+	}
 	if (chv1_command(apdu) && (ret < 2 || !status_ok(resp[ret - 2])) && !chv1_stands(apdu[1], resp, ret))
 		chv1_forget();
 	if (ret >= 2) {

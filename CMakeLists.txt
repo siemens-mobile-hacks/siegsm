@@ -22,7 +22,7 @@ set(SIEGSM_L1_CHIP sgold2 CACHE STRING "The baseband of layer 1: sgold2 or sgold
 file(GLOB SIEGSM_L1_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/gsm-l1/*.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/platform/gsm-l1/${SIEGSM_L1_CHIP}/*.c")
 set(SIEGSM_L1_SOURCES ${SIEGSM_L1_SOURCES} "${CMAKE_CURRENT_SOURCE_DIR}/platform/sim/card.c"
-	"${CMAKE_CURRENT_SOURCE_DIR}/platform/sim/pps.c")
+	"${CMAKE_CURRENT_SOURCE_DIR}/platform/sim/pps.c" "${CMAKE_CURRENT_SOURCE_DIR}/platform/sim/sim_info.c")
 add_library(siegsm_l1 STATIC ${SIEGSM_L1_SOURCES})
 target_include_directories(siegsm_l1 PUBLIC include PRIVATE platform/gsm-l1
 	platform/gsm-l1/${SIEGSM_L1_CHIP} platform/sim)

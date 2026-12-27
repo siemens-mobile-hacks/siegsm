@@ -222,7 +222,7 @@ static void test_pause(void) {
 	for (unsigned i = 0; i < 3; i++) {
 		unsigned before = scans;
 
-		assert(left(&cs->timer) == 20);
+		assert(left(&cs->timer) == 30);
 		fire(&cs->timer);
 		assert(scans == before + 1);
 	}
@@ -238,7 +238,70 @@ static void test_pause(void) {
 	sim->sim_valid = 0;
 	event(GSM322_EVENT_SWITCH_ON);
 	event(GSM322_EVENT_SIM_REMOVE);
-	assert(left(&cs->timer) == 20);
+	assert(left(&cs->timer) == 30);
+}
+
+/* The user sets the clock back in a pause: the search comes in its time all the same. */
+static int clock_moved;
+
+int gettimeofday(struct timeval *restrict tv, void *restrict tz) {
+	struct timespec now;
+
+	(void)tz;
+	clock_gettime(CLOCK_REALTIME, &now);
+	*tv = (struct timeval){.tv_sec = now.tv_sec + clock_moved, .tv_usec = now.tv_nsec / 1000};
+	return 0;
+}
+
+static void test_clock_set_in_pause(void) {
+	start(1, 1);
+	event(GSM322_EVENT_SWITCH_ON);
+	assert(left(&cs->timer) == 30);
+	clock_moved = -3600;
+	assert(left(&cs->timer) == 30);
+	clock_moved = 3600;
+	assert(left(&cs->timer) == 30);
+	clock_moved = 0;
+}
+
+/* The radio comes on again in a pause: layer 1 only reports that nothing is received. */
+static void check_radio_on(void) {
+	unsigned before = scans;
+
+	assert(left(&cs->timer) == 30);
+	gsm322_l1_signal(SS_L1CTL, S_L1CTL_LOSS_IND, NULL, phone);
+	run();
+	assert(scans == before + 1);
+	assert(left(&cs->timer) == 30);
+}
+
+static void test_radio_on_in_pause(void) {
+	start(1, 1);
+	event(GSM322_EVENT_SWITCH_ON);
+	check_radio_on();
+	check_radio_on();
+
+	/* After the user's search for networks. */
+	phone->settings.plmn_mode = PLMN_MODE_MANUAL;
+	plmn->state = GSM322_M3_NOT_ON_PLMN;
+	event(GSM322_EVENT_PLMN_SEARCH_START);
+	event(GSM322_EVENT_SEL_AUTO);
+	check_radio_on();
+
+	/* Without a SIM. */
+	start(0, 0);
+	sim->sim_valid = 0;
+	event(GSM322_EVENT_SWITCH_ON);
+	event(GSM322_EVENT_SIM_REMOVE);
+	check_radio_on();
+
+	/* A cell in reach meanwhile. */
+	start(1, 1);
+	event(GSM322_EVENT_SWITCH_ON);
+	air[2] = (struct air){40, 1, 1, 5};
+	gsm322_l1_signal(SS_L1CTL, S_L1CTL_LOSS_IND, NULL, phone);
+	run();
+	assert(cs->state == GSM322_C3_CAMPED_NORMALLY || cs->state == GSM322_C7_CAMPED_ANY_CELL);
 }
 
 /* The cell in service tells its neighbours. */
@@ -1109,6 +1172,8 @@ int main(void) {
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
 	test_search_again();
 	test_pause();
+	test_radio_on_in_pause();
+	test_clock_set_in_pause();
 	test_channels();
 	test_refused_area();
 	test_better_network();
