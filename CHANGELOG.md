@@ -7,8 +7,9 @@ SieGSM's API (`include/siegsm/`) and port (`include/siegsm/port/`), as versioned
 
 First versioned API: SieGSM no longer depends on FW89 or NuttX.
 
-- On the SGOLD, layer 1 fills every uplink block of a signalling channel, and of a call's SACCH, that
-  layer 2 has nothing for, as the stocks do.
+- Layer 1 fills every uplink block of a signalling channel, and of a call's SACCH, that layer 2 has
+  nothing for, as the stocks do.
+- E-GSM channel 0 takes its own transmit power correction, the stocks' index 125, instead of index 0's.
 - Added `siegsm/sim_info.h`: `sim_info()` tells what passed between the phone and the SIM card: its
   files, the PINs' tries, the line's failures and repairs, the status words. A firmware's build adds
   `platform/sim/sim_info.c` next to `card.c`. `osmo_l23_sim_look()` in `siegsm/l23/osmo_l23_sim.h`

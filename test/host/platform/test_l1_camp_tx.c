@@ -136,8 +136,7 @@ static int check_slot(bool eight, unsigned int sub, unsigned int dcch, unsigned 
 		    l1.tx_acch.active != (l1.fn + 1 >= 102 + acch))
 			return 1;
 	}
-	int blocks = 2 + L1_FILL_UPLINK; /* the channel's own comes twice */
-	return writes != blocks || commands != blocks;
+	return writes != 3 || commands != 3; /* the channel's own comes twice */
 }
 
 static int check_burst(bool late) {
@@ -157,7 +156,7 @@ static int check_burst(bool late) {
 	       l1.tx_dcch.pending || l1.tx_dcch.queued;
 }
 
-/* The stocks leave no uplink block of a signalling channel empty (../../../platform/gsm-l1/sgold/l1_chip.h):
+/* The stocks leave no uplink block of a signalling channel empty:
  * fill frames, and the last measurement report on the SACCH. Not before layer 2's first block, and
  * without a confirmation. */
 static int check_fill(void) {
@@ -191,7 +190,7 @@ static int check_fill(void) {
 			wrong++;
 	}
 	/* From frame 102: six blocks of the channel and three of its SACCH, of which layer 2 sent one each. */
-	if (wrong || blocks != (L1_FILL_UPLINK ? 9u : 2u) || confirmations != 2) {
+	if (wrong || blocks != 9 || confirmations != 2) {
 		fprintf(stderr, "uplink fill: %u blocks, %u wrong, %u confirmed\n", blocks, wrong, confirmations);
 		return 1;
 	}
@@ -218,7 +217,7 @@ static int check_late_block(void) {
 			if (l1.tx_kind == L1_TX_BLOCK && !windows++)
 				first = l1.fn + 1;
 		}
-		if (!commands || commands > 1 + L1_FILL_UPLINK || windows != 4u * (unsigned)commands || first % 51 != start) {
+		if (!commands || commands > 2 || windows != 4u * (unsigned)commands || first % 51 != start) {
 			fprintf(stderr, "block queued %u frames late: %u windows from T3 %u\n", late, windows, first % 51);
 			return 1;
 		}

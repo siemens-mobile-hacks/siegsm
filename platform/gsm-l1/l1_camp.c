@@ -858,7 +858,7 @@ void l1_queue_data(const struct gsm_l1_msg *m) {
 /* The SACCH sends its last report again, the other channels a fill frame. Nothing before layer 2's
  * first block: the stocks' first is the SABM. */
 void l1_fill_uplink(struct l1_tx_slot *slot) {
-	if (!L1_FILL_UPLINK || slot->pending || !slot->used)
+	if (slot->pending || !slot->used)
 		return;
 	if (slot != &l1.tx_acch)
 		l1_fill_frame(slot->block);
