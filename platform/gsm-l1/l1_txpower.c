@@ -202,7 +202,8 @@ bool l1_tx_window(struct gsm_l1_channel c, uint8_t pcl) {
 	struct l1_txpwr_cond cond = {
 	        tx_set(ant), temp_state, battery_state, ant, l1_txpwr_channel(c.band, c.arfcn)};
 
-	if (!l1_tx_allowed ||
+	/* Every transmit window asks here. */
+	if (!l1_tx_allowed || l1hw_dsp_hung() ||
 	        l1_txpwr_ramp(&cal, c.band, l1_txpwr_pcl(c.band, pcl), &cond, &r) != 0)
 		return false;
 	memcpy(next_ramp.up, r.up, sizeof(r.up));

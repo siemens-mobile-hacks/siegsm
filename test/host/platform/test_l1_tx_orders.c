@@ -223,6 +223,8 @@ int l1_dsp_reply(void) { return 0; }
 static uint16_t dsp_sent[64];
 static bool sound; /* another user of the DSP */
 bool l1hw_dsp_idle_ok(void) { return !sound; }
+static bool dsp_hung;
+bool l1hw_dsp_hung(void) { return dsp_hung; }
 static unsigned dsp_sends;
 int l1_dsp_send(uint16_t id, const uint16_t *p, size_t n) {
 	(void)p;
@@ -1679,6 +1681,17 @@ static void check_rest(void) {
 	early_there = block_there = false;
 }
 
+/* No window of any kind while the DSP doesn't answer. */
+static void check_hung_dsp(void) {
+	const struct gsm_l1_channel c = {.arfcn = 30};
+
+	assert(l1_tx_window(c, 5));
+	dsp_hung = true;
+	assert(!l1_tx_window(c, 5));
+	dsp_hung = false;
+	assert(l1_tx_window(c, 5));
+}
+
 int main(void) {
 	fake_agc_on = true;
 	check_orders();
@@ -1719,5 +1732,6 @@ int main(void) {
 	check_channel_timing();
 	check_modulator();
 	check_rest();
+	check_hung_dsp();
 	return 0;
 }

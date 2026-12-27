@@ -85,6 +85,7 @@ static void clear_dedicated_blocks(void) {
 	l1.tch_sacch_started = false;
 	l1.tx_dcch = (struct l1_tx_slot){0};
 	l1.tx_acch = (struct l1_tx_slot){0};
+	l1.old_reports = 0;
 }
 
 /* Back to idle: the dedicated channel and the queued bursts are dropped, and a scan in
@@ -653,9 +654,10 @@ int l1_sched_start(void) {
 
 void l1_sched_stop(void) {
 	l1hw_sleep_client(NULL, NULL);
-	l1hw_tpu_stop();
+	/* First, so that no window is published any more; the port closes the last one before it stops. */
 	l1hw_tpu_irq_enable(false);
 	l1hw_tpu_mid_irq_enable(false);
+	l1hw_tpu_stop();
 	l1hw_rf_board_stop();
 	l1.mode = L1_MODE_OFF;
 	cpu_held = L1HW_CPU_LOW;

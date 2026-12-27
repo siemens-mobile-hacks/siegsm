@@ -552,6 +552,7 @@ struct l1_sched_state {
 	uint8_t dm_key[GSM_L1_KEY_BYTES];
 	struct l1_tx_slot tx_dcch;
 	struct l1_tx_slot tx_acch;
+	uint8_t old_reports; /* SACCH periods since layer 3's last block */
 	uint8_t tx_kind; /* enum l1_tx_kind: what the frame after the one being published carries */
 	bool dsp_ready; /* the set-up commands queued for the interrupt are through */
 	/* the downlink block being received */
