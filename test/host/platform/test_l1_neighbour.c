@@ -96,6 +96,21 @@ static void check_order(void) {
 	assert(seen.found && seen.missed);
 }
 
+/* Twenty periods without a report (9.6 s): nothing is sent any more. */
+static void check_dead_layer3(void) {
+	cells(4000, 99);
+	call(2);
+	layer3_dead = true;
+	forget();
+	frames(18 * 104);
+	assert(sent.normal > 18 * 90);
+	frames(4 * 104);
+	forget();
+	frames(4 * 104);
+	assert(!sent.normal && l1.dm_tch);
+	layer3_dead = false;
+}
+
 /* The idle frame of a half-rate channel is one of the other subchannel's or its own SACCH's. */
 static void check_half_rate(void) {
 	static const uint16_t list[] = {62};
@@ -196,6 +211,7 @@ static void check_frequency_change(void) {
 
 int main(void) {
 	check_every_phase();
+	check_dead_layer3();
 	check_order();
 	check_half_rate();
 	check_silent_cell();

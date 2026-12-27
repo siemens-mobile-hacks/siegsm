@@ -24,6 +24,8 @@ int l1_radio_set(bool on);
 /* Before l1_start(): off keeps layer 1 down from the start (GSM off, the user's setting). */
 void l1_radio_initial(bool on);
 bool l1_radio_on(void);
+/* On, or on its way there. */
+bool l1_radio_wanted(void);
 /* PIN attempts left as the card last said (0 blocked), -1 when it has not. Any thread. */
 int l1_pin_tries(void);
 /* The same for the PUK; 0: the SIM is unusable for good. */

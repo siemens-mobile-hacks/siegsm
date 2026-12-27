@@ -204,8 +204,10 @@ static int check_fill(void) {
 		l1_camp_frame_tx();
 		l1_camp_frame_start();
 	}
-	const bool silent = commands == before;
+	const bool silent = commands == before && l1_layer3_dead(); /* and no window (l1_tx_window()) */
 	l1_queue_data(&m);
+	if (l1_layer3_dead())
+		return 1;
 	for (; l1.fn < 90 + 29 * 102; l1.fn++) {
 		l1_camp_frame_tx();
 		l1_camp_frame_start();
@@ -215,6 +217,32 @@ static int check_fill(void) {
 		return 1;
 	}
 	return 0;
+}
+
+/* A traffic channel sends in every frame, also with a layer 3 that died before its first report. */
+static int check_dead_layer3(void) {
+	l1 = (struct l1_sched_state){.dm = true};
+	for (unsigned int i = 0; i < 19; i++)
+		l1_fill_uplink(&l1.tx_acch);
+	if (l1_layer3_dead())
+		return 1;
+	l1_fill_uplink(&l1.tx_acch);
+	const bool dead = l1_layer3_dead();
+	l1.dm = false;
+	return !dead || l1_layer3_dead() || l1.tx_acch.pending;
+}
+
+/* The DSP's clock comes on a frame ahead of an access burst. */
+static int check_rach_clock(void) {
+	l1 = (struct l1_sched_state){.mode = L1_MODE_CAMP, .have_fn = true, .fn = 20, .rach_pending = true, .rach_fn = 21,
+	                             .dsp_ready = true, .dsp_off = true, .pdch_tn = GSM_L1_PDCH_NONE};
+	l1_camp_frame_start();
+	if (l1.tx_kind != L1_TX_NONE || !l1.rach_pending)
+		return 1;
+	l1.dsp_off = false;
+	l1.fn++;
+	l1_camp_frame_start();
+	return l1.tx_kind != L1_TX_RACH || l1.rach_pending;
 }
 
 /* A block queued in the middle of its four frames waits for the next one: the DSP sends four bursts
@@ -722,6 +750,8 @@ int main(void) {
 	int errors = check_burst(false) + check_burst(true) + check_facch() + check_sync_rules();
 	errors += check_late_block();
 	errors += check_fill();
+	errors += check_dead_layer3();
+	errors += check_rach_clock();
 	errors += check_sacch_signalling();
 	errors += check_sacch_result();
 	errors += check_report_snapshot();

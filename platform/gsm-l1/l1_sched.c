@@ -574,7 +574,8 @@ void l1_sched_frame(void) {
 			if (l1.grant_wait)
 				l1.grant_wait--;
 			l1_collect_monitor();
-			l1_dsp_frame_ack();
+			if (!l1.dsp_off)
+				l1_dsp_frame_ack();
 			l1_tx_frame_ramp(); /* the frame's transmit, published the frame before */
 			if (l1.dm)
 				l1_select_dedicated(&l1, l1.fn + 1u);
@@ -627,7 +628,7 @@ int l1_sched_start(void) {
 	l1.rf_init_sent = false;
 	l1.rf_off = l1.idle_rest = false;
 	l1.drx_wake = l1.drx_dsp = 0;
-	l1.dsp_rests = false;
+	l1.dsp_rests = l1.dsp_off = false;
 	l1_agc_load();
 	l1_sched_scan_reset();
 	l1_neighbour_reset();
@@ -666,6 +667,8 @@ void l1_sched_stop(void) {
 	l1hw_tpu_stop();
 	l1hw_rf_board_stop();
 	l1.mode = L1_MODE_OFF;
+	l1.dsp_rests = l1.dsp_off = false;
+	(void)l1hw_dsp_rest(false);
 	cpu_held = L1HW_CPU_LOW;
 	l1hw_cpu_request(L1HW_CPU_L1, L1HW_CPU_LOW);
 	cpu_lifted = L1HW_CPU_LOW;

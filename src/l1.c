@@ -2187,6 +2187,10 @@ static void *worker(void *arg) {
 	return NULL;
 }
 
+bool l1_radio_wanted(void) {
+	return radio_wanted;
+}
+
 void l1_radio_initial(bool on) {
 	radio_wanted = on;
 }
@@ -2197,6 +2201,7 @@ int l1_radio_set(bool on) {
 	pthread_mutex_unlock(&lock);
 	if (ret <= 0 || stopping)
 		return ret < 0 ? ret : -ENOTCONN;
+	detach_ms = DETACH_MS;
 	radio_wanted = on;
 	return 0;
 }

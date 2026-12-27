@@ -245,6 +245,17 @@ int main(void) {
 	assert(l1_radio(false) == 0 && waits == 5);
 	detaching = 0;
 	assert(l1_radio(true) == 0);
+	/* The same after a stop without a detach (a DSP restart) and the user's switch. */
+	assert(l1_radio_off(0) == 0 && !l1_radio_wanted() && l1_radio_set(true) == 0 && l1_radio_wanted());
+	while (!l1_radio_on())
+		usleep(1000);
+	detaching = 1, waits = 0;
+	assert(l1_radio_set(false) == 0);
+	while (l1_radio_on())
+		usleep(1000);
+	assert(waits == 5);
+	detaching = 0;
+	assert(l1_radio(true) == 0);
 	/* An answer ends the wait. */
 	detaching = 1, waits = 0, answer_after = 1;
 	assert(l1_radio_off(2000) == 0 && waits == 1);

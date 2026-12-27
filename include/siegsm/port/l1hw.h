@@ -329,8 +329,8 @@ void l1hw_dsp_power_release(void);
 /* Nobody but layer 1 uses the DSP: an IDLE from the interrupt stops no sound. Interrupt. */
 bool l1hw_dsp_idle_ok(void);
 /* Whether layer 1 leaves the DSP alone until its next command: the DSP's clock may stop meanwhile. Every
- * frame, interrupt. */
-void l1hw_dsp_rest(bool rest);
+ * frame, interrupt. True while it is stopped. */
+bool l1hw_dsp_rest(bool rest);
 /* The DSP has stopped answering: what the transmitter would send now is unknown. Any context. */
 bool l1hw_dsp_hung(void);
 /* The XRAM a traffic channel borrows from the host's other DSP users. Thread and interrupt. */

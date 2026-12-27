@@ -382,7 +382,7 @@ bool l1_cipher_poll(void) { return true; }
 void l1hw_dsp_xram_claim(void) {}
 void l1hw_dsp_xram_release(void) {}
 bool l1hw_dsp_idle_ok(void) { return true; }
-void l1hw_dsp_rest(bool rest) { (void)rest; }
+bool l1hw_dsp_rest(bool rest) { (void)rest; return false; }
 static bool dsp_hung;
 bool l1hw_dsp_hung(void) { return dsp_hung; }
 
@@ -447,7 +447,11 @@ static unsigned events[GSM_L1_HANDOVER_SENT + 1];
 
 static void (*heard)(const struct gsm_l1_msg *m); /* the test's look at every indication */
 
+static bool layer3_dead; /* no measurement report in any SACCH period */
+
 static void frame(void) {
+	if (!layer3_dead)
+		l1.old_reports = 0;
 	air.start += air.length;
 	air.length = FRAME;
 	air.measured = run.mon_arfcn;

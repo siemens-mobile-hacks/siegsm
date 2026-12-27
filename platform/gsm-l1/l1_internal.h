@@ -468,6 +468,7 @@ struct l1_sched_state {
 	uint8_t drx_wake;     /* windows still to go before a receive: 2 the empty one, 1 the RF init */
 	uint8_t drx_dsp;      /* after a block: 1 BB_OFF still to go, 2 IDLE */
 	bool dsp_rests;       /* told l1hw_dsp_rest() */
+	bool dsp_off;         /* its answer: the DSP has no clock, its words aren't read */
 	bool drx_measured;    /* the last wake-up measured the neighbours */
 	bool rf_off;          /* the receiver's supply is off: no window until drx_wake has run */
 	uint32_t rf_off_at;
@@ -648,6 +649,7 @@ static inline bool l1_level_counts(struct gsm_l1_channel c) {
 void l1_rf_power(bool on);
 void l1_rest_dsp(void);
 void l1_rest_clock(void);
+bool l1_layer3_dead(void);
 
 /* No request is taken while the receiver is off or starting: each finds it ready. */
 static inline bool l1_rf_waking(void) {

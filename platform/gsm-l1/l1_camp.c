@@ -164,7 +164,7 @@ static bool waits_for_block(void) {
 /* The clock goes on with the next block's command, as in the stock, not with the RF init before it. */
 void l1_rest_clock(void) {
 	l1.dsp_rests = gsm_l1_sleep_frames() != 0 || (l1.dsp_rests && waits_for_block());
-	l1hw_dsp_rest(l1.dsp_rests);
+	l1.dsp_off = l1hw_dsp_rest(l1.dsp_rests);
 }
 
 void l1_rf_power(bool on) {
@@ -474,7 +474,7 @@ static void dedicated_rxlev(void) {
 static void camp_burst_level(void) {
 	struct l1_burst b;
 
-	if (l1_level_take(&b) && l1_call_gain_add(&b) == 1u)
+	if (!l1.dsp_off && l1_level_take(&b) && l1_call_gain_add(&b) == 1u)
 		l1_afc_serving_level(b.power);
 }
 
@@ -871,15 +871,21 @@ void l1_queue_data(const struct gsm_l1_msg *m) {
 }
 
 /* Layer 3 has a report for every SACCH period. This many without one (9.6 s) and it is dead: the channel falls
- * silent and the network releases it. The stock's watchdog restarts the phone then. */
+ * silent (l1_tx_window() too) and the network releases it. The stock's watchdog restarts the phone then. */
 #define FILL_PERIODS 20u
+
+bool l1_layer3_dead(void) {
+	return l1.dm && l1.old_reports >= FILL_PERIODS;
+}
 
 /* The SACCH sends its last report again, the other channels a fill frame. Nothing before layer 2's
  * first block: the stocks' first is the SABM. */
 void l1_fill_uplink(struct l1_tx_slot *slot) {
-	if (slot->pending || !slot->used || l1.old_reports >= FILL_PERIODS)
+	if (slot->pending || l1_layer3_dead())
 		return;
 	l1.old_reports += slot == &l1.tx_acch;
+	if (!slot->used)
+		return;
 	if (slot != &l1.tx_acch)
 		l1_fill_frame(slot->block);
 	else if (!measurement_report(slot->block)) {
@@ -996,7 +1002,7 @@ void l1_camp_frame_start(void) {
 		/* A frame may pass between the request and this pass (one skipped under load): the
 		 * current frame takes the burst if it may, else the request waits for a slot; while
 		 * the packet channel holds the DSP, for the first slot after it. */
-		if (l1_pdch_busy() || l1.drx_wake)
+		if (l1_pdch_busy() || l1.drx_wake || l1.dsp_off) /* its clock comes on first, a frame ahead */
 			return;
 		if (next > l1.rach_fn && l1_rach_frame_ok(next))
 			l1.rach_fn = next;

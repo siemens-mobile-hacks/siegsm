@@ -36,6 +36,7 @@ void l1_afc_tx_level(uint8_t pcl) { (void)pcl; }
 void l1_sync_burst(enum l1_sync_use use) { (void)use; }
 void l1_timing_channel_restart(void) {}
 bool l1hw_dsp_hung(void) { return false; }
+bool l1_layer3_dead(void) { return false; }
 void l1hw_afc_set(uint16_t value, bool enable) { (void)value; (void)enable; assert(0); }
 void l1hw_dsp_shared_fill(unsigned int word, uint16_t value, size_t n) {
 	(void)word;
