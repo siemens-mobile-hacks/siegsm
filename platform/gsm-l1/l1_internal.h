@@ -15,6 +15,7 @@
 
 #include <siegsm/gsm_l1.h>
 
+#include "l1_chip.h"
 #include "l1_fcch.h"
 #include "l1_ptcch.h"
 
@@ -43,29 +44,6 @@
 #define L1_CMD_BB_OFF     13u
 #define L1_CMD_IDLE       14u
 #define L1_CMD_DTX_ON     30u
-#define L1_CMD_RF_ADAPT   67u
-
-/* Shared words (gsm-l1-dsp.md fact 9). */
-#define L1_W_FCCH_RESULT  89u /* status, start, quality, rms, frequency */
-#define L1_W_SCH_POSITION 103u
-#define L1_W_BLOCK_FREQ   0x90u /* channel 0's frequency estimate, taken with (v & 0x3FFF) + 0x4000 */
-#define L1_W_SCH_RESULT   112u /* metric, status, data low, data high */
-#define L1_W_FRAME_STATUS 0xC0u /* the DSP's per-frame result, the monitor's first slot, taken with bit 15 */
-#define L1_W_MON_INDEX    191u
-#define L1_W_MON_VALUES   192u
-#define L1_W_RX_REFERENCE    0x57Au
-#define L1_W_RACH         0xC8u /* type, sync, reserved, ra, bsic */
-#define L1_W_UL_BLOCK     0xCDu /* 23 bytes, little-endian, in 12 words */
-#define L1_W_DL_STATUS    0xDAu
-#define L1_W_DL_BLOCK     0xDBu /* 23 bytes, little-endian, in 12 words */
-#define L1_W_TCH_UL_FACCH  0x11Du /* the uplink FACCH block, 23 bytes in 12 words; written for the DSP
-                                  * by L1_W_TCH_UL_GO */
-#define L1_W_TCH_UL_GO    0x11Cu /* 1: send the block in L1_W_TCH_UL_FACCH */
-#define L1_W_TCH_UL_SACCH  0x129u /* the uplink SACCH block: its two header bytes, then 21, in 12 words */
-#define L1_W_TCH_FACCH_PRESENT 0x141u
-#define L1_W_TCH_DL_FACCH      0x143u
-#define L1_W_TCH_DL_SACCH      0x151u
-#define L1_W_SPEECH_ERRORS     0x188u
 
 /* The DSP's block status word after a receive: bits 15:4 are the UNK5 class of the block, the
  * low nibble 0 says a new block is in L1_W_UL_BLOCK.., 3 that the ARM took it and 6 that the
@@ -94,6 +72,12 @@ int l1_dsp_reply(void);
  */
 int l1_dsp_setup(void);
 void l1_dsp_release(void);
+/* The chip's part of it (l1_dsp_setup.c): the set-up's commands with EELITE 65's words, MODU_INIT's
+ * L1_MODU_SENT parameters for a band, and what a packet channel's start writes besides. */
+int l1_dsp_chip_setup(const uint8_t modu[]);
+void l1_dsp_modu_params(const uint8_t modu[], unsigned int band, bool iq_setup, uint16_t params[]);
+void l1_dsp_chip_pdch(void);
+int l1_dsp_profiles(void);
 /*
  * After BB_OFF the modulator needs MODU_INIT again before it transmits (the stock: 8.0444 s):
  * queued by l1_dsp_rearm_modulator(band) for the frame interrupt, sent by l1_dsp_setup_poll()
@@ -107,7 +91,7 @@ bool l1_dsp_setup_poll(void);
 /* BB_OFF and IDLE, as the stock ends a session. */
 void l1_dsp_sleep(void);
 
-/* The AFC state word the FCCH job uses. */
+/* The AFC state word the FCCH job uses (l1_dsp_setup.c; the SGOLD has none). */
 void l1_dsp_rx_reference(uint16_t state);
 
 /* ---- results the scheduler reads in the frame interrupt ---- */
@@ -185,25 +169,6 @@ bool l1_dsp_pdch_dl(uint8_t block[GSM_L1_PDCH_MAX], uint8_t *len, bool *good, bo
 
 /* ---- the TPU windows (l1_windows.c) ---- */
 
-/* Telegram slots of a bank (20): the receivers, the monitors, the transmitter. */
-#define L1_SLOT_RX_CHANNEL  0u /* BCCH/CCCH/SDCCH receive: R1, three bytes */
-#define L1_SLOT_RX_GAIN     1u /* and R2, two bytes; FCCH and SCH use them too */
-#define L1_SLOT_MON_CHANNEL 3u /* the serving cell's monitor, R1 and R2 */
-#define L1_SLOT_MON_GAIN    4u
-#define L1_SLOT_TX_CHANNEL  5u /* the uplink burst: R1 and R3 */
-#define L1_SLOT_TX_POWER    6u /* then R3, three bytes */
-#define L1_SLOT_NB_CHANNEL  7u /* monitors k = 0..2: R1 at 7 + k */
-#define L1_SLOT_NB_GAIN     10u /* and R2 at 10 + k */
-/* The scan's fourth monitor takes the receive's slots, which no scan window uses. */
-#define L1_SLOT_SCAN_CHANNEL(k) ((k) < L1_NB_PER_FRAME ? L1_SLOT_NB_CHANNEL + (k) : L1_SLOT_RX_CHANNEL)
-#define L1_SLOT_SCAN_GAIN(k)    ((k) < L1_NB_PER_FRAME ? L1_SLOT_NB_GAIN + (k) : L1_SLOT_RX_GAIN)
-#define L1_SLOT_TX_R6       13u /* the Bright's R6 = 0 before the transmit's R4 */
-#define L1_SLOT_TX_R4       14u /* R4 = 0 ends a receive and a transmit */
-#define L1_SLOT_RX_END      14u
-/* The RF init telegrams: slots 0-6, 0-7 on the S68 (gsm-l1-rf.md fact 8), 0-18 on the Bright
- * (gsm-l1-rf-bright6pla.md fact 8). */
-#define L1_SLOT_RF_INIT     0u
-
 /* Event groups: the stock's numbering (gsm-l1.md fact 13). */
 #define L1_G_FRAME 0u
 #define L1_G_TX    1u  /* the uplink burst */
@@ -242,7 +207,7 @@ void l1_win_monitor(struct l1_win *w);
 /* Four monitors one timeslot apart from the frame's first on, all of l1_slots_monitor_at()'s carrier
  * and gain: in place of the receive and the monitor. */
 void l1_win_interference(struct l1_win *w);
-/* Neighbour monitor k of the frame at the stock's bases 0x0A10, 0x1000, 0x15F0 (the second and
+/* Neighbour monitor k = 0..2 of the frame at the stock's strobes, L1_NB_STROBES (the second and
  * third overlap an uplink burst: no neighbours in a frame that transmits). */
 void l1_win_neighbour(struct l1_win *w, unsigned int k);
 /* An uplink burst (access or normal), moved by the timing advance. */
@@ -271,7 +236,7 @@ void l1_publish_quiet(unsigned int bank);
 void l1_publish_scan(unsigned int bank);
 
 /* Telegram slots of a bank. */
-/* The receive window at gain state (the S68: its fixed R2). */
+/* The receive window at gain state (the S68: its fixed gain). */
 void l1_slots_receive(unsigned int bank, struct gsm_l1_channel c, uint16_t state);
 uint16_t l1_slots_receive_sync(unsigned int bank, struct gsm_l1_channel c);
 uint16_t l1_slots_monitor(unsigned int bank, struct gsm_l1_channel c);
@@ -1012,8 +977,13 @@ extern volatile bool l1_tx_allowed;
 int l1_agc_status(unsigned int *bad_block_id);
 uint16_t l1_agc_gain(struct gsm_l1_channel c);
 uint8_t l1_agc_measured(struct gsm_l1_channel c, uint16_t used, int16_t level);
+/* The same with the mean level of the carrier's bursts; and the start of those means. */
+uint8_t l1_agc_mean(struct gsm_l1_channel c, uint16_t used, int16_t level);
+void l1_agc_pace_start(void);
+/* The thread's 30 s reading of the board's temperature. */
+void l1_agc_temperature(int err, int dk);
 /* The scan's reading, which moves the gain as well: its share of the channel's mean, or
- * L1_SCAN_NONE; and the RXLEV of that mean. early: one of the first two passes. */
+ * L1_SCAN_NONE; and the RXLEV of that mean. early: one of the first L1_SCAN_SETTLE passes. */
 #define L1_SCAN_NONE UINT16_MAX
 uint16_t l1_agc_scanned(struct gsm_l1_channel c, uint16_t used, int16_t level, bool early);
 uint8_t l1_agc_scan_rxlev(uint16_t mean);

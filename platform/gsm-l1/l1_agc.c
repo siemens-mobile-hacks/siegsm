@@ -18,6 +18,7 @@
 static struct l1_agc_cal cal;
 static uint16_t gain[L1HW_RF_CHANNELS];
 static int load_result = 1; /* 1: not loaded yet */
+static struct l1_agc_pace pace[2]; /* the serving cell's and the other carriers' means */
 
 #define AGC_ON l1hw_agc_enabled()
 
@@ -77,14 +78,31 @@ uint16_t l1_agc_gain(struct gsm_l1_channel c) {
 	return AGC_ON && i < L1HW_RF_CHANNELS ? gain[i] : L1HW_RF_GAIN_INITIAL;
 }
 
-uint8_t l1_agc_measured(struct gsm_l1_channel c, uint16_t used, int16_t level) {
+void l1_agc_pace_start(void) {
+	pace[0] = pace[1] = L1_AGC_PACE_START;
+}
+
+void l1_agc_temperature(int err, int dk) {
+	if (err == 0 && load_result != 1)
+		l1_agc_temperature_dk(&cal, dk);
+}
+
+static uint8_t measured(struct gsm_l1_channel c, uint16_t used, int16_t level, enum l1_agc_use use) {
 	unsigned int i = index_of(c);
 
 	if (!AGC_ON || i >= L1HW_RF_CHANNELS || load_result == 1)
 		return l1_rxlev_of(level);
 	if (gain[i] == used) /* else the window ran before the last move (A0B220FE) */
-		gain[i] = l1_agc_next(&cal, c.band, i, used, level);
+		gain[i] = l1_agc_next_for(&cal, c.band, i, used, level, use, &pace[0]);
 	return l1_agc_rxlev(l1_agc_power_x8(&cal, c.band, i, used, level));
+}
+
+uint8_t l1_agc_measured(struct gsm_l1_channel c, uint16_t used, int16_t level) {
+	return measured(c, used, level, l1.dm || l1_pdch_busy() ? L1_AGC_CHANNEL : L1_AGC_IDLE);
+}
+
+uint8_t l1_agc_mean(struct gsm_l1_channel c, uint16_t used, int16_t level) {
+	return measured(c, used, level, L1_AGC_MEAN);
 }
 
 uint16_t l1_agc_scanned(struct gsm_l1_channel c, uint16_t used, int16_t level, bool early) {
@@ -92,7 +110,7 @@ uint16_t l1_agc_scanned(struct gsm_l1_channel c, uint16_t used, int16_t level, b
 		return L1_SCAN_NONE;
 	if (!AGC_ON || load_result == 1)
 		return (uint16_t)level;
-	(void)l1_agc_measured(c, used, level);
+	(void)measured(c, used, level, early ? L1_AGC_SCAN_EARLY : L1_AGC_SCAN_LATE);
 	return l1_agc_settled(&cal, level, early) ? l1_agc_power(c, used, level) : L1_SCAN_NONE;
 }
 
@@ -103,10 +121,11 @@ uint8_t l1_agc_scan_rxlev(uint16_t mean) {
 uint16_t l1_agc_moved(struct gsm_l1_channel c, uint16_t used, int16_t level) {
 	unsigned int i = index_of(c);
 
-	return i < L1HW_RF_CHANNELS && load_result != 1 ? l1_agc_next(&cal, c.band, i, used, level) : used;
+	return i < L1HW_RF_CHANNELS && load_result != 1 ? l1_agc_next_for(&cal, c.band, i, used, level, L1_AGC_MEAN, &pace[1]) : used;
 }
 
 uint16_t l1_agc_start(struct gsm_l1_channel c, uint16_t from) {
+	pace[1] = L1_AGC_PACE_START;
 	return AGC_ON ? l1_agc_moved(c, from, cal.monitor_ref) : L1HW_RF_GAIN_INITIAL;
 }
 

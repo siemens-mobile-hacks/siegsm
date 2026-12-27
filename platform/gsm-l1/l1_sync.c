@@ -17,9 +17,8 @@
 #define SCAN_PASSES  5u  /* the first scan of a channel since the radio's start */
 #define SCAN_ROUNDS  11u /* a later one: at most, until each has SCAN_ENOUGH readings */
 #define SCAN_ENOUGH  2u
-#define SCAN_SETTLE  2u  /* passes in which the gains still move */
 #define SCAN_LATENCY 4u  /* frames until a window's reading has moved its channel's gain */
-#define SCAN_EARLY   0x4000u /* in scan_req: a reading of the first SCAN_SETTLE passes */
+#define SCAN_EARLY   0x4000u /* in scan_req: a reading of the first L1_SCAN_SETTLE passes */
 #define SCAN_MESSAGES 3u /* a frame, once all is measured */
 
 static struct {
@@ -161,7 +160,7 @@ bool l1_sched_scan_frame(unsigned int bank) {
 
 		c[n].band = ch.band;
 		c[n].arfcn = ch.arfcn;
-		pub->scan_req[n++] = (uint16_t)(at | (l1.scan_pass < SCAN_SETTLE ? SCAN_EARLY : 0));
+		pub->scan_req[n++] = (uint16_t)(at | (l1.scan_pass < L1_SCAN_SETTLE ? SCAN_EARLY : 0));
 	}
 	if (n == 0 && done)
 		l1.scan_tail++;

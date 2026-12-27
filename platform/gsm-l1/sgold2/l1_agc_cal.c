@@ -20,31 +20,12 @@ static const uint32_t BLOCK_SIZE[L1_AGC_BLOCKS] = {56, 648, 720, 88};
 #define NOMINAL_ROW     4u   /* EELITE 58: the row of the nominal gains */
 #define MONITOR_BASE    800
 
-/* Positions of each band in the calibration's channel order, and their first scan index. */
-static const struct {
-	uint16_t positions;
-	uint16_t first_index;
-} BANDPOS[L1HW_RF_BANDS] = {
-        {174, 0},   /* GSM900: E-GSM 975-1023, then 0-124 */
-        {374, 174}, /* DCS1800 512-885 */
-        {299, 548}, /* PCS1900 512-810 */
-        {124, 847}, /* GSM850 128-251 */
-};
-
 static uint16_t u16(const uint8_t *p) {
 	return (uint16_t)(p[0] | p[1] << 8);
 }
 
 static int16_t s16(const uint8_t *p) {
 	return (int16_t)u16(p);
-}
-
-unsigned int l1_agc_position_index(uint8_t band, unsigned int pos) {
-	if (band >= L1HW_RF_BANDS || pos >= BANDPOS[band].positions)
-		return L1HW_RF_CHANNELS;
-	if (band == L1HW_RF_GSM900)
-		return pos < 49u ? 125u + pos : pos - 49u; /* 975.. after 0-124 in the scan order */
-	return BANDPOS[band].first_index + pos;
 }
 
 /* The calibration position of an ARFCN in its band, or -1. */
@@ -77,6 +58,7 @@ static bool channel_record(struct l1_agc_cal *cal, uint8_t band, unsigned int ra
 	unsigned int n = u16(r);
 	int pos[CH_POINTS_MAX];
 	unsigned int lower = 0;
+	int last = (int)l1_agc_positions(band) - 1;
 
 	if (n < 2 || n > CH_POINTS_MAX)
 		return false;
@@ -85,9 +67,9 @@ static bool channel_record(struct l1_agc_cal *cal, uint8_t band, unsigned int ra
 		if (pos[i] < 0 || (i > 0 && pos[i] <= pos[i - 1]))
 			return false;
 	}
-	if (pos[0] != 0 || pos[n - 1] != BANDPOS[band].positions - 1)
+	if (pos[0] != 0 || pos[n - 1] != last)
 		return false;
-	for (int p = 0; p < BANDPOS[band].positions; p++) {
+	for (int p = 0; p <= last; p++) {
 		while (lower + 1 < n && p >= pos[lower + 1])
 			lower++;
 		int32_t c0 = s16(r + 28 + 2 * lower);
@@ -247,8 +229,14 @@ bool l1_agc_settled(const struct l1_agc_cal *cal, int16_t level, bool early) {
 	return !cal->ok || (off < 0 ? -off : off) < (early ? 96 : 256);
 }
 
-uint8_t l1_agc_rxlev(int32_t power_x8) {
-	int32_t rxlev = 110 - (power_x8 + 7) / 8;
+uint16_t l1_agc_next_for(const struct l1_agc_cal *cal, uint8_t band, unsigned int index, uint16_t state,
+                         int16_t level, enum l1_agc_use use, struct l1_agc_pace *pace) {
+	(void)use;
+	(void)pace;
+	return l1_agc_next(cal, band, index, state, level);
+}
 
-	return (uint8_t)(rxlev < 0 ? 0 : rxlev > 63 ? 63 : rxlev);
+void l1_agc_temperature_dk(struct l1_agc_cal *cal, int dk) {
+	(void)cal;
+	(void)dk;
 }

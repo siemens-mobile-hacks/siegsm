@@ -197,8 +197,6 @@ static bool subset_burst(uint32_t fn) {
 
 /* Word 0x18A: the DSP's encoder has nothing to say in the next burst; 0x18B: some were left out
  * (gsm-l1-dsp.md fact 68). */
-#define W_DTX_SKIP 0x18Au
-#define W_DTX_USED 0x18Bu
 
 /* DTX_ON when what the cell allows this channel changes. */
 static void dtx_order(void) {
@@ -213,11 +211,11 @@ static void dtx_order(void) {
 static bool dtx_skip(uint32_t fn) {
 	bool idle = !gsm_l1_half_rate(l1.dm_chan_nr) && l1_sacch_age(fn, traffic_phase()) % MF == 13u;
 
-	return l1.dtx_on && !idle && !subset_burst(fn) && l1hw_dsp_shared_get(W_DTX_SKIP) != 0;
+	return l1.dtx_on && !idle && !subset_burst(fn) && l1hw_dsp_shared_get(L1_W_DTX_SKIP) != 0;
 }
 
 bool l1_tch_dtx_used(void) {
-	return l1.dm_tch && l1.dtx_on && l1hw_dsp_shared_get(W_DTX_USED) != 0;
+	return l1.dm_tch && l1.dtx_on && l1hw_dsp_shared_get(L1_W_DTX_USED) != 0;
 }
 
 static void measure_burst(uint32_t fn) {
@@ -239,7 +237,7 @@ static void measure_burst(uint32_t fn) {
 		return;
 	bool sub = subset_burst(fn);
 	bool sent = sub || (l1.tch_rx.arfcn == l1.cell.arfcn && l1.tch_rx.band == l1.cell.band) ||
-	            l1_timing_quality(l1hw_dsp_shared_get(0x8Fu)) >= SENT_QUALITY;
+	            l1_timing_quality(l1hw_dsp_shared_get(L1_W_BURST_QUALITY)) >= SENT_QUALITY;
 
 	l1_sync_burst(sub ? L1_SYNC_CHANNEL : L1_SYNC_TRAFFIC);
 	if (!l1_call_burst(&b, sent) || !l1_level_counts(b.c))

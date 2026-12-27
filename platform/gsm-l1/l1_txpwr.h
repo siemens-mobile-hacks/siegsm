@@ -13,15 +13,24 @@
 #include <stdint.h>
 
 #include "l1_agc.h"
+#include "l1_txpwr_cal.h"
 
 #define L1_TXPWR_RAMP     16u  /* DAC values a ramp has, up and down */
-#define L1_TXPWR_APC_DACS 205u /* APC table entries per modulation */
+#define L1_TXPWR_PCLS     32u
+#define L1_TXPWR_BANDS    4u
+#define L1_TXPWR_MAP_SET  0x200u /* the map's bytes: [set][modulation][band][pcl], u16 each */
+#define L1_TXPWR_CHAN_SET 0x798u
+#define L1_TXPWR_PROFILE_BYTES 32u
+#define L1_TXPWR_PROFILE(v) ((v) & 0xFFFu) /* of a map's word */
 #define L1_TXPWR_CHANNELS 972u /* the stock's channel index (l1_txpwr_channel()) */
 
 struct l1_txpwr_cal {
 	bool ok;
 	const uint8_t *apc[4]; /* per band, 0 when absent: the band doesn't transmit */
 	uint32_t apc_size[4];
+	unsigned int apc_dacs;    /* entries of an APC table (per modulation) */
+	unsigned int temp_states; /* the temperature states the profiles have */
+	const uint8_t *temp_map;  /* the state of each of the monitor's 16 steps, or NULL: its own */
 	const uint8_t *map;
 	uint32_t map_size;
 	const uint8_t *prof;
@@ -55,7 +64,7 @@ unsigned int l1_txpwr_channel(uint8_t band, uint16_t arfcn);
 /* What a burst's ramp depends on besides the level. Block 28 (fact 48) replaces set and ant_det. */
 struct l1_txpwr_cond {
 	uint8_t set;  /* 0, or 1 with two sets (fact 35) */
-	uint8_t temp; /* temperature and battery states 0-2 (fact 33) */
+	uint8_t temp; /* temperature (below temp_states) and battery states 0-2 (fact 33) */
 	uint8_t battery;
 	bool ant_det;         /* RF_ANT_DET high: the channel correction's high nibble */
 	unsigned int channel; /* l1_txpwr_channel() */
@@ -79,3 +88,7 @@ int l1_txpwr_ramp(const struct l1_txpwr_cal *cal, uint8_t band, uint8_t pcl,
  */
 unsigned int l1_txpwr_monitor(unsigned int raw, int value, const uint16_t thr[3]);
 #define L1_TXPWR_STATE(raw) ((uint8_t)((raw) > 2u ? 2u : (raw)))
+
+static inline uint8_t l1_txpwr_temp_state(const struct l1_txpwr_cal *cal, unsigned int raw) {
+	return cal->temp_map ? cal->temp_map[raw > 15u ? 15u : raw] : L1_TXPWR_STATE(raw);
+}

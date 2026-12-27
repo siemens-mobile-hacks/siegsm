@@ -30,7 +30,7 @@ FILES = [HERE / "gsm_l1_test.c", HERE / "pcm_stub.c", HERE.parent / "gsm-sync" /
          PLATFORM / "dsp" / "flac.c", PLATFORM / "dsp" / "synth.c", PLATFORM / "dsp" / "fir.c",
          PLATFORM / "pmic" / "route.c",
          PLATFORM / "gsm" / "siegsm_l1hw.c", PLATFORM / "gsm" / "rf_detect.c",
-         *(SIEGSM / "platform/gsm-l1").glob("*.c")]
+         *(SIEGSM / "platform/gsm-l1").glob("*.c"), *(SIEGSM / "platform/gsm-l1/sgold2").glob("*.c")]
 
 
 def main():

@@ -170,6 +170,7 @@ if(TARGET l23_common)
 	add_dependencies(test_sim_pin l23_common)
 	set_source_files_properties("${plmn_src}/networks.c" PROPERTIES GENERATED TRUE)
 	target_include_directories(test_sim_pin PRIVATE "${siegsm_inc}" "${inproc}" "${sim_platform}/gsm-l1"
+		"${sim_platform}/gsm-l1/sgold2"
 		"${sim_platform}/sim" "${plmn_src}" "${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/src/common"
 		"${FW89_OSMOCOM_SRC}/osmocom-bb/src/host/layer23/include" "${FW89_OSMOCOM_SRC}/osmocom-bb/include")
 	target_compile_options(test_sim_pin PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
@@ -349,7 +350,8 @@ endif()
 if(TARGET osmo_gsm)
 	add_executable(test_hopping test_hopping.c)
 	target_include_directories(test_hopping PRIVATE
-		"${CMAKE_CURRENT_LIST_DIR}/../../../platform/gsm-l1" "${siegsm_inc}")
+		"${CMAKE_CURRENT_LIST_DIR}/../../../platform/gsm-l1"
+		"${CMAKE_CURRENT_LIST_DIR}/../../../platform/gsm-l1/sgold2" "${siegsm_inc}")
 	target_compile_options(test_hopping PRIVATE -UNDEBUG)
 	target_link_libraries(test_hopping PRIVATE osmo_gsm osmo_flags)
 	add_test(NAME osmocom.hopping COMMAND test_hopping)
@@ -433,7 +435,7 @@ if(TARGET l23_mobile)
 	set(l1 "${CMAKE_CURRENT_LIST_DIR}/../../../platform/gsm-l1")
 	add_library(packet_change_l1 OBJECT packet_change_l1.c "${l1}/l1_pdch.c" "${l1}/l1_ptcch.c"
 		"${l1}/l1_pktqual.c" "${l1}/l1_level.c")
-	target_include_directories(packet_change_l1 PRIVATE "${siegsm_inc}" "${l1}" ../platform
+	target_include_directories(packet_change_l1 PRIVATE "${siegsm_inc}" "${l1}" "${l1}/sgold2" ../platform
 		"${CMAKE_CURRENT_LIST_DIR}/../../../platform/sim")
 	add_library(packet_change_port OBJECT packet_change_port.c "${inproc}/l23_packet_carriers.c"
 		"${inproc}/l1ctl_inproc.c")

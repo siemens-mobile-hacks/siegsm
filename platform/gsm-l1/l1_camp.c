@@ -261,9 +261,6 @@ void l1_camp(void) {
 
 /* ---- the downlink timing (l1_timing.h) ---- */
 
-#define W_TIMING  0x8Cu /* channel 0's timing word */
-#define W_QUALITY 0x8Fu
-#define W_KIND    0x87u
 
 static struct l1_timing_track timing;
 static struct l1_timing_channel timing_channel;
@@ -293,16 +290,16 @@ void l1_timing_channel_restart(void) {
 void l1_sync_burst(enum l1_sync_use use) {
 	uint16_t freq = l1hw_dsp_shared_get(L1_W_BLOCK_FREQ);
 	uint16_t level = use == L1_SYNC_PACKET ? 0 : l1hw_dsp_shared_get(L1_W_BURST_LEVEL);
-	uint16_t quality = l1_timing_quality(l1hw_dsp_shared_get(W_QUALITY));
+	uint16_t quality = l1_timing_quality(l1hw_dsp_shared_get(L1_W_BURST_QUALITY));
 
 	timing_burst = true;
 	if (!l1_afc_word_fresh(use == L1_SYNC_TIMING ? 0 : freq, level))
 		return;
 	if (use == L1_SYNC_TIMING || use == L1_SYNC_IDLE)
-		(void)l1_timing_sample(&timing, quality, (int16_t)l1hw_dsp_shared_get(W_TIMING));
+		(void)l1_timing_sample(&timing, quality, (int16_t)l1hw_dsp_shared_get(L1_W_BURST_TIMING));
 	else
-		(void)l1_timing_channel_sample(&timing_channel, quality, (int16_t)l1hw_dsp_shared_get(W_TIMING));
-	if (use != L1_SYNC_TIMING && l1_afc_burst(use, freq, quality, l1hw_dsp_shared_get(W_KIND)))
+		(void)l1_timing_channel_sample(&timing_channel, quality, (int16_t)l1hw_dsp_shared_get(L1_W_BURST_TIMING));
+	if (use != L1_SYNC_TIMING && l1_afc_burst(use, freq, quality, l1hw_dsp_shared_get(L1_W_BURST_KIND)))
 		l1hw_dsp_shared_set(L1_W_BLOCK_FREQ, l1_afc_word_taken(freq));
 }
 

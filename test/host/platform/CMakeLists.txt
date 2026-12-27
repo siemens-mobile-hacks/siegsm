@@ -4,11 +4,13 @@
 # set SIEGSM_TEST_SANITIZE (FW89: its sanitizer flags).
 get_filename_component(siegsm_root "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
 set(l1 "${siegsm_root}/platform/gsm-l1")
+set(chip "${l1}/sgold2")
+set(chip_tx "${chip}/l1_txpwr_cal.c" "${chip}/l1_radio.c")
 
 function(siegsm_l1_test name)
 	add_executable(${name} "${CMAKE_CURRENT_LIST_DIR}/${name}.c" ${ARGN})
 	target_compile_features(${name} PRIVATE c_std_17)
-	target_include_directories(${name} PRIVATE "${siegsm_root}/include" "${l1}"
+	target_include_directories(${name} PRIVATE "${siegsm_root}/include" "${l1}" "${chip}"
 		"${siegsm_root}/platform/sim")
 	# Each test fakes only what its sources reach: --gc-sections drops the rest.
 	target_compile_options(${name} PRIVATE -g -O1 -Wall -Wextra -Werror -UNDEBUG
@@ -18,30 +20,30 @@ function(siegsm_l1_test name)
 endfunction()
 
 siegsm_l1_test(test_l1_camp_tx "${l1}/l1_camp.c" "${l1}/l1_tch.c" "${l1}/l1_txpower.c"
-	"${l1}/l1_txpwr.c" "${l1}/l1_level.c" "${l1}/l1_pktpwr.c" "${l1}/l1_timing.c" "${l1}/l1_ptcch.c")
+	"${l1}/l1_txpwr.c" ${chip_tx} "${l1}/l1_level.c" "${l1}/l1_pktpwr.c" "${l1}/l1_timing.c" "${l1}/l1_ptcch.c")
 siegsm_l1_test(test_l1_scan "${l1}/l1_sync.c" "${l1}/l1_fcch.c")
-siegsm_l1_test(test_l1_windows "${l1}/l1_windows.c")
+siegsm_l1_test(test_l1_windows "${l1}/l1_windows.c" "${chip}/l1_radio.c")
 siegsm_l1_test(test_l1_fcch "${l1}/l1_fcch.c")
 siegsm_l1_test(test_l1_search "${l1}/l1_sync.c" "${l1}/l1_fcch.c")
-siegsm_l1_test(test_l1_pdch "${l1}/l1_dsp.c" "${l1}/l1_modu_cal.c")
+siegsm_l1_test(test_l1_pdch "${l1}/l1_dsp.c" "${chip}/l1_dsp_setup.c" "${l1}/l1_modu_cal.c")
 siegsm_l1_test(test_l1_ptcch "${l1}/l1_ptcch.c")
 siegsm_l1_test(test_l1_pdch_switch "${l1}/l1_pdch.c" "${l1}/l1_ptcch.c" "${l1}/l1_pktqual.c" "${l1}/l1_level.c")
 siegsm_l1_test(test_l1_tch "${l1}/l1_tch.c" "${l1}/l1_sched.c" "${l1}/l1_txpower.c"
-	"${l1}/l1_txpwr.c" "${l1}/l1_level.c" "${l1}/l1_pktpwr.c" "${l1}/l1_timing.c" "${l1}/l1_fcch.c"
+	"${l1}/l1_txpwr.c" ${chip_tx} "${l1}/l1_level.c" "${l1}/l1_pktpwr.c" "${l1}/l1_timing.c" "${l1}/l1_fcch.c"
 	"${l1}/l1_handover.c" "${l1}/l1_ptcch.c")
 siegsm_l1_test(test_l1_tx_orders "${l1}/l1_handover.c" "${l1}/l1_sched.c" "${l1}/l1_camp.c" "${l1}/l1_tch.c"
-	"${l1}/l1_pdch.c" "${l1}/l1_timing.c" "${l1}/l1_txpwr.c" "${l1}/l1_level.c" "${l1}/l1_pktpwr.c"
+	"${l1}/l1_pdch.c" "${l1}/l1_timing.c" "${l1}/l1_txpwr.c" ${chip_tx} "${l1}/l1_level.c" "${l1}/l1_pktpwr.c"
 	"${l1}/l1_pktqual.c" "${l1}/l1_fcch.c" "${l1}/l1_ptcch.c")
 siegsm_l1_test(test_l1_handover "${l1}/l1_neighbour.c" "${l1}/l1_handover.c" "${l1}/l1_sched.c" "${l1}/l1_camp.c"
 	"${l1}/l1_tch.c" "${l1}/l1_sync.c" "${l1}/l1_fcch.c" "${l1}/l1_timing.c" "${l1}/l1_level.c"
-	"${l1}/l1_txpwr.c" "${l1}/l1_pktpwr.c" "${l1}/l1_ptcch.c")
+	"${l1}/l1_txpwr.c" ${chip_tx} "${l1}/l1_pktpwr.c" "${l1}/l1_ptcch.c")
 siegsm_l1_test(test_l1_neighbour "${l1}/l1_neighbour.c" "${l1}/l1_handover.c" "${l1}/l1_sched.c" "${l1}/l1_camp.c"
 	"${l1}/l1_tch.c" "${l1}/l1_sync.c" "${l1}/l1_fcch.c" "${l1}/l1_timing.c" "${l1}/l1_level.c"
-	"${l1}/l1_txpwr.c" "${l1}/l1_pktpwr.c" "${l1}/l1_ptcch.c")
+	"${l1}/l1_txpwr.c" ${chip_tx} "${l1}/l1_pktpwr.c" "${l1}/l1_ptcch.c")
 siegsm_l1_test(test_l1_neighbour_packet "${l1}/l1_neighbour.c" "${l1}/l1_pdch.c" "${l1}/l1_pktqual.c" "${l1}/l1_handover.c"
 	"${l1}/l1_sched.c" "${l1}/l1_camp.c" "${l1}/l1_tch.c" "${l1}/l1_sync.c" "${l1}/l1_fcch.c" "${l1}/l1_timing.c"
-	"${l1}/l1_level.c" "${l1}/l1_txpwr.c" "${l1}/l1_pktpwr.c" "${l1}/l1_ptcch.c")
-siegsm_l1_test(test_l1_pktpwr "${l1}/l1_pktpwr.c" "${l1}/l1_txpwr.c")
+	"${l1}/l1_level.c" "${l1}/l1_txpwr.c" ${chip_tx} "${l1}/l1_pktpwr.c" "${l1}/l1_ptcch.c")
+siegsm_l1_test(test_l1_pktpwr "${l1}/l1_pktpwr.c" "${l1}/l1_txpwr.c" ${chip_tx})
 siegsm_l1_test(test_l1_pktqual "${l1}/l1_pktqual.c")
 siegsm_l1_test(test_l1_level "${l1}/l1_level.c")
 siegsm_l1_test(test_l1_stop "${l1}/gsm_l1.c")

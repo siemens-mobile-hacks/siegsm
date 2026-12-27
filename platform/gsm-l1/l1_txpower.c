@@ -14,6 +14,7 @@
 #include "l1_internal.h"
 #include "l1_level.h"
 #include "l1_pktpwr.h"
+#include "l1_radio.h"
 #include "l1_txpwr.h"
 
 _Static_assert(L1HW_CAL_INLINE_MAX == 16u, "l1_find_blocks() copies 16 bytes");
@@ -61,10 +62,10 @@ void l1_tx_load(void) {
 	l1_pktpwr_reset(&packet);
 	l1_find_blocks(l1_tx_block_id, L1_TX_BLOCKS, src, tx_copy);
 	if (l1_txpwr_parse(src, &cal, &bad) != 0) {
-		l1hw_rf_am_loop(NULL);
+		l1_radio_calibrated(NULL);
 		return;
 	}
-	l1hw_rf_am_loop((const uint16_t (*)[2])cal.am_loop);
+	l1_radio_calibrated(&cal);
 }
 
 /* The set (fact 35): set 1 with the slider's state 1 (keypad.md fact 15) and RF_ANT_DET low. */
@@ -252,7 +253,7 @@ void l1_tx_temperature(int err, int dk) {
 	}
 	if (err == 0) {
 		temp_raw = l1_txpwr_monitor(temp_raw, dk, &cal.thresh[0]);
-		temp_state = L1_TXPWR_STATE(temp_raw);
+		temp_state = l1_txpwr_temp_state(&cal, temp_raw);
 	}
 }
 

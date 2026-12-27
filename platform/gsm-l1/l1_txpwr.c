@@ -10,115 +10,14 @@
 
 #include "l1_txpwr.h"
 
-enum {
-	TX_APC1,
-	TX_APC2,
-	TX_APC3,
-	TX_APC4,
-	TX_PCL,
-	TX_RAMP,
-	TX_CHAN,
-	TX_THRESH,
-	TX_AMLOOP,
-	TX_FIXED
-};
-
-const uint16_t l1_tx_block_id[L1_TX_BLOCKS] = {1, 2, 3, 4, 5, 6, 7, 15, 27, 28};
-
-#define TX_VERSION    0x4Bu /* 'K' */
-#define TX_PCLS       32u
-#define TX_BANDS      4u
-#define APC_ONE_MOD   (2u * L1_TXPWR_APC_DACS)
-#define MAP_SET       0x200u /* bytes: [set][modulation][band][pcl], u16 each */
-#define MAP_MOD       0x100u
-#define PROFILE_BYTES 32u
 #define PROFILE_TOP   15u
-#define CHAN_MOD      0x3CCu
-#define CHAN_SET      0x798u
-#define AM_LOOP_PAIRS 0x0Cu /* block 27: the pairs' offset (gsm-l1-rf.md fact 25) */
 
-#define MAP_PROFILE(v)  ((v) & 0xFFFu)
 #define MAP_CHAN_CORR   0x1000u
 #define MAP_BATTERY     0x4000u
 #define MAP_TEMPERATURE 0x8000u
 
 static uint16_t u16(const uint8_t *p) {
 	return (uint16_t)(p[0] | p[1] << 8);
-}
-
-static bool size_ok(unsigned int b, uint32_t size) {
-	switch (b) {
-		case TX_APC1:
-		case TX_APC2:
-		case TX_APC3:
-		case TX_APC4:
-			return size == 2u * APC_ONE_MOD || size == APC_ONE_MOD;
-		case TX_PCL:
-			return size == 0x100u || size == 0x200u || size == 0x400u;
-		case TX_RAMP:
-			return size >= PROFILE_BYTES && size % PROFILE_BYTES == 0;
-		case TX_CHAN:
-			return size == CHAN_MOD || size == CHAN_SET || size == 2u * CHAN_SET;
-		case TX_THRESH:
-			return size == 12u;
-		default:
-			return size == 28u;
-	}
-}
-
-int l1_txpwr_parse(
-        const struct l1_agc_src src[L1_TX_BLOCKS], struct l1_txpwr_cal *cal, unsigned int *bad) {
-	memset(cal, 0, sizeof(*cal));
-	for (unsigned int b = 0; b < L1_TX_BLOCKS; b++) {
-		*bad = b;
-		if (!src[b].found || !src[b].data) {
-			/* GSM 850: the band doesn't transmit (fact 25); block 28: the sensors decide */
-			if (b == TX_APC4 || b == TX_FIXED)
-				continue;
-			return -ENOENT;
-		}
-		if (b == TX_FIXED) { /* any version, as the stock */
-			if (src[b].size < 2u)
-				return -EINVAL;
-			cal->fixed = true;
-			cal->fixed_high = src[b].data[0] != 0;
-			cal->fixed_set = src[b].data[1];
-			continue;
-		}
-		if (src[b].version != (b == TX_AMLOOP ? 1u : TX_VERSION) || !size_ok(b, src[b].size))
-			return -EINVAL;
-	}
-	for (unsigned int band = 0; band < TX_BANDS; band++) {
-		cal->apc[band] = src[TX_APC1 + band].found ? src[TX_APC1 + band].data : NULL;
-		cal->apc_size[band] = cal->apc[band] ? src[TX_APC1 + band].size : 0;
-	}
-	cal->map = src[TX_PCL].data;
-	cal->map_size = src[TX_PCL].size;
-	cal->prof = src[TX_RAMP].data;
-	cal->profiles = src[TX_RAMP].size / PROFILE_BYTES;
-	cal->chan = src[TX_CHAN].data;
-	cal->chan_size = src[TX_CHAN].size;
-	cal->two_sets = cal->map_size == 2u * MAP_SET;
-	/* Two sets need the channel block of two sets too, or the stock keeps to set 0 (fact 30). */
-	if (cal->chan_size != 2u * CHAN_SET)
-		cal->two_sets = false;
-	for (unsigned int i = 0; i < 6; i++)
-		cal->thresh[i] = u16(src[TX_THRESH].data + 2 * i);
-	for (unsigned int i = 0; i < 4; i++) {
-		cal->am_loop[i][0] = u16(src[TX_AMLOOP].data + AM_LOOP_PAIRS + 4 * i);
-		cal->am_loop[i][1] = u16(src[TX_AMLOOP].data + AM_LOOP_PAIRS + 4 * i + 2);
-	}
-
-	*bad = TX_PCL;
-	for (uint32_t e = 0; e < cal->map_size / 2u; e++) {
-		uint16_t v = u16(cal->map + 2 * e);
-
-		if ((e / TX_PCLS) % TX_BANDS < 3u && MAP_PROFILE(v) >= cal->profiles)
-			return -EINVAL;
-	}
-	*bad = 0;
-	cal->ok = true;
-	return 0;
 }
 
 uint8_t l1_txpwr_pcl(uint8_t band, uint8_t pcl) {
@@ -157,19 +56,19 @@ unsigned int l1_txpwr_channel(uint8_t band, uint16_t arfcn) {
 }
 
 /* The profile's shift by the states (fact 33): bit 15 alone the temperature's, bit 14 alone the
- * battery's, both three times the battery's plus the temperature's. */
-static unsigned int shift(uint16_t v, const struct l1_txpwr_cond *c) {
+ * battery's, both the battery's times the temperature's states, plus the temperature's. */
+static unsigned int shift(const struct l1_txpwr_cal *cal, uint16_t v, const struct l1_txpwr_cond *c) {
 	if (!(v & (MAP_TEMPERATURE | MAP_BATTERY)))
 		return 0;
 	if (!(v & MAP_BATTERY))
 		return c->temp;
 	if (!(v & MAP_TEMPERATURE))
 		return c->battery;
-	return 3u * c->battery + c->temp;
+	return cal->temp_states * c->battery + c->temp;
 }
 
 static int dac(const struct l1_txpwr_cal *cal, uint8_t band, unsigned int index, uint16_t *out) {
-	if (index >= L1_TXPWR_APC_DACS)
+	if (index >= cal->apc_dacs)
 		return -EINVAL;
 	*out = u16(cal->apc[band] + 2 * index);
 	return 0;
@@ -178,7 +77,7 @@ static int dac(const struct l1_txpwr_cal *cal, uint8_t band, unsigned int index,
 /* The channel's correction of the top level, in DAC steps (fact 32): a sign-and-magnitude nibble.
  */
 static int channel_steps(const struct l1_txpwr_cal *cal, const struct l1_txpwr_cond *c) {
-	uint32_t at = (cal->two_sets ? c->set * CHAN_SET : 0u) + c->channel;
+	uint32_t at = (cal->two_sets ? c->set * L1_TXPWR_CHAN_SET : 0u) + c->channel;
 	unsigned int n;
 
 	n = cal->chan[at];
@@ -196,7 +95,7 @@ int l1_txpwr_ramp(const struct l1_txpwr_cal *cal, uint8_t band, uint8_t pcl,
 	unsigned int profile;
 	const uint8_t *p;
 
-	if (!cal->ok || band >= TX_BANDS || !cal->apc[band] || pcl >= TX_PCLS)
+	if (!cal->ok || band >= L1_TXPWR_BANDS || !cal->apc[band] || pcl >= L1_TXPWR_PCLS)
 		return -EINVAL;
 	if (cal->fixed) {
 		fixed.set = cal->two_sets ? cal->fixed_set : 0;
@@ -204,17 +103,17 @@ int l1_txpwr_ramp(const struct l1_txpwr_cal *cal, uint8_t band, uint8_t pcl,
 	}
 	/* Never substitute zero correction for an invalid carrier or select a
 	 * different power profile for an out-of-range sensor state. */
-	if (c->channel >= L1_TXPWR_CHANNELS || c->temp > 2 || c->battery > 2 || c->set > 1 ||
-	        (cal->two_sets ? c->set * CHAN_SET : 0u) + c->channel >= cal->chan_size)
+	if (c->channel >= L1_TXPWR_CHANNELS || c->temp >= cal->temp_states || c->battery > 2 || c->set > 1 ||
+	        (cal->two_sets ? c->set * L1_TXPWR_CHAN_SET : 0u) + c->channel >= cal->chan_size)
 		return -EINVAL;
-	at = (cal->two_sets ? c->set * MAP_SET : 0u) + band * 2u * TX_PCLS + pcl * 2u;
+	at = (cal->two_sets ? c->set * L1_TXPWR_MAP_SET : 0u) + band * 2u * L1_TXPWR_PCLS + pcl * 2u;
 	if (at + 2u > cal->map_size)
 		return -EINVAL;
 	v = u16(cal->map + at);
-	profile = MAP_PROFILE(v) + shift(v, c);
+	profile = L1_TXPWR_PROFILE(v) + shift(cal, v, c);
 	if (profile > 0xFFFu || profile >= cal->profiles)
 		return -EINVAL;
-	p = cal->prof + profile * PROFILE_BYTES;
+	p = cal->prof + profile * L1_TXPWR_PROFILE_BYTES;
 	out->profile = (uint16_t)profile;
 	for (unsigned int i = 0; i < L1_TXPWR_RAMP; i++)
 		if (dac(cal, band, p[i], &out->up[i]) ||
@@ -244,10 +143,4 @@ unsigned int l1_txpwr_monitor(unsigned int raw, int value, const uint16_t thr[3]
 	if (v > lower + width + 2 * step)
 		return (unsigned int)((v - base + step - 1) / width);
 	return raw;
-}
-
-int l1_tx_cal_check(const struct l1_agc_src src[L1_TX_BLOCKS], unsigned int *bad) {
-	struct l1_txpwr_cal cal;
-
-	return l1_txpwr_parse(src, &cal, bad);
 }

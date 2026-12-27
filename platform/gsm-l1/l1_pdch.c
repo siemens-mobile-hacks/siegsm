@@ -420,7 +420,7 @@ static void downlink(void) {
 	if (l1_agc_on()) {
 		block_level(fn);
 	} else {
-		level = (int16_t)l1hw_dsp_shared_get(0x8Au);
+		level = (int16_t)l1hw_dsp_shared_get(L1_W_BURST_LEVEL);
 		if (level > 0)
 			l1.pdch_rxlev = l1_rxlev_of(level);
 	}

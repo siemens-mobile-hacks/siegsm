@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * The level of a received burst and the gains of the channels in use (doc/hw/gsm-l1-rf.md): word
- * 0x8A is in the monitors' unit and means something only with the gain its own window ran at.
+ * L1_W_BURST_LEVEL is in the monitors' unit and means something only with the gain its own window ran at.
  * Mid-frame interrupt only, and the AGC's phones only.
  */
 #pragma once
@@ -11,7 +11,6 @@
 
 #include <siegsm/gsm_l1.h>
 
-#define L1_W_BURST_LEVEL   0x8Au
 #define L1_BURST_LEVEL_MAX 0x96Au /* above it no level: bit 15 is the ARM's "taken" */
 
 struct l1_burst {

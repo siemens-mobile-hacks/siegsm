@@ -66,6 +66,7 @@ static unsigned int record_of(struct gsm_l1_channel c) {
 }
 
 void l1_camp_gain_start(void) {
+	l1_agc_pace_start();
 	memset(record, 0, sizeof(record));
 	bursts = 0;
 }
@@ -99,7 +100,7 @@ void l1_call_gain_move(void) {
 		int16_t mean = (int16_t)(record[i].sum / record[i].n);
 
 		if (i == SERVING)
-			(void)l1_agc_measured(record[i].c, l1_agc_gain(record[i].c), mean);
+			(void)l1_agc_mean(record[i].c, l1_agc_gain(record[i].c), mean);
 		else
 			record[i].gain = l1_agc_moved(record[i].c, record[i].gain, mean);
 		record[i].sum = 0;

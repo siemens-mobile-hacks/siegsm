@@ -16,11 +16,16 @@ target_compile_features(siegsm_pps PUBLIC c_std_17)
 
 # Layer 1 and the SIM driver: hardware and OS only through include/siegsm/port (doc/api.md). A
 # firmware may compile these sources in its own build instead (FW89: its NuttX chip library).
-file(GLOB SIEGSM_L1_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/gsm-l1/*.c")
+# platform/gsm-l1/sgold2 and platform/gsm-l1/sgold hold the parts that depend on the chip, one of the
+# two in a build.
+set(SIEGSM_L1_CHIP sgold2 CACHE STRING "The baseband of layer 1: sgold2 or sgold")
+file(GLOB SIEGSM_L1_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/gsm-l1/*.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/platform/gsm-l1/${SIEGSM_L1_CHIP}/*.c")
 set(SIEGSM_L1_SOURCES ${SIEGSM_L1_SOURCES} "${CMAKE_CURRENT_SOURCE_DIR}/platform/sim/card.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/platform/sim/pps.c")
 add_library(siegsm_l1 STATIC ${SIEGSM_L1_SOURCES})
-target_include_directories(siegsm_l1 PUBLIC include PRIVATE platform/gsm-l1 platform/sim)
+target_include_directories(siegsm_l1 PUBLIC include PRIVATE platform/gsm-l1
+	platform/gsm-l1/${SIEGSM_L1_CHIP} platform/sim)
 target_compile_features(siegsm_l1 PUBLIC c_std_17)
 target_compile_options(siegsm_l1 PRIVATE -Wall -Wextra -Werror)
 

@@ -558,3 +558,19 @@ void l1_afc_info(int16_t *dc, int32_t *f, uint8_t *st, uint8_t *mode) {
 bool l1_afc_level_varies(void) {
 	return lrn.var > 0x138u;
 }
+
+const char *gsm_l1_afc_name(uint8_t status) {
+	static const char *const names[] = {
+	        [L1_AFC_OK] = "ok",
+	        [L1_AFC_NOT_READ] = "not read yet",
+	        [L1_AFC_NO_MODEL] = "no EEFULL 5439, start kept at 4800",
+	        [L1_AFC_BAD_MODEL] = "EEFULL 5439 refused, start kept at 4800",
+	        [L1_AFC_BAD_STATE] = "EEFULL 5437 refused, start kept at 4800",
+	        [L1_AFC_NO_CURVE] = "no EELITE 306, start kept at 4800",
+	        [L1_AFC_BAD_CURVE] = "EELITE 306 refused, start kept at 4800",
+	        [L1_AFC_FALLING] = "EELITE 306 falls (not known), start kept at 4800",
+	        [L1_AFC_NO_TEMP] = "no VCXO temperature, start kept at 4800",
+	};
+
+	return status < sizeof(names) / sizeof(names[0]) ? names[status] : "?";
+}

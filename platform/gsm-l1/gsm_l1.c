@@ -199,6 +199,7 @@ unsigned int gsm_l1_work(unsigned timeout_ms) {
 		int err = l1hw_temperature_dk(&dk);
 
 		l1_tx_temperature(err, dk);
+		l1_agc_temperature(err, dk);
 		l1_afc_temperature(err, dk);
 	}
 	l1_subrange_save();
@@ -300,22 +301,6 @@ const char *gsm_l1_subrange_name(uint8_t status) {
 	};
 
 	return status < L1_SUBRANGE_STATUSES && names[status] ? names[status] : "?";
-}
-
-const char *gsm_l1_afc_name(uint8_t status) {
-	static const char *const names[] = {
-	        [L1_AFC_OK] = "ok",
-	        [L1_AFC_NOT_READ] = "not read yet",
-	        [L1_AFC_NO_MODEL] = "no EEFULL 5439, start kept at 4800",
-	        [L1_AFC_BAD_MODEL] = "EEFULL 5439 refused, start kept at 4800",
-	        [L1_AFC_BAD_STATE] = "EEFULL 5437 refused, start kept at 4800",
-	        [L1_AFC_NO_CURVE] = "no EELITE 306, start kept at 4800",
-	        [L1_AFC_BAD_CURVE] = "EELITE 306 refused, start kept at 4800",
-	        [L1_AFC_FALLING] = "EELITE 306 falls (not known), start kept at 4800",
-	        [L1_AFC_NO_TEMP] = "no VCXO temperature, start kept at 4800",
-	};
-
-	return status < sizeof(names) / sizeof(names[0]) ? names[status] : "?";
 }
 
 const char *gsm_l1_temp_name(uint8_t status) {
