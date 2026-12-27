@@ -46,6 +46,7 @@ int gsm_l1_tch_rxlev(void) { return tch_rxlev; }
 struct gsm322_neighbour *test_neighbour(struct gsm322_cellsel *cs, uint16_t arfcn);
 void test_reselection(struct osmocom_ms *ms, struct gsm322_neighbour *nb);
 void test_measure_again(struct osmocom_ms *ms);
+void test_lone_cell(struct osmocom_ms *ms);
 
 static struct osmocom_ms *ms;
 static struct gsm322_cellsel *cs;
@@ -487,6 +488,10 @@ int main(void) {
 
 	camped();
 	test_measure_again(ms);
+	talloc_free(ms);
+
+	camped();
+	test_lone_cell(ms);
 	talloc_free(ms);
 	return 0;
 }

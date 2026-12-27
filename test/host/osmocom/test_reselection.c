@@ -77,3 +77,21 @@ void test_measure_again(struct osmocom_ms *ms) {
 	cs->selected = 1;
 	assert(gsm322_nb_start(ms, 0));
 }
+
+void test_lone_cell(struct osmocom_ms *ms) {
+	struct gsm322_cellsel *cs = &ms->cellsel;
+
+	cs->arfcn = cs->sel_arfcn;
+	cs->rla_c_dbm = -128;
+	for (unsigned i = 0; i < 2 * RLA_C_NUM; i++)
+		gsm322_meas(ms, 30); /* the neighbour's samples are missing */
+	assert(cs->rla_c_dbm == -128);
+	gsm322_nb_start(ms, 0); /* its system information names none: the neighbour goes */
+	assert(llist_empty(&cs->nb_list));
+	cs->rxlev_sum_dbm = cs->rxlev_count = 0;
+	for (unsigned i = 0; i < RLA_C_NUM; i++) {
+		assert(cs->rla_c_dbm == -128);
+		gsm322_meas(ms, 30);
+	}
+	assert(cs->rla_c_dbm == -79 && !cs->rxlev_count); /* its rounding is towards 0 */
+}

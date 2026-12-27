@@ -1,0 +1,34 @@
+mobile: the serving cell's level on a cell without neighbours
+
+The serving cell's average (RLA_C) was made when every neighbour had its samples. A cell that names no
+neighbours never got one: its signal stayed at what it was set to, full after a start and none after a
+connection, and C1 wasn't checked. There the serving cell's own samples complete the set.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
+@@ -5402,14 +5402,24 @@
+ int gsm322_meas(struct osmocom_ms *ms, uint8_t rx_lev)
+ {
+ 	struct gsm322_cellsel *cs = &ms->cellsel;
++	struct gsm322_neighbour *nb;
+ 
+ 	if (cs->neighbour)
+ 		return -EINVAL;
+ 
+ 	cs->rxlev_sum_dbm += rx_lev - 110;
+ 	cs->rxlev_count++;
+ 
+-	return 0;
++	if (cs->rxlev_count < RLA_C_NUM ||
++	    (cs->state != GSM322_C3_CAMPED_NORMALLY && cs->state != GSM322_C7_CAMPED_ANY_CELL))
++		return 0;
++	/* gsm322_nb_meas_ind() has the average made with the neighbours' */
++	llist_for_each_entry(nb, &cs->nb_list, entry) {
++		if (nb->state != GSM322_NB_NOT_SUP)
++			return 0;
++	}
++
++	return gsm322_nb_new_rxlev(cs);
+ }
+ 
+ /*

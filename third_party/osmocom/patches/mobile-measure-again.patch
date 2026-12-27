@@ -1,9 +1,8 @@
 mobile: the levels are measured again after a cell was given up
 
-Layer 1 drops its list of cells to measure with the cell. Layer 23 kept the note that it had sent the
-list, and sends an unchanged one only once: a phone that came back to the same cell, with GSM switched
-off and on or after a gap in the coverage, measured nothing any more. Its signal stayed at 0 and it
-never changed to a better cell.
+Switching the radio off makes layer 1 forget which cells it measures. Layer 23 kept the note that it had
+sent the list, and sends an unchanged one again only after a connection. Back on the same cell without
+one, as in a network without IMSI attach, the phone measured no neighbour and never changed the cell.
 
 --- a/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
 +++ b/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
