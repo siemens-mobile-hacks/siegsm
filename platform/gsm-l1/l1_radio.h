@@ -34,7 +34,8 @@ struct l1_radio_slots {
 
 /* Writes the telegrams that tune to a channel, and the one of a gain state. */
 void l1_radio_tune(unsigned int bank, struct l1_radio_slots s, struct gsm_l1_channel c, unsigned int mode);
-void l1_radio_gain(unsigned int bank, unsigned int slot, enum l1_radio_use use, uint16_t state);
+void l1_radio_gain(unsigned int bank, unsigned int slot, enum l1_radio_use use, uint8_t band,
+        uint16_t state);
 /* The uplink burst's telegrams, and its events from the channel's to the end; tick 0 is the frame
  * after the timing advance (l1_win_tx()). */
 void l1_radio_tx_slots(unsigned int bank, struct gsm_l1_channel c);

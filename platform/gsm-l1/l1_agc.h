@@ -32,6 +32,13 @@ static inline uint16_t l1_band_mask(const struct l1_agc_src *src) {
 	return src->data[0] | (uint16_t)src->data[1] << 8;
 }
 
+/* A phone without GSM 850's power table (EELITE 230) could not transmit there: the band is off. */
+static inline uint16_t l1_usable_bands(const struct l1_agc_src *bands, const struct l1_agc_src *gsm850) {
+	uint16_t mask = l1_band_mask(bands);
+
+	return gsm850->found ? mask : (uint16_t)(mask & ~0x20u);
+}
+
 #include "l1_agc_cal.h"
 
 /*

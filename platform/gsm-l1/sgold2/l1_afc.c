@@ -574,3 +574,18 @@ const char *gsm_l1_afc_name(uint8_t status) {
 
 	return status < sizeof(names) / sizeof(names[0]) ? names[status] : "?";
 }
+
+_Static_assert(GSM_L1_SUBRANGE_OFF == (int)L1_SUBRANGE_OFF &&
+               GSM_L1_SUBRANGE_NO_CURVE == (int)L1_SUBRANGE_NO_CURVE, "sub-range statuses");
+
+const char *gsm_l1_subrange_name(uint8_t status) {
+	static const char *const names[] = {
+	        [L1_SUBRANGE_OK] = "ok",
+	        [L1_SUBRANGE_OFF] = "not this transceiver",
+	        [L1_SUBRANGE_NO_STEP] = "EELITE 307 missing or refused",
+	        [L1_SUBRANGE_NO_RANGE] = "EEFULL 5436 missing or refused",
+	        [L1_SUBRANGE_NO_CURVE] = "EELITE 306 missing or refused",
+	};
+
+	return status < L1_SUBRANGE_STATUSES && names[status] ? names[status] : "?";
+}

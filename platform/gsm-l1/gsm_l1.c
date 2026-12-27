@@ -267,9 +267,6 @@ void gsm_l1_rx_info(struct gsm_l1_rx_info *out) {
 	out->afc_trial = l1_afc_trial_get();
 }
 
-_Static_assert(GSM_L1_SUBRANGE_OFF == (int)L1_SUBRANGE_OFF &&
-               GSM_L1_SUBRANGE_NO_CURVE == (int)L1_SUBRANGE_NO_CURVE, "sub-range statuses");
-
 void gsm_l1_subrange(struct gsm_l1_subrange_info *out) {
 	l1_subrange_info(out);
 }
@@ -289,18 +286,6 @@ void gsm_l1_afc_track(struct gsm_l1_afc_track_info *out) {
 void gsm_l1_afc_trial(int32_t offset) {
 	l1_afc_trial(offset);
 	l1_afc_update();
-}
-
-const char *gsm_l1_subrange_name(uint8_t status) {
-	static const char *const names[] = {
-	        [L1_SUBRANGE_OK] = "ok",
-	        [L1_SUBRANGE_OFF] = "not this transceiver",
-	        [L1_SUBRANGE_NO_STEP] = "EELITE 307 missing or refused",
-	        [L1_SUBRANGE_NO_RANGE] = "EEFULL 5436 missing or refused",
-	        [L1_SUBRANGE_NO_CURVE] = "EELITE 306 missing or refused",
-	};
-
-	return status < L1_SUBRANGE_STATUSES && names[status] ? names[status] : "?";
 }
 
 const char *gsm_l1_temp_name(uint8_t status) {

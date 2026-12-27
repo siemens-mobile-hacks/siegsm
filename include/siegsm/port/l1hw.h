@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * The SGOLD2 radio hardware as layer 1 (platform/gsm-l1) uses it: the TPU, the RF transceiver,
+ * The SGOLD2's and the SGOLD's radio hardware as layer 1 (platform/gsm-l1) uses it: the TPU, the RF transceiver,
  * the AFC, the DSP and its shared memory, the calibration in the phone's EEPROM partitions, a
  * few board facts, sensors and the CPU clock. The host firmware implements every function
  * (doc/api.md, section 4.4). The functions mirror register-level drivers one to one: same
@@ -170,6 +170,10 @@ unsigned int l1hw_rf_index(uint8_t band, uint16_t arfcn);
 enum l1hw_rf_chip {
 	L1HW_RF_HD155153NP,
 	L1HW_RF_BRIGHT6PLA,
+	/* The SGOLD's (doc/hw/gsm-l1-sgold.md). */
+	L1HW_RF_HD155155,
+	L1HW_RF_HD155165,
+	L1HW_RF_PMB6270,
 };
 enum l1hw_rf_chip l1hw_rf_chip(void);
 /* The Bright's crystal sub-range (R7 bits 19:14) the next init telegrams carry: layer 1 calls it
@@ -190,6 +194,8 @@ uint32_t l1hw_rf_receive(uint8_t band, uint16_t arfcn, unsigned int mode);
  * = 0x048EF6, GSM900 30 = 0x09881).
  */
 uint32_t l1hw_rf_transmit(uint8_t band, uint16_t arfcn);
+/* SGOLD only: the telegram that goes out after the channel's, three bytes; the HD155165 has none (0). */
+uint32_t l1hw_rf_second(uint8_t band, uint16_t arfcn, bool transmit);
 
 /* R3 as the stock sends it 170 us after the transmit R1 (T-EL71-IDLE 8.0924 s, 8.4109 s): the
  * register's meaning is unknown, the value is 0x3F81 on every transmit seen; the S68 sends 0x00
@@ -226,7 +232,9 @@ enum l1hw_rf_tx_layout l1hw_rf_tx_layout(void);
 #define L1HW_RF_GAIN_RANGE(g) (((g) >> 6) & 3u)
 #define L1HW_RF_GAIN_STEP(g)  ((g) & 0x3Fu)
 /* R2: FRONT_END from the range (0 -> 3, 1 -> 2, 2 -> 0) and the PGA step; two bytes. */
-uint32_t l1hw_rf_gain(uint16_t gain);
+uint32_t l1hw_rf_gain(uint8_t band, uint16_t gain); /* the SGOLD's Hitachi chips need the band */
+/* SGOLD only: its bytes, and its state's bits are l1_agc_cal.c's (platform/gsm-l1/sgold). */
+unsigned int l1hw_rf_gain_bytes(void);
 /* The gain telegram of a raw HD155153NP R2 value: bits 5:0 PGA step, bits 7:6 front end (fact 5);
  * the Bright's of the same front end and step. */
 uint32_t l1hw_rf_gain_r2(uint8_t r2);

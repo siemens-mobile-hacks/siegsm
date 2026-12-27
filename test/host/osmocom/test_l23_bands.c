@@ -43,7 +43,11 @@ int main(void) {
 		ms.support.dcs = ms.support.pcs = 1;
 		ms.settings.p_gsm = ms.settings.e_gsm = ms.settings.gsm_850 = 1;
 		ms.settings.dcs = ms.settings.pcs = 1;
+		for (unsigned int i = 0; i <= 1023 + 299; i++)
+			ms.cellsel.list[i].flags = GSM322_CS_FLAG_SUPPORT;
 		l23_apply_bands(&ms, mask);
+		for (unsigned int i = 0; i <= 1023 + 299; i++)
+			assert(!!(ms.cellsel.list[i].flags & GSM322_CS_FLAG_SUPPORT) == enabled(i));
 		check_classmark();
 		assert(enabled(1) == !!(mask & 1) && enabled(124) == enabled(1));
 		assert(enabled(0) == !!(mask & 2) && enabled(975) == enabled(0));

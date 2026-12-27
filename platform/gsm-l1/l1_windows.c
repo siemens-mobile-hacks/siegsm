@@ -282,7 +282,7 @@ static void slot_end(unsigned int bank) {
 static void slots_write(unsigned int bank, struct l1_radio_slots s, struct gsm_l1_channel c,
         unsigned int mode, enum l1_radio_use use, uint16_t state) {
 	l1_radio_tune(bank, s, c, mode);
-	l1_radio_gain(bank, s.gain, use, state);
+	l1_radio_gain(bank, s.gain, use, c.band, state);
 	slot_end(bank);
 }
 

@@ -13,6 +13,10 @@ int main(void) {
 	assert(l1_band_mask(&src) == 0x1B);
 	src.size = 2;
 	assert(l1_band_mask(&src) == 0x128);
+	struct l1_agc_src table = {0};
+	assert(l1_usable_bands(&src, &table) == 0x108);
+	table.found = true;
+	assert(l1_usable_bands(&src, &table) == 0x128);
 
 	struct gsm_l1_channel serving = {GSM_L1_BAND_GSM900, 25};
 	struct gsm_l1_assignment a = {.carrier.band = GSM_L1_BAND_DCS1800};

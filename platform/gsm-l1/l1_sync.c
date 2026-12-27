@@ -133,10 +133,12 @@ static bool scan_report(void) {
 /*
  * Four channels a frame, into the result region of the frame's parity. The window published
  * here runs next frame and is read three interrupts on (hist[frames % 3]), so two more windows
- * go out after the last channel: their results are not counted. Then the report.
+ * go out after the last channel: their results are not counted. Then the report. A window without a
+ * channel of its own repeats the last one: the phone may not have the band of any fixed channel.
  */
 bool l1_sched_scan_frame(unsigned int bank) {
-	struct gsm_l1_channel c[L1_SCAN_PER_FRAME] = {0};
+	static struct gsm_l1_channel last;
+	struct gsm_l1_channel c[L1_SCAN_PER_FRAME];
 	struct l1_mon_hist *read = &l1.hist[l1.frames % 3u];
 	struct l1_mon_hist *pub = read; /* the new window's record takes the read one's place */
 	unsigned int n = 0, at;
@@ -158,12 +160,13 @@ bool l1_sched_scan_frame(unsigned int bank) {
 	while (n < L1_SCAN_PER_FRAME && scan_next(&at, &done)) {
 		struct l1hw_rf_channel ch = l1hw_rf_channel(at);
 
-		c[n].band = ch.band;
-		c[n].arfcn = ch.arfcn;
+		last = c[n] = (struct gsm_l1_channel){.band = ch.band, .arfcn = ch.arfcn};
 		pub->scan_req[n++] = (uint16_t)(at | (l1.scan_pass < L1_SCAN_SETTLE ? SCAN_EARLY : 0));
 	}
 	if (n == 0 && done)
 		l1.scan_tail++;
+	for (unsigned int k = n; k < L1_SCAN_PER_FRAME; k++)
+		c[k] = last;
 	for (unsigned int k = 0; k < L1_SCAN_PER_FRAME; k++)
 		pub->gain[k] = l1_slots_neighbour(bank, k, c[k]);
 	l1_publish_scan(bank);

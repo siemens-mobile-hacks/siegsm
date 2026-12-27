@@ -43,12 +43,12 @@ void l1_find_blocks(const uint16_t *ids, unsigned int n, struct l1_agc_src *src,
 }
 
 uint16_t gsm_l1_band_mask(void) {
-	const uint16_t id = 299;
-	struct l1_agc_src src;
-	uint8_t copy[1][L1HW_CAL_INLINE_MAX];
+	static const uint16_t ids[2] = {299, 230};
+	struct l1_agc_src src[2];
+	uint8_t copy[2][L1HW_CAL_INLINE_MAX];
 
-	l1_find_blocks(&id, 1, &src, copy);
-	return l1_band_mask(&src);
+	l1_find_blocks(ids, 2, src, copy);
+	return l1_usable_bands(&src[0], &src[1]);
 }
 
 void l1_agc_load(void) {

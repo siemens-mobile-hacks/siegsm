@@ -124,6 +124,8 @@ int l1_txpwr_ramp(const struct l1_txpwr_cal *cal, uint8_t band, uint8_t pcl,
 
 		if (top < 0 || dac(cal, band, (unsigned int)top, &out->up[PROFILE_TOP]))
 			return -EINVAL;
+		if (L1_TXPWR_CORRECTS_FALL)
+			out->down[0] = out->up[PROFILE_TOP];
 	}
 	return 0;
 }

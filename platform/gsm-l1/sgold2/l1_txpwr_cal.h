@@ -16,5 +16,6 @@
  * index of the block at fault in l1_tx_block_id.
  */
 #define L1_TX_BLOCKS 10u
+#define L1_TXPWR_CORRECTS_FALL false
 extern const uint16_t l1_tx_block_id[L1_TX_BLOCKS];
 int l1_tx_cal_check(const struct l1_agc_src src[L1_TX_BLOCKS], unsigned int *bad);

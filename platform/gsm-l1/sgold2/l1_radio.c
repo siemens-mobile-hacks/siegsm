@@ -30,11 +30,12 @@ void l1_radio_tune(unsigned int bank, struct l1_radio_slots s, struct gsm_l1_cha
 #define S68_RX_R2  0x12u
 #define S68_MON_R2 0x2Du
 
-void l1_radio_gain(unsigned int bank, unsigned int slot, enum l1_radio_use use, uint16_t state) {
+void l1_radio_gain(unsigned int bank, unsigned int slot, enum l1_radio_use use, uint8_t band,
+        uint16_t state) {
 	uint32_t r2;
 
 	if (l1_agc_on() || use == L1_USE_SYNC || (use == L1_USE_MONITOR && l1.mode != L1_MODE_CAMP))
-		r2 = l1hw_rf_gain(state);
+		r2 = l1hw_rf_gain(band, state);
 	else
 		r2 = l1hw_rf_gain_r2(use == L1_USE_RX ? S68_RX_R2 : S68_MON_R2);
 	l1hw_tpu_slot(bank, slot, r2, 2);
