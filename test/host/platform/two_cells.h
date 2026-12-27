@@ -382,6 +382,7 @@ bool l1_cipher_poll(void) { return true; }
 void l1hw_dsp_xram_claim(void) {}
 void l1hw_dsp_xram_release(void) {}
 bool l1hw_dsp_idle_ok(void) { return true; }
+void l1hw_dsp_rest(bool rest) { (void)rest; }
 
 /* ---- the rest ---- */
 

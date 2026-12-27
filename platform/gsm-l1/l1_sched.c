@@ -454,6 +454,8 @@ static void on_mid(int irq, void *arg) {
 	}
 	if (l1.mode == L1_MODE_CAMP)
 		l1_timing_camp_frame(state, l1.si3_period);
+	if (l1.mode == L1_MODE_CAMP)
+		l1_rest_clock();
 	if (l1.ind.head != l1.ind_tail_seen && l1.wake)
 		siegsm_sem_post(l1.wake);
 	l1.ind_tail_seen = l1.ind.tail;
@@ -609,6 +611,8 @@ void l1_sched_frame(void) {
 		(void)l1_ring_put(&l1.ind, &conf);
 	}
 
+	if (l1.mode != L1_MODE_CAMP) /* else the mid-frame step, which plans the next window */
+		l1_rest_clock();
 	if (l1.ind.head != ind_tail && l1.wake)
 		siegsm_sem_post(l1.wake);
 	l1.ind_tail_seen = l1.ind.tail;
@@ -622,6 +626,7 @@ int l1_sched_start(void) {
 	l1.rf_init_sent = false;
 	l1.rf_off = l1.idle_rest = false;
 	l1.drx_wake = l1.drx_dsp = 0;
+	l1.dsp_rests = false;
 	l1_agc_load();
 	l1_sched_scan_reset();
 	l1_neighbour_reset();

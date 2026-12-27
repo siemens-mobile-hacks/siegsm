@@ -223,6 +223,7 @@ int l1_dsp_reply(void) { return 0; }
 static uint16_t dsp_sent[64];
 static bool sound; /* another user of the DSP */
 bool l1hw_dsp_idle_ok(void) { return !sound; }
+void l1hw_dsp_rest(bool rest) { (void)rest; }
 static unsigned dsp_sends;
 int l1_dsp_send(uint16_t id, const uint16_t *p, size_t n) {
 	(void)p;

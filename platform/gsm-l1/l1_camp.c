@@ -153,6 +153,12 @@ uint32_t gsm_l1_sleep_frames(void) {
 	return drx_rest();
 }
 
+/* The clock goes on with the next block's command, as in the stock, not with the RF init before it. */
+void l1_rest_clock(void) {
+	l1.dsp_rests = gsm_l1_sleep_frames() != 0 || (l1.dsp_rests && l1.drx_wake);
+	l1hw_dsp_rest(l1.dsp_rests);
+}
+
 void l1_rf_power(bool on) {
 	if (on != l1.rf_off || !l1hw_rf_board_power(on))
 		return;
