@@ -6,6 +6,7 @@
  */
 #include <assert.h>
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "l1_afc.h"
@@ -217,6 +218,52 @@ static void interval(struct l1_afc_track *t, int16_t word, unsigned int bursts, 
 	l1_afc_track_update(t, 102, 102);
 }
 
+/* The crystal on a phone: a correction that is off by x k / 2 gives the word x (the stock's search,
+ * A13432AC). The emulator has no such feedback. */
+static const int16_t SEARCH_K[4] = {30212, 15536, 14604, 32455};
+
+static int16_t word_of(const struct l1_afc_track *t, int64_t right, unsigned int band) {
+	return (int16_t)((right - t->f) * 2 / SEARCH_K[band]);
+}
+
+static void test_track_closed(void) {
+	static const struct {
+		uint8_t state, n;
+		int16_t frames, words;
+	} MODES[] = {{L1_AFC_TRACK_IDLE, 2, 102, 4}, {L1_AFC_TRACK_IDLE, 9, 459, 4},
+		{L1_AFC_TRACK_ACCESS, 5, 51, 4}, {L1_AFC_TRACK_DEDICATED, 5, 51, 8},
+		{L1_AFC_TRACK_TRAFFIC, 5, 52, 48}, {L1_AFC_TRACK_PACKET, 5, 52, 40}};
+	unsigned int seed = 1;
+
+	for (unsigned int band = 0; band < 4; band++) {
+		struct l1_afc_track t;
+		int64_t right = 800000000;
+
+		l1_afc_track_init(&t);
+		l1_afc_track_search(&t, (uint8_t)band, (int32_t)right - 300 * (SEARCH_K[band] / 2));
+		assert(word_of(&t, right, band) >= 299);
+		l1_afc_track_sync(&t, word_of(&t, right, band));
+		assert(abs(word_of(&t, right, band)) <= 2);
+		for (unsigned int round = 0; round < 12; round++) {
+			unsigned int m = round % (sizeof(MODES) / sizeof(MODES[0]));
+
+			l1_afc_track_enter(&t, MODES[m].state, (uint8_t)band, MODES[m].n);
+			for (int update = 0; update < 400; update++) {
+				/* It warms up in one round and cools down in the next, by a word every two seconds. */
+				right += (int64_t)(round & 1 ? -1 : 1) * MODES[m].frames * SEARCH_K[band] / 867;
+				for (int i = 0; i < MODES[m].words; i++) {
+					seed = seed * 1103515245u + 12345u;
+					l1_afc_track_burst(&t, (int16_t)(word_of(&t, right, band) + (int)(seed >> 16) % 21 - 10),
+					        0x300, 0);
+				}
+				int16_t k = MODES[m].frames;
+				l1_afc_track_update(&t, MODES[m].state == L1_AFC_TRACK_IDLE ? (int16_t)(k - 3) : k, k);
+				assert(abs(word_of(&t, right, band)) <= 15);
+			}
+		}
+	}
+}
+
 static void test_track(void) {
 	struct l1_afc_track t;
 	int32_t f = 1000000;
@@ -266,5 +313,6 @@ int main(void) {
 	test_transmit();
 	test_model();
 	test_track();
+	test_track_closed();
 	return 0;
 }
