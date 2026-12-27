@@ -48,7 +48,11 @@ void l1hw_tpu_frame_ticks(uint32_t n) { frame_ticks = n; }
 
 static bool block_there;
 static uint16_t level_word = 0xFFD5;
+/* The DSP's clock: with dsp_stops it stands while layer 1 rests, and a command starts it. */
+static bool dsp_stops, dsp_stopped;
+static unsigned dsp_rested; /* frames */
 uint16_t l1hw_dsp_shared_get(unsigned int word) {
+	assert(!dsp_stopped);
 	return word == 0x8Fu ? 30000 : word == 0x8Cu ? 40 : word == 0x8Au ? level_word : 0;
 }
 bool l1_dsp_dl_block(uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int *status, uint8_t *errors) {
@@ -149,7 +153,13 @@ int16_t l1_dsp_camp_level(unsigned int region) {
 	w->arfcn[k] = 0; /* marked taken */
 	return arfcn ? radio_level(arfcn, w->gain[k]) : L1_LEVEL_NONE;
 }
-int l1_dsp_cch_rx(unsigned int tsc, enum l1_blk_class cls, uint32_t fn) { (void)tsc; (void)cls; (void)fn; return 0; }
+int l1_dsp_cch_rx(unsigned int tsc, enum l1_blk_class cls, uint32_t fn) {
+	(void)tsc;
+	(void)cls;
+	(void)fn;
+	dsp_stopped = false;
+	return 0;
+}
 /* The command pipe: with pipe_one a command fills it until the test empties it. */
 static bool pipe_one, pipe_full;
 static int pipe_send(void) {
@@ -171,7 +181,7 @@ int l1_dsp_cch_tx(unsigned int tsc, uint32_t fn) {
 }
 static bool early_there;
 bool l1_dsp_dl_early(unsigned int bursts) { return early_there && bursts == 2; }
-void l1_dsp_frame_ack(void) {}
+void l1_dsp_frame_ack(void) { assert(!dsp_stopped); }
 void l1_dsp_mon_index(unsigned int index) { mon.index = index; }
 static uint32_t pdch_fn;
 static unsigned pdch_tsc, pdch_usf, pdch_commands;
@@ -218,16 +228,21 @@ bool l1_dsp_ptcch_octet(unsigned int index, uint8_t *octet) {
 	*octet = ptcch.octet;
 	return ptcch.good;
 }
-void l1_dsp_rach_words(uint8_t ra, uint8_t bsic) { (void)ra; (void)bsic; }
+void l1_dsp_rach_words(uint8_t ra, uint8_t bsic) { (void)ra; (void)bsic; assert(!dsp_stopped); }
 int l1_dsp_reply(void) { return 0; }
 static uint16_t dsp_sent[64];
 static bool sound; /* another user of the DSP */
 bool l1hw_dsp_idle_ok(void) { return !sound; }
-bool l1hw_dsp_rest(bool rest) { (void)rest; return false; }
+bool l1hw_dsp_rest(bool rest) {
+	dsp_stopped = dsp_stops && rest;
+	dsp_rested += dsp_stopped;
+	return dsp_stopped;
+}
 static bool dsp_hung;
 bool l1hw_dsp_hung(void) { return dsp_hung; }
 static unsigned dsp_sends;
 int l1_dsp_send(uint16_t id, const uint16_t *p, size_t n) {
+	dsp_stopped = false;
 	(void)p;
 	(void)n;
 	dsp_sent[dsp_sends++ % 64u] = id;
@@ -1520,6 +1535,7 @@ static unsigned rest_frames(unsigned n) {
 		if (l1.mode == L1_MODE_CAMP) {
 			l1_camp_frame_start();
 			l1_sched_camp_frame(0);
+			l1_rest_clock();
 		}
 		on += supply.switched;
 		while (l1_ring_get(&l1.ind, &ind))
@@ -1537,6 +1553,7 @@ static void camp_at_rest(bool fixed) {
 	l1.cbch_period = l1.si3_period = 2;
 	l1.paging_block = 5;
 	l1.drx_bcch_fn = l1.fn; /* read just now */
+	dsp_stopped = false;
 	memset(&supply, 0, sizeof(supply));
 	supply.switched = supply.initialised = supply.checked = true;
 	supply.fixed = fixed;
@@ -1597,13 +1614,14 @@ static void check_rest(void) {
 	camp_at_rest(false);
 	(void)rest_frames(204);
 	uint32_t blocks = l1.drx_info.blocks, rounds = l1.drx_info.rounds;
-	dsp_sends = supply.offs = 0;
+	dsp_sends = supply.offs = dsp_rested = 0;
 	unsigned on = rest_frames(1020);
 	assert(l1.drx_info.blocks - blocks == 10 && l1.drx_info.early[1] == l1.drx_info.blocks);
 	assert(l1.drx_info.rounds - rounds == 5 && supply.offs == 10);
 	/* two frames before the block, its two, and three more for the neighbours every other time */
 	assert(on <= 5 * 5 + 5 * 8);
 	assert(dsp_sends == 20);
+	assert(dsp_stops ? dsp_rested > 1020 * 8 / 10 : !dsp_rested);
 	for (unsigned i = 0; i < dsp_sends; i++)
 		assert(dsp_sent[i] == (i & 1u ? L1_CMD_IDLE : L1_CMD_BB_OFF));
 	/* An IDLE stops music that plays: only BB_OFF then, and nothing of it is caught up on later. */
@@ -1733,6 +1751,9 @@ int main(void) {
 	check_channel_timing();
 	check_modulator();
 	check_rest();
+	dsp_stops = true;
+	check_rest();
+	dsp_stops = dsp_stopped = false;
 	check_hung_dsp();
 	return 0;
 }

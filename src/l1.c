@@ -2188,7 +2188,7 @@ static void *worker(void *arg) {
 }
 
 bool l1_radio_wanted(void) {
-	return radio_wanted;
+	return radio_wanted && started >= 0 && worker_runs && !stopping;
 }
 
 void l1_radio_initial(bool on) {
