@@ -225,6 +225,7 @@ def element_order(argv):
 # --- VTY and provisioning -----------------------------------------------------------------------
 
 def vty(element, command, timeout=10):
+    """The answer to COMMAND, or to the last one of several lines."""
     port = VTY_PORTS.get(element)
     if port is None:
         m = re.fullmatch(r'(bts|pcu)(\d+)', element)
@@ -246,8 +247,10 @@ def vty(element, command, timeout=10):
         prompt(sock)
         sock.sendall(b'enable\r\n')
         prompt(sock)
-        sock.sendall(command.encode() + b'\r\n')
-        lines = prompt(sock).decode(errors='replace').replace('\r', '').splitlines()
+        for line in command.splitlines():
+            sock.sendall(line.encode() + b'\r\n')
+            answer = prompt(sock)
+        lines = answer.decode(errors='replace').replace('\r', '').splitlines()
     return '\n'.join(lines[1:-1])
 
 
