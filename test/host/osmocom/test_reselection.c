@@ -67,3 +67,13 @@ void test_reselection(struct osmocom_ms *ms, struct gsm322_neighbour *nb) {
 	gsm322_nb_scan(ms);
 	assert(cs->arfcn == nb->arfcn && nb->checked_for_resel && !low->checked_for_resel);
 }
+
+void test_measure_again(struct osmocom_ms *ms) {
+	struct gsm322_cellsel *cs = &ms->cellsel;
+
+	gsm322_nb_start(ms, 0);
+	assert(cs->nb_meas_set && !gsm322_nb_start(ms, 0));
+	gsm322_unselect_cell(cs);
+	cs->selected = 1;
+	assert(gsm322_nb_start(ms, 0));
+}

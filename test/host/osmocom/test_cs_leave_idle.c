@@ -45,6 +45,7 @@ int gsm_l1_tch_rxlev(void) { return tch_rxlev; }
 
 struct gsm322_neighbour *test_neighbour(struct gsm322_cellsel *cs, uint16_t arfcn);
 void test_reselection(struct osmocom_ms *ms, struct gsm322_neighbour *nb);
+void test_measure_again(struct osmocom_ms *ms);
 
 static struct osmocom_ms *ms;
 static struct gsm322_cellsel *cs;
@@ -482,6 +483,10 @@ int main(void) {
 	assert(cs->ccch_state == GSM322_CCCH_ST_SYNC && cs->sync_pending == 0);
 	assert(llist_empty(&ms->l2_wq.msg_queue));
 	on_serving_cell();
+	talloc_free(ms);
+
+	camped();
+	test_measure_again(ms);
 	talloc_free(ms);
 	return 0;
 }

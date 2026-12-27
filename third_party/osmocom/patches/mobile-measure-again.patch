@@ -1,0 +1,17 @@
+mobile: the levels are measured again after a cell was given up
+
+Layer 1 drops its list of cells to measure with the cell. Layer 23 kept the note that it had sent the
+list, and sends an unchanged one only once: a phone that came back to the same cell, with GSM switched
+off and on or after a gap in the coverage, measured nothing any more. Its signal stayed at 0 and it
+never changed to a better cell.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
+@@ -508,6 +508,7 @@ static void gsm322_unselect_cell(struct gsm322_cellsel *cs)
+ 	LOGP(DCS, LOGL_INFO, "Unselecting serving cell.\n");
+ 
+ 	cs->selected = 0;
++	cs->nb_meas_set = 0;
+ 	if (cs->si)
+ 		cs->si->si5 = 0; /* unset SI5* */
+ 	cs->si = NULL;

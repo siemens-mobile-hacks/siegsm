@@ -169,6 +169,7 @@ osmocom-bb src/host/layer23, every build:
                                    twelve)
   mobile-leave-idle-neighbour.patch  leaving idle while a neighbour cell is being synced returns to
                                    the serving cell
+  mobile-measure-again.patch       the cells are measured again on a cell that was given up before
   mobile-reselection.patch         only fresh neighbour wins count, only the monitored set ages
   mobile-idle-probe.patch          the serving cell's RR and paging stay active while layer 1 checks
                                    a neighbour carrier
