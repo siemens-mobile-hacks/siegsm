@@ -62,6 +62,13 @@ static const struct tx_ticks TX_HD155155 = {
         .ramp_off_op = L1HW_TPU_CLEAR, .ramp_off = 0x1372, .off = 0x13BC, .band_off = 0x13BE, .end = 0x13CA, .txoff = 0x13CA,
         .codon_off = 0x13CC,
 };
+/* With more dummy bits: the modulator runs before the transmitter is on. */
+static const struct tx_ticks TX_HD155155_DUMMY = {
+        .channel = 0xECE, .band = 0xEE0, .txon = 0xF50, .aux = 0xF4E, .adc = 0xFEC, .codon = 0xF4A,
+        .tout0 = 0x1036, .ramp_on = 0x107A, .antenna_gsm = 0x10B4, .antenna_dcs = 0x10B4,
+        .ramp_off_op = L1HW_TPU_CLEAR, .ramp_off = 0x1372, .off = 0x13BC, .band_off = 0x13BE, .end = 0x13CA, .txoff = 0x13CA,
+        .codon_off = 0x13CC,
+};
 static const struct tx_ticks TX_HD155165 = {
         .channel = 0xF02, .band = 0x104A, .txon = 0x1006, .aux = 0x1008, .adc = 0xFEC, .codon = 0x1002,
         .tout0 = 0x105E, .ramp_on = 0x107A, .antenna_gsm = 0x109E, .antenna_dcs = 0x10A0,
@@ -78,7 +85,7 @@ static const struct tx_ticks TX_PMB6270 = {
 static const struct tx_ticks *ticks(void) {
 	switch (l1hw_rf_chip()) {
 		case L1HW_RF_HD155155:
-			return &TX_HD155155;
+			return l1hw_rf_dummy_by_driver() ? &TX_HD155155_DUMMY : &TX_HD155155;
 		case L1HW_RF_HD155165:
 			return &TX_HD155165;
 		default:

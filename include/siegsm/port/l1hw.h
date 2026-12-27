@@ -176,6 +176,9 @@ enum l1hw_rf_chip {
 	L1HW_RF_PMB6270,
 };
 enum l1hw_rf_chip l1hw_rf_chip(void);
+/* SGOLD: the phone's stock takes the number of dummy bits in front of a burst from the transceiver's driver,
+ * instead of 15 (hex) for all (FW89's doc/hw/gsm-l1-sgold.md, "The dummy bits"). */
+bool l1hw_rf_dummy_by_driver(void);
 /* The Bright's crystal sub-range (R7 bits 19:14) the next init telegrams carry: layer 1 calls it
  * after l1hw_rf_board_init() (which starts from the phone's EEFULL 5436). Not used otherwise. */
 void l1hw_rf_subrange_set(uint8_t subrange);

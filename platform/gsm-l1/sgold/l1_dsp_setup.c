@@ -20,10 +20,15 @@ void l1_dsp_rx_reference(uint16_t state) {
 	(void)state; /* no such word on this chip */
 }
 
+#define MODU_DUMMY 5u
+
 void l1_dsp_modu_params(const uint8_t modu[], unsigned int band, bool iq_setup, uint16_t params[]) {
 	uint16_t words[L1_MODU_WORDS];
 
 	l1_modu_params(modu, band, iq_setup, L1HW_RF_TX_EL71, words);
+	/* CODON is as many bits earlier (l1_radio.c). */
+	if (l1hw_rf_dummy_by_driver() && l1hw_rf_chip() == L1HW_RF_HD155155)
+		words[MODU_DUMMY] = 0x2C;
 	memcpy(params, words, L1_MODU_SENT * sizeof(words[0]));
 }
 
@@ -36,8 +41,8 @@ int l1_dsp_chip_setup(const uint8_t modu[]) {
 	uint16_t first[L1_MODU_SENT], params[L1_MODU_SENT];
 
 	l1_dsp_modu_params(modu, 0u, false, first);
-	if (l1hw_rf_chip() == L1HW_RF_HD155165)
-		first[5] = 0;
+	if (l1hw_rf_dummy_by_driver())
+		first[MODU_DUMMY] = 0; /* its driver has not said yet */
 	l1_dsp_modu_params(modu, 0u, true, params);
 
 	const struct {

@@ -6,6 +6,8 @@
  * enable and the antenna's switch only around a burst, and the commands in the stock's order.
  */
 #include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "l1_internal.h"
@@ -14,6 +16,7 @@
 
 static const enum l1hw_rf_chip CHIPS[] = {L1HW_RF_HD155155, L1HW_RF_HD155165, L1HW_RF_PMB6270};
 static enum l1hw_rf_chip chip;
+static bool dummy; /* its stock's driver gives the number of dummy bits */
 volatile bool l1_tx_allowed;
 
 static struct l1hw_tpu_event ran[64];
@@ -21,6 +24,7 @@ static size_t ran_n;
 static uint32_t written; /* slots with a telegram */
 
 enum l1hw_rf_chip l1hw_rf_chip(void) { return chip; }
+bool l1hw_rf_dummy_by_driver(void) { return dummy; }
 uint32_t l1hw_rf_receive(uint8_t b, uint16_t n, unsigned int m) { (void)b, (void)n, (void)m; return 1; }
 uint32_t l1hw_rf_transmit(uint8_t b, uint16_t n) { (void)b, (void)n; return 1; }
 uint32_t l1hw_rf_second(uint8_t b, uint16_t n, bool t) { (void)b, (void)n, (void)t; return 1; }
@@ -143,6 +147,8 @@ static void check_interference(void) {
 	}
 }
 
+static bool more_dummies(void) { return dummy && chip == L1HW_RF_HD155155; }
+
 static void check_transmit(bool high_band, bool normal) {
 	struct l1_win *w = l1_win_begin();
 	uint32_t antenna = high_band ? L1HW_TPU_TOUT(3) : L1HW_TPU_TOUT(2);
@@ -160,6 +166,9 @@ static void check_transmit(bool high_band, bool normal) {
 	int up = at(L1HW_TPU_SET, 0x30), down = at(chip == L1HW_RF_PMB6270 ? L1HW_TPU_SET : L1HW_TPU_CLEAR, 0x31);
 	int off = at(L1HW_TPU_CLEAR, L1HW_TPU_TOUT(0) | L1HW_TPU_TOUT(2) | L1HW_TPU_TOUT(3));
 
+	/* A burst starts at the same tick: 23 dummy bits more, the modulator 23 bits of 8 ticks earlier. */
+	int modulator = at(L1HW_TPU_SET, L1HW_TPU_DEC(L1HW_TPU_CODON));
+	assert(modulator == (chip == L1HW_RF_PMB6270 ? 0xFE0 : more_dummies() ? 0x1002 - 23 * 8 : 0x1002));
 	assert(up == (chip == L1HW_RF_PMB6270 ? 0x107E : 0x107A) && down - up == 0x2F8 + later);
 	assert(txon >= 0 && txon < up && amplifier >= 0 && amplifier < up && off - down == (chip == L1HW_RF_PMB6270 ? 0x3E : 0x4A));
 	assert(at(L1HW_TPU_SET, antenna) > amplifier && at(L1HW_TPU_SET, antenna) < down);
@@ -193,13 +202,56 @@ static void check_setup(void) {
 	sent_n = 0;
 	assert(l1_dsp_chip_setup(modu) == 0 && sent_n == n);
 	assert(!memcmp(sent, pmb ? PMB : HITACHI, n * sizeof(uint16_t)));
+	assert(params_of[0][5] == (dummy ? 0 : 0x15) && params_of[n - 2u][5] == (more_dummies() ? 0x15 + 23 : 0x15));
 	assert(params_of[1][1] == (pmb ? 0x0333 : 0x0599) && params_of[1][3] == (pmb ? 0x18 : 0x10));
 }
 
-int main(void) {
+static void print(const char *what) {
+	printf("%s", what);
+	for (size_t i = 0; i < ran_n; i++)
+		if (ran[i].op != L1HW_TPU_ADVANCE)
+			printf(" %u:%u:%X", ran[i].op, ran[i].tick, (unsigned)ran[i].triggers);
+	printf("\n");
+}
+
+static void neighbours(struct l1_win *w) {
+	for (unsigned int k = 0; k < L1_NB_PER_FRAME; k++)
+		l1_win_neighbour(w, k);
+}
+
+static void run(const char *what, void (*fill)(struct l1_win *w)) {
+	struct l1_win *w = l1_win_begin();
+
+	l1_win_frame(w);
+	fill(w);
+	l1_win_close(w);
+	l1_publish(0, w);
+	print(what);
+}
+
+/* CHIP DUMMY: this layer 1's events, for FW89's comparison with the stocks' programs. */
+static void print_all(void) {
+	static const char *const NAMES[] = {"access", "access", "normal", "normal"};
+
+	for (unsigned int k = 0; k < 4u; k++) {
+		check_transmit(k & 1u, k & 2u);
+		print(NAMES[k]);
+	}
+	run("neighbours", neighbours);
+	run("interference", l1_win_interference);
+}
+
+int main(int argc, char **argv) {
 	l1_tx_allowed = true;
-	for (unsigned int i = 0; i < 3; i++) {
-		chip = CHIPS[i];
+	if (argc == 3) {
+		chip = CHIPS[atoi(argv[1])];
+		dummy = atoi(argv[2]);
+		print_all();
+		return 0;
+	}
+	for (unsigned int i = 0; i < 6; i++) {
+		chip = CHIPS[i / 2u];
+		dummy = i % 2u;
 		check_receive();
 		check_neighbours();
 		check_interference();
