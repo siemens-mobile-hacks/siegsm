@@ -153,9 +153,17 @@ uint32_t gsm_l1_sleep_frames(void) {
 	return drx_rest();
 }
 
+/* Nothing for the DSP yet, though the next block is near. */
+static bool waits_for_block(void) {
+	if (l1.mode != L1_MODE_CAMP)
+		return l1.drx_wake != 0;
+	return drx_active() && !l1.rx_bursts && !l1.drx_monitors && !l1.drx_dsp && !l1_dsp_pending() &&
+	       l1.req.head == l1.req.tail;
+}
+
 /* The clock goes on with the next block's command, as in the stock, not with the RF init before it. */
 void l1_rest_clock(void) {
-	l1.dsp_rests = gsm_l1_sleep_frames() != 0 || (l1.dsp_rests && l1.drx_wake);
+	l1.dsp_rests = gsm_l1_sleep_frames() != 0 || (l1.dsp_rests && waits_for_block());
 	l1hw_dsp_rest(l1.dsp_rests);
 }
 
