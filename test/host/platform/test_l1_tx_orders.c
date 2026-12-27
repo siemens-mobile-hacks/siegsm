@@ -967,7 +967,8 @@ static void control_frame(void) {
 }
 
 /* DM_EST's BB_OFF fills the command pipe in the frame CCH_TX is due in: the block is started only
- * with its command, from the mid-frame step or in the channel's next block. */
+ * with its command, from the mid-frame step or in the channel's next block. After an answered one
+ * the next block has a fill frame. */
 static void check_refused_block(bool answered) {
 	struct gsm_l1_msg est = {.type = GSM_L1_DM_EST_REQ,
 	                         .dm_est = {.chan_nr = GSM_L1_CHAN_SDCCH8(0) | 1, .tsc = 3}};
@@ -999,8 +1000,8 @@ static void check_refused_block(bool answered) {
 	assert(sent.windows == before + (answered ? 4 : 0));
 	while (l1.fn < block + 61)
 		control_frame();
-	assert(cch_tx == 1 && cch_tx_fn == block + (answered ? 0 : 51));
-	assert(sent.windows == before + 4 && !l1.tx_dcch.pending);
+	assert(cch_tx == 1u + answered && cch_tx_fn == block + 51);
+	assert(sent.windows == before + 4u * cch_tx && !l1.tx_dcch.pending);
 	pipe_one = false;
 }
 

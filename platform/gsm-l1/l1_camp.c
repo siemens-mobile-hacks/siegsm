@@ -828,6 +828,8 @@ void l1_queue_data(const struct gsm_l1_msg *m) {
 	if (!l1.dm || m->data_req.chan_nr != l1.dm_chan_nr)
 		return;
 	struct l1_tx_slot *slot = (m->data_req.link_id & GSM_L1_LINK_SACCH) ? &l1.tx_acch : &l1.tx_dcch;
+	if (slot->fill && !slot->written)
+		slot->pending = slot->fill = false; /* layer 2's block takes its place */
 	if (slot->pending) {
 		/* DCCH may get an acknowledgement followed by an I frame.
 		 * SACCH can get SAPI 3 signalling while a measurement report
@@ -856,8 +858,27 @@ void l1_queue_data(const struct gsm_l1_msg *m) {
 	slot->pending = true;
 }
 
+/* The SACCH sends its last report again, the other channels a fill frame. Nothing before layer 2's
+ * first block: the stocks' first is the SABM. */
+void l1_fill_uplink(struct l1_tx_slot *slot) {
+	if (slot->pending || !slot->used)
+		return;
+	if (slot != &l1.tx_acch)
+		l1_fill_frame(slot->block);
+	else if (!measurement_report(slot->block)) {
+		uint8_t fill[GSM_L1_BLOCK_BYTES];
+
+		l1_fill_frame(fill);
+		memcpy(slot->block + 2, fill, sizeof(fill) - 2u); /* behind the SACCH header */
+	}
+	slot->fill = slot->pending = true;
+}
+
 void l1_block_started(struct l1_tx_slot *slot, uint32_t last_fn) {
 	slot->written = false;
+	slot->used = true;
+	slot->unconfirmed = slot->fill;
+	slot->fill = false;
 	slot->active = true;
 	slot->last_fn = last_fn;
 	slot->pending = slot->queued;
@@ -885,11 +906,13 @@ static void write_control_block(struct l1_tx_slot *slot) {
 static void confirm_blocks(void) {
 	if (l1.tx_dcch.active && l1.fn >= l1.tx_dcch.last_fn) {
 		l1.tx_dcch.active = false;
-		l1_tx_conf(0);
+		if (!l1.tx_dcch.unconfirmed)
+			l1_tx_conf(0);
 	}
 	if (l1.tx_acch.active && l1.fn >= l1.tx_acch.last_fn) {
 		l1.tx_acch.active = false;
-		l1_tx_conf(GSM_L1_LINK_SACCH);
+		if (!l1.tx_acch.unconfirmed)
+			l1_tx_conf(GSM_L1_LINK_SACCH);
 	}
 }
 
@@ -918,6 +941,8 @@ void l1_camp_frame_tx(void) {
 	struct l1_tx_slot *ahead = block_start_slot(l1.fn + 2u);
 	struct l1_tx_slot *slot = block_start_slot(l1.fn + 1u);
 
+	if (ahead)
+		l1_fill_uplink(ahead);
 	if (ahead && ahead->pending && !ahead->written) {
 		write_control_block(ahead);
 		ahead->written = true;
