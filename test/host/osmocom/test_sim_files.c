@@ -5,6 +5,7 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <unistd.h>
 
 #include <l1ctl_proto.h>
 #include <osmocom/core/application.h>
@@ -23,12 +24,14 @@
 #include <siegsm/l23/osmo_l23_waiting.h>
 
 #include <siegsm/l1.h>
+#include <siegsm/port/os.h>
 #include <siegsm/siegsm.h>
 
 #include "../../../src/events.h"
 #include "../../../src/text.h"
 #include "l23_files.h"
 #include "l23_names.h"
+#include "record.h"
 
 struct llist_head ms_list;
 static bool toolkit;
@@ -80,6 +83,22 @@ static int on_attach(unsigned s, unsigned sig, void *h, void *d) {
 	return 0;
 }
 
+/* card.c's part: what goes to the card is recorded. */
+static struct sim_info info;
+static bool pin_given = true, radio_call;
+static uint64_t now_us;
+siegsm_irqstate_t siegsm_irq_save(void) { return 0; }
+void siegsm_irq_restore(siegsm_irqstate_t s) { (void)s; }
+uint64_t siegsm_time_us(void) { return now_us; }
+void sim_info(struct sim_info *out) {
+	sim_record_read(out);
+	out->pin_open = pin_given;
+}
+int osmo_l23_call_status(struct l23_call *c) {
+	*c = (struct l23_call){.state = radio_call ? L23_CALL_ACTIVE : L23_CALL_NONE};
+	return 0;
+}
+
 /* Up to n commands, or until nothing is left to do. */
 static void run(unsigned n) {
 	for (int idle = 0; idle < 3 && n;) {
@@ -94,6 +113,7 @@ static void run(unsigned n) {
 		struct msgb *m = msgb_alloc(400, "conf");
 		size_t len = card_answer(queued, queued_len, m->data);
 		msgb_put(m, len);
+		sim_record_exchange(queued, queued_len, m->data, (int)len, 0, 10);
 		queued_len = 0;
 		sim_apdu_resp(ms, m);
 	}
@@ -801,6 +821,96 @@ static void whole_names(void) {
 	assert(!shown(262, 98, "262981", L23_REGISTERED).provider[0]);
 }
 
+static bool known(unsigned item) {
+	sim_info(&info);
+	return info.have[item] != 0;
+}
+
+/* osmo_l23_sim_look(): every file and record once, one job at a time. */
+static void look(void) {
+	static const uint8_t iccid[10] = {0x98, 0x11}, languages[4] = {1, 0, 0xff, 0xff}, admin[4] = {0, 0, 0, 3};
+	static const uint8_t forbidden[12] = {0x00, 0xf1, 0x20, 0xff, 0xff, 0xff};
+	uint8_t sms[4 * 20] = {[0] = 3, [40] = 7};
+	uint8_t people[4 * 16];
+
+	memset(people, 0xff, sizeof(people));
+	number(people + 16, "12345", 0, 0xff);
+	begin();
+	memset(fdn, 0xff, sizeof(fdn));
+	card_put(0x3f00, 0x2fe2, 0, iccid, sizeof(iccid));
+	card_put(0x7f20, 0x6f05, 0, languages, sizeof(languages));
+	card_put(0x7f20, 0x6fad, 0, admin, sizeof(admin));
+	card_put(0x7f20, 0x6f7b, 0, forbidden, sizeof(forbidden));
+	card_put(0x7f10, 0x6f3c, 20, sms, sizeof(sms));
+	card_put(0x7f10, 0x6f3a, 16, people, sizeof(people));
+	sim_record_start(&(struct sim_status){.state = SIM_UP});
+	ms->mmlayer.state = GSM48_MM_ST_MM_IDLE;
+	card.dir = 0x3f00;
+
+	/* The PIN isn't given: only what any card tells without. */
+	pin_given = false;
+	l23_look_queued();
+	assert(osmo_l23_sim_looking());
+	l23_look_run(ms, true);
+	run(-1u);
+	assert(!osmo_l23_sim_looking());
+	assert(known(SIM_ITEM_ICCID) && known(SIM_ITEM_ADMIN) && !known(SIM_ITEM_FORBIDDEN));
+	assert(info.usim == 0 && !info.lists[SIM_LIST_SMS].places);
+
+	/* A connection: it waits, and goes on after it. */
+	pin_given = true;
+	ms->mmlayer.state = GSM48_MM_ST_WAIT_NETWORK_CMD;
+	unsigned before = card.commands;
+	l23_look_run(ms, true);
+	run(-1u);
+	assert(osmo_l23_sim_looking() && card.commands == before);
+	ms->mmlayer.state = GSM48_MM_ST_MM_IDLE;
+	for (int i = 0; i < 100 && osmo_l23_sim_looking(); i++) {
+		usleep(20000);
+		run(-1u);
+	}
+	assert(!osmo_l23_sim_looking() && known(SIM_ITEM_FORBIDDEN) && known(SIM_ITEM_LOCATION));
+	assert(info.lists[SIM_LIST_SMS].places == 4 && info.lists[SIM_LIST_SMS].read == 4);
+	assert(info.lists[SIM_LIST_SMS].used == 2 && info.lists[SIM_LIST_SMS].unread == 1);
+	assert(info.lists[SIM_LIST_CONTACTS].places == 4 && info.lists[SIM_LIST_CONTACTS].used == 1);
+	assert(info.lists[SIM_LIST_CONTACTS].read == 4 && info.lists[SIM_LIST_FIXED].read == 8);
+
+	/* A call ends it after the job under way. */
+	l23_look_run(ms, true);
+	run(1);
+	radio_call = true;
+	before = card.commands;
+	run(-1u);
+	assert(!osmo_l23_sim_looking() && card.commands <= before + 6); /* with the way to the directory */
+	radio_call = false;
+
+	/* Only what isn't known: the rest, and then nothing. */
+	l23_look_run(ms, false);
+	run(-1u);
+	before = card.commands;
+	l23_look_run(ms, false);
+	run(-1u);
+	assert(!osmo_l23_sim_looking() && card.commands == before);
+
+	/* Nobody to read for. */
+	l23_look_queued();
+	l23_look_run(NULL, true);
+	assert(!osmo_l23_sim_looking());
+
+	/* GSM turned off with a job under way: its late answer changes nothing, and the next reading works. */
+	l23_look_run(ms, true);
+	assert(osmo_l23_sim_looking());
+	l23_look_stop();
+	assert(!osmo_l23_sim_looking());
+	before = card.commands;
+	run(-1u);
+	assert(!osmo_l23_sim_looking() && card.commands <= before + 6);
+	before = card.commands;
+	l23_look_run(ms, true);
+	run(-1u);
+	assert(!osmo_l23_sim_looking() && card.commands > before + 20);
+}
+
 int main(void) {
 	struct log_info log = {0};
 
@@ -823,5 +933,6 @@ int main(void) {
 	waiting();
 	names();
 	whole_names();
+	look();
 	return 0;
 }

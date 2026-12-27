@@ -1,0 +1,46 @@
+layer23: the IMSI sent to the network is not logged
+
+DMM is at INFO on the debug console, and the system log is sent in with reports.
+
+Against osmocom-bb 168b8c5 after mobile-mm-waiting.patch.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
+@@ -2148,7 +2148,7 @@
+ 		LOGP(DMM, LOGL_INFO, " using TMSI 0x%08x\n", subscr->tmsi);
+ 	} else {
+ 		gsm48_encode_mi_lv(ms, nmsg, GSM_MI_TYPE_IMSI, false);
+-		LOGP(DMM, LOGL_INFO, " using IMSI %s\n", subscr->imsi);
++		LOGP(DMM, LOGL_INFO, " using IMSI\n");
+ 	}
+ 
+ 	/* push RR header and send down */
+@@ -2782,7 +2782,7 @@
+ 		LOGP(DMM, LOGL_INFO, " using TMSI 0x%08x\n", subscr->tmsi);
+ 	} else {
+ 		gsm48_encode_mi_lv(ms, nmsg, GSM_MI_TYPE_IMSI, false);
+-		LOGP(DMM, LOGL_INFO, " using IMSI %s\n", subscr->imsi);
++		LOGP(DMM, LOGL_INFO, " using IMSI\n");
+ 	}
+ 
+ 	new_mm_state(mm, GSM48_MM_ST_WAIT_RR_CONN_LUPD, 0);
+@@ -3347,8 +3347,7 @@
+ 						: rr->cd_now.arfcn);
+ 	/* MI */
+ 	if (mm->est_cause == RR_EST_CAUSE_EMERGENCY && set->emergency_imsi[0]) {
+-		LOGP(DMM, LOGL_INFO, "-> Using IMSI %s for emergency\n",
+-			set->emergency_imsi);
++		LOGP(DMM, LOGL_INFO, "-> Using IMSI for emergency\n");
+ 		gsm48_encode_mi_lv(ms, nmsg, GSM_MI_TYPE_IMSI, true);
+ 	} else
+ 	if (!subscr->sim_valid) { /* have no SIM ? */
+@@ -3361,8 +3360,7 @@
+ 		LOGP(DMM, LOGL_INFO, "-> Using TMSI\n");
+ 	} else {
+ 		gsm48_encode_mi_lv(ms, nmsg, GSM_MI_TYPE_IMSI, false);
+-		LOGP(DMM, LOGL_INFO, "-> Using IMSI %s\n",
+-			subscr->imsi);
++		LOGP(DMM, LOGL_INFO, "-> Using IMSI\n");
+ 	}
+ 	/* prio is optional for eMLPP */
+ 

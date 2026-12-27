@@ -18,7 +18,7 @@ target_compile_features(siegsm_pps PUBLIC c_std_17)
 # firmware may compile these sources in its own build instead (FW89: its NuttX chip library).
 file(GLOB SIEGSM_L1_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/gsm-l1/*.c")
 set(SIEGSM_L1_SOURCES ${SIEGSM_L1_SOURCES} "${CMAKE_CURRENT_SOURCE_DIR}/platform/sim/card.c"
-	"${CMAKE_CURRENT_SOURCE_DIR}/platform/sim/pps.c")
+	"${CMAKE_CURRENT_SOURCE_DIR}/platform/sim/pps.c" "${CMAKE_CURRENT_SOURCE_DIR}/platform/sim/sim_info.c")
 add_library(siegsm_l1 STATIC ${SIEGSM_L1_SOURCES})
 target_include_directories(siegsm_l1 PUBLIC include PRIVATE platform/gsm-l1 platform/sim)
 target_compile_features(siegsm_l1 PUBLIC c_std_17)

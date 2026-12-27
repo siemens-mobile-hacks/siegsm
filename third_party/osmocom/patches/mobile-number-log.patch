@@ -1,0 +1,46 @@
+layer23: the SIM's ICCID and IMSI are not logged
+
+DMM is at INFO on the debug console, and the system log is sent in with reports.
+
+Against osmocom-bb 168b8c5 after mobile-key-number.patch.
+
+--- a/osmocom-bb/src/host/layer23/src/common/subscriber.c
++++ b/osmocom-bb/src/host/layer23/src/common/subscriber.c
+@@ -636,8 +636,8 @@
+ 	else
+ 		subscr->ustate = GSM_SIM_U2_NOT_UPDATED;
+ 
+-	LOGP(DMM, LOGL_INFO, "(ms %s) Inserting test card (IMSI=%s, %s, %s)\n",
+-		ms->name, subscr->imsi, gsm_imsi_mcc(subscr->imsi),
++	LOGP(DMM, LOGL_INFO, "(ms %s) Inserting test card (%s, %s)\n",
++		ms->name, gsm_imsi_mcc(subscr->imsi),
+ 		gsm_imsi_mnc(subscr->imsi));
+ 
+ 	if (subscr->plmn_valid)
+@@ -757,7 +757,7 @@
+ 
+ 	strcpy(subscr->iccid, sim_decode_bcd(data, length));
+ 	sprintf(subscr->sim_name, "sim-%s", subscr->iccid);
+-	LOGP(DMM, LOGL_INFO, "received ICCID %s from SIM\n", subscr->iccid);
++	LOGP(DMM, LOGL_INFO, "received ICCID from SIM\n");
+ 
+ 	return 0;
+ }
+@@ -783,7 +783,7 @@
+ 
+ 	OSMO_STRLCPY_ARRAY(subscr->imsi, imsi + 1);
+ 
+-	LOGP(DMM, LOGL_INFO, "received IMSI %s from SIM\n", subscr->imsi);
++	LOGP(DMM, LOGL_INFO, "received IMSI from SIM\n");
+ 
+ 	return 0;
+ }
+@@ -1128,7 +1128,7 @@
+ 	/* we are done, fire up PLMN and cell selection process */
+ 	if (!sf->func) {
+ 		LOGP(DMM, LOGL_INFO, "(ms %s) Done reading SIM card "
+-			"(IMSI=%s %s, %s)\n", ms->name, subscr->imsi,
++			"(%s, %s)\n", ms->name,
+ 			gsm_imsi_mcc(subscr->imsi), gsm_imsi_mnc(subscr->imsi));
+ 
+ 		/* if LAI is valid, set RPLMN */

@@ -457,7 +457,7 @@ add_custom_command(OUTPUT "${plmn_src}/subscriber.c" "${plmn_src}/networks.c"
 		git -C "${plmn_root}" apply -p2 "${plmn_patch}" "${ecc_patch}" "${locigprs_patch}" "${pin_log_patch}"
 	DEPENDS "${l23}/src/common/subscriber.c" "${l23}/src/common/networks.c" "${plmn_patch}" "${ecc_patch}"
 		"${locigprs_patch}" "${pin_log_patch}" VERBATIM)
-foreach(name sim-pin-retry fplmn-read imsi-length key-number)
+foreach(name sim-pin-retry fplmn-read imsi-length key-number number-log)
 	set(p "${CMAKE_CURRENT_LIST_DIR}/patches/mobile-${name}.patch")
 	add_custom_command(OUTPUT "${plmn_src}/subscriber.c" APPEND
 		COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${gen}"
@@ -527,6 +527,7 @@ if(OSMO_PORT STREQUAL "inproc")
 	target_sources(l23_common PRIVATE "${sim_dir}/sim.c")
 	target_sources(l23_common PRIVATE "${inproc}/l1ctl_inproc.c" "${inproc}/l23_status.c" "${inproc}/l23_cell.c"
 		"${inproc}/l23_sim.c" "${inproc}/l23_call.c" "${inproc}/l23_time.c" "${inproc}/l23_files.c"
+		"${inproc}/l23_look.c"
 		"${inproc}/l23_fdn.c" "${inproc}/l23_fdn_edit.c" "${inproc}/l23_waiting.c" "${inproc}/l23_names.c"
 		"${inproc}/l23_network.c")
 	target_include_directories(l23_common PUBLIC "${CMAKE_CURRENT_LIST_DIR}/../../include")
