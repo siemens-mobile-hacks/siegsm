@@ -568,12 +568,7 @@ void l1_sched_frame(void) {
 				l1hw_tpu_mid_irq_tick(9000u - l1.cbch_shift);
 				l1.cbch_shift = 0;
 			} else {
-				/* SGOLD2: start after the last monitor (0x20ce), leaving
-				 * 1424 ticks to prepare a combined RX/TX window at 104 MHz.
-				 * The neighbour's two shifted frames set their own INT1 below. */
-				bool traffic = (l1.dm && l1.dm_tch && l1.tch_phase == 2u) ||
-				               l1.pdch_tn != GSM_L1_PDCH_NONE;
-				l1hw_tpu_mid_irq_tick(traffic ? L1_CHANNEL_MID_TICKS : L1_MID_FRAME_TICKS);
+				l1hw_tpu_mid_irq_tick(L1_MID_FRAME_TICKS);
 			}
 			if (l1.grant_wait)
 				l1.grant_wait--;

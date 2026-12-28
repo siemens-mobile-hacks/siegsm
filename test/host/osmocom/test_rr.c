@@ -944,15 +944,45 @@ static void connection(void) {
 }
 
 /* Layer 2's failure, which RR answers with a local release. */
-static void layer2_fails(void) {
+static void layer2_fails(uint8_t link_id, uint8_t cause) {
 	struct msgb *msg = gsm48_l3_msgb_alloc();
 	struct abis_rsl_rll_hdr *rllh = (void *)msgb_put(msg, sizeof(*rllh) + 3);
 
 	memset(rllh, 0, sizeof(*rllh));
-	memcpy(rllh->data, (uint8_t[]){RSL_IE_RLM_CAUSE, 1, RLL_CAUSE_SEQ_ERR}, 3);
+	rllh->link_id = link_id;
+	memcpy(rllh->data, (uint8_t[]){RSL_IE_RLM_CAUSE, 1, cause}, 3);
 	msg->l2h = (void *)rllh;
 	gsm48_rr_mdl_error_ind(&ms, msg);
 	msgb_free(msg);
+}
+
+static void test_link_timeout(void) {
+	connection();
+	struct lapd_datalink *main = &ms.lapdm_channel.lapdm_dcch.datalink[DL_SAPI0].dl;
+
+	/* An unsuccessful SABM already has a release indication on its way. */
+	main->state = LAPD_STATE_IDLE;
+	layer2_fails(0, RLL_CAUSE_T200_EXPIRED);
+	assert(ms.rrlayer.state == GSM48_RR_ST_DEDICATED && !msgb_dequeue(&ms.mmlayer.rr_upqueue));
+
+	/* An SMS link on the SACCH can fail while the call continues. */
+	main->state = LAPD_STATE_MF_EST;
+	ms.rrlayer.sapi3_state = GSM48_RR_SAPI3ST_ESTAB;
+	ms.rrlayer.sapi3_link_id = 0x43;
+	ms.lapdm_channel.lapdm_acch.datalink[DL_SAPI3].dl.state = LAPD_STATE_TIMER_RECOV;
+	layer2_fails(0x43, RLL_CAUSE_T200_EXPIRED);
+	struct msgb *msg = msgb_dequeue(&ms.mmlayer.rr_upqueue);
+	assert(msg);
+	const struct gsm48_rr_hdr *h = (void *)msg->data;
+	assert(h->msg_type == GSM48_RR_ABORT_IND && h->sapi == 3);
+	msgb_free(msg);
+	assert(ms.rrlayer.state == GSM48_RR_ST_DEDICATED && !idle.events);
+	assert(ms.rrlayer.sapi3_state == GSM48_RR_SAPI3ST_IDLE);
+
+	main->state = LAPD_STATE_TIMER_RECOV;
+	layer2_fails(0, RLL_CAUSE_T200_EXPIRED);
+	assert(seen.prim == RSL_MT_REL_REQ);
+	ends(GSM48_RR_ABORT_IND, RR_REL_CAUSE_LINK_FAILURE, true);
 }
 
 /* An assignment that waits for its starting time has no channel to go back to yet: the old one's end
@@ -968,7 +998,7 @@ static void test_assignment_released(void) {
 		assignment(start, sizeof(start));
 		assert(ms.rrlayer.modify_state == GSM48_RR_MOD_ASSIGN);
 		osmo_timer_schedule(&ms.rrlayer.t_starting, 1, 0);
-		layer2_fails();
+		layer2_fails(0, RLL_CAUSE_SEQ_ERR);
 		confirm(gsm48_rr_rel_cnf);
 		assert(!seen.dm_est && seen.prim == RSL_MT_REL_REQ);
 		ends(GSM48_RR_REL_IND, RR_REL_CAUSE_LINK_FAILURE, true);
@@ -1029,7 +1059,7 @@ static void test_link_lost(void) {
 
 	/* Layer 2 gives up. */
 	connection();
-	layer2_fails();
+	layer2_fails(0, RLL_CAUSE_SEQ_ERR);
 	ends(GSM48_RR_ABORT_IND, RR_REL_CAUSE_LINK_FAILURE, true);
 
 	/* The channel to come back to after a failed assignment or handover is gone too. */
@@ -1154,6 +1184,7 @@ int main(void) {
 	test_reject_wait();
 	test_access_classes();
 	test_assignment_released();
+	test_link_timeout();
 	test_link_lost();
 	test_reestablishment_request();
 	test_handover_refused();

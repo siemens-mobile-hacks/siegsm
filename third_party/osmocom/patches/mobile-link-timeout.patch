@@ -1,0 +1,29 @@
+mobile: release a signalling link after the last unanswered poll
+
+When the peer acknowledges an I frame without answering the poll, LAPDm
+can exhaust N200 sending RR commands. It then reports an error and stops
+its timer. Handle it like a sequence error on that link so a disconnect
+cannot stay queued forever while measurement reports continue.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_rr.c
+@@ -6892,6 +6892,19 @@
+ 	uint8_t link_id = rllh->link_id;
+ 
+ 	switch (cause) {
++	case RLL_CAUSE_T200_EXPIRED: {
++		/* SABM and DISC already have a release indication or confirmation.
++		 * Exhausting N200 in timer recovery leaves LAPDm unable to send. */
++		struct lapdm_entity *le = link_id & 0x40 ? &ms->lapdm_channel.lapdm_acch :
++							  &ms->lapdm_channel.lapdm_dcch;
++		unsigned int sapi = link_id & 7;
++
++		if (sapi != 0 && sapi != 3)
++			return 0;
++		if (le->datalink[sapi ? DL_SAPI3 : DL_SAPI0].dl.state != LAPD_STATE_TIMER_RECOV)
++			return 0;
++		break;
++	}
+ 	case RLL_CAUSE_SEQ_ERR:
+ 	case RLL_CAUSE_UNSOL_DM_RESP_MF:
+ 		break;

@@ -87,7 +87,6 @@
 
 /* A lower cap of the running clock holds in the camp (../sgold/l1_chip.h). */
 #define L1_SEARCH_PREP_FLAG 0u
-#define L1_CHANNEL_MID_TICKS 0x2180u
 #define L1_CPU_FULL_ON_AIR 0
 /* A call's idle frame is one like the others (gsm-l1.md fact 23). */
 #define L1_IDLE_FRAME_EMPTY 0
