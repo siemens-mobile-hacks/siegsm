@@ -1,0 +1,20 @@
+mobile: the release after an IMSI detach is no second detach
+
+GSM switched off in a connection whose base station didn't answer any more: T3220 ended the detach, but
+MM stayed in "IMSI detach initiated" and the channel was released only when layer 1 ran again. With GSM
+switched on by then, that release ended a detach once more and took the SIM that had just been read as
+removed. The phone camped without service until GSM was switched off and on again.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
+@@ -2209,6 +2209,10 @@
+ 		return -ENOMEM;
+ 	gsm322_plmn_sendmsg(ms, nmsg);
+ 
++	/* The release of its connection, still to come, is no second detach: the SIM may be back by then. */
++	if (mm->state == GSM48_MM_ST_IMSI_DETACH_INIT)
++		new_mm_state(mm, GSM48_MM_ST_WAIT_NETWORK_CMD, 0);
++
+ 	/* return to MM IDLE */
+ 	return gsm48_mm_return_idle(ms, NULL);
+ }

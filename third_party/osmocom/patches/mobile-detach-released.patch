@@ -17,21 +17,22 @@ update now, and goes out on the cell. One that still waited is forgotten when th
  /* release MM connection and proceed with IMSI detach */
  static int gsm48_mm_imsi_detach_release(struct osmocom_ms *ms, struct msgb *msg)
  {
-@@ -2290,6 +2292,13 @@
+@@ -2290,6 +2292,14 @@
  	/* release all connections */
  	gsm48_mm_release_mm_conn(ms, 1, 16, 0, 0);
  
 +	/* The connection ends or is over, but its cell isn't camped on again: the detach goes out there. */
-+	if (ms->rrlayer.state == GSM48_RR_ST_REL_PEND
-+	 || (ms->rrlayer.state == GSM48_RR_ST_IDLE
-+	  && ms->cellsel.state != GSM322_C3_CAMPED_NORMALLY
-+	  && ms->cellsel.state != GSM322_C7_CAMPED_ANY_CELL))
++	if (subscr->imsi_attached
++	 && (ms->rrlayer.state == GSM48_RR_ST_REL_PEND
++	  || (ms->rrlayer.state == GSM48_RR_ST_IDLE
++	   && ms->cellsel.state != GSM322_C3_CAMPED_NORMALLY
++	   && ms->cellsel.state != GSM322_C7_CAMPED_ANY_CELL)))
 +		return gsm48_mm_imsi_detach_delay(ms, msg);
 +
  	/* wait for release of RR */
  	if (!s->att_allowed || !subscr->imsi_attached) {
  		LOGP(DMM, LOGL_INFO, "IMSI detach not required.\n");
-@@ -5616,6 +5625,8 @@
+@@ -5616,6 +5626,8 @@
  	struct gsm48_mmlayer *mm = &ms->mmlayer;
  	struct msgb *nmsg;
  

@@ -633,6 +633,21 @@ static void detach_before_camping(int rr_state) {
 	assert(!mm->delay_detach);
 }
 
+static void test_release_after_detach(void) {
+	start();
+	sim->sim_valid = 1;
+	mm->state = GSM48_MM_ST_IMSI_DETACH_INIT;
+	phone->rrlayer.state = GSM48_RR_ST_DEDICATED;
+	cs->state = GSM322_CONNECTED_MODE_1;
+	event(GSM48_MM_EVENT_TIMEOUT_T3220);
+	assert(aborts == 1 && !sim->sim_valid);
+
+	sim->sim_valid = 1;
+	struct msgb *msg = gsm48_rr_msgb_alloc(GSM48_RR_REL_IND);
+	gsm48_rcv_rr(phone, msg);
+	assert(sim->sim_valid);
+}
+
 int main(void) {
 	osmo_init_logging2(NULL, &log_info);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
@@ -653,5 +668,6 @@ int main(void) {
 	test_detach_in_connection();
 	detach_before_camping(GSM48_RR_ST_IDLE);
 	detach_before_camping(GSM48_RR_ST_REL_PEND);
+	test_release_after_detach();
 	return 0;
 }
