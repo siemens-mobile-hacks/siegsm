@@ -2,7 +2,8 @@ mobile: a detach between a connection and its cell waits for the cell
 
 GSM switched off in the second after a call or message, before the phone was back on its cell: the
 cell's system information was gone, MM took the detach for not required and waited for the release of a
-connection that was over. The network never heard of it. The detach is delayed as during a location
+connection that was over. Sent on a connection that the network was releasing, it was lost with it. The
+network never heard of either. The detach is delayed as during a location
 update now, and goes out on the cell. One that still waited is forgotten when the SIM comes back.
 
 --- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
@@ -16,20 +17,21 @@ update now, and goes out on the cell. One that still waited is forgotten when th
  /* release MM connection and proceed with IMSI detach */
  static int gsm48_mm_imsi_detach_release(struct osmocom_ms *ms, struct msgb *msg)
  {
-@@ -2290,6 +2292,12 @@
+@@ -2290,6 +2292,13 @@
  	/* release all connections */
  	gsm48_mm_release_mm_conn(ms, 1, 16, 0, 0);
  
-+	/* The connection is over, but its cell isn't camped on again: what it asks for is known there. */
-+	if (ms->rrlayer.state == GSM48_RR_ST_IDLE
-+	 && ms->cellsel.state != GSM322_C3_CAMPED_NORMALLY
-+	 && ms->cellsel.state != GSM322_C7_CAMPED_ANY_CELL)
++	/* The connection ends or is over, but its cell isn't camped on again: the detach goes out there. */
++	if (ms->rrlayer.state == GSM48_RR_ST_REL_PEND
++	 || (ms->rrlayer.state == GSM48_RR_ST_IDLE
++	  && ms->cellsel.state != GSM322_C3_CAMPED_NORMALLY
++	  && ms->cellsel.state != GSM322_C7_CAMPED_ANY_CELL))
 +		return gsm48_mm_imsi_detach_delay(ms, msg);
 +
  	/* wait for release of RR */
  	if (!s->att_allowed || !subscr->imsi_attached) {
  		LOGP(DMM, LOGL_INFO, "IMSI detach not required.\n");
-@@ -5616,6 +5624,8 @@
+@@ -5616,6 +5625,8 @@
  	struct gsm48_mmlayer *mm = &ms->mmlayer;
  	struct msgb *nmsg;
  

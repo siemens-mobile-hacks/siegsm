@@ -428,7 +428,12 @@ class SingleCall(unittest.TestCase):
         registration = 'telephony: registered 001-01 signal 4\n'
         end = 'telephony: tch end facch=3/3 sacch=1/1 bad=0\n'
         self.assertFalse(gsmnet_call.returned_to_idle(registration + end))
-        self.assertTrue(gsmnet_call.returned_to_idle(registration + end + registration))
+        idle = 'DMM INFO new state wait for network command -> MM IDLE, normal service\n'
+        self.assertTrue(gsmnet_call.returned_to_idle(registration + end + idle))
+        named = 'telephony: registered Some Network signal 4 number 1\n'
+        self.assertTrue(gsmnet_call.returned_to_idle(registration + end + idle + named))
+        for last in ('unregistered 001-01 signal 4 (registering)', 'registered 001-01 signal 0'):
+            self.assertFalse(gsmnet_call.returned_to_idle(registration + end + idle + f'telephony: {last}\n'))
 
 
 class CallMedia(unittest.TestCase):

@@ -604,18 +604,20 @@ static void test_detach_in_connection(void) {
 }
 
 /* GSM switched off after a connection's end, the cell not camped on again: the detach goes out there. */
-static void test_detach_before_camping(void) {
+static void detach_before_camping(int rr_state) {
 	start();
+	phone->rrlayer.state = rr_state;
 	sim->imsi_attached = 1;
 	sim->ustate = GSM_SIM_U1_UPDATED;
 	sim->lai = cs->sel_cgi.lai;
 	mm->state = GSM48_MM_ST_MM_CONN_ACTIVE;
-	cs->state = GSM322_C4_NORMAL_CELL_RESEL;
-	cs->selected = 0;
+	cs->state = rr_state == GSM48_RR_ST_IDLE ? GSM322_C4_NORMAL_CELL_RESEL : GSM322_CONNECTED_MODE_1;
+	cs->selected = rr_state != GSM48_RR_ST_IDLE;
 	event(GSM48_MM_EVENT_IMSI_DETACH);
 	assert(mm->state == GSM48_MM_ST_MM_CONN_ACTIVE && !detaches && !aborts);
 	assert(!osmo_timer_pending(&mm->t3220));
 
+	phone->rrlayer.state = GSM48_RR_ST_IDLE;
 	cs->state = GSM322_C3_CAMPED_NORMALLY;
 	cs->selected = 1;
 	cs->sel_si.att_allowed = 1;
@@ -649,6 +651,7 @@ int main(void) {
 	test_combined_refused();
 	test_combined_detach();
 	test_detach_in_connection();
-	test_detach_before_camping();
+	detach_before_camping(GSM48_RR_ST_IDLE);
+	detach_before_camping(GSM48_RR_ST_REL_PEND);
 	return 0;
 }

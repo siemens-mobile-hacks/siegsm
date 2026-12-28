@@ -68,8 +68,12 @@ def assignment_complete(msc):
 
 
 def returned_to_idle(text):
+	"""The channel ended, MM is idle after it, and the last state told is registered with a signal: it is
+	told only when it changes, by the network's name once that has come."""
 	end = re.search(r"^telephony: tch end .*", text, re.M)
-	return bool(end and re.search(r"^telephony: registered 001-01 signal [1-9]", text[end.end():], re.M))
+	states = re.findall(r"^telephony: (?:un)?registered .*? signal \d", text, re.M)
+	return bool(end and "-> MM IDLE, normal service" in text[end.end():] and states and
+	            re.match(r"telephony: registered .* signal [1-9]", states[-1]))
 
 
 def run(board, inst, no_build):
