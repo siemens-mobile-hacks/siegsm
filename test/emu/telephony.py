@@ -390,10 +390,16 @@ def both_pass(board, name, args):
 		if transmits(phone.log.read_bytes()) is not False:
 			if not online():
 				return failures
-			# Out of the browser: a short END goes to the idle screen whatever its history holds
-			# (Back steps through the pages loaded first).
-			emu("key", inst, "f4")
-			emu("wait", inst, "--seconds", 2)
+			# Without a dedicated switcher key, END opens the switcher first (D213).
+			if err := phone.command("test-cfg trace=1 hold=1"):
+				return failures + [err]
+			paths = ("home",) if "app_switcher" in phone.keys else ("switcher", "home")
+			for path in paths:
+				start = phone.size()
+				if not emu_ok("key", inst, phone.keys["end"]):
+					return failures + [f"END failed on the way to {path}"]
+				if err := phone.await_path(path, start):
+					return failures + [err]
 		# Receive only (D38): camp and stay idle without requesting access.
 		elif not await_(CAMPED.pattern.decode(), "no cell camped on (telephony: unregistered ... signal)",
 		                600) or not await_(r"telephony: summary 30 ", "no 'telephony: summary 30'", 300):
