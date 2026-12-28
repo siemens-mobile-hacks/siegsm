@@ -42,7 +42,7 @@ static struct osmocom_ms *phone;
 static struct gsm48_mmlayer *mm;
 static struct gsm322_cellsel *cs;
 static struct gsm_subscriber *sim;
-static unsigned requests, aborts, services;
+static unsigned requests, aborts, services, detaches;
 static uint8_t lupd_type;
 
 #define HOUR 3600
@@ -57,6 +57,8 @@ static int record_rr(struct osmocom_ms *ms, struct msgb *msg) {
 		assert(rr->msg_type == GSM48_RR_EST_REQ || rr->msg_type == GSM48_RR_DATA_REQ);
 		if (gh->msg_type == GSM48_MT_MM_CM_SERV_REQ) {
 			services++;
+		} else if (gh->msg_type == GSM48_MT_MM_IMSI_DETACH_IND) {
+			detaches++;
 		} else {
 			assert(rr->msg_type == GSM48_RR_EST_REQ && gh->msg_type == GSM48_MT_MM_LOC_UPD_REQUEST);
 			requests++;
@@ -127,6 +129,7 @@ static void start(void) {
 	INIT_LLIST_HEAD(&phone->plmn.forbidden_la);
 	INIT_LLIST_HEAD(&mm->mm_conn);
 	INIT_LLIST_HEAD(&mm->mmxx_upqueue);
+	INIT_LLIST_HEAD(&mm->event_queue);
 	INIT_LLIST_HEAD(&phone->trans_list);
 	cs->state = GSM322_C3_CAMPED_NORMALLY;
 	cs->selected = 1;
@@ -135,7 +138,7 @@ static void start(void) {
 	cell(1, 10);
 	mm->state = GSM48_MM_ST_MM_IDLE;
 	mm->substate = GSM48_MM_SST_PLMN_SEARCH;
-	requests = aborts = services = loci_writes = 0;
+	requests = aborts = services = detaches = loci_writes = 0;
 	msgb_queue_free(&mm_waiting);
 }
 
@@ -600,6 +603,34 @@ static void test_detach_in_connection(void) {
 	}
 }
 
+/* GSM switched off after a connection's end, the cell not camped on again: the detach goes out there. */
+static void test_detach_before_camping(void) {
+	start();
+	sim->imsi_attached = 1;
+	sim->ustate = GSM_SIM_U1_UPDATED;
+	sim->lai = cs->sel_cgi.lai;
+	mm->state = GSM48_MM_ST_MM_CONN_ACTIVE;
+	cs->state = GSM322_C4_NORMAL_CELL_RESEL;
+	cs->selected = 0;
+	event(GSM48_MM_EVENT_IMSI_DETACH);
+	assert(mm->state == GSM48_MM_ST_MM_CONN_ACTIVE && !detaches && !aborts);
+	assert(!osmo_timer_pending(&mm->t3220));
+
+	cs->state = GSM322_C3_CAMPED_NORMALLY;
+	cs->selected = 1;
+	cs->sel_si.att_allowed = 1;
+	event(GSM48_MM_EVENT_CELL_SELECTED);
+	struct msgb *msg = msgb_dequeue(&mm->event_queue);
+	assert(msg && ((struct gsm48_mm_event *)msg->data)->msg_type == GSM48_MM_EVENT_IMSI_DETACH);
+	msgb_free(msg);
+	event(GSM48_MM_EVENT_IMSI_DETACH);
+	assert(mm->state == GSM48_MM_ST_WAIT_RR_CONN_IMSI_D && detaches == 1 && !requests);
+
+	mm->delay_detach = 1;
+	gsm48_mmr_reg_req(phone);
+	assert(!mm->delay_detach);
+}
+
 int main(void) {
 	osmo_init_logging2(NULL, &log_info);
 	log_set_log_level(osmo_stderr_target, LOGL_FATAL);
@@ -618,5 +649,6 @@ int main(void) {
 	test_combined_refused();
 	test_combined_detach();
 	test_detach_in_connection();
+	test_detach_before_camping();
 	return 0;
 }
