@@ -13,7 +13,7 @@
 
 struct l1_txpwr_cal;
 
-/* What a receiver window is for: the windows' times and, on the S68, the gain depend on it. */
+/* What a receiver window is for: the windows' times depend on it. */
 enum l1_radio_use {
 	L1_USE_RX,      /* a burst of the channel */
 	L1_USE_SYNC,    /* the FCCH and SCH search, a monitor at a given state */

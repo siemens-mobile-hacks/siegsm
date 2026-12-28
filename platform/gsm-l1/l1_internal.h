@@ -237,7 +237,7 @@ void l1_publish_quiet(unsigned int bank);
 void l1_publish_scan(unsigned int bank);
 
 /* Telegram slots of a bank. */
-/* The receive window at gain state (the S68: its fixed gain). */
+/* The receive window at gain state. */
 void l1_slots_receive(unsigned int bank, struct gsm_l1_channel c, uint16_t state);
 uint16_t l1_slots_receive_sync(unsigned int bank, struct gsm_l1_channel c);
 uint16_t l1_slots_monitor(unsigned int bank, struct gsm_l1_channel c);
@@ -855,7 +855,7 @@ void l1_pdch_reset(void);
 
 /* Helpers shared by the steps. */
 #define L1_LEVEL_NONE INT16_MIN /* no reading */
-uint8_t l1_rxlev_of(int16_t level); /* of a monitor level in quarter dB, uncalibrated (the S68's) */
+uint8_t l1_rxlev_of(int16_t level); /* of a monitor level in quarter dB, uncalibrated */
 
 /*
  * The receive gains (l1_agc.c, l1_agc.h): l1_agc_load() at the layer's start reads the phone's

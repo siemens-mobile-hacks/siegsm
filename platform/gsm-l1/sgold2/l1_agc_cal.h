@@ -9,6 +9,7 @@
 
 #define L1_AGC_RANGES 3u
 #define L1_AGC_STEPS  46u /* PGA steps 0..45 */
+#define L1_AGC_ROWS   11u
 
 enum l1_agc_block { L1_AGC_B55, L1_AGC_B56, L1_AGC_B58, L1_AGC_B285, L1_AGC_BLOCKS };
 
@@ -23,10 +24,14 @@ struct l1_agc_band {
 };
 
 struct l1_agc_cal {
+	bool hd165; /* the S68's HD155165BP: two ranges, the stepped rule */
 	bool ok;
 	uint8_t bad_block; /* the first block that failed, when !ok (an enum l1_agc_block) */
 	int16_t monitor_ref; /* EELITE 285's monitor offset - 800 */
 	int16_t gain_x8[L1_AGC_STEPS];
+	int8_t rows[L1_AGC_ROWS][L1_AGC_STEPS]; /* the HD155165BP's block 58, one row a temperature */
+	unsigned int temp_raw;                  /* the temperature monitor's state */
+	volatile uint8_t row;                   /* set by the thread, read in the frame interrupt */
 	struct l1_agc_band band[L1HW_RF_BANDS];
 	int16_t corr[L1_AGC_RANGES][L1HW_RF_CHANNELS];
 };

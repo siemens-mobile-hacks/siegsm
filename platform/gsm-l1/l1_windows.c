@@ -145,9 +145,17 @@ void l1_win_tx(struct l1_win *w, bool high_band, unsigned int timing_advance, bo
 
 	if (!l1_tx_allowed)
 		return;
+	const unsigned int n = w->n;
+	const uint32_t groups = w->groups;
+
 	l1_win_add(w, L1HW_TPU_ADVANCE, L1_G_TX, earlier, 0);
 	l1_radio_tx_events(w, high_band, normal);
 	l1_win_add(w, L1HW_TPU_ADVANCE, L1_G_TX, 0, 0);
+	/* Without room for the burst's end and the window's closing event, no burst at all. */
+	if (w->n >= L1HW_TPU_MAX_EVENTS) {
+		w->n = n;
+		w->groups = groups;
+	}
 }
 
 /* ---- the sync windows (gsm-l1.md fact 15), as the gsm-sync test validated them ---- */

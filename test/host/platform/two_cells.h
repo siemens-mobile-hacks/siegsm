@@ -417,6 +417,7 @@ void l1_find_blocks(const uint16_t *ids, unsigned int n, struct l1_agc_src *src,
 int l1hw_rf_board_init(void) { return 0; }
 void l1hw_rf_board_stop(void) {}
 bool l1hw_rf_board_power(bool on) { if (!on) air.initialised = false; return true; }
+enum l1hw_rf_tx_layout l1hw_rf_tx_layout(void) { return L1HW_RF_TX_EL71; }
 void l1hw_rf_am_loop(const uint16_t p[L1HW_RF_AM_LOOP_PAIRS][2]) { (void)p; }
 bool l1hw_antenna_detect(void) { return false; }
 bool l1hw_tx_second_set(void) { return false; }

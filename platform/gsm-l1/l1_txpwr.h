@@ -22,6 +22,8 @@
 #define L1_TXPWR_CHAN_SET 0x798u
 #define L1_TXPWR_PROFILE_BYTES 32u
 #define L1_TXPWR_PROFILE(v) ((v) & 0xFFFu) /* of a map's word */
+#define L1_TXPWR_MAP_BATTERY     0x4000u /* the profile moves with the battery's state */
+#define L1_TXPWR_MAP_TEMPERATURE 0x8000u
 #define L1_TXPWR_CHANNELS 972u /* the stock's channel index (l1_txpwr_channel()) */
 
 struct l1_txpwr_cal {

@@ -34,7 +34,7 @@ REQUEST and Classmark 2 of the CM SERVICE REQUEST must offer A5/1 and neither A5
 calls to a traffic channel, so the assignment of one needs the Osmocom network
 (test/emu/gsmnet_call.py).
 A boot that may not transmit ("telephony: transmit refused (...)" or "off" at start, uidemo.transmits;
-the S68 until its transmit power chain is known, D38) is checked receive only instead: the layer,
+damaged calibration, D38) is checked receive only instead: the layer,
 the cell found and SYSTEM INFORMATION 3 read, the SIM read, the refusal printed once, the cell
 camped on ("telephony: unregistered <operator> signal <n>"), no RACH, dedicated channel or data
 request taken by layer 1, no registration; the PIN pass the same after the PIN; the one-boot pass
@@ -390,13 +390,16 @@ def both_pass(board, name, args):
 		if transmits(phone.log.read_bytes()) is not False:
 			if not online():
 				return failures
-			# Out of the browser: a short END goes to the idle screen whatever its history holds
-			# (Back steps through the pages loaded first).
-			emu("key", inst, "f4")
-			emu("wait", inst, "--seconds", 2)
-			if board == "e71":  # its END opens the switcher, and from there the idle screen
-				emu("key", inst, "f4")
-				emu("wait", inst, "--seconds", 2)
+			# Without a dedicated switcher key, END opens the switcher first (D213).
+			if err := phone.command("test-cfg trace=1 hold=1"):
+				return failures + [err]
+			paths = ("home",) if "app_switcher" in phone.keys else ("switcher", "home")
+			for path in paths:
+				start = phone.size()
+				if not emu_ok("key", inst, phone.keys["end"]):
+					return failures + [f"END failed on the way to {path}"]
+				if err := phone.await_path(path, start):
+					return failures + [err]
 		# Receive only (D38): camp and stay idle without requesting access.
 		elif not await_(CAMPED.pattern.decode(), "no cell camped on (telephony: unregistered ... signal)",
 		                600) or not await_(r"telephony: summary 30 ", "no 'telephony: summary 30'", 300):

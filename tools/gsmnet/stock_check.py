@@ -110,7 +110,9 @@ def run(a):
         for key in phones:
             gsmnet.provision(IMSI[key])
         for key, p in phones.items():
+            trace = a.trace_rf and key == 'a'
             emu.start(p.name, p.device, p.flash, serial=True, wav=True,
+                      trace_io='TPU,RF' if trace else None, trace_time=trace,
                       gsm=emu.gsm_args(f'trxmux:{a.trxmux}'), sim=emu.sim_args(imsi=IMSI[key]))
         time.sleep(25)
         for p in phones.values():
@@ -195,6 +197,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--out', required=True)
+    ap.add_argument('--trace-rf', action='store_true', help='record phone A TPU and RF writes')
     ap.add_argument('--prefix', default='gsmcheck')
     ap.add_argument('--a', default='siemens-el71:$FW89_FULLFLASH_EL71')
     ap.add_argument('--b', default='siemens-s75:$FW89_FULLFLASH_S75')

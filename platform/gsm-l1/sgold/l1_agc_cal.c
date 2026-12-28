@@ -365,6 +365,17 @@ uint16_t l1_agc_next(const struct l1_agc_cal *cal, uint8_t band, unsigned int in
 	return l1_agc_next_for(cal, band, index, state, level, L1_AGC_IDLE, NULL);
 }
 
+int32_t l1_agc_scan_correction(const struct l1_agc_cal *cal, uint16_t state, int16_t level) {
+	(void)cal;
+	(void)state;
+	(void)level;
+	return 0;
+}
+
+uint16_t l1_agc_chip_bands(void) {
+	return UINT16_MAX;
+}
+
 bool l1_agc_settled(const struct l1_agc_cal *cal, int16_t level, bool early) {
 	int32_t off = 2 * ((int32_t)level - cal->monitor_ref);
 

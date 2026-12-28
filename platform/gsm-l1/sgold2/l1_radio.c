@@ -16,29 +16,23 @@ const struct l1_radio_lead *l1_radio_lead(enum l1_radio_use use) {
 	static const struct l1_radio_lead lead = {.channel = 0x21A, .gain = 0x16C, .rxon = 0x98};
 	static const struct l1_radio_lead serving = {.channel = 0x26C, .gain = 0x11C, .rxon = 0x98};
 
-	return use == L1_USE_SERVING ? &serving : &lead;
+	static const struct l1_radio_lead s68_rx = {.channel = 0x1D2, .gain = 0xEC, .rxon = 0x98};
+	static const struct l1_radio_lead s68_serving = {.channel = 0x19E, .gain = 0xB8, .rxon = 0x98};
+	bool s68 = l1hw_rf_tx_layout() == L1HW_RF_TX_S68;
+
+	if (use == L1_USE_SERVING)
+		return s68 ? &s68_serving : &serving;
+	return s68 && use == L1_USE_RX ? &s68_rx : &lead;
 }
 
 void l1_radio_tune(unsigned int bank, struct l1_radio_slots s, struct gsm_l1_channel c, unsigned int mode) {
 	l1hw_tpu_slot(bank, s.channel, l1hw_rf_receive(c.band, c.arfcn, mode), 3);
 }
 
-/*
- * The S68 keeps its stock trace's fixed gains: R2 0x12 in the receive window, 0x2D in the camp's
- * monitors, the start-up gain in the search and the scan (board-s68.md fact 76).
- */
-#define S68_RX_R2  0x12u
-#define S68_MON_R2 0x2Du
-
 void l1_radio_gain(unsigned int bank, unsigned int slot, enum l1_radio_use use, uint8_t band,
         uint16_t state) {
-	uint32_t r2;
-
-	if (l1_agc_on() || use == L1_USE_SYNC || (use == L1_USE_MONITOR && l1.mode != L1_MODE_CAMP))
-		r2 = l1hw_rf_gain(band, state);
-	else
-		r2 = l1hw_rf_gain_r2(use == L1_USE_RX ? S68_RX_R2 : S68_MON_R2);
-	l1hw_tpu_slot(bank, slot, r2, 2);
+	(void)use;
+	l1hw_tpu_slot(bank, slot, l1hw_rf_gain(band, state), 2);
 }
 
 uint16_t l1_radio_init_op(void) {
@@ -46,6 +40,8 @@ uint16_t l1_radio_init_op(void) {
 }
 
 void l1_radio_calibrated(const struct l1_txpwr_cal *cal) {
+	if (cal && l1hw_rf_tx_layout() == L1HW_RF_TX_S68)
+		return; /* the HD155165BP has no AM loop (board-s68.md) */
 	l1hw_rf_am_loop(cal ? (const uint16_t(*)[2])cal->am_loop : NULL);
 }
 
@@ -107,6 +103,48 @@ static void tx_end(struct l1_win *w, unsigned int from, const struct tx_ticks *t
 }
 
 /*
+ * The S68's burst (board-s68.md, "TPU windows"): T_OUT4 switches the power amplifier on and off by
+ * itself, T_OUT8 has the other polarity, and CODON comes before TXON.
+ */
+static void tx_s68(struct l1_win *w, bool high_band, bool normal) {
+	unsigned int from = w->n;
+	uint16_t txoff = normal ? 0x15A4 : 0x13C4;
+
+	tx(L1HW_TPU_SET, L1_G_TX, 0x0F02, RF(L1_SLOT_TX_CHANNEL));
+	tx(L1HW_TPU_SET, L1_G_TX, 0x0F8C, TOUT(0));
+	tx(L1HW_TPU_SET, L1_G_TX, 0x0FFC, DEC(L1HW_TPU_CODON));
+	tx(L1HW_TPU_SET, L1_G_TX, 0x1000, DEC(L1HW_TPU_TXON));
+	tx(L1HW_TPU_SET, L1_G_PA, 0x1008, RF(L1_SLOT_TX_POWER));
+	tx(L1HW_TPU_SET, L1_G_TX, 0x1012, TRIG25);
+	tx(L1HW_TPU_CLEAR, L1_G_PA, 0x1030, DEC(22));
+	if (high_band) {
+		tx(L1HW_TPU_SET, L1_G_DCS, 0x1048, TOUT(8));
+		tx(L1HW_TPU_SET, L1_G_DCS, 0x10A2, TOUT(3));
+	} else {
+		tx(L1HW_TPU_CLEAR, L1_G_GSM, 0x1046, TOUT(8));
+		tx(L1HW_TPU_SET, L1_G_GSM, 0x10A0, TOUT(2));
+	}
+	tx(L1HW_TPU_SET, L1_G_TX, 0x105A, TOUT(4));
+	tx(L1HW_TPU_SET, L1_G_TX, 0x107A, 0x30);
+	if (normal) {
+		tx(L1HW_TPU_SET, L1_G_ADC, 0x0F2E, TOUT(12));
+		tx(L1HW_TPU_SET, L1_G_ADC, 0x0FEC, ADC);
+		tx(L1HW_TPU_SET, L1_G_TX, 0x132A, ADC);
+		tx(L1HW_TPU_CLEAR, L1_G_ADC, 0x1334, TOUT(12));
+		tx(L1HW_TPU_SET, L1_G_ADC, 0x13F2, DEC(10));
+	}
+	tx(L1HW_TPU_SET, L1_G_TX, txoff - 0x54u, 0x31);
+	tx(L1HW_TPU_CLEAR, L1_G_TX, txoff - 12u, TOUT(4));
+	tx(L1HW_TPU_CLEAR, L1_G_TX, txoff - 10u, RF(L1_SLOT_TX_R4));
+	tx(L1HW_TPU_CLEAR, L1_G_TX, txoff - 8u, TOUT(2) | TOUT(3));
+	tx(L1HW_TPU_CLEAR, L1_G_TX, txoff, DEC(L1HW_TPU_TXOFF));
+	tx(L1HW_TPU_CLEAR, L1_G_TX, txoff + 2u, DEC(L1HW_TPU_CODON_OFF));
+	tx(L1HW_TPU_CLEAR, L1_G_TX, txoff + 4u, DEC(22) | TRIG25);
+	tx(L1HW_TPU_CLEAR, L1_G_TX, txoff + 6u, TOUT(8));
+	tx(L1HW_TPU_CLEAR, L1_G_TX, txoff + 10u, TOUT(0));
+}
+
+/*
  * An uplink burst, access or normal: the DSP's words carry the content. TXON, then CODON (the
  * burst start). The band's events are in group 2 on GSM900 and 3 on DCS1800: T_OUT8 (the RF
  * chip's band bit) set or cleared, the band pin T_OUT2 or T_OUT3. The power telegram R3 and the
@@ -116,6 +154,10 @@ static void tx_end(struct l1_win *w, unsigned int from, const struct tx_ticks *t
  */
 void l1_radio_tx_events(struct l1_win *w, bool high_band, bool normal) {
 	enum l1hw_rf_tx_layout layout = l1hw_rf_tx_layout();
+	if (layout == L1HW_RF_TX_S68) {
+		tx_s68(w, high_band, normal);
+		return;
+	}
 	const struct tx_ticks *t = layout == L1HW_RF_TX_E71 ? &TX_E71
 	                         : layout == L1HW_RF_TX_S75 ? &TX_S75 : &TX_EL71;
 	unsigned int from = w->n;

@@ -201,7 +201,7 @@ def main():
 	if args.named:
 		for phone in saved:
 			reboot(phone, NAME, cyrillic, None, 0)
-		print('PASS named sender and UCS-2 text survived reboot on EL71 and S75')
+		print(f'PASS named sender and UCS-2 text survived reboot on {args.board.upper()} and S75')
 		return 0
 	if args.report:
 		reboot(saved[0], saved[1], reports[0], latin, 0, 4)
@@ -209,7 +209,7 @@ def main():
 		return 0
 	reboot(saved[0], saved[1], cyrillic, latin, 0)
 	reboot(saved[1], saved[0], latin, cyrillic, 1)
-	print('PASS EL71 and S75 exchanged GSM-7 and UCS-2, confirmed by MSC and both stores')
+	print(f'PASS {args.board.upper()} and S75 exchanged GSM-7 and UCS-2, confirmed by MSC and both stores')
 	return 0
 
 

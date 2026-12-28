@@ -3,8 +3,6 @@
  * The receive gains of layer 1 (l1_agc.h): every channel has a gain state, the stock's start-up
  * one at first, moved by each of its measurements as the stock moves it, and the windows that
  * receive or measure it take that state. The calibration comes from the phone's own EELITE.
- * The S68 keeps its fixed gains: its HD155165BP takes the front-end bits as stage switches
- * (board-s68.md facts 73, 76), so the stock's ranges don't map onto it.
  */
 #include <stdbool.h>
 #include <stdint.h>
@@ -48,7 +46,7 @@ uint16_t gsm_l1_band_mask(void) {
 	uint8_t copy[2][L1HW_CAL_INLINE_MAX];
 
 	l1_find_blocks(ids, 2, src, copy);
-	return l1_usable_bands(&src[0], &src[1]);
+	return l1_usable_bands(&src[0], &src[1]) & l1_agc_chip_bands();
 }
 
 void l1_agc_load(void) {
@@ -111,7 +109,9 @@ uint16_t l1_agc_scanned(struct gsm_l1_channel c, uint16_t used, int16_t level, b
 	if (!AGC_ON || load_result == 1)
 		return (uint16_t)level;
 	(void)measured(c, used, level, early ? L1_AGC_SCAN_EARLY : L1_AGC_SCAN_LATE);
-	return l1_agc_settled(&cal, level, early) ? l1_agc_power(c, used, level) : L1_SCAN_NONE;
+	if (!l1_agc_settled(&cal, level, early))
+		return L1_SCAN_NONE;
+	return (uint16_t)(l1_agc_power(c, used, level) + l1_agc_scan_correction(&cal, l1_agc_gain(c), level));
 }
 
 uint8_t l1_agc_scan_rxlev(uint16_t mean) {

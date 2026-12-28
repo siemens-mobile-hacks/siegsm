@@ -52,13 +52,34 @@ static bool size_ok(unsigned int b, uint32_t size) {
 	}
 }
 
+/* Whether every sensor state gives the map's word v a whole ramp: 0, or the block at fault. */
+static unsigned int ramps_ok(const struct l1_txpwr_cal *cal, uint16_t v) {
+	unsigned int first = L1_TXPWR_PROFILE(v), battery = v & L1_TXPWR_MAP_BATTERY,
+	             temperature = v & L1_TXPWR_MAP_TEMPERATURE;
+	unsigned int last = first + (battery ? temperature ? 8u : 2u : temperature ? 2u : 0u);
+
+	if (last >= cal->profiles || last > 0xFFFu)
+		return TX_PCL;
+	for (unsigned int i = first * L1_TXPWR_PROFILE_BYTES; i < (last + 1u) * L1_TXPWR_PROFILE_BYTES; i++)
+		if (cal->prof[i] >= L1_TXPWR_APC_DACS)
+			return TX_RAMP;
+	return 0;
+}
+
 int l1_txpwr_parse(
         const struct l1_agc_src src[L1_TX_BLOCKS], struct l1_txpwr_cal *cal, unsigned int *bad) {
+	bool hd165 = l1hw_rf_tx_layout() == L1HW_RF_TX_S68;
+
 	memset(cal, 0, sizeof(*cal));
 	cal->apc_dacs = L1_TXPWR_APC_DACS;
 	cal->temp_states = 3;
 	for (unsigned int b = 0; b < L1_TX_BLOCKS; b++) {
 		*bad = b;
+		if (hd165 && (b == TX_AMLOOP || b == TX_FIXED))
+			continue;
+		if (hd165 && ((b == TX_PCL && src[b].size > L1_TXPWR_MAP_SET) ||
+		                     (b == TX_CHAN && src[b].size > L1_TXPWR_CHAN_SET)))
+			return -EINVAL;
 		if (!src[b].found || !src[b].data) {
 			/* GSM 850: the band doesn't transmit (fact 25); block 28: the sensors decide */
 			if (b == TX_APC4 || b == TX_FIXED)
@@ -77,6 +98,8 @@ int l1_txpwr_parse(
 			return -EINVAL;
 	}
 	for (unsigned int band = 0; band < L1_TXPWR_BANDS; band++) {
+		if (hd165 && band == L1HW_RF_GSM850)
+			continue;
 		cal->apc[band] = src[TX_APC1 + band].found ? src[TX_APC1 + band].data : NULL;
 		cal->apc_size[band] = cal->apc[band] ? src[TX_APC1 + band].size : 0;
 	}
@@ -92,17 +115,29 @@ int l1_txpwr_parse(
 		cal->two_sets = false;
 	for (unsigned int i = 0; i < 6; i++)
 		cal->thresh[i] = u16(src[TX_THRESH].data + 2 * i);
-	for (unsigned int i = 0; i < 4; i++) {
+	for (unsigned int i = 0; i < 4 && !hd165; i++) {
 		cal->am_loop[i][0] = u16(src[TX_AMLOOP].data + AM_LOOP_PAIRS + 4 * i);
 		cal->am_loop[i][1] = u16(src[TX_AMLOOP].data + AM_LOOP_PAIRS + 4 * i + 2);
 	}
+
+	/* The other phones report such thresholds and send at state 0 (l1_tx_temperature()). */
+	*bad = TX_THRESH;
+	for (unsigned int i = 0; i < 6u && hd165; i += 3)
+		if (cal->thresh[i + 1] <= cal->thresh[i] + 2u * cal->thresh[i + 2])
+			return -EINVAL;
 
 	*bad = TX_PCL;
 	for (uint32_t e = 0; e < cal->map_size / 2u; e++) {
 		uint16_t v = u16(cal->map + 2 * e);
 
-		if ((e / L1_TXPWR_PCLS) % L1_TXPWR_BANDS < 3u && L1_TXPWR_PROFILE(v) >= cal->profiles)
+		if ((e / L1_TXPWR_PCLS) % L1_TXPWR_BANDS >= 3u)
+			continue;
+		if (L1_TXPWR_PROFILE(v) >= cal->profiles)
 			return -EINVAL;
+		if (hd165 && e < MAP_MOD / 2u && ramps_ok(cal, v)) {
+			*bad = ramps_ok(cal, v);
+			return -EINVAL;
+		}
 	}
 	*bad = 0;
 	cal->ok = true;

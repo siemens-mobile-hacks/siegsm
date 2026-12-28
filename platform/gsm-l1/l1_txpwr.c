@@ -12,9 +12,7 @@
 
 #define PROFILE_TOP   15u
 
-#define MAP_CHAN_CORR   0x1000u
-#define MAP_BATTERY     0x4000u
-#define MAP_TEMPERATURE 0x8000u
+#define MAP_CHAN_CORR 0x1000u
 
 static uint16_t u16(const uint8_t *p) {
 	return (uint16_t)(p[0] | p[1] << 8);
@@ -58,11 +56,11 @@ unsigned int l1_txpwr_channel(uint8_t band, uint16_t arfcn) {
 /* The profile's shift by the states (fact 33): bit 15 alone the temperature's, bit 14 alone the
  * battery's, both the battery's times the temperature's states, plus the temperature's. */
 static unsigned int shift(const struct l1_txpwr_cal *cal, uint16_t v, const struct l1_txpwr_cond *c) {
-	if (!(v & (MAP_TEMPERATURE | MAP_BATTERY)))
+	if (!(v & (L1_TXPWR_MAP_TEMPERATURE | L1_TXPWR_MAP_BATTERY)))
 		return 0;
-	if (!(v & MAP_BATTERY))
+	if (!(v & L1_TXPWR_MAP_BATTERY))
 		return c->temp;
-	if (!(v & MAP_TEMPERATURE))
+	if (!(v & L1_TXPWR_MAP_TEMPERATURE))
 		return c->battery;
 	return cal->temp_states * c->battery + c->temp;
 }

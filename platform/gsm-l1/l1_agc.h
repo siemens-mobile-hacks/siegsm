@@ -78,6 +78,10 @@ uint16_t l1_agc_next_for(const struct l1_agc_cal *cal, uint8_t band, unsigned in
                          int16_t level, enum l1_agc_use use, struct l1_agc_pace *pace);
 /* The board's temperature in 0.1 K, for a calibration that depends on it. */
 void l1_agc_temperature_dk(struct l1_agc_cal *cal, int dk);
+/* What a scan adds to the power of a reading at level that left the channel at gain state. */
+int32_t l1_agc_scan_correction(const struct l1_agc_cal *cal, uint16_t state, int16_t level);
+/* The bands the transceiver has a calibration for, of EELITE 299's mask. */
+uint16_t l1_agc_chip_bands(void);
 /* Whether a scan's reading counts in its channel's mean (A0B227D6): near the reference, more
  * strictly in the first two passes, while the gains move. All do without a calibration. */
 bool l1_agc_settled(const struct l1_agc_cal *cal, int16_t level, bool early);
