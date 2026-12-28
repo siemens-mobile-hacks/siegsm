@@ -47,10 +47,14 @@ struct l1_agc_band {
 };
 
 struct l1_agc_cal {
+	bool hd165;
 	bool ok;
 	uint8_t bad_block; /* the first block that failed, when !ok (an enum l1_agc_block) */
 	int16_t monitor_ref; /* EELITE 285's monitor offset - 800 */
 	int16_t gain_x8[L1_AGC_STEPS];
+	int8_t rows[11][L1_AGC_STEPS]; /* S68 block 58, independent of the source lifetime */
+	unsigned int temp_raw;
+	volatile uint8_t row; /* selected by the thread, read in the frame interrupt */
 	struct l1_agc_band band[L1HW_RF_BANDS];
 	int16_t corr[L1_AGC_RANGES][L1HW_RF_CHANNELS];
 };
@@ -60,7 +64,11 @@ struct l1_agc_cal {
  * cal->bad_block set and cal holding nominal values (2 dB a step, no offsets, the range never
  * changes), which keep the receiver usable but leave levels uncalibrated.
  */
-int l1_agc_parse(const struct l1_agc_src src[L1_AGC_BLOCKS], struct l1_agc_cal *cal);
+int l1_agc_parse(enum l1hw_rf_tx_layout layout,
+        const struct l1_agc_src src[L1_AGC_BLOCKS], struct l1_agc_cal *cal);
+
+/* S68 AMC channel 3, tenths of a kelvin. */
+void l1_agc_temperature_dk(struct l1_agc_cal *cal, int dk);
 
 /* The scan index of a band's n-th calibration position (E-GSM first in GSM900, as EELITE 56). */
 unsigned int l1_agc_position_index(uint8_t band, unsigned int pos);
@@ -71,6 +79,9 @@ int32_t l1_agc_power_x8(const struct l1_agc_cal *cal, uint8_t band, unsigned int
 /* The gain state the stock moves to after a reading at state (A0B220FE). */
 uint16_t l1_agc_next(const struct l1_agc_cal *cal, uint8_t band, unsigned int index, uint16_t state,
                      int16_t level);
+enum l1_agc_use { L1_AGC_IDLE, L1_AGC_MEAN, L1_AGC_SCAN_LATE };
+uint16_t l1_agc_next_for(const struct l1_agc_cal *cal, uint8_t band, unsigned int index,
+        uint16_t state, int16_t level, enum l1_agc_use use);
 /* Whether a scan's reading counts in its channel's mean (A0B227D6): near the reference, more
  * strictly in the first two passes, while the gains move. All do without a calibration. */
 bool l1_agc_settled(const struct l1_agc_cal *cal, int16_t level, bool early);
@@ -81,11 +92,12 @@ uint8_t l1_agc_rxlev(int32_t power_x8);
  * The transmit calibration (gsm-l1-calibration.md facts 18-23, 30): EELITE 1-3 (APC DAC tables, GSM
  * 900, DCS 1800, PCS 1900; 0x334 or 0x19A bytes), 4 (GSM 850's, optional: without it that band
  * doesn't transmit), 5 (PCL to ramp profile), 6 (ramp profiles), 7 (channel corrections), 15
- * (correction thresholds), all version 'K', and 27 (the transceiver's AM loop, version 1).
+ * (correction thresholds), all version 'K', and on chips with AM control, 27 (version 1).
  * Transmitting is allowed only when all are present with the stock's sizes and every profile
  * block 5 names for the three bands is in block 6. 0, else -ENOENT or -EINVAL with *bad the
  * index of the block at fault in l1_tx_block_id (l1_txpwr.c).
  */
 #define L1_TX_BLOCKS 10u
 extern const uint16_t l1_tx_block_id[L1_TX_BLOCKS];
-int l1_tx_cal_check(const struct l1_agc_src src[L1_TX_BLOCKS], unsigned int *bad);
+int l1_tx_cal_check(enum l1hw_rf_tx_layout layout,
+        const struct l1_agc_src src[L1_TX_BLOCKS], unsigned int *bad);

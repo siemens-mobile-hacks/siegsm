@@ -168,7 +168,7 @@ def run(board, inst, no_build):
 
 def main():
 	parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-	parser.add_argument("--board", action="append", choices=["el71", "e71"])
+	parser.add_argument("--board", action="append", choices=["el71", "e71", "s68"])
 	parser.add_argument("--name", default="gsmnet-call")
 	parser.add_argument("--no-build", action="store_true")
 	args, _ = parser.parse_known_args()

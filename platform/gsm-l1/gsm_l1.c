@@ -198,6 +198,8 @@ unsigned int gsm_l1_work(unsigned timeout_ms) {
 		api.temperature_at = siegsm_time_us() + TEMPERATURE_US;
 		int err = l1hw_temperature_dk(&dk);
 
+		if (err == 0)
+			l1_agc_temperature(dk);
 		l1_tx_temperature(err, dk);
 		l1_afc_temperature(err, dk);
 	}

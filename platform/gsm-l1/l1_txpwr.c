@@ -66,11 +66,18 @@ static bool size_ok(unsigned int b, uint32_t size) {
 	}
 }
 
-int l1_txpwr_parse(
+int l1_txpwr_parse(enum l1hw_rf_tx_layout layout,
         const struct l1_agc_src src[L1_TX_BLOCKS], struct l1_txpwr_cal *cal, unsigned int *bad) {
+	bool hd165 = layout == L1HW_RF_TX_S68;
+
 	memset(cal, 0, sizeof(*cal));
 	for (unsigned int b = 0; b < L1_TX_BLOCKS; b++) {
 		*bad = b;
+		if (hd165 && (b == TX_AMLOOP || b == TX_FIXED))
+			continue;
+		if (hd165 && ((b == TX_PCL && src[b].size > MAP_SET) ||
+		        (b == TX_CHAN && src[b].size > CHAN_SET)))
+			return -EINVAL;
 		if (!src[b].found || !src[b].data) {
 			/* GSM 850: the band doesn't transmit (fact 25); block 28: the sensors decide */
 			if (b == TX_APC4 || b == TX_FIXED)
@@ -89,6 +96,8 @@ int l1_txpwr_parse(
 			return -EINVAL;
 	}
 	for (unsigned int band = 0; band < TX_BANDS; band++) {
+		if (hd165 && band == L1HW_RF_GSM850)
+			continue;
 		cal->apc[band] = src[TX_APC1 + band].found ? src[TX_APC1 + band].data : NULL;
 		cal->apc_size[band] = cal->apc[band] ? src[TX_APC1 + band].size : 0;
 	}
@@ -104,17 +113,39 @@ int l1_txpwr_parse(
 		cal->two_sets = false;
 	for (unsigned int i = 0; i < 6; i++)
 		cal->thresh[i] = u16(src[TX_THRESH].data + 2 * i);
-	for (unsigned int i = 0; i < 4; i++) {
+	for (unsigned int i = 0; !hd165 && i < 4; i++) {
 		cal->am_loop[i][0] = u16(src[TX_AMLOOP].data + AM_LOOP_PAIRS + 4 * i);
 		cal->am_loop[i][1] = u16(src[TX_AMLOOP].data + AM_LOOP_PAIRS + 4 * i + 2);
 	}
 
+	if (hd165) {
+		/* Reject a damaged sensor table before the first window. */
+		for (unsigned int i = 0; i < 6; i += 3)
+			if (cal->thresh[i + 1] <= cal->thresh[i] + 2u * cal->thresh[i + 2]) {
+				*bad = TX_THRESH;
+				return -EINVAL;
+			}
+	}
 	*bad = TX_PCL;
 	for (uint32_t e = 0; e < cal->map_size / 2u; e++) {
 		uint16_t v = u16(cal->map + 2 * e);
 
-		if ((e / TX_PCLS) % TX_BANDS < 3u && MAP_PROFILE(v) >= cal->profiles)
+		if ((e / TX_PCLS) % TX_BANDS >= 3u)
+			continue;
+		if (MAP_PROFILE(v) >= cal->profiles)
 			return -EINVAL;
+		if (hd165 && e < MAP_MOD / 2u) {
+			/* Every sensor state must resolve to a complete GMSK ramp. */
+			unsigned int last = MAP_PROFILE(v) + ((v & MAP_BATTERY) ?
+			        ((v & MAP_TEMPERATURE) ? 8u : 2u) : ((v & MAP_TEMPERATURE) ? 2u : 0u));
+			if (last >= cal->profiles || last > 0xFFFu)
+				return -EINVAL;
+			for (unsigned int i = MAP_PROFILE(v) * PROFILE_BYTES; i < (last + 1) * PROFILE_BYTES; i++)
+				if (cal->prof[i] >= L1_TXPWR_APC_DACS) {
+					*bad = TX_RAMP;
+					return -EINVAL;
+				}
+		}
 	}
 	*bad = 0;
 	cal->ok = true;
@@ -246,8 +277,9 @@ unsigned int l1_txpwr_monitor(unsigned int raw, int value, const uint16_t thr[3]
 	return raw;
 }
 
-int l1_tx_cal_check(const struct l1_agc_src src[L1_TX_BLOCKS], unsigned int *bad) {
+int l1_tx_cal_check(enum l1hw_rf_tx_layout layout,
+        const struct l1_agc_src src[L1_TX_BLOCKS], unsigned int *bad) {
 	struct l1_txpwr_cal cal;
 
-	return l1_txpwr_parse(src, &cal, bad);
+	return l1_txpwr_parse(layout, src, &cal, bad);
 }

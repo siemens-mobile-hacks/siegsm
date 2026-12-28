@@ -39,7 +39,7 @@ struct l1_txpwr_cal {
 
 /* The stock's checks of blocks 1-7, 15, 27 and 28 (facts 30, 48): 0, or -ENOENT/-EINVAL with *bad the index
  * in l1_tx_block_id. src as l1_tx_cal_check()'s. */
-int l1_txpwr_parse(
+int l1_txpwr_parse(enum l1hw_rf_tx_layout layout,
         const struct l1_agc_src src[L1_TX_BLOCKS], struct l1_txpwr_cal *cal, unsigned int *bad);
 
 /* The power control level the band can send (fact 31): GSM 900 and 850 5-19, DCS 1800 0-15 (29-31

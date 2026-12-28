@@ -49,3 +49,7 @@ uint8_t l1_agc_measured(struct gsm_l1_channel c, uint16_t used, int16_t level) {
 	fake_gain[c.arfcn & 1023u] = l1_agc_moved(c, used, level);
 	return l1_agc_rxlev(l1_agc_power(c, used, level));
 }
+
+uint8_t l1_agc_mean(struct gsm_l1_channel c, uint16_t used, int16_t level) {
+	return l1_agc_measured(c, used, level);
+}

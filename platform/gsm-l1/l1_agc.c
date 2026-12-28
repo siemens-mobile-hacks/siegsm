@@ -3,8 +3,6 @@
  * The receive gains of layer 1 (l1_agc.h): every channel has a gain state, the stock's start-up
  * one at first, moved by each of its measurements as the stock moves it, and the windows that
  * receive or measure it take that state. The calibration comes from the phone's own EELITE.
- * The S68 keeps its fixed gains: its HD155165BP takes the front-end bits as stage switches
- * (board-s68.md facts 73, 76), so the stock's ranges don't map onto it.
  */
 #include <stdbool.h>
 #include <stdint.h>
@@ -47,7 +45,9 @@ uint16_t gsm_l1_band_mask(void) {
 	uint8_t copy[1][L1HW_CAL_INLINE_MAX];
 
 	l1_find_blocks(&id, 1, &src, copy);
-	return l1_band_mask(&src);
+	uint16_t mask = l1_band_mask(&src);
+	/* The S68 has neither GSM 850 channels nor GSM 850 power calibration. */
+	return l1hw_rf_tx_layout() == L1HW_RF_TX_S68 ? mask & 0x1Bu : mask;
 }
 
 void l1_agc_load(void) {
@@ -58,7 +58,11 @@ void l1_agc_load(void) {
 	if (!AGC_ON || load_result != 1)
 		return;
 	l1_find_blocks(l1_agc_block_id, L1_AGC_BLOCKS, src, agc_copy);
-	load_result = l1_agc_parse(src, &cal);
+	load_result = l1_agc_parse(l1hw_rf_tx_layout(), src, &cal);
+}
+
+void l1_agc_temperature(int dk) {
+	l1_agc_temperature_dk(&cal, dk);
 }
 
 int l1_agc_status(unsigned int *bad_block_id) {
@@ -77,14 +81,22 @@ uint16_t l1_agc_gain(struct gsm_l1_channel c) {
 	return AGC_ON && i < L1HW_RF_CHANNELS ? gain[i] : L1HW_RF_GAIN_INITIAL;
 }
 
-uint8_t l1_agc_measured(struct gsm_l1_channel c, uint16_t used, int16_t level) {
+static uint8_t measured(struct gsm_l1_channel c, uint16_t used, int16_t level, enum l1_agc_use use) {
 	unsigned int i = index_of(c);
 
 	if (!AGC_ON || i >= L1HW_RF_CHANNELS || load_result == 1)
 		return l1_rxlev_of(level);
 	if (gain[i] == used) /* else the window ran before the last move (A0B220FE) */
-		gain[i] = l1_agc_next(&cal, c.band, i, used, level);
+		gain[i] = l1_agc_next_for(&cal, c.band, i, used, level, use);
 	return l1_agc_rxlev(l1_agc_power_x8(&cal, c.band, i, used, level));
+}
+
+uint8_t l1_agc_measured(struct gsm_l1_channel c, uint16_t used, int16_t level) {
+	return measured(c, used, level, L1_AGC_IDLE);
+}
+
+uint8_t l1_agc_mean(struct gsm_l1_channel c, uint16_t used, int16_t level) {
+	return measured(c, used, level, L1_AGC_MEAN);
 }
 
 uint16_t l1_agc_scanned(struct gsm_l1_channel c, uint16_t used, int16_t level, bool early) {
@@ -92,8 +104,13 @@ uint16_t l1_agc_scanned(struct gsm_l1_channel c, uint16_t used, int16_t level, b
 		return L1_SCAN_NONE;
 	if (!AGC_ON || load_result == 1)
 		return (uint16_t)level;
-	(void)l1_agc_measured(c, used, level);
-	return l1_agc_settled(&cal, level, early) ? l1_agc_power(c, used, level) : L1_SCAN_NONE;
+	(void)measured(c, used, level, early ? L1_AGC_IDLE : L1_AGC_SCAN_LATE);
+	if (!l1_agc_settled(&cal, level, early))
+		return L1_SCAN_NONE;
+	uint16_t power = l1_agc_power(c, used, level);
+	if (cal.hd165 && (l1_agc_gain(c) & 0xBFu) == 0xADu)
+		power -= 2 * (level - cal.monitor_ref);
+	return power;
 }
 
 uint8_t l1_agc_scan_rxlev(uint16_t mean) {
@@ -103,7 +120,7 @@ uint8_t l1_agc_scan_rxlev(uint16_t mean) {
 uint16_t l1_agc_moved(struct gsm_l1_channel c, uint16_t used, int16_t level) {
 	unsigned int i = index_of(c);
 
-	return i < L1HW_RF_CHANNELS && load_result != 1 ? l1_agc_next(&cal, c.band, i, used, level) : used;
+	return i < L1HW_RF_CHANNELS && load_result != 1 ? l1_agc_next_for(&cal, c.band, i, used, level, L1_AGC_MEAN) : used;
 }
 
 uint16_t l1_agc_start(struct gsm_l1_channel c, uint16_t from) {

@@ -31,7 +31,7 @@ int main(void) {
 	phone.grr_fi = &grr;
 	phone.subscr.sim_valid = true;
 
-	/* S68 calibration refusal and the user setting each prevent access.
+	/* Incomplete calibration and the user setting each prevent access.
 	 * A stale configuration cannot override the radio's transmit gate. */
 	for (unsigned i = 0; i < 3; ++i) {
 		allowed = i == 2;

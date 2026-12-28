@@ -99,7 +99,7 @@ void l1_call_gain_move(void) {
 		int16_t mean = (int16_t)(record[i].sum / record[i].n);
 
 		if (i == SERVING)
-			(void)l1_agc_measured(record[i].c, l1_agc_gain(record[i].c), mean);
+			(void)l1_agc_mean(record[i].c, l1_agc_gain(record[i].c), mean);
 		else
 			record[i].gain = l1_agc_moved(record[i].c, record[i].gain, mean);
 		record[i].sum = 0;

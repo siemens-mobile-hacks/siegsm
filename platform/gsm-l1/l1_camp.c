@@ -379,8 +379,7 @@ void l1_timing_info(int16_t *last, uint16_t *samples, uint32_t *moves, int32_t *
 /*
  * The serving cell's level from a burst the DSP equalised: word 0x8A of the per-frame block the
  * stock reads after every burst (T-EL71-IDLE 7.3105 s). With the AGC it is read with its window's
- * gain (l1_level.h), and the camp's RXLEV comes from the serving monitors (l1_read_monitors()). The
- * S68 has its fixed gains and this reading.
+ * gain (l1_level.h), and the camp's RXLEV comes from the serving monitors (l1_read_monitors()).
  */
 void l1_read_burst_level(void) {
 	int16_t level = (int16_t)l1hw_dsp_shared_get(L1_W_BURST_LEVEL);

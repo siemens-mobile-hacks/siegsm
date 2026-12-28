@@ -34,7 +34,7 @@ REQUEST and Classmark 2 of the CM SERVICE REQUEST must offer A5/1 and neither A5
 calls to a traffic channel, so the assignment of one needs the Osmocom network
 (test/emu/gsmnet_call.py).
 A boot that may not transmit ("telephony: transmit refused (...)" or "off" at start, uidemo.transmits;
-the S68 until its transmit power chain is known, D38) is checked receive only instead: the layer,
+damaged calibration, D38) is checked receive only instead: the layer,
 the cell found and SYSTEM INFORMATION 3 read, the SIM read, the refusal printed once, the cell
 camped on ("telephony: unregistered <operator> signal <n>"), no RACH, dedicated channel or data
 request taken by layer 1, no registration; the PIN pass the same after the PIN; the one-boot pass

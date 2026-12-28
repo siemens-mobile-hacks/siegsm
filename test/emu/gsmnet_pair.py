@@ -64,12 +64,14 @@ class Phone:
 		self.microphone = None
 		self.recordings = []
 
-	def start(self, trace_audio, persist=False, record=False):
+	def start(self, trace_audio, persist=False, record=False, trace_rf=False):
 		if trace_audio:
 			sys.path.insert(0, str(ROOT / "test/emu"))
 			import audio_route_test
 			self.oracle = audio_route_test.Oracle(self.flash)
 		trace = ["--trace-io", "DSP,PMIC", "--trace-time", "--wav"] if trace_audio else ["--wav"] if record else []
+		if trace_rf:
+			trace += ["--trace-io", "TPU,RF", "--trace-time"]
 		if persist:
 			trace.append("--rw")
 		old_input = os.environ.get("PMB887X_MIC_FILE")
@@ -344,8 +346,10 @@ def pair_parser(description, name):
 	parser.add_argument("--el71", type=Path)
 	parser.add_argument("--s75", type=Path)
 	parser.add_argument("--name", default=name)
-	parser.add_argument("--board", choices=["el71"], help="check.sh runs the pair once under EL71")
-	parser.add_argument("--no-build", action="store_true", help="use existing EL71 and S75 debug builds")
+	parser.add_argument("--board", choices=["el71", "s68"], default="el71",
+	                    help="first phone to pair with S75 for --no-build")
+	parser.add_argument("--no-build", action="store_true", help="use existing debug builds")
+	parser.add_argument("--trace-rf", action="store_true", help="record the first phone's TPU and RF writes")
 	parser.add_argument("--trace-meas", action="store_true", help="log BSC measurement reports")
 	parser.add_argument("--trace-pcu", action="store_true", help="log PCU allocation decisions")
 	parser.add_argument("--hr-subslot", type=int, choices=(0, 1), help="require a specific TCH/H subchannel")
@@ -356,6 +360,10 @@ def pair_parser(description, name):
 
 
 def run_pair(parser, args, scenario, *, trace_audio=False, microphones=False, persist=False, two_phase=False, controller=None):
+	if args.trace_rf and trace_audio:
+		parser.error("choose either RF or audio tracing")
+	if args.board == "s68" and (not args.no_build or trace_audio or microphones):
+		parser.error("S68 requires --no-build and has no audio fixture")
 	if (args.el71 or args.s75) and (args.no_build or not args.el71 or not args.s75):
 		parser.error("use --no-build or supply both --el71 and --s75")
 	if not args.no_build and not args.el71:
@@ -366,16 +374,18 @@ def run_pair(parser, args, scenario, *, trace_audio=False, microphones=False, pe
 	if not re.fullmatch("[a-zA-Z0-9_-]+", args.name):
 		parser.error("invalid instance prefix")
 	if args.no_build:
-		if not all(os.environ.get(f"FW89_FULLFLASH_{b}") for b in ("EL71", "S75")):
-			print("skipped: both EL71 and S75 fullflashes required")
+		if not all(os.environ.get(f"FW89_FULLFLASH_{b}") for b in (args.board.upper(), "S75")):
+			print(f"skipped: both {args.board.upper()} and S75 fullflashes required")
 			return SKIP
-		args.el71 = flash_for("el71", args.name)
+		first = flash_for(args.board, args.name)
 		args.s75 = flash_for("s75", args.name)
-	if not args.el71.is_file() or not args.s75.is_file():
+	else:
+		first = args.el71
+	if not first.is_file() or not args.s75.is_file():
 		parser.error("supply both debug fullflashes")
 	if net("status").returncode == 0:
 		raise Failure("run alone, a GSM network is already running")
-	phones = (Phone(args.name, "el71", "1000", args.el71.resolve()),
+	phones = (Phone(args.name, args.board, "1000", first.resolve()),
 	          Phone(args.name, "s75", "1001", args.s75.resolve()))
 	started = []
 	# With --a5 1 or 3 the MSC requires authentication, so the subscribers get their Ki
@@ -418,7 +428,8 @@ def run_pair(parser, args, scenario, *, trace_audio=False, microphones=False, pe
 		for phone in phones:
 			if microphones:
 				phone.microphone = folder / f"{phone.board}-mic.pcm"
-			phone.start(trace_audio, persist=persist, record=controlled)
+			phone.start(trace_audio, persist=persist, record=controlled,
+			            trace_rf=args.trace_rf and phone is phones[0])
 			started.append(phone)
 		for phone in phones:
 			phone.wake()
@@ -460,7 +471,7 @@ def main():
 	result = run_pair(parser, args, both_ways, trace_audio=args.trace_audio, microphones=args.microphones)
 	if result:
 		return result
-	print("PASS EL71 and S75 dialled, answered, stayed connected and cleared in both directions")
+	print(f"PASS {args.board.upper()} and S75 dialled, answered, stayed connected and cleared in both directions")
 	return 0
 
 

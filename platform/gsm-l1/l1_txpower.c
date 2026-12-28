@@ -42,7 +42,7 @@ int l1_tx_check(unsigned int *bad_block_id) {
 	int ret;
 
 	l1_find_blocks(l1_tx_block_id, L1_TX_BLOCKS, src, copy);
-	ret = l1_tx_cal_check(src, &bad);
+	ret = l1_tx_cal_check(l1hw_rf_tx_layout(), src, &bad);
 	*bad_block_id = ret < 0 ? l1_tx_block_id[bad] : 0;
 	return ret;
 }
@@ -60,11 +60,12 @@ void l1_tx_load(void) {
 	next_ramp.armed = false;
 	l1_pktpwr_reset(&packet);
 	l1_find_blocks(l1_tx_block_id, L1_TX_BLOCKS, src, tx_copy);
-	if (l1_txpwr_parse(src, &cal, &bad) != 0) {
+	if (l1_txpwr_parse(l1hw_rf_tx_layout(), src, &cal, &bad) != 0) {
 		l1hw_rf_am_loop(NULL);
 		return;
 	}
-	l1hw_rf_am_loop((const uint16_t (*)[2])cal.am_loop);
+	if (l1hw_rf_tx_layout() != L1HW_RF_TX_S68)
+		l1hw_rf_am_loop((const uint16_t (*)[2])cal.am_loop);
 }
 
 /* The set (fact 35): set 1 with the slider's state 1 (keypad.md fact 15) and RF_ANT_DET low. */

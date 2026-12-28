@@ -192,7 +192,7 @@ bool l1_dsp_pdch_dl(uint8_t block[GSM_L1_PDCH_MAX], uint8_t *len, bool *good, bo
 #define L1_SLOT_MON_CHANNEL 3u /* the serving cell's monitor, R1 and R2 */
 #define L1_SLOT_MON_GAIN    4u
 #define L1_SLOT_TX_CHANNEL  5u /* the uplink burst: R1 and R3 */
-#define L1_SLOT_TX_POWER    6u /* then R3, three bytes */
+#define L1_SLOT_TX_POWER    6u /* then R3, one or three bytes */
 #define L1_SLOT_NB_CHANNEL  7u /* monitors k = 0..2: R1 at 7 + k */
 #define L1_SLOT_NB_GAIN     10u /* and R2 at 10 + k */
 /* The scan's fourth monitor takes the receive's slots, which no scan window uses. */
@@ -272,7 +272,7 @@ void l1_publish_quiet(unsigned int bank);
 void l1_publish_scan(unsigned int bank);
 
 /* Telegram slots of a bank. */
-/* The receive window at gain state (the S68: its fixed R2). */
+/* The receive window at gain state. */
 void l1_slots_receive(unsigned int bank, struct gsm_l1_channel c, uint16_t state);
 uint16_t l1_slots_receive_sync(unsigned int bank, struct gsm_l1_channel c);
 uint16_t l1_slots_monitor(unsigned int bank, struct gsm_l1_channel c);
@@ -886,7 +886,7 @@ void l1_pdch_reset(void);
 
 /* Helpers shared by the steps. */
 #define L1_LEVEL_NONE INT16_MIN /* no reading */
-uint8_t l1_rxlev_of(int16_t level); /* of a monitor level in quarter dB, uncalibrated (the S68's) */
+uint8_t l1_rxlev_of(int16_t level); /* of a monitor level in quarter dB, uncalibrated */
 
 /*
  * The receive gains (l1_agc.c, l1_agc.h): l1_agc_load() at the layer's start reads the phone's
@@ -896,6 +896,7 @@ uint8_t l1_rxlev_of(int16_t level); /* of a monitor level in quarter dB, uncalib
  * (nominal gains; *bad_block_id the block at fault), 1 not loaded.
  */
 void l1_agc_load(void);
+void l1_agc_temperature(int dk);
 struct l1_agc_src;
 /* The EELITE blocks ids[0..n) into src[0..n); a block the index holds itself goes to copy[i]. */
 void l1_find_blocks(const uint16_t *ids, unsigned int n, struct l1_agc_src *src, uint8_t (*copy)[16]);
@@ -1025,6 +1026,7 @@ extern volatile bool l1_tx_allowed;
 int l1_agc_status(unsigned int *bad_block_id);
 uint16_t l1_agc_gain(struct gsm_l1_channel c);
 uint8_t l1_agc_measured(struct gsm_l1_channel c, uint16_t used, int16_t level);
+uint8_t l1_agc_mean(struct gsm_l1_channel c, uint16_t used, int16_t level);
 /* The scan's reading, which moves the gain as well: its share of the channel's mean, or
  * L1_SCAN_NONE; and the RXLEV of that mean. early: one of the first two passes. */
 #define L1_SCAN_NONE UINT16_MAX

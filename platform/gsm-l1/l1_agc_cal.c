@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "l1_agc.h"
+#include "l1_txpwr.h"
 
 const uint16_t l1_agc_block_id[L1_AGC_BLOCKS] = {55, 56, 58, 285};
 
@@ -103,7 +104,7 @@ static bool channel_record(struct l1_agc_cal *cal, uint8_t band, unsigned int ra
 }
 
 static bool parse55(struct l1_agc_cal *cal, const uint8_t *d) {
-	if (u16(d) != FORMAT || u16(d + 14) != L1_AGC_RANGES)
+	if (u16(d) != FORMAT || u16(d + 14) != (cal->hd165 ? 2u : L1_AGC_RANGES))
 		return false;
 	for (unsigned int b = 0; b < L1HW_RF_BANDS; b++) {
 		const uint8_t *p = d + 24 + 8 * b;
@@ -116,8 +117,10 @@ static bool parse55(struct l1_agc_cal *cal, const uint8_t *d) {
 }
 
 static bool parse56(struct l1_agc_cal *cal, const uint8_t *d) {
-	for (unsigned int b = 0; b < L1HW_RF_BANDS; b++)
-		for (unsigned int r = 0; r < L1_AGC_RANGES; r++)
+	if (cal->hd165 && u16(d + 14) != 2)
+		return false;
+	for (unsigned int b = 0; b < (cal->hd165 ? 3u : L1HW_RF_BANDS); b++)
+		for (unsigned int r = 0; r < (cal->hd165 ? 2u : L1_AGC_RANGES); r++)
 			if (!channel_record(cal, (uint8_t)b, r, d + CH_HEADER + CH_BAND_BYTES * b + CH_RECORD_BYTES * r))
 				return false;
 	return true;
@@ -128,13 +131,17 @@ static bool parse58(struct l1_agc_cal *cal, const uint8_t *d) {
 		return false;
 	for (unsigned int s = 0; s < L1_AGC_STEPS; s++)
 		cal->gain_x8[s] = (int16_t)(16 * (int)s + (int8_t)d[12 + 64 * NOMINAL_ROW + s]);
+	if (cal->hd165)
+		for (unsigned int r = 0; r < 11; r++)
+			memcpy(cal->rows[r], d + 12 + 64 * r, L1_AGC_STEPS);
 	return true;
 }
 
 static bool parse285(struct l1_agc_cal *cal, const uint8_t *d) {
-	if (u16(d) != FORMAT || u16(d + 12) != L1_AGC_RANGES || u16(d + 10) < MONITOR_BASE)
+	if (u16(d) != FORMAT || u16(d + 12) != (cal->hd165 ? 2u : L1_AGC_RANGES) ||
+	        (!cal->hd165 && u16(d + 10) < MONITOR_BASE))
 		return false;
-	cal->monitor_ref = (int16_t)(u16(d + 10) - MONITOR_BASE);
+	cal->monitor_ref = cal->hd165 ? 225 : (int16_t)(u16(d + 10) - MONITOR_BASE);
 	for (unsigned int b = 0; b < L1HW_RF_BANDS; b++) {
 		cal->band[b].r0_enter = s16(d + 16 + 4 * b);
 		cal->band[b].r0_leave = s16(d + 18 + 4 * b);
@@ -148,15 +155,18 @@ static bool parse285(struct l1_agc_cal *cal, const uint8_t *d) {
 static void nominal(struct l1_agc_cal *cal) {
 	memset(cal->band, 0, sizeof(cal->band));
 	memset(cal->corr, 0, sizeof(cal->corr));
-	cal->monitor_ref = 0;
+	cal->monitor_ref = cal->hd165 ? 225 : 0;
 	for (unsigned int s = 0; s < L1_AGC_STEPS; s++)
 		cal->gain_x8[s] = (int16_t)(16 * s);
 }
 
-int l1_agc_parse(const struct l1_agc_src src[L1_AGC_BLOCKS], struct l1_agc_cal *cal) {
+int l1_agc_parse(enum l1hw_rf_tx_layout layout,
+        const struct l1_agc_src src[L1_AGC_BLOCKS], struct l1_agc_cal *cal) {
 	static bool (*const PARSE[L1_AGC_BLOCKS])(struct l1_agc_cal *, const uint8_t *) = {
 	        parse55, parse56, parse58, parse285};
 
+	cal->hd165 = layout == L1HW_RF_TX_S68;
+	cal->temp_raw = cal->row = 0;
 	cal->ok = false;
 	for (unsigned int i = 0; i < L1_AGC_BLOCKS; i++) {
 		const struct l1_agc_src *s = &src[i];
@@ -176,13 +186,31 @@ int l1_agc_parse(const struct l1_agc_src src[L1_AGC_BLOCKS], struct l1_agc_cal *
 	return 0;
 }
 
+void l1_agc_temperature_dk(struct l1_agc_cal *cal, int dk) {
+	/* S68v52 A0D78508, base 2525, width 10 and hysteresis 2. */
+	static const uint16_t thresholds[] = {2535, 2545, 2};
+
+	if (!cal->ok || !cal->hd165)
+		return;
+	cal->temp_raw = l1_txpwr_monitor(cal->temp_raw, dk, thresholds);
+	cal->row = cal->temp_raw >= 100 ? 10 : (cal->temp_raw + 5) / 10;
+}
+
+static int32_t step_x8(const struct l1_agc_cal *cal, unsigned int step) {
+	if (cal->hd165 && cal->ok)
+		return 16 * (int)step + cal->rows[cal->row][step];
+	return cal->gain_x8[step];
+}
+
 static int32_t gain_x8(const struct l1_agc_cal *cal, uint8_t band, unsigned int index, uint16_t state) {
 	unsigned int range = L1HW_RF_GAIN_RANGE(state) % L1_AGC_RANGES;
 	unsigned int step = L1HW_RF_GAIN_STEP(state);
 
 	if (step >= L1_AGC_STEPS)
 		step = L1_AGC_STEPS - 1;
-	return cal->gain_x8[step] + cal->corr[range][index] + cal->band[band].range_offset[range] +
+	if (cal->hd165)
+		range = (state >> 7) & 1u;
+	return step_x8(cal, step) + cal->corr[range][index] + cal->band[band].range_offset[range] +
 	       cal->band[band].band_offset + cal->monitor_ref * 2;
 }
 
@@ -196,10 +224,49 @@ int32_t l1_agc_power_x8(const struct l1_agc_cal *cal, uint8_t band, unsigned int
 	return p < 0 ? 0 : p > L1_AGC_POWER_MAX ? L1_AGC_POWER_MAX : p;
 }
 
+/* HD155165BP stepped gain, as on the C75. A step is 128 residual units. */
+static uint16_t stepped(const struct l1_agc_cal *cal, uint8_t band, unsigned int index,
+        uint16_t state, int16_t level, enum l1_agc_use use) {
+	const struct l1_agc_band *b = &cal->band[band];
+	unsigned int range = (state >> 7) & 1u;
+	int step = L1HW_RF_GAIN_STEP(state);
+	int d = 2 * (level - cal->monitor_ref);
+	int size = d < 0 ? -d : d;
+	int shift = use == L1_AGC_MEAN ? 3 : use == L1_AGC_SCAN_LATE ? 1 :
+	        1 + (size >= 36) + (size >= 48);
+	int rest = (int8_t)(state >> 8) - d * (1 << shift);
+	int low = b->range_offset[0] + cal->corr[0][index];
+	int high = b->range_offset[1] + cal->corr[1][index];
+	int now = range ? high : low;
+	int threshold = (range ? b->r0_leave : b->r0_enter) + cal->corr[1][index];
+
+	if (step >= (int)L1_AGC_STEPS)
+		step = L1_AGC_STEPS - 1;
+	if (cal->ok)
+		range = 8 * (step_x8(cal, step) + now - threshold) + rest > 0;
+	rest += 8 * (now - (range ? high : low));
+	int moved = step + ((rest + 64) >> 7);
+
+	if (moved < 0)
+		moved = 0;
+	if (moved >= (int)L1_AGC_STEPS)
+		moved = L1_AGC_STEPS - 1;
+	rest -= (moved - step) * 128;
+	rest = rest < -127 ? -127 : rest > 127 ? 127 : rest;
+	return (uint16_t)((rest & 255) << 8 | range << 7 | (unsigned int)moved);
+}
+
 uint16_t l1_agc_next(const struct l1_agc_cal *cal, uint8_t band, unsigned int index, uint16_t state,
                      int16_t level) {
+	return l1_agc_next_for(cal, band, index, state, level, L1_AGC_IDLE);
+}
+
+uint16_t l1_agc_next_for(const struct l1_agc_cal *cal, uint8_t band, unsigned int index,
+        uint16_t state, int16_t level, enum l1_agc_use use) {
 	if (band >= L1HW_RF_BANDS || index >= L1HW_RF_CHANNELS)
 		return state;
+	if (cal->hd165)
+		return stepped(cal, band, index, state, level, use);
 	const struct l1_agc_band *b = &cal->band[band];
 	unsigned int range = L1HW_RF_GAIN_RANGE(state) % L1_AGC_RANGES;
 	int32_t step = (int32_t)L1HW_RF_GAIN_STEP(state);

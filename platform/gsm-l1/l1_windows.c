@@ -69,8 +69,10 @@ void l1_win_close(struct l1_win *w) {
 /* The receive of a normal burst: the receiver on 0x0190 ticks (25 bits) before the burst, the
  * equaliser strobe 0x100 ticks after it. */
 void l1_win_rx(struct l1_win *w) {
-	L1_WIN_SET(w, L1_G_RX, 0x003C, RF(L1_SLOT_RX_CHANNEL));
-	L1_WIN_SET(w, L1_G_RX, 0x00EA, RF(L1_SLOT_RX_GAIN));
+	bool s68 = l1hw_rf_tx_layout() == L1HW_RF_TX_S68;
+
+	L1_WIN_SET(w, L1_G_RX, s68 ? 0x0084 : 0x003C, RF(L1_SLOT_RX_CHANNEL));
+	L1_WIN_SET(w, L1_G_RX, s68 ? 0x016A : 0x00EA, RF(L1_SLOT_RX_GAIN));
 	L1_WIN_SET(w, L1_G_RX, 0x01BE, DEC(L1HW_TPU_RXON));
 	L1_WIN_SET(w, L1_G_RX, 0x0256, DEC(L1HW_TPU_EQON));
 	L1_WIN_CLR(w, L1_G_RX, 0x075A, DEC(L1HW_TPU_RX_CLEAR) | RF(L1_SLOT_RX_END));
@@ -79,8 +81,10 @@ void l1_win_rx(struct l1_win *w) {
 
 /* The serving cell's level, measured on its own in monitor mode. */
 void l1_win_monitor(struct l1_win *w) {
-	L1_WIN_SET(w, L1_G_MON, 0x1C52, RF(L1_SLOT_MON_CHANNEL));
-	L1_WIN_SET(w, L1_G_MON, 0x1DA2, RF(L1_SLOT_MON_GAIN));
+	bool s68 = l1hw_rf_tx_layout() == L1HW_RF_TX_S68;
+
+	L1_WIN_SET(w, L1_G_MON, s68 ? 0x1D20 : 0x1C52, RF(L1_SLOT_MON_CHANNEL));
+	L1_WIN_SET(w, L1_G_MON, s68 ? 0x1E06 : 0x1DA2, RF(L1_SLOT_MON_GAIN));
 	L1_WIN_SET(w, L1_G_MON, 0x1E26, DEC(L1HW_TPU_RXON));
 	L1_WIN_SET(w, L1_G_MON, 0x1EBE, DEC(L1HW_TPU_MONON));
 	L1_WIN_CLR(w, L1_G_MON, 0x20CE, DEC(L1HW_TPU_RX_CLEAR) | RF(L1_SLOT_RX_END));
@@ -162,6 +166,48 @@ static const struct tx_ticks TX_S75 = {
         .txoff_normal = 0x15AA, .r4_before = 0x1C,
 };
 
+/* S68v52, board-s68.md. TXONPA is a separate output, with its own off edge.
+ * The opposite polarity of T_OUT8 and CODON before TXON are intentional. */
+static void tx_s68(struct l1_win *w, bool high, bool normal) {
+	uint16_t end = normal ? 0x15A4 : 0x13C4;
+
+	L1_WIN_SET(w, L1_G_TX, 0x0F02, RF(L1_SLOT_TX_CHANNEL));
+	if (normal)
+		L1_WIN_SET(w, L1_G_ADC, 0x0F2E, TOUT(12));
+	L1_WIN_SET(w, L1_G_TX, 0x0F8C, TOUT(0));
+	if (normal)
+		L1_WIN_SET(w, L1_G_ADC, 0x0FEC, ADC);
+	L1_WIN_SET(w, L1_G_TX, 0x0FFC, DEC(L1HW_TPU_CODON));
+	L1_WIN_SET(w, L1_G_TX, 0x1000, DEC(L1HW_TPU_TXON));
+	L1_WIN_SET(w, L1_G_PA, 0x1008, RF(L1_SLOT_TX_POWER));
+	L1_WIN_SET(w, L1_G_TX, 0x1012, TRIG25);
+	L1_WIN_CLR(w, L1_G_PA, 0x1030, DEC(22));
+	if (high)
+		L1_WIN_SET(w, L1_G_DCS, 0x1048, TOUT(8));
+	else
+		L1_WIN_CLR(w, L1_G_GSM, 0x1046, TOUT(8));
+	L1_WIN_SET(w, L1_G_TX, 0x105A, TOUT(4));
+	L1_WIN_SET(w, L1_G_TX, 0x107A, 0x30);
+	if (high)
+		L1_WIN_SET(w, L1_G_DCS, 0x10A2, TOUT(3));
+	else
+		L1_WIN_SET(w, L1_G_GSM, 0x10A0, TOUT(2));
+	if (normal) {
+		L1_WIN_SET(w, L1_G_TX, 0x132A, ADC);
+		L1_WIN_CLR(w, L1_G_ADC, 0x1334, TOUT(12));
+		L1_WIN_SET(w, L1_G_ADC, 0x13F2, DEC(10));
+	}
+	L1_WIN_SET(w, L1_G_TX, end - 0x54, 0x31);
+	L1_WIN_CLR(w, L1_G_TX, end - 12, TOUT(4));
+	L1_WIN_CLR(w, L1_G_TX, end - 10, RF(L1_SLOT_TX_R4));
+	L1_WIN_CLR(w, L1_G_TX, end - 8, TOUT(2) | TOUT(3));
+	L1_WIN_CLR(w, L1_G_TX, end, DEC(L1HW_TPU_TXOFF));
+	L1_WIN_CLR(w, L1_G_TX, end + 2, DEC(L1HW_TPU_CODON_OFF));
+	L1_WIN_CLR(w, L1_G_TX, end + 4, DEC(22) | TRIG25);
+	L1_WIN_CLR(w, L1_G_TX, end + 6, TOUT(8));
+	L1_WIN_CLR(w, L1_G_TX, end + 10, TOUT(0));
+}
+
 static const struct tx_ticks TX_E71 = {
         .r1 = 0x0EF8, .txon = 0x0F38, .adc = 0x0FD4, .codon = 0x0FE4, .ramp_on = 0x1072,
         .tout8_gsm = 0x102C, .tout8_dcs = 0x102E, .pa = 0x1030, .r3 = 0x0FEE,
@@ -192,6 +238,10 @@ static void tx_end(struct tx_buf *b, const struct tx_ticks *t, uint16_t txoff) {
  */
 static void tx_events(struct l1_win *w, bool high_band, bool normal) {
 	enum l1hw_rf_tx_layout layout = l1hw_rf_tx_layout();
+	if (layout == L1HW_RF_TX_S68) {
+		tx_s68(w, high_band, normal);
+		return;
+	}
 	const struct tx_ticks *t = layout == L1HW_RF_TX_E71 ? &TX_E71
 	                         : layout == L1HW_RF_TX_S75 ? &TX_S75 : &TX_EL71;
 	struct tx_buf buf = {0}, *b = &buf;
@@ -236,6 +286,9 @@ void l1_win_tx(struct l1_win *w, bool high_band, unsigned int timing_advance, bo
 	uint16_t earlier = (uint16_t)((0u - (timing_advance & 0x3Fu) * 8u) & 0x7FFFu);
 
 	if (!l1_tx_allowed)
+		return;
+	/* Never truncate the S68's PA-off edge. Reserve both advances and the closing event. */
+	if (l1hw_rf_tx_layout() == L1HW_RF_TX_S68 && w->n + (normal ? 25u : 20u) + 3u > L1HW_TPU_MAX_EVENTS)
 		return;
 	l1_win_add(w, L1HW_TPU_ADVANCE, L1_G_TX, earlier, 0);
 	tx_events(w, high_band, normal);
@@ -389,12 +442,8 @@ static void slot_end(unsigned int bank) {
  * Every window takes its channel's gain state (l1_agc.c), as the stock's do: its scan starts each
  * channel at the start-up gain and moves it after every measurement, the FCCH search runs at the
  * state the scan left (T-S75-IDLE: R2 0x8F, then 0x1A-0x1F and 0x2D on empty channels, 0x15 for the
- * search), and the camp's bursts and monitors move it on (gsm-l1-rf.md fact 54). The S68 keeps its stock trace's fixed gains: R2 0x12 in
- * the receive window, 0x2D in the monitors, the start-up gain in the search and the scan
- * (board-s68.md fact 76).
+ * search), and the camp's bursts and monitors move it on (gsm-l1-rf.md fact 54).
  */
-#define L1_MON_R2    0x2Du
-#define L1_S68_RX_R2 0x12u
 
 static uint32_t gain_telegram(struct gsm_l1_channel c, uint16_t *state) {
 	*state = l1_agc_gain(c);
@@ -402,7 +451,7 @@ static uint32_t gain_telegram(struct gsm_l1_channel c, uint16_t *state) {
 }
 
 void l1_slots_receive(unsigned int bank, struct gsm_l1_channel c, uint16_t state) {
-	uint32_t r2 = !l1_agc_on() ? l1hw_rf_gain_r2(L1_S68_RX_R2) : l1hw_rf_gain(state);
+	uint32_t r2 = l1hw_rf_gain(state);
 
 	l1hw_tpu_slot(bank, L1_SLOT_RX_CHANNEL, l1hw_rf_receive(c.band, c.arfcn, L1HW_RF_MODE_RX), 3);
 	l1hw_tpu_slot(bank, L1_SLOT_RX_GAIN, r2, 2);
@@ -428,7 +477,7 @@ uint16_t l1_slots_monitor(unsigned int bank, struct gsm_l1_channel c) {
 	uint16_t state;
 	uint32_t r2 = gain_telegram(c, &state);
 
-	slots_monitor(bank, c, l1_agc_on() ? r2 : l1hw_rf_gain_r2(L1_MON_R2));
+	slots_monitor(bank, c, r2);
 	return state;
 }
 
@@ -436,13 +485,10 @@ void l1_slots_monitor_at(unsigned int bank, struct gsm_l1_channel c, uint16_t st
 	slots_monitor(bank, c, l1hw_rf_gain(state));
 }
 
-/* The S68's monitors in the camp stay at 0x2D, its scan's at the start-up gain. */
 uint16_t l1_slots_neighbour(unsigned int bank, unsigned int k, struct gsm_l1_channel c) {
 	uint16_t state;
 	uint32_t r2 = gain_telegram(c, &state);
 
-	if (!l1_agc_on() && l1.mode == L1_MODE_CAMP)
-		r2 = l1hw_rf_gain_r2(L1_MON_R2);
 
 	l1hw_tpu_slot(bank, L1_SLOT_SCAN_CHANNEL(k), l1hw_rf_receive(c.band, c.arfcn, L1HW_RF_MODE_MONITOR), 3);
 	l1hw_tpu_slot(bank, L1_SLOT_SCAN_GAIN(k), r2, 2);

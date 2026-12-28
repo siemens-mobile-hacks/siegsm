@@ -214,13 +214,13 @@ uint16_t l1hw_rf_gain_initial(void);
  * E71's Bright 6PLA (FW89: gsm-l1-rf-bright6pla.md fact 22). Provisional until the calibration
  * blocks are read. */
 int16_t l1hw_rf_level_ref(void);
-/* Whose uplink window the phone's stock uses (FW89: doc/hw/gsm-l1.md fact 28): the EL71's (the
- * S68's too), the S75's, or the E71's. */
+/* Whose uplink window the phone's stock uses (FW89: doc/hw/gsm-l1.md fact 28), or
+ * board-s68.md for the HD155165BP. */
 enum l1hw_rf_tx_layout {
 	L1HW_RF_TX_EL71,
 	L1HW_RF_TX_S75,
 	L1HW_RF_TX_E71,
-	L1HW_RF_TX_S68, /* EL71 events, S68 MODU_INIT */
+	L1HW_RF_TX_S68, /* HD155165BP, PF08143B */
 };
 enum l1hw_rf_tx_layout l1hw_rf_tx_layout(void);
 #define L1HW_RF_GAIN_RANGE(g) (((g) >> 6) & 3u)
@@ -357,7 +357,7 @@ int l1hw_cal_eefull_write(uint32_t id, uint32_t offset, const uint8_t *data, uin
 
 /* ---- Board ---------------------------------------------------------------------------------- */
 
-/* The receive gain control runs on this board (the S68's front end runs at a fixed gain). */
+/* The receive gain control runs on this board. */
 bool l1hw_agc_enabled(void);
 /* The external antenna detector reads "connected" (false where the board has none). */
 bool l1hw_antenna_detect(void);
