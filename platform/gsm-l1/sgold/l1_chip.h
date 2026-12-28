@@ -78,6 +78,8 @@
 
 /* The running clock's cap is lifted while the radio is on (S65 v58's trace, doc/hw/sgold-s66-clocks.md). */
 #define L1_CPU_FULL_ON_AIR 1
+/* The DSP's clock may stop between the paging blocks (l1hw_dsp_rest()). */
+#define L1_DSP_RESTS 1
 /* A call's idle frame has no receive, no burst and no monitor, the frame before it no monitor ("Calls"). */
 #define L1_IDLE_FRAME_EMPTY 1
 /* How early a neighbour's idle frame starts (4458 - 15AE - 10000, S65 v58 A87AB16C). */

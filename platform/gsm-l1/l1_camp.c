@@ -163,6 +163,8 @@ static bool waits_for_block(void) {
 
 /* The clock goes on with the next block's command, as in the stock, not with the RF init before it. */
 void l1_rest_clock(void) {
+	if (!L1_DSP_RESTS)
+		return;
 	l1.dsp_rests = gsm_l1_sleep_frames() != 0 || (l1.dsp_rests && waits_for_block());
 	l1.dsp_off = l1hw_dsp_rest(l1.dsp_rests);
 }

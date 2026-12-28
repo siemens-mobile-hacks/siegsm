@@ -35,6 +35,8 @@ siegsm_l1_test(test_l1_tch "${l1}/l1_tch.c" "${l1}/l1_sched.c" "${l1}/l1_txpower
 siegsm_l1_test(test_l1_tx_orders "${l1}/l1_handover.c" "${l1}/l1_sched.c" "${l1}/l1_camp.c" "${l1}/l1_tch.c"
 	"${l1}/l1_pdch.c" "${l1}/l1_timing.c" "${l1}/l1_txpwr.c" ${chip_tx} "${l1}/l1_level.c" "${l1}/l1_pktpwr.c"
 	"${l1}/l1_pktqual.c" "${l1}/l1_fcch.c" "${l1}/l1_ptcch.c")
+# The SGOLD's rests of the DSP too.
+target_compile_definitions(test_l1_tx_orders PRIVATE L1_DSP_RESTS=1)
 siegsm_l1_test(test_l1_handover "${l1}/l1_neighbour.c" "${l1}/l1_handover.c" "${l1}/l1_sched.c" "${l1}/l1_camp.c"
 	"${l1}/l1_tch.c" "${l1}/l1_sync.c" "${l1}/l1_fcch.c" "${l1}/l1_timing.c" "${l1}/l1_level.c"
 	"${l1}/l1_txpwr.c" ${chip_tx} "${l1}/l1_pktpwr.c" "${l1}/l1_ptcch.c")

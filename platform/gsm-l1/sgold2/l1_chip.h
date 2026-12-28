@@ -87,6 +87,10 @@
 
 /* A lower cap of the running clock holds in the camp (../sgold/l1_chip.h). */
 #define L1_CPU_FULL_ON_AIR 0
+/* The DSP's clock stays on between the paging blocks, unless the platform sleeps. */
+#ifndef L1_DSP_RESTS /* test_l1_tx_orders */
+#define L1_DSP_RESTS 0
+#endif
 /* A call's idle frame is one like the others (gsm-l1.md fact 23). */
 #define L1_IDLE_FRAME_EMPTY 0
 /* How early a neighbour's idle frame starts (gsm-l1.md, "Neighbours during a call"). */
