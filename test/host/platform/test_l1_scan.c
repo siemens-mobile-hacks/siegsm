@@ -22,7 +22,7 @@ static unsigned armed, started, checked, hit, searches, misses, pending, aborted
 static bool fail_send;
 
 void l1hw_dsp_flags_set(uint16_t flags) {
-	assert(flags == 0x80);
+	assert(L1_SEARCH_PREP_FLAG && flags == L1_SEARCH_PREP_FLAG);
 }
 
 bool l1_dsp_pending(void) {

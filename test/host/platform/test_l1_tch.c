@@ -96,6 +96,7 @@ void l1_slots_transmit(unsigned int bank, struct gsm_l1_channel c) { (void)bank;
 void l1_dedicated_slots(unsigned int bank, bool transmitting) { (void)bank; (void)transmitting; }
 
 static unsigned int ticks, starts, idles, claims, mode, primes;
+static uint32_t first_tch_fn;
 
 void l1_dsp_tch_ul(const uint8_t block[GSM_L1_BLOCK_BYTES], unsigned int base) {
 	assert(base == L1_W_TCH_UL_FACCH);
@@ -138,7 +139,9 @@ int l1_dsp_send(uint16_t id, const uint16_t *params, size_t n) {
 
 int l1_dsp_tch26(unsigned int tn, unsigned int tsc, uint32_t fn, uint8_t type, uint8_t sub) {
 	assert(sub == (type == 9 ? (l1.dm_chan_nr >> 3) & 1u : 0u));
-	assert(claims && tn == l1.dm_tn && tsc == 3 && fn == l1.fn + 1);
+	assert(claims && tn == l1.dm_tn && tsc == 3);
+	first_tch_fn = fn;
+	assert(fn == l1.fn + 1u + (tn < l1.frame_tn));
 	mode = type;
 	starts++;
 	return 0;
@@ -422,7 +425,64 @@ static void check_reassignment(void) {
 	assert(!l1.dm_ta);
 }
 
+/* A real E71 assignment was 0x69 (SDCCH/8, subchannel 5, TN1). Frame
+ * positions alone cannot distinguish it from the same subchannel on TN0. */
+static void check_control_slots(void) {
+	struct gsm_l1_msg channel = {.type = GSM_L1_DM_EST_REQ, .dm_est.tsc = 2};
+	struct gsm_l1_msg release = {.type = GSM_L1_DM_REL_REQ};
+
+	for (unsigned int a = 0; a < 8; a++) {
+		for (unsigned int b = 0; b < 8; b++) {
+			l1 = (struct l1_sched_state){.mode = L1_MODE_CAMP, .have_fn = true, .dsp_ready = true};
+			channel.dm_est.chan_nr = 0x68 | a;
+			ticks = 0;
+			l1_sched_apply(&channel);
+			l1_tch_frame_start();
+			assert(l1.dm_sdcch8 && l1.dm_sub == 5 && l1.frame_tn == a);
+			assert(ticks == (a ? L1HW_TPU_FRAME_TICKS + 1250 * a : 0));
+			ticks = 0;
+			l1_tch_frame_start();
+			assert(!ticks);
+			channel.dm_est.chan_nr = 0x48 | b;
+			l1_sched_apply(&channel);
+			l1_tch_frame_start();
+			assert(l1.frame_tn == b && l1.fn == (b < a));
+			assert(ticks == (a == b ? 0 : L1HW_TPU_FRAME_TICKS + 1250 * ((b + 8 - a) % 8)));
+			ticks = 0;
+			l1_sched_apply(&release);
+			l1_tch_frame_start();
+			assert(!l1.frame_tn && l1.fn == (unsigned int)(b < a) + (b != 0));
+			assert(ticks == (b ? L1HW_TPU_FRAME_TICKS + 1250 * (8 - b) : 0));
+		}
+	}
+}
+
+static void check_slot_change(void) {
+	struct gsm_l1_msg channel = {.type = GSM_L1_DM_EST_REQ, .dm_est = {.chan_nr = 0x45, .tsc = 3}};
+
+	l1 = (struct l1_sched_state){.mode = L1_MODE_CAMP, .have_fn = true, .dsp_ready = true};
+	l1_sched_apply(&channel);
+	l1_tch_frame_start();
+	assert(ticks == 16250 && l1.frame_tn == 5);
+	/* TN5 to TN2 crosses TN0. The DSP must be told FN+2. */
+	l1.fn = 100;
+	channel.dm_est.chan_nr = GSM_L1_CHAN_TCHF | 2;
+	channel.dm_est.tch_mode = 1;
+	l1_sched_apply(&channel);
+	l1_tch_frame_start();
+	assert(first_tch_fn == 102 && l1.fn == 101 && l1.frame_tn == 2 && ticks == 16250);
+	/* Fall back directly to control on TN5, then leave the camp. */
+	channel.dm_est.chan_nr = 0x45;
+	channel.dm_est.tch_mode = 0;
+	l1_sched_apply(&channel);
+	l1_tch_frame_start();
+	assert(!claims && l1.fn == 101 && l1.frame_tn == 5 && ticks == 13750);
+	l1_tch_off();
+	assert(l1.fn == 102 && !l1.frame_tn && ticks == 13750);
+}
+
 int main(void) {
+	check_control_slots();
 	check_quality();
 	check_half();
 	for (unsigned int tn = 0; tn < 8; tn++) {
@@ -487,5 +547,6 @@ int main(void) {
 	l1_tch_off();
 	assert(!claims && !l1.tch_again && ticks == L1HW_TPU_FRAME_TICKS + 7 * 1250);
 	check_reassignment();
+	check_slot_change();
 	return 0;
 }

@@ -309,6 +309,8 @@ void gsm_l1_pdch_trace(struct gsm_l1_pdch_trace *out) {
 
 void gsm_l1_tch_trace(struct gsm_l1_tch_trace *out) {
 	*out = (struct gsm_l1_tch_trace){.facch_tx = l1.tch_stat.facch_tx, .facch_rx = l1.tch_stat.facch_rx,
+	                                 .sacch_missing = l1.tch_stat.sacch_missing,
+	                                 .sacch_crc = l1.tch_stat.sacch_crc,
 	                                 .sacch_tx = l1.tch_stat.sacch_tx, .sacch_rx = l1.tch_stat.sacch_rx,
 	                                 .bad = l1.tch_stat.bad, .fn = l1.tch_stat.fn, .tn = l1.dm_tn,
 	                                 .first_bad = l1.tch_stat.first_bad,

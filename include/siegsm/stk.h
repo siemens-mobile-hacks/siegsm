@@ -42,7 +42,8 @@ bool siegsm_stk_ready(void);
 /* poll: also ask the card whether it has a command. */
 void siegsm_stk_run(const struct siegsm_stk_app *app, bool poll);
 
-/* An item of the menu. 0: its text, for which the card waits until siegsm_menu_done(). */
+/* An item of the menu. 0: its text, acknowledged by siegsm_menu_done().
+ * -ENODATA: the card accepted the item without asking for a display. */
 int siegsm_menu_select(const struct siegsm_stk_app *app, uint8_t item, char text[STK_TEXT],
         uint8_t details[3]);
 int siegsm_menu_done(const struct siegsm_stk_app *app, const uint8_t details[3]);

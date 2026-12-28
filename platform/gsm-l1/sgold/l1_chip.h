@@ -77,6 +77,7 @@
 #define L1_MODE_MONITOR      L1HW_RF_MODE_RX
 
 /* The running clock's cap is lifted while the radio is on (S65 v58's trace, doc/hw/sgold-s66-clocks.md). */
+#define L1_SEARCH_PREP_FLAG 0x80u
 #define L1_CPU_FULL_ON_AIR 1
 /* The DSP's clock may stop between the paging blocks (l1hw_dsp_rest()). */
 #define L1_DSP_RESTS 1

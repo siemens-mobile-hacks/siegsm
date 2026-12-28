@@ -64,6 +64,27 @@ static bool update_failed(const struct gsm48_mmlayer *mm, int service) {
 	       mm->lupd_ra_failure || service == GSM48_MM_SST_LIMITED_SERVICE;
 }
 
+/* MM leaves idle for a service request, paging response or connection.
+ * new_mm_state() clears substate until the channel is released and the
+ * cell is selected again. None of those steps is a location update. */
+static bool normal_connection(const struct osmocom_ms *ms) {
+	const struct gsm48_mmlayer *mm = &ms->mmlayer;
+
+	switch (mm->state) {
+	case GSM48_MM_ST_WAIT_RR_CONN_MM_CON:
+	case GSM48_MM_ST_WAIT_OUT_MM_CONN:
+	case GSM48_MM_ST_MM_CONN_ACTIVE:
+	case GSM48_MM_ST_WAIT_ADD_OUT_MM_CON:
+	case GSM48_MM_ST_WAIT_NETWORK_CMD:
+		return mm->mr_substate == GSM48_MM_SST_NORMAL_SERVICE &&
+		       ms->subscr.ustate == GSM_SIM_U1_UPDATED && ms->subscr.lai.lac &&
+		       ms->shutdown == MS_SHUTDOWN_NONE && !mm->lupd_pending &&
+		       !update_failed(mm, mm->substate);
+	default:
+		return false;
+	}
+}
+
 int osmo_l23_status(struct l23_status *out) {
 	static struct {
 		bool valid, failed;
@@ -91,14 +112,8 @@ int osmo_l23_status(struct l23_status *out) {
 	} else if (!ms->subscr.sim_valid) {
 		out->registration = L23_OFF;
 	} else {
-		/* new_mm_state() clears the idle substate while connected.
-		 * Keep the last confirmed registration for additional MM services
-		 * (SMS during speech). A limited-service call cannot grant it. */
 		int service = mm->substate;
-		if ((mm->state == GSM48_MM_ST_MM_CONN_ACTIVE ||
-		     mm->state == GSM48_MM_ST_WAIT_ADD_OUT_MM_CON) &&
-		    mm->mr_substate == GSM48_MM_SST_NORMAL_SERVICE &&
-		    ms->subscr.ustate == GSM_SIM_U1_UPDATED && ms->subscr.lai.lac) {
+		if (normal_connection(ms)) {
 			/* Cell selection may clear sel_cgi after leaving idle. */
 			plmn = &ms->subscr.lai.plmn;
 			service = GSM48_MM_SST_NORMAL_SERVICE;

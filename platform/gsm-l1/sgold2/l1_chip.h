@@ -86,6 +86,7 @@
 #define L1_MODE_MONITOR      L1HW_RF_MODE_MONITOR
 
 /* A lower cap of the running clock holds in the camp (../sgold/l1_chip.h). */
+#define L1_SEARCH_PREP_FLAG 0u
 #define L1_CPU_FULL_ON_AIR 0
 /* The DSP's clock stays on between the paging blocks, unless the platform sleeps. */
 #ifndef L1_DSP_RESTS /* test_l1_tx_orders */

@@ -254,8 +254,32 @@ int main(void) {
 	memset(&phone.cellsel.sel_cgi, 0, sizeof(phone.cellsel.sel_cgi));
 	mm->mr_substate = mm->substate;
 	mm->substate = 0;
-	mm->state = GSM48_MM_ST_MM_CONN_ACTIVE;
-	assert(registration() == L23_REGISTERED);
+	/* Dial, speak, hang up, then wait for the selected cell. A call
+	 * does not discard the normal service confirmed before it. */
+	static const int states[] = {
+	        GSM48_MM_ST_WAIT_RR_CONN_MM_CON, GSM48_MM_ST_WAIT_OUT_MM_CONN,
+	        GSM48_MM_ST_MM_CONN_ACTIVE, GSM48_MM_ST_WAIT_NETWORK_CMD,
+	};
+	for (size_t i = 0; i < sizeof(states) / sizeof(states[0]); i++) {
+		mm->state = states[i];
+		struct l23_status s = status();
+		assert(s.registration == L23_REGISTERED && s.update == L23_UPDATE_NONE);
+		assert(s.operator[0] && strcmp(s.operator, "-"));
+	}
+	phone.subscr.lai.lac = 0;
+	assert(registration() == L23_UNREGISTERED);
+	phone.subscr.lai.lac = 1;
+	mm->lupd_pending = 1;
+	assert(registration() == L23_UNREGISTERED);
+	mm->lupd_pending = 0;
+	mm->start_t3211 = 1;
+	assert(status().update == L23_UPDATE_FAILED);
+	mm->start_t3211 = 0;
+	mm->mr_substate = GSM48_MM_SST_LIMITED_SERVICE;
+	assert(registration() == L23_UNREGISTERED);
+	mm->mr_substate = GSM48_MM_SST_NORMAL_SERVICE;
+	phone.subscr.lai.plmn.mnc = 2;
+	assert(registration() == L23_ROAMING);
 	mm->state = GSM48_MM_ST_WAIT_ADD_OUT_MM_CON;
 	phone.subscr.lai.plmn.mnc = 2;
 	assert(registration() == L23_ROAMING);

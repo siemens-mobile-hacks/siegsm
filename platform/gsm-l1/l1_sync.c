@@ -509,7 +509,7 @@ bool l1_probe_frame(void) {
 			return false;
 		/* EL71 A0A6C61A, A0A74E5E and A0A74E70. */
 		l1_dsp_fcch_arm();
-		l1hw_dsp_flags_set(0x80);
+		l1_prepare_search();
 		if (l1_dsp_send(L1_CMD_FC_INIT, neighbour, 3) != 0)
 			return false;
 		l1.probe.age = l1.probe.windows = 0;

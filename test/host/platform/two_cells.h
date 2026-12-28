@@ -127,7 +127,8 @@ void l1hw_tpu_mid_irq_tick(uint32_t tick) { air.mid = tick; }
 static bool late_interrupt(void) {
 	return sch.late && !sch.late_over && l1.mode == L1_MODE_FBSB && l1.fbsb == L1_FBSB_SCH_RX;
 }
-uint16_t l1hw_tpu_counter(void) { return late_interrupt() ? 5000 : 50; }
+static bool delay_frame;
+uint16_t l1hw_tpu_counter(void) { return delay_frame || late_interrupt() ? 5000 : 50; }
 void l1hw_tpu_ramp(const uint16_t up[L1HW_TPU_RAMP_STEPS], const uint16_t down[L1HW_TPU_RAMP_STEPS]) { (void)up; (void)down; }
 void l1hw_tpu_frame_ticks(uint32_t n) {
 	assert(n > l1hw_tpu_counter() && n < 2 * FRAME + FRAME);
@@ -321,7 +322,7 @@ uint16_t l1hw_dsp_shared_get(unsigned int word) {
 }
 void l1hw_dsp_shared_set(unsigned int word, uint16_t v) { (void)word; (void)v; }
 void l1hw_dsp_shared_fill(unsigned int word, uint16_t v, size_t n) { (void)word; (void)v; (void)n; }
-void l1hw_dsp_flags_set(uint16_t f) { (void)f; }
+void l1hw_dsp_flags_set(uint16_t f) { assert(L1_SEARCH_PREP_FLAG && f == L1_SEARCH_PREP_FLAG); }
 void l1hw_dsp_flags_clear(uint16_t f) { (void)f; }
 static unsigned rearm;
 static uint8_t armed_band;

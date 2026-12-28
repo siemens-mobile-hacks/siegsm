@@ -261,6 +261,13 @@ static inline uint32_t l1_after_sch_ticks(int16_t position) {
 }
 
 #define L1_FRAME_ADVANCE  48u      /* the frame boundary before the FCCH burst: the stock's CORRECTION (T-EL71-IDLE: 0x10E7 for start 11797) */
+/* EL71 A0A76356 skips COM_SET when the preparation argument is 0x80.
+ * The awake DSP receives only the actual pipe command. */
+static inline void l1_prepare_search(void) {
+	if (L1_SEARCH_PREP_FLAG)
+		l1hw_dsp_flags_set(L1_SEARCH_PREP_FLAG);
+}
+
 #define L1_MID_FRAME_TICKS 0x2300u /* INT1: the camp's step, after the monitor windows (0x20D0) */
 
 /* ---- queues between the thread side and the scheduler ---- */
@@ -498,11 +505,13 @@ struct l1_sched_state {
 	bool dm_tch;
 	uint8_t tch_type;
 	uint8_t dm_tn;
+	uint8_t frame_tn; /* actual dedicated slot, even after a replacement assignment */
 	uint8_t tch_phase;
 	bool tch_sacch_started; /* first full SACCH period since assignment */
 	bool tch_restart; /* the command is to go again, the frame staying on the timeslot */
 	bool tch_again;   /* a channel asked for while its predecessor is released: it starts after */
 	struct {
+		uint32_t sacch_missing, sacch_crc;
 		uint32_t facch_tx, facch_rx, sacch_tx, sacch_rx, bad; /* bad: a block the DSP flagged */
 		uint32_t fn; /* the frame the channel started on */
 		uint32_t first_bad, last_bad, periods;

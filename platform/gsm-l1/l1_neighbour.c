@@ -174,7 +174,10 @@ void l1_neighbour_frame(void) {
 		read_result();
 	if (to_idle(l1.fn) != 1u)
 		return;
-	if (search.quiet != l1.frames || !wanted() || l1.shift_frame == l1.frames || l1_dsp_pending()) {
+	/* A late INT0 leaves too little of the shortened frame to set up
+	 * FC_INIT and its window. Keep the serving channel for this turn. */
+	if (search.quiet != l1.frames || !wanted() || l1.shift_frame == l1.frames ||
+	    l1_dsp_pending() || l1hw_tpu_counter() > 2166u) {
 		search.held = true;
 		return;
 	}
@@ -191,11 +194,11 @@ void l1_neighbour_frame(void) {
 			return;
 		}
 		l1_dsp_sch_arm();
-		l1hw_dsp_flags_set(0x80);
+		l1_prepare_search();
 	} else {
 		search.windows--;
 		l1_dsp_fcch_arm();
-		l1hw_dsp_flags_set(0x80);
+		l1_prepare_search();
 		if (l1_dsp_send(L1_CMD_FC_INIT, init, 3) != 0) {
 			search.held = true;
 			return;

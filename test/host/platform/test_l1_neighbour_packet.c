@@ -236,7 +236,21 @@ static void check_changes(void) {
 		}
 }
 
+static void check_late_frame(void) {
+	cells(800, 500);
+	transfer(OTHER, 6);
+	neighbours(1);
+	delay_frame = true;
+	unsigned int before = air.searches;
+	frames(26 * 12);
+	assert(air.searches == before && l1_pdch_steady());
+	delay_frame = false;
+	frames(26 * 16);
+	assert(air.searches > before && l1_pdch_steady());
+}
+
 int main(void) {
+	check_late_frame();
 	check_every_phase();
 	check_sharing();
 	check_changes();

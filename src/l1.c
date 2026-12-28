@@ -1838,6 +1838,9 @@ static int request(const uint8_t *msg, size_t len) {
 			printf("telephony: tch periods=%lu quality=%d first_bad=%lu errors=%u last_bad=%lu\n",
 			       (unsigned long)t.periods, t.periods ? t.last_quality : -1, (unsigned long)t.first_bad,
 			       t.first_errors, (unsigned long)t.last_bad);
+			if (t.sacch_missing || t.sacch_crc)
+				printf("telephony: sacch missing=%lu crc_bad=%lu\n",
+				       (unsigned long)t.sacch_missing, (unsigned long)t.sacch_crc);
 			printf("telephony: tch end facch=%lu/%lu sacch=%lu/%lu bad=%lu ta=%u fn=%lu dtx=%lu neighbours=%lu/%lu\n",
 			       (unsigned long)t.facch_tx, (unsigned long)t.facch_rx, (unsigned long)t.sacch_tx,
 			       (unsigned long)t.sacch_rx, (unsigned long)t.bad, t.ta, (unsigned long)t.fn,

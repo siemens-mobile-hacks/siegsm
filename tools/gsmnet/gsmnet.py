@@ -137,7 +137,10 @@ def render(opts, run):
                                   r'\g<1>TCH/H', block)
             if hits != 1:
                 raise NetError('expected one dynamic timeslot 2 per cell')
-        if opts.get('cbch_combined'):
+        if opts.get('sdcch8'):
+            # No SDCCH/4 on TN0. Every immediate assignment must use TN1.
+            block = replace_line(block, r'phys_chan_config CCCH\+SDCCH4', 'phys_chan_config CCCH')
+        elif opts.get('cbch_combined'):
             block = replace_line(block, r'phys_chan_config SDCCH8\+CBCH', 'phys_chan_config SDCCH8')
             block = replace_line(block, r'phys_chan_config CCCH\+SDCCH4',
                                  'phys_chan_config CCCH+SDCCH4+CBCH')
@@ -495,6 +498,8 @@ def main():
     p.add_argument('--cbch-unreserved', action='store_true',
                    help='no AGCH reservation and a nine-multiframe paging period')
     cbch = p.add_mutually_exclusive_group()
+    cbch.add_argument('--sdcch8', action='store_true',
+                      help='keep only CCCH on TN0, forcing all SDCCH assignments onto TN1')
     cbch.add_argument('--cbch-tn', type=int, choices=range(1, 4), default=1,
                       help='SDCCH/8 timeslot carrying CBCH')
     cbch.add_argument('--cbch-combined', action='store_true',
@@ -531,7 +536,7 @@ def main():
             if bad or not codecs:
                 raise NetError(f'bad --codecs {a.codecs!r}: choose from {",".join(CODECS)}')
             start({'cells': a.cells, 'bsic': a.bsic, 'a5': a.a5, 'codecs': codecs, 'egprs': a.egprs,
-                   'fixed_hr': a.fixed_hr, 'cbch_unreserved': a.cbch_unreserved,
+                   'fixed_hr': a.fixed_hr, 'sdcch8': a.sdcch8, 'cbch_unreserved': a.cbch_unreserved,
                    'cbch_combined': a.cbch_combined, 'cbch_tn': a.cbch_tn, 'mncc': a.mncc, 'trace_meas': a.trace_meas,
                    'two_phase': a.two_phase, 'trace_pcu': a.trace_pcu,
                    'gprs_ciphering': not a.no_gprs_ciphering,
