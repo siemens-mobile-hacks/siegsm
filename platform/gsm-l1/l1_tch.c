@@ -317,7 +317,10 @@ void l1_tch_downlink(void) {
 			l1hw_dsp_shared_set(L1_W_TCH_DL_SACCH, 3);
 		} else {
 			result = l1_dsp_tch_dl(block, false, &errors);
+			if (result < 0)
+				l1.tch_stat.sacch_crc++;
 			if (!result) {
+				l1.tch_stat.sacch_missing++;
 				/* A missing scheduled block also counts for supervision. */
 				errors = l1hw_dsp_shared_get(L1_W_TCH_DL_SACCH - 1u);
 				l1hw_dsp_shared_set(L1_W_TCH_DL_SACCH, 3);

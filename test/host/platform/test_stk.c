@@ -343,8 +343,9 @@ static void selection(void) {
 	PUT(HEAD(0, 0x05, 0));
 	assert(siegsm_menu_select(&app, 9, text, details) == -ENOENT && responses == 1);
 	reset();
+	assert(siegsm_menu_select(&app, 9, text, details) == -ENODATA && !responses && !details[1]);
 	dead = true;
-	assert(siegsm_menu_select(&app, 9, text, details) == -ENOENT && !responses);
+	assert(siegsm_menu_select(&app, 9, text, details) == -EIO && !responses);
 	dead = false;
 }
 

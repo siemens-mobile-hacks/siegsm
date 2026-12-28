@@ -77,6 +77,8 @@
 #define L1_MODE_MONITOR      L1HW_RF_MODE_RX
 
 /* The running clock's cap is lifted while the radio is on (S65 v58's trace, doc/hw/sgold-s66-clocks.md). */
+#define L1_SEARCH_PREP_FLAG 0x80u
+#define L1_CHANNEL_MID_TICKS 0x2300u
 #define L1_CPU_FULL_ON_AIR 1
 /* A call's idle frame has no receive, no burst and no monitor, the frame before it no monitor ("Calls"). */
 #define L1_IDLE_FRAME_EMPTY 1

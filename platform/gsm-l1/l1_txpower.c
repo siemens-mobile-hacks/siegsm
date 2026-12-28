@@ -36,6 +36,15 @@ static struct {
 	uint16_t up[L1_TXPWR_RAMP], down[L1_TXPWR_RAMP];
 } next_ramp;
 
+/* Hopping revisits the same carriers. Keep the expanded DAC values, keyed
+ * by every input to l1_txpwr_ramp for this calibration. */
+static struct ramp_entry {
+	bool valid;
+	uint8_t band, pcl;
+	struct l1_txpwr_cond cond;
+	struct l1_txpwr_ramp ramp;
+} ramps[8];
+
 int l1_tx_check(unsigned int *bad_block_id) {
 	struct l1_agc_src src[L1_TX_BLOCKS];
 	uint8_t copy[L1_TX_BLOCKS][L1HW_CAL_INLINE_MAX];
@@ -59,6 +68,7 @@ void l1_tx_load(void) {
 	temp_dk = 0;
 	temp_status = GSM_L1_TEMP_NOT_READ;
 	next_ramp.armed = false;
+	memset(ramps, 0, sizeof(ramps));
 	l1_pktpwr_reset(&packet);
 	l1_find_blocks(l1_tx_block_id, L1_TX_BLOCKS, src, tx_copy);
 	if (l1_txpwr_parse(src, &cal, &bad) != 0) {
@@ -198,17 +208,29 @@ void l1_tx_frame(uint32_t fn) {
 }
 
 bool l1_tx_window(struct gsm_l1_channel c, uint8_t pcl) {
-	struct l1_txpwr_ramp r;
 	bool ant = ant_det();
 	struct l1_txpwr_cond cond = {
 	        tx_set(ant), temp_state, battery_state, ant, l1_txpwr_channel(c.band, c.arfcn)};
 
-	/* Every transmit window asks here. */
-	if (!l1_tx_allowed || l1hw_dsp_hung() || l1_layer3_dead() ||
-	        l1_txpwr_ramp(&cal, c.band, l1_txpwr_pcl(c.band, pcl), &cond, &r) != 0)
+	if (!l1_tx_allowed || l1hw_dsp_hung() || l1_layer3_dead())
 		return false;
-	memcpy(next_ramp.up, r.up, sizeof(r.up));
-	memcpy(next_ramp.down, r.down, sizeof(r.down));
+	struct ramp_entry *e = &ramps[cond.channel % 8u];
+	const struct l1_txpwr_cond *old = &e->cond;
+
+	pcl = l1_txpwr_pcl(c.band, pcl);
+	if (!e->valid || e->band != c.band || e->pcl != pcl || old->channel != cond.channel ||
+	    old->set != cond.set || old->ant_det != cond.ant_det || old->temp != cond.temp ||
+	    old->battery != cond.battery) {
+		e->valid = false;
+		if (l1_txpwr_ramp(&cal, c.band, pcl, &cond, &e->ramp) != 0)
+			return false;
+		e->cond = cond;
+		e->band = c.band;
+		e->pcl = pcl;
+		e->valid = true;
+	}
+	memcpy(next_ramp.up, e->ramp.up, sizeof(next_ramp.up));
+	memcpy(next_ramp.down, e->ramp.down, sizeof(next_ramp.down));
 	next_ramp.armed = true;
 	return true;
 }

@@ -1,0 +1,92 @@
+Use the packet system information on PACCH too. Both decoders use PSI13_t.
+A local T3310 expiry has no authentication cause. Keep a received rejection's cause.
+
+--- a/src/rlcmac/rlcmac.c
++++ b/src/rlcmac/rlcmac.c
+@@ -889,10 +889,35 @@
+ 	return decode_t3192_tbl[t3192_encoded];
+ }
+ 
++/* The two decoders produce the same cell options. Only the BCCH
++ * message has a GSM system information header and raw rest octets. */
++static void apply_si13(void)
++{
++	unsigned int t3192;
++
++	if (g_rlcmac_ctx->si13ro.UnionType != 0)
++		return;
++	g_rlcmac_ctx->si13_available = true;
++
++	/* Update tdef for T3168:
++	 * TS 44.060 Table 12.24.2: Range: 0 to 7. The timeout value is given as the binary value plus one in units of 500 ms. */
++	osmo_tdef_set(g_rlcmac_ctx->T_defs, 3168,
++		      (g_rlcmac_ctx->si13ro.u.PBCCH_Not_present.GPRS_Cell_Options.T3168 + 1) * 500,
++		      OSMO_TDEF_MS);
++
++	/* Update tdef for T3192 as per TS 44.060 Table 12.24.2 */
++	t3192 = gprs_rlcmac_decode_t3192(g_rlcmac_ctx->si13ro.u.PBCCH_Not_present.GPRS_Cell_Options.T3192);
++	osmo_tdef_set(g_rlcmac_ctx->T_defs, 3192, t3192, OSMO_TDEF_MS);
++
++	const GPRS_Power_Control_Parameters_t *p =
++		&g_rlcmac_ctx->si13ro.u.PBCCH_Not_present.GPRS_Power_Control_Parameters;
++
++	update_cell_power(p->ALPHA, p->T_AVG_W, p->T_AVG_T, 0, p->PC_MEAS_CHAN, p->N_AVG_I);
++}
++
+ int gprs_rlcmac_handle_bcch_si13(const struct gsm48_system_information_type_13 *si13)
+ {
+ 	int rc;
+-	unsigned int t3192;
+ 
+ 	LOGRLCMAC(LOGL_DEBUG, "Rx SI13 from lower layers\n");
+ 	memcpy(g_rlcmac_ctx->si13, si13, GSM_MACBLOCK_LEN);
+@@ -905,24 +930,7 @@
+ 		return rc;
+ 	}
+ 
+-	g_rlcmac_ctx->si13_available = true;
+-
+-	/* Update tdef for T3168:
+-	 * TS 44.060 Table 12.24.2: Range: 0 to 7. The timeout value is given as the binary value plus one in units of 500 ms. */
+-	osmo_tdef_set(g_rlcmac_ctx->T_defs, 3168,
+-		      (g_rlcmac_ctx->si13ro.u.PBCCH_Not_present.GPRS_Cell_Options.T3168 + 1) * 500,
+-		      OSMO_TDEF_MS);
+-
+-	/* Update tdef for T3192 as per TS 44.060 Table 12.24.2 */
+-	t3192 = gprs_rlcmac_decode_t3192(g_rlcmac_ctx->si13ro.u.PBCCH_Not_present.GPRS_Cell_Options.T3192);
+-	osmo_tdef_set(g_rlcmac_ctx->T_defs, 3192, t3192, OSMO_TDEF_MS);
+-
+-	if (g_rlcmac_ctx->si13ro.UnionType == 0) {
+-		const GPRS_Power_Control_Parameters_t *p =
+-			&g_rlcmac_ctx->si13ro.u.PBCCH_Not_present.GPRS_Power_Control_Parameters;
+-
+-		update_cell_power(p->ALPHA, p->T_AVG_W, p->T_AVG_T, 0, p->PC_MEAS_CHAN, p->N_AVG_I);
+-	}
++	apply_si13();
+ 	return rc;
+ }
+ 
+@@ -1663,6 +1671,12 @@
+ 		  get_value_string(osmo_gprs_rlcmac_dl_msg_type_names, dlbi->dl_block.u.MESSAGE_TYPE));
+ 
+ 	switch (dlbi->dl_block.u.MESSAGE_TYPE) {
++	case OSMO_GPRS_RLCMAC_DL_MSGT_PACKET_SYSTEM_INFO_13:
++		if (dlbi->dl_block.u.PSI13.UnionType == 0) {
++			g_rlcmac_ctx->si13ro = dlbi->dl_block.u.PSI13;
++			apply_si13();
++		}
++		break;
+ 	case OSMO_GPRS_RLCMAC_DL_MSGT_PACKET_DOWNLINK_ASSIGNMENT:
+ 		rc = gprs_rlcmac_handle_pkt_dl_ass(dlbi);
+ 		break;
+--- a/src/gmm/gmm_ms_fsm.c
++++ b/src/gmm/gmm_ms_fsm.c
+@@ -187,7 +187,7 @@
+ static void st_gmm_ms_registered_initiated(struct osmo_fsm_inst *fi, uint32_t event, void *data)
+ {
+ 	struct gprs_gmm_ms_fsm_ctx *ctx = (struct gprs_gmm_ms_fsm_ctx *)fi->priv;
+-	uint8_t cause = GMM_CAUSE_MAC_FAIL;
++	uint8_t cause = GMM_CAUSE_NET_FAIL; /* local failure unless the network sent a cause */
+ 	int rc;
+ 	struct gprs_gmm_ms_fsm_attach_ctx att;
+ 

@@ -275,6 +275,11 @@ int siegsm_menu_select(const struct siegsm_stk_app *app, uint8_t item, char text
 	if (n < 0)
 		return n;
 	sim_take_proactive();
+	if (n < 2 || (rx[n - 2] != 0x90 && rx[n - 2] != 0x91))
+		return -EIO;
+	/* A successful envelope need not have a proactive command. */
+	if (rx[n - 2] == 0x90 && !rx[n - 1])
+		return -ENODATA;
 	return serve(app, waiting(rx, n), text, details);
 }
 

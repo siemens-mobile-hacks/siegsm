@@ -973,8 +973,22 @@ int sim_apdu(const uint8_t *apdu, size_t len, uint8_t *resp, size_t max) {
 		return -ENOTCONN;
 	}
 	exchange(true);
+	struct simhw_counters before;
+	bool fast = status.etu < SIMHW_ETU_DEFAULT;
+
+	if (fast)
+		simhw_counters(&before);
 	ret = transfer(apdu, len, resp, max);
 	if (!resetting && (ret == -ETIMEDOUT || ret == -EIO)) {
+		/* A line overrun at the negotiated rate loses a byte. Go straight to
+		 * default PPS on recovery. A silent card still gets the normal retries. */
+		if (fast && pps_tries < 2u) {
+			struct simhw_counters after;
+
+			simhw_counters(&after);
+			if (after.line_overruns != before.line_overruns)
+				pps_tries = 2;
+		}
 		sim_record_failed(apdu, ret);
 		ret = recover(apdu, len, resp, max, ret);
 		sim_record_repair(ret >= 0, up);

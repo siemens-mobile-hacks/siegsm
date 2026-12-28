@@ -363,6 +363,20 @@ int main(int argc, char **argv) {
 	assert(osmo_gprs_rlcmac_prim_upper_down(prim) == 0);
 
 	si13(as_block, eleven);
+	/* Update via PACCH, including the access and acknowledgement formats
+	 * exercised by the assignments below. */
+	static RlcMacDownlink_t psi;
+	psi.u.PSI13.MESSAGE_TYPE = OSMO_GPRS_RLCMAC_DL_MSGT_PACKET_SYSTEM_INFO_13;
+	PBCCH_Not_present_t *p = &psi.u.PSI13.u.PBCCH_Not_present;
+	p->GPRS_Cell_Options.ACCESS_BURST_TYPE = eleven;
+	p->GPRS_Cell_Options.CONTROL_ACK_TYPE = as_block;
+	p->GPRS_Cell_Options.BS_CV_MAX = 15;
+	p->GPRS_Power_Control_Parameters.ALPHA = 5;
+	p->GPRS_Power_Control_Parameters.T_AVG_W = 9;
+	p->GPRS_Power_Control_Parameters.T_AVG_T = 7;
+	p->GPRS_Power_Control_Parameters.N_AVG_I = 4;
+	pacch(&psi, OSMO_GPRS_RLCMAC_DL_MSGT_PACKET_SYSTEM_INFO_13, 6318);
+	assert(!memcmp(cell, (uint8_t[]){5, 9, 7, 0, 0, 4}, sizeof(cell)));
 	if (!strcmp(argv[3], "uplink")) {
 		uplink(as_block, eleven);
 		return 0;

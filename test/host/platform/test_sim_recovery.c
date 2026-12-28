@@ -14,7 +14,7 @@ static const uint8_t atr[] = {0x3b, 0x10, 0x94};
 static const uint8_t read_cmd[] = {0xa0, 0xb0, 0, 0, 2};
 static const uint8_t reply[] = {0xb0, 1, 2, 0x90, 0};
 static uint8_t tx[5];
-static unsigned int sent, received, starts;
+static unsigned int sent, received, starts, overruns;
 static enum simhw_rate rate;
 /* A card that never gets past its procedure byte: that byte, or a script with a time a byte. */
 static uint8_t stuck;
@@ -76,8 +76,10 @@ int simhw_receive(uint8_t *byte, uint32_t timeout_us) {
 			*byte = script[received++];
 			return 0;
 		}
-		if (rate == SIMHW_RATE_64 && received == 2)
+		if (rate == SIMHW_RATE_64 && received == 2) {
+			overruns++;
 			return -EIO;
+		}
 		assert(received < sizeof(reply));
 		*byte = reply[received++];
 	}
@@ -85,14 +87,14 @@ int simhw_receive(uint8_t *byte, uint32_t timeout_us) {
 }
 
 void simhw_rate(enum simhw_rate r) {
-	assert(script || stuck || r == (starts == 3 ? SIMHW_RATE_372 : SIMHW_RATE_64));
+	assert(script || stuck || r == (starts == 2 ? SIMHW_RATE_372 : SIMHW_RATE_64));
 	rate = r;
 }
 
 unsigned int simhw_rate_clocks(enum simhw_rate r) { return r == SIMHW_RATE_64 ? 64 : 372; }
 unsigned int simhw_etu_us(void) { return rate == SIMHW_RATE_64 ? 20 : 115; }
 void simhw_diag(struct simhw_diag *d) { *d = (struct simhw_diag){0}; }
-void simhw_counters(struct simhw_counters *c) { *c = (struct simhw_counters){0}; }
+void simhw_counters(struct simhw_counters *c) { *c = (struct simhw_counters){.line_overruns = overruns}; }
 unsigned int simhw_parity_errors(void) { return 0; }
 uint32_t simhw_stat(void) { return 0; }
 uint32_t simhw_ris(void) { return 0; }
@@ -283,9 +285,9 @@ int main(void) {
 	assert(sim_apdu(read_cmd, sizeof(read_cmd), data, sizeof(data)) == 4);
 	assert(!memcmp(data, reply + 1, sizeof(data)));
 	sim_status(&status);
-	assert(starts == 3 && status.etu == 372 && status.recoveries == 1);
+	assert(overruns == 1 && starts == 2 && status.etu == 372 && status.recoveries == 1);
 	sim_stop();
-	assert(sim_start(&card) == 0 && starts == 4 && rate == SIMHW_RATE_64);
+	assert(sim_start(&card) == 0 && starts == 3 && rate == SIMHW_RATE_64);
 
 	/* Slow but valid: 9 s of null bytes, one data byte at a time, INS once more at the end. */
 	static const uint8_t slow[] = {0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60,
