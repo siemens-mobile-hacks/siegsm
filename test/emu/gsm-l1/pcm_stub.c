@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <stdarg.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include <bare.h>
@@ -57,6 +58,24 @@ int power_temperature_read(struct power_temperature *t) {
 
 enum power_temperature_status power_temperature_status(void) {
 	return POWER_TEMP_NO_CALIBRATION;
+}
+
+/* Nothing writes the flash here. */
+bool flashmap_apps_hold(bool on) {
+	(void)on;
+	return false;
+}
+
+/* For platform/gsm/eelite_copy.c, which frees nothing. */
+void *malloc(size_t n) {
+	static _Alignas(8) uint8_t pool[65536];
+	static size_t used;
+
+	n = (n + 7u) & ~(size_t)7u;
+	if (n > sizeof(pool) - used)
+		return NULL;
+	used += n;
+	return &pool[used - n];
 }
 
 int flashmap_eeprom_hold(bool on) {
