@@ -47,16 +47,20 @@ def packet_service(phone):
 	if result.returncode or not link or link.group(1).startswith("0.0.0.0/"):
 		raise Failure(f"{phone.name}: no active PDP context: {log[-400:]}")
 	print(f"{phone.board}: PDP active {link.group(1)}", flush=True)
+	check_timing(phone)
+
+
+def check_timing(phone):
 	start = phone.log.stat().st_size
 	result = emu("serial", phone.name, "--send", "fw89 radio\r", "--expect", "late_commit=",
 	             "--timeout", "20")
 	log = read(phone.log, start)
 	timing = re.search(r"telephony: timing late_frame=(\d+) late_mid=(\d+) late_commit=(\d+)\b", log)
 	if result.returncode or not timing:
-		raise Failure(f"{phone.name}: no packet timing report: {log[-400:]}")
+		raise Failure(f"{phone.name}: no radio timing report: {log[-400:]}")
 	print(f"{phone.board}: {timing.group()}", flush=True)
 	if any(map(int, timing.groups())):
-		raise Failure(f"{phone.name}: missed radio deadlines after packet activation")
+		raise Failure(f"{phone.name}: missed radio deadlines")
 
 
 def scenario(phones, folder, calls=False, packet=False):
@@ -70,6 +74,8 @@ def scenario(phones, folder, calls=False, packet=False):
 	if calls:
 		call(*phones, folder, seconds=3)
 		call(*reversed(phones), folder, seconds=3)
+		for phone in phones:
+			check_timing(phone)
 	for phone in phones:
 		registered_ciphered(phone)
 
@@ -90,5 +96,5 @@ if __name__ == "__main__":
 		sys.exit(1)
 	if result:
 		sys.exit(result)
-	print(f"PASS EL71 and S75 authenticated, registered and GPRS attached on an A5/{args.a5}-ciphered network")
+	print(f"PASS {args.board.upper()} and S75 authenticated, registered and GPRS attached on an A5/{args.a5}-ciphered network")
 	sys.exit(0)

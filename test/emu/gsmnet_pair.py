@@ -346,7 +346,7 @@ def pair_parser(description, name):
 	parser.add_argument("--el71", type=Path)
 	parser.add_argument("--s75", type=Path)
 	parser.add_argument("--name", default=name)
-	parser.add_argument("--board", choices=["el71", "s68"], default="el71",
+	parser.add_argument("--board", choices=["el71", "e71", "c81", "s68"], default="el71",
 	                    help="first phone to pair with S75 for --no-build")
 	parser.add_argument("--no-build", action="store_true", help="use existing debug builds")
 	parser.add_argument("--trace-rf", action="store_true", help="record the first phone's TPU and RF writes")
@@ -362,8 +362,8 @@ def pair_parser(description, name):
 def run_pair(parser, args, scenario, *, trace_audio=False, microphones=False, persist=False, two_phase=False, controller=None):
 	if args.trace_rf and trace_audio:
 		parser.error("choose either RF or audio tracing")
-	if args.board == "s68" and (not args.no_build or trace_audio or microphones):
-		parser.error("S68 requires --no-build and has no audio fixture")
+	if args.board != "el71" and (not args.no_build or trace_audio or microphones):
+		parser.error(f"{args.board.upper()} requires --no-build and has no audio fixture")
 	if (args.el71 or args.s75) and (args.no_build or not args.el71 or not args.s75):
 		parser.error("use --no-build or supply both --el71 and --s75")
 	if not args.no_build and not args.el71:
