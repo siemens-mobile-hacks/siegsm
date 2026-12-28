@@ -42,7 +42,7 @@ no uplink burst on the air (the GSMTAP copy, RACH included) during the receive-o
 The instances are stopped; the serial logs are
 build/run/<name>/serial.log, build/run/<name>-pin/serial.log and build/run/<name>-both/serial.log.
 
-  test/emu/telephony.py [--board el71|s75|s68 ...] [--name PREFIX] [--seconds S] [--no-build]
+  test/emu/telephony.py [--board el71|e71|s75|s68|c81 ...] [--name PREFIX] [--seconds S] [--no-build]
                         [--both] [--update-goldens]
 
 --both runs only the last pass (GSM service and GPRS in one boot).
@@ -257,7 +257,8 @@ def pin_pass(board, name, flash):
 	return failures
 
 
-HTTP_PORTS = {"el71": 18099, "s75": 18098, "s68": 18097, "e71": 18096}  # check.sh runs the boards at once
+# check.sh runs the boards at once.
+HTTP_PORTS = {"el71": 18099, "s75": 18098, "s68": 18097, "e71": 18096, "c81": 18095}
 # Agave's own start page answers with status 0.
 LOADED = re.compile(rb"agave: (response|failed) (?!0 )[^\r\n]*\r?\n")
 
@@ -486,7 +487,7 @@ def both_pass(board, name, args):
 
 def main():
 	parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-	parser.add_argument("--board", action="append", choices=["el71", "e71", "s75", "s68"])
+	parser.add_argument("--board", action="append", choices=tuple(HTTP_PORTS))
 	parser.add_argument("--name", default="telephony", help="instance name prefix")
 	parser.add_argument("--seconds", type=float, default=120, help="emulator seconds per board")
 	parser.add_argument("--no-build", action="store_true")
