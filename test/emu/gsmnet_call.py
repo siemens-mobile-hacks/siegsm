@@ -4,7 +4,7 @@
 
 Run alone with gsmnet stopped. The handset dials 1001 and hangs up after
 CONNECT ACK. Require the FACCH SABM and UA, MSC assignment completion,
-a clean DSP release and a new registration indication after TCH teardown.
+a clean DSP release and continued registration after TCH teardown.
 """
 import argparse
 import os
@@ -67,12 +67,13 @@ def assignment_complete(msc):
 	        "Assignment done in unexpected CC state" not in msc)
 
 
-def returned_to_idle(text):
-	"""The channel ended, MM is idle after it, and the last state told is registered with a signal: it is
-	told only when it changes, by the network's name once that has come."""
-	end = re.search(r"^telephony: tch end .*", text, re.M)
-	states = re.findall(r"^telephony: (?:un)?registered .*? signal \d", text, re.M)
-	return bool(end and "-> MM IDLE, normal service" in text[end.end():] and states and
+def returned_to_idle(text, start):
+	"""Only changes are reported. Registration can predate this call, the release cannot."""
+	call = text[start:]
+	end = re.search(r"^telephony: tch end .*", call, re.M)
+	states = re.findall(r"^telephony: (?:registered|roaming|unregistered|searching|off|gsm off|pin required) .*? signal \d",
+	                    text, re.M)
+	return bool(end and "-> MM IDLE, normal service" in call[end.end():] and states and
 	            re.match(r"telephony: registered .* signal [1-9]", states[-1]))
 
 
@@ -113,6 +114,7 @@ def run(board, inst, no_build):
 		serial = ROOT / "build/run" / inst / "serial.log"
 		if not re.search(r"telephony: serving arfcn 512 bsic 47\b", read(serial)):
 			failures.append("missing synchronization to the BSIC 47 test cell")
+		start = len(read(serial))
 		offset = serial.stat().st_size
 		net_offsets = {n: (logs / f"{n}.log").stat().st_size for n in ("bsc", "msc")}
 		if emu("serial", inst, "--send", "fw89 call dial 1001\r", "--expect", "fw89: call dial 0",
@@ -126,7 +128,7 @@ def run(board, inst, no_build):
 		else:
 			deadline = time.monotonic() + 90
 			while time.monotonic() < deadline:
-				if endpoint.released.is_set() and returned_to_idle(read(serial, offset)):
+				if endpoint.released.is_set() and returned_to_idle(read(serial), start):
 					break
 				time.sleep(0.2)
 			else:
