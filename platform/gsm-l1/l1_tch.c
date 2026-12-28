@@ -37,8 +37,18 @@ static unsigned int traffic_phase(void) {
 	return gsm_l1_tch_phase(l1.dm_chan_nr, l1.dm_tn);
 }
 
-/* A reassignment updates dm_tn before the previous frame offset is undone. */
-static uint8_t frame_tn;
+/* The radio windows are relative to the frame interrupt on both SDCCH and TCH
+ * (gsm-l1.md facts 23–24a). Never shorten a frame with a burst in progress. */
+static void move_slot(uint8_t tn) {
+	if (tn == l1.frame_tn)
+		return;
+	unsigned int slots = (tn + 8u - l1.frame_tn) % 8u;
+
+	l1_frame_shift(L1HW_TPU_FRAME_TICKS + TS_TICKS * slots);
+	if (tn < l1.frame_tn)
+		l1.fn++;
+	l1.frame_tn = tn;
+}
 
 /* One aligned word publishes both fields from the frame IRQ to layer23. */
 static volatile int quality = -1;
@@ -399,8 +409,10 @@ void uplink_tch(void) {
 void l1_tch_frame_start(void) {
 	uint8_t sub = gsm_l1_half_rate(l1.dm_chan_nr) ? (l1.dm_chan_nr >> 3) & 1u : 0;
 	tch_xram(l1.dm_tch);
-	if (!l1.dm_tch)
+	if (!l1.dm_tch) {
+		move_slot(l1.dm ? l1.dm_tn : 0);
 		return;
+	}
 	if (l1.tch_restart) {
 		if (!l1.dsp_ready || l1_dsp_pending() ||
 		    l1_dsp_tch26(l1.dm_tn, l1.dm_tsc, l1.fn + 1u, l1.tch_type, sub) != 0)
@@ -411,21 +423,20 @@ void l1_tch_frame_start(void) {
 		if (!l1.dsp_ready || l1_dsp_pending())
 			return;
 		fill_facch();
-		if (l1_dsp_tch26(l1.dm_tn, l1.dm_tsc, l1.fn + 1u, l1.tch_type, sub) != 0)
+		uint32_t first = l1.fn + 1u + (l1.dm_tn < l1.frame_tn);
+		if (l1_dsp_tch26(l1.dm_tn, l1.dm_tsc, first, l1.tch_type, sub) != 0)
 			return;
 		reset_quality();
 		l1.dtx_on = false;
 		l1.tch_phase = 2;
-		l1.tch_stat.fn = l1.fn + 1u;
+		l1.tch_stat.fn = first;
 		l1.tx_dcch.active = l1.tx_acch.active = false;
-		/* The frame starting now runs to the end of its timeslot tn: the next interrupt is the
-		 * timeslot's frame. */
-		frame_tn = l1.dm_tn;
-		l1_frame_shift(L1HW_TPU_FRAME_TICKS + TS_TICKS * frame_tn);
+		move_slot(l1.dm_tn);
 	} else if (l1.tch_phase == 3u) {
 		/* The frame runs on to timeslot 0 of the frame after the next, which the next interrupt
 		 * starts: that frame is the one skipped. */
-		l1_frame_shift(L1HW_TPU_FRAME_TICKS + TS_TICKS * (8u - frame_tn));
+		l1_frame_shift(L1HW_TPU_FRAME_TICKS + TS_TICKS * (8u - l1.frame_tn));
+		l1.frame_tn = 0;
 		l1.fn++;
 		l1.tch_phase = l1.tch_again ? 1u : 0u;
 		l1.tch_again = false;
@@ -514,12 +525,14 @@ void l1_tch_release(void) {
 /* The channel left at once, with the scheduler leaving the camp: IDLE, and the frame back on
  * timeslot 0 in the frame that starts now, whose successor is the frame after the next. */
 void l1_tch_off(void) {
-	bool moved = l1.dm_tch && l1.tch_phase >= 2u;
+	bool traffic = l1.dm_tch && l1.tch_phase >= 2u;
 
 	l1_tch_cut();
-	if (moved) {
-		l1_frame_shift(L1HW_TPU_FRAME_TICKS + TS_TICKS * (8u - frame_tn));
+	if (traffic && !l1.frame_tn) {
+		l1_frame_shift(2u * L1HW_TPU_FRAME_TICKS);
 		l1.fn++;
+	} else {
+		move_slot(0);
 	}
 }
 

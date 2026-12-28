@@ -263,10 +263,9 @@ void l1_sched_apply(struct gsm_l1_msg *m) {
 			uint8_t tn = nr & 7u;
 			bool again = tch && l1.dm_tch && l1.tch_phase == 2u;
 
-			/* DM_REL and fallback to SDCCH can arrive in the same turn.
-			 * Restore the old traffic slot before dropping dm_tch. */
+			/* The frame step moves directly from the old traffic slot to the SDCCH. */
 			if (!tch && l1.dm_tch)
-				l1_tch_off();
+				l1_tch_cut();
 			if (again && tn != l1.dm_tn)
 				l1_tch_release();
 			if (tch && l1.tch_phase == 3u)

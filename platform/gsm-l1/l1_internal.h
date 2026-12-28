@@ -498,6 +498,7 @@ struct l1_sched_state {
 	bool dm_tch;
 	uint8_t tch_type;
 	uint8_t dm_tn;
+	uint8_t frame_tn; /* actual dedicated slot, even after a replacement assignment */
 	uint8_t tch_phase;
 	bool tch_sacch_started; /* first full SACCH period since assignment */
 	bool tch_restart; /* the command is to go again, the frame staying on the timeslot */

@@ -149,6 +149,7 @@ static void leave(void) {
 
 static void return_to_old(void) {
 	l1_tch_cut();
+	l1.frame_tn = 0; /* the saved cell's clock below replaces this frame */
 	l1_to_idle();
 	uint32_t passed = l1.clock - old.clock, into = passed % FRAME;
 	uint32_t length = into ? 2u * FRAME - into : FRAME;
