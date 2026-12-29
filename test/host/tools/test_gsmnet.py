@@ -427,13 +427,17 @@ class SingleCall(unittest.TestCase):
     def test_registration_after_teardown(self):
         registration = 'telephony: registered 001-01 signal 4\n'
         end = 'telephony: tch end facch=3/3 sacch=1/1 bad=0\n'
-        self.assertFalse(gsmnet_call.returned_to_idle(registration + end))
         idle = 'DMM INFO new state wait for network command -> MM IDLE, normal service\n'
-        self.assertTrue(gsmnet_call.returned_to_idle(registration + end + idle))
+        previous = registration + end + idle
+        start = len(previous)
+        self.assertFalse(gsmnet_call.returned_to_idle(previous + idle, start))
+        self.assertFalse(gsmnet_call.returned_to_idle(previous + end, start))
+        complete = previous + end + idle
+        self.assertTrue(gsmnet_call.returned_to_idle(complete, start))
         named = 'telephony: registered Some Network signal 4 number 1\n'
-        self.assertTrue(gsmnet_call.returned_to_idle(registration + end + idle + named))
+        self.assertTrue(gsmnet_call.returned_to_idle(complete + named, start))
         for last in ('unregistered 001-01 signal 4 (registering)', 'registered 001-01 signal 0'):
-            self.assertFalse(gsmnet_call.returned_to_idle(registration + end + idle + f'telephony: {last}\n'))
+            self.assertFalse(gsmnet_call.returned_to_idle(complete + f'telephony: {last}\n', start))
 
 
 class CallMedia(unittest.TestCase):
