@@ -71,10 +71,11 @@ int osmo_l1ctl_inproc_rx(const uint8_t *msg, size_t len) {
 /* The rest of the layer and the stack, not reached here. */
 void cbch_resync(void) {}
 void cbch_reset(void) {}
-void osmo_l23_sim_resume(void) {}
+static atomic_bool sim_suspended;
+void osmo_l23_sim_resume(void) { sim_suspended = false; }
 void osmo_l23_sim_pin_lost(void) {}
 bool sim_take_pin_lost(void) { return false; }
-void osmo_l23_sim_suspend(void) {}
+void osmo_l23_sim_suspend(void) { sim_suspended = true; }
 
 void cbch_si3(const uint8_t block[23]) {
 	(void)block;
@@ -277,17 +278,23 @@ int main(void) {
 	assert(l1_radio(true) == 0);
 	/* Off for good while the layer starts again: it is off when the call comes back, and stays off. */
 	assert(l1_radio(false) == 0);
-	int begun = starts;
-	slow = true;
-	assert(l1_radio_set(true) == 0);
-	while (starts == begun)
-		usleep(1000);
-	assert(!l1_radio_on());
-	assert(l1_radio_off(0) == 0 && !layer_up);
-	usleep(100 * 1000);
-	assert(!layer_up && starts == begun + 1);
+	for (unsigned i = 0; i < 2; i++) {
+		int begun = starts;
+		slow = true;
+		assert(l1_radio_set(true) == 0);
+		while (starts == begun)
+			usleep(1000);
+		assert(!l1_radio_on());
+		assert((i ? l1_radio(false) : l1_radio_off(0)) == 0 && !layer_up);
+		usleep(100 * 1000);
+		assert(!layer_up && starts == begun + 1);
+	}
 	slow = false;
-	assert(l1_radio(true) == 0);
+	/* A new L1 worker can inherit a suspended SIM from the running stack. */
+	assert(sim_suspended);
+	l1_stop();
+	l1_radio_initial(true);
+	assert(l1_start() == 0 && l1_radio_on() && !sim_suspended);
 	/* The application hears of a DSP that hangs. */
 	int events = radio_events;
 	hung = true;

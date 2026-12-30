@@ -1200,8 +1200,8 @@ static void pm_scan(uint16_t from, uint16_t to) {
  * is asked of the layer again; otherwise layer23 is told the cell is lost, and it searches again
  * (camped: a reselection; searching: the next channel).
  */
-static volatile bool radio_wanted = true;
-static volatile bool radio_up;  /* the layer's session runs (radio_lock) */
+static atomic_bool radio_wanted = true;
+static atomic_bool radio_up;  /* the layer's session runs (radio_lock) */
 static bool pm_waiting;         /* a scan to ask again when the radio is back (radio_lock) */
 static uint16_t pm_from, pm_to; /* the stack's last scan */
 
@@ -2044,7 +2044,7 @@ static int request(const uint8_t *msg, size_t len) {
 /* ---- the worker ---- */
 
 static volatile bool stopping; /* l1_stop() seen by the worker */
-static volatile bool switching; /* the worker turns the layer on or off (lock) */
+static atomic_bool switching; /* the worker turns the layer on or off (lock) */
 static bool worker_runs;       /* from l1_start() to the worker's end (lock) */
 
 #define DETACH_MS 5000u /* as T3220 (TS 24.008) and the EL71 stock (A0DA6E00) */
@@ -2142,6 +2142,8 @@ static void *worker(void *arg) {
 
 	(void)arg;
 	radio_up = ret == 0 && on;
+	if (radio_up)
+		osmo_l23_sim_resume();
 	pthread_mutex_lock(&lock);
 	started = ret == 0 ? 1 : ret;
 	pthread_cond_broadcast(&ready);
@@ -2200,13 +2202,13 @@ void l1_radio_initial(bool on) {
 
 int l1_radio_set(bool on) {
 	pthread_mutex_lock(&lock);
-	int ret = started;
+	int ret = started < 0 ? started : started && !stopping ? 0 : -ENOTCONN;
+	if (!ret) {
+		detach_ms = DETACH_MS;
+		radio_wanted = on;
+	}
 	pthread_mutex_unlock(&lock);
-	if (ret <= 0 || stopping)
-		return ret < 0 ? ret : -ENOTCONN;
-	detach_ms = DETACH_MS;
-	radio_wanted = on;
-	return 0;
+	return ret;
 }
 
 static int radio_switch(bool on, uint32_t limit_ms) {
@@ -2214,13 +2216,12 @@ static int radio_switch(bool on, uint32_t limit_ms) {
 
 	if (ret != 0)
 		return ret;
-	for (unsigned int i = 0; i < limit_ms / 50u && radio_up != on; i++)
+	for (unsigned int i = 0; i < limit_ms / 50u && (switching || radio_up != on); i++)
 		usleep(50 * 1000);
-	return radio_up == on ? 0 : -EIO;
+	return !switching && radio_up == on ? 0 : -EIO;
 }
 
 int l1_radio(bool on) {
-	detach_ms = DETACH_MS;
 	/* The worker sees it within a work turn (WORK_MS). */
 	return radio_switch(on, 3u * WORK_MS + (on ? 0u : DETACH_MS));
 }
