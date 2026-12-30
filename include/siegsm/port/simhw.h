@@ -96,7 +96,8 @@ void simhw_clock_start(void);
 /* The card's deactivation, the stock's (doc/hw/sim.md fact 8): reset low, the clock, the I/O
  * line and the supply off, the interface off. */
 void simhw_off(void);
-/* As above, also inhibit later supply enables and verify the card rail off for restart. */
+/* Leave the card off, inhibit later supply enables and verify the card rail off for restart.
+ * Also called after an exchange or recovery already switched the card off. */
 int simhw_prepare_reset(void);
 
 #ifdef __cplusplus

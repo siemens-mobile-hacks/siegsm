@@ -346,7 +346,6 @@ static int power_up(struct sim_atr *atr) {
 	unsigned int attempts = SIM_ATTEMPTS;
 	int ret = -ETIMEDOUT;
 
-	simhw_init();
 	for (unsigned int i = 0; i < attempts; i++) {
 		bool extra = false;
 
@@ -360,6 +359,8 @@ static int power_up(struct sim_atr *atr) {
 			status.err = -ECANCELED;
 			return -ECANCELED;
 		}
+		if (i == 0)
+			simhw_init();
 		status.attempts = (uint8_t)(i + 1u);
 		ret = attempt(atr, &pps_tries, &extra);
 		if (ret == 0)
@@ -450,9 +451,8 @@ int sim_prepare_reset(uint32_t timeout_ms) {
 	lock_prepare(true);
 	if (!siegsm_mutex_timedlock(&lock, timeout_ms))
 		return -ETIMEDOUT;
-	int ret = 0;
+	int ret = simhw_prepare_reset();
 	if (up) {
-		ret = simhw_prepare_reset();
 		stopped(ret);
 		if (ret == 0)
 			ret = 1;

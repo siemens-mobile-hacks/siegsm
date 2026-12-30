@@ -15,6 +15,8 @@ static const uint8_t read_cmd[] = {0xa0, 0xb0, 0, 0, 2};
 static const uint8_t reply[] = {0xb0, 1, 2, 0x90, 0};
 static uint8_t tx[5];
 static unsigned int sent, received, starts, overruns;
+static unsigned int initializations, reset_checks;
+static int reset_check_result;
 static enum simhw_rate rate;
 /* A card that never gets past its procedure byte: that byte, or a script with a time a byte. */
 static uint8_t stuck;
@@ -98,8 +100,13 @@ void simhw_counters(struct simhw_counters *c) { *c = (struct simhw_counters){.li
 unsigned int simhw_parity_errors(void) { return 0; }
 uint32_t simhw_stat(void) { return 0; }
 uint32_t simhw_ris(void) { return 0; }
-void simhw_init(void) {}
+void simhw_init(void) { initializations++; }
 void simhw_off(void) { clock_on = true; }
+int simhw_prepare_reset(void) {
+	assert(locked);
+	reset_checks++;
+	return reset_check_result;
+}
 void simhw_clock_stop(bool high) {
 	assert(clock_on && locked && now - last_byte >= 500000);
 	clock_on = false;
@@ -276,6 +283,29 @@ static void clock_stop(void) {
 	script = NULL;
 }
 
+static void request_restart(void) {
+	/* The recovery holds the lock until it sees the restart request. */
+	assert(sim_prepare_reset(100) == -ETIMEDOUT);
+	on_sleep = NULL;
+}
+
+static void restart_during_recovery(void) {
+	unsigned int initializations_before = initializations;
+	uint8_t data[4];
+
+	stuck = 0xb0;
+	byte_time = 200;
+	on_sleep = request_restart;
+	assert(sim_up());
+	assert(sim_apdu(read_cmd, sizeof(read_cmd), data, sizeof(data)) == -EIO);
+	assert(!on_sleep && !sim_up() && initializations == initializations_before);
+
+	reset_check_result = -EIO;
+	assert(sim_prepare_reset(100) == -EIO && reset_checks == 1);
+	reset_check_result = 0;
+	assert(sim_prepare_reset(100) == 0 && reset_checks == 2);
+}
+
 int main(void) {
 	struct sim_atr card;
 	struct sim_status status;
@@ -311,5 +341,6 @@ int main(void) {
 	response_kept();
 	toolkit();
 	clock_stop();
+	restart_during_recovery();
 	return 0;
 }
