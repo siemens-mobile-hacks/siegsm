@@ -82,10 +82,14 @@ fail:
 static void end_channel(void) {
 	const struct gsm_l1_msg reset = {.type = GSM_L1_RESET_REQ};
 	uint64_t deadline = siegsm_time_us() + CHANNEL_END_US;
+	siegsm_irqstate_t state = siegsm_irq_save();
 
-	if (l1.mode != L1_MODE_CAMP || !l1_ring_put(&l1.req, &reset))
-		return;
-	while ((l1.mode == L1_MODE_CAMP || l1.reset_wait) && siegsm_time_us() < deadline)
+	/* Drop the queued requests before the frame scheduler can apply them. */
+	l1.req.head = l1.req.tail;
+	if (l1.mode == L1_MODE_CAMP && !l1.reset_wait)
+		(void)l1_ring_put(&l1.req, &reset);
+	siegsm_irq_restore(state);
+	while ((l1.req.head != l1.req.tail || l1.reset_wait) && siegsm_time_us() < deadline)
 		(void)siegsm_sem_timedwait(&api.wake, 5);
 }
 

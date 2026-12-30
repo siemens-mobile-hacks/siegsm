@@ -390,6 +390,26 @@ static void refresh(void) {
 	assert(removes == out + 3 && inserts == in + 4 && !waiting && pins == codes);
 }
 
+/* An ATR can find a working SIM before GSM is switched back on. */
+static void insert_while_suspended(void) {
+	int in = inserts;
+	phone.subscr.sim_valid = phone.subscr.imsi_attached = false;
+	osmo_l23_sim_suspend();
+	dispatch();
+	assert(!osmo_l23_sim_detaching());
+	assert(!osmo_l23_sim_insert());
+	dispatch();
+	assert(inserts == in);
+	osmo_l23_sim_resume();
+	dispatch();
+	assert(inserts == in + 1 && phone.subscr.sim_valid);
+
+	phone.subscr.sim_valid = false;
+	assert(!osmo_l23_sim_look(true));
+	dispatch();
+	assert(inserts == in + 1);
+}
+
 int main(void) {
 	osmo_l23_sim_init();
 	uint32_t ticket;
@@ -448,5 +468,6 @@ int main(void) {
 	assert(inserts == 2);
 	refresh();
 	pin_and_puk();
+	insert_while_suspended();
 	return 0;
 }

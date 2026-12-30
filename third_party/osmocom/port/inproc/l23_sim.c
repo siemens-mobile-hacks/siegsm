@@ -403,7 +403,6 @@ static int wake_read(struct osmo_fd *ofd, unsigned int what) {
 	struct osmocom_ms *ms;
 
 	(void)what;
-	bool insert;
 
 	if (eventfd_read(ofd->fd, &count) != 0)
 		return 0;
@@ -418,8 +417,9 @@ static int wake_read(struct osmo_fd *ofd, unsigned int what) {
 	change_pending = NULL;
 	bool off = suspended, lost = pin_lost;
 	pin_lost = false;
-	insert = insert_pending;
-	insert_pending = false;
+	bool insert = !off && insert_pending;
+	if (insert)
+		insert_pending = false;
 	bool look = look_pending, all = look_all;
 	look_pending = look_all = false;
 	bool changed = refresh_due;
