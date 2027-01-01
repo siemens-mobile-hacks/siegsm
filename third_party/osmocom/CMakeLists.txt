@@ -297,6 +297,7 @@ target_link_libraries(osmo_gprs_rlcmac PUBLIC osmo_gprs_csn1 osmo_gsm)
 #   rlcmac-n3102.patch              N3102: a cell that keeps losing the uplink's acknowledgements is left
 #   rlcmac-psi13.patch              apply packet SI13 and distinguish local attach failures
 #   rlcmac-finished-downlink.patch  a downlink TBF whose last block was received is reassigned as any other
+#   rlcmac-egprs-assignment.patch   an uplink assignment for EGPRS is no answer to the access
 set(rlcmac_patched "${gen}/patched-gprs")
 set(rlcmac_patched_inc "${rlcmac_patched}/include/osmocom/gprs/rlcmac")
 set(rlcmac_patched_files "${rlcmac_patched}/src/rlcmac/gre.c"
@@ -345,7 +346,7 @@ foreach(p rlcmac-n3104-freed-tbf rlcmac-t3168-single-block rlcmac-starting-time 
 		rlcmac-channel-quality rlcmac-interference rlcmac-network-order rlcmac-ta-index
 		rlcmac-ta-index-ended rlcmac-network-release rlcmac-window-stall rlcmac-access-reject
 		rlcmac-assignment-in-transfer rlcmac-timeslot-reconfigure rlcmac-n3102
-		rlcmac-finished-downlink rlcmac-psi13)
+		rlcmac-finished-downlink rlcmac-psi13 rlcmac-egprs-assignment)
 	set(patch "${CMAKE_CURRENT_LIST_DIR}/patches/${p}.patch")
 	list(APPEND rlcmac_patches "${patch}")
 	list(APPEND rlcmac_patch_cmds
@@ -458,7 +459,7 @@ add_custom_command(OUTPUT "${plmn_src}/subscriber.c" "${plmn_src}/networks.c"
 		git -C "${plmn_root}" apply -p2 "${plmn_patch}" "${ecc_patch}" "${locigprs_patch}" "${pin_log_patch}"
 	DEPENDS "${l23}/src/common/subscriber.c" "${l23}/src/common/networks.c" "${plmn_patch}" "${ecc_patch}"
 		"${locigprs_patch}" "${pin_log_patch}" VERBATIM)
-foreach(name sim-pin-retry fplmn-read imsi-length key-number number-log)
+foreach(name sim-pin-retry fplmn-read imsi-length key-number number-log iccid-length)
 	set(p "${CMAKE_CURRENT_LIST_DIR}/patches/mobile-${name}.patch")
 	add_custom_command(OUTPUT "${plmn_src}/subscriber.c" APPEND
 		COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${gen}"

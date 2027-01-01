@@ -1,0 +1,21 @@
+rlcmac: an EGPRS uplink assignment leaves the access on the CCCH
+
+EGPRS isn't implemented, and the MS doesn't ask for it. Such an assignment in answer to its request went as
+far as the packet channel, where nothing took it: no TBF and no timer, so the phone stayed there, deaf to
+calls. It is refused now before the channel is changed. For the access it counts as no answer: the channel
+requests that are left follow at their usual distance, one answered properly goes on, and the access ends with
+its pause as one without an answer (modem-gprs-in-mobile.patch).
+
+--- a/src/rlcmac/rlcmac.c
++++ b/src/rlcmac/rlcmac.c
+@@ -523,6 +523,10 @@
+ 			continue;
+ 		if (!gprs_rlcmac_tbf_ul_ass_wait_ccch_imm_ass(ul_tbf))
+ 			continue;
++		if (iaro->UnionType == 1) {
++			LOGRLCMAC(LOGL_NOTICE, "EGPRS uplink assignment for a GPRS access\n");
++			return -ENOTSUP;
++		}
+ 		rc = establish_pdch(ts_nr, ia, OSMO_MIN(ia->timing_advance, 63));
+ 		if (rc != 0)
+ 			return rc;

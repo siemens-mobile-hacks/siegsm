@@ -911,6 +911,25 @@ static void look(void) {
 	assert(!osmo_l23_sim_looking() && card.commands > before + 20);
 }
 
+/* An ICCID file longer than GSM 11.11's ten bytes: 20 digits, and nothing behind them. Without the
+ * location file what lies behind stays as the start left it. */
+static void long_iccid(void) {
+	static uint8_t iccid[255];
+
+	memset(iccid, 0x21, sizeof(iccid));
+	for (unsigned size = 1; size <= sizeof(iccid); size++) {
+		begin();
+		memset(fdn, 0xff, sizeof(fdn));
+		card_file(0x6f7e)->id = 0;
+		card_put(0x3f00, 0x2fe2, 0, iccid, size);
+		insert(-1u);
+		assert(attached == 1 && ms->subscr.sim_valid);
+		assert(strlen(ms->subscr.iccid) == OSMO_MIN(2 * size, 20));
+		assert(ms->subscr.tmsi == GSM_RESERVED_TMSI);
+	}
+	take_out();
+}
+
 int main(void) {
 	struct log_info log = {0};
 
@@ -934,5 +953,6 @@ int main(void) {
 	names();
 	whole_names();
 	look();
+	long_iccid();
 	return 0;
 }

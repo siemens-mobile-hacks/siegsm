@@ -4,6 +4,7 @@
  * one at first, moved by each of its measurements as the stock moves it, and the windows that
  * receive or measure it take that state. The calibration comes from the phone's own EELITE.
  */
+#include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -22,14 +23,20 @@ static struct l1_agc_pace pace[2]; /* the serving cell's and the other carriers'
 
 static uint8_t agc_copy[L1_AGC_BLOCKS][L1HW_CAL_INLINE_MAX]; /* small blocks the index holds itself */
 
-void l1_find_blocks(const uint16_t *ids, unsigned int n, struct l1_agc_src *src,
+bool l1_find_blocks(const uint16_t *ids, unsigned int n, struct l1_agc_src *src,
                     uint8_t (*copy)[L1HW_CAL_INLINE_MAX]) {
+	bool sure = true;
+
 	memset(src, 0, sizeof(*src) * n);
 	for (unsigned int b = 0; b < n; b++) {
 		struct l1hw_cal_block e;
 
-		if (l1hw_cal_eelite(ids[b], &e) != 0)
+		int ret = l1hw_cal_eelite(ids[b], &e);
+
+		if (ret != 0) {
+			sure = sure && ret != -EAGAIN;
 			continue;
+		}
 		const uint8_t *data = e.data;
 
 		if (data == e.inline_data) {
@@ -38,6 +45,7 @@ void l1_find_blocks(const uint16_t *ids, unsigned int n, struct l1_agc_src *src,
 		}
 		src[b] = (struct l1_agc_src){data, e.size, e.version, true};
 	}
+	return sure;
 }
 
 uint16_t gsm_l1_band_mask(void) {
@@ -56,8 +64,11 @@ void l1_agc_load(void) {
 		gain[i] = L1HW_RF_GAIN_INITIAL;
 	if (!AGC_ON || load_result != 1)
 		return;
-	l1_find_blocks(l1_agc_block_id, L1_AGC_BLOCKS, src, agc_copy);
-	load_result = l1_agc_parse(src, &cal);
+	bool sure = l1_find_blocks(l1_agc_block_id, L1_AGC_BLOCKS, src, agc_copy);
+	int ret = l1_agc_parse(src, &cal);
+
+	if (sure || ret == 0)
+		load_result = ret;
 }
 
 int l1_agc_status(unsigned int *bad_block_id) {

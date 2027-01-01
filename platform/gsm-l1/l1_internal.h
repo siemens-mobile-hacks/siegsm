@@ -871,12 +871,13 @@ uint8_t l1_rxlev_of(int16_t level); /* of a monitor level in quarter dB, uncalib
  * calibration once and puts every channel at the start-up gain; l1_agc_gain() is a channel's
  * state, l1_agc_measured() takes a level read at state used, moves the channel's state as the
  * stock does, unless it moved since used, and returns the reading's RXLEV. l1_agc_status(): 0 calibrated, -ENOENT or -EINVAL
- * (nominal gains; *bad_block_id the block at fault), 1 not loaded.
+ * (nominal gains; *bad_block_id the block at fault), 1 not loaded (the next start reads again).
  */
 void l1_agc_load(void);
 struct l1_agc_src;
-/* The EELITE blocks ids[0..n) into src[0..n); a block the index holds itself goes to copy[i]. */
-void l1_find_blocks(const uint16_t *ids, unsigned int n, struct l1_agc_src *src, uint8_t (*copy)[16]);
+/* The EELITE blocks ids[0..n) into src[0..n); a block the index holds itself goes to copy[i]. False:
+ * one that wasn't found may be there (l1hw_cal_eelite()'s -EAGAIN). */
+bool l1_find_blocks(const uint16_t *ids, unsigned int n, struct l1_agc_src *src, uint8_t (*copy)[16]);
 
 /* A packet access's CHANNEL REQUEST (TS 44.018 table 9.1.8.1: 0111xxxx). */
 static inline bool l1_packet_ra(uint8_t ra) {

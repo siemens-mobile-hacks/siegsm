@@ -1,0 +1,19 @@
+layer23: an ICCID file longer than ten bytes
+
+The digits went into a buffer for 20 by strcpy; a file of more than ten bytes wrote over the TMSI and the
+location area behind it.
+
+Against osmocom-bb 168b8c5 after mobile-number-log.patch.
+
+--- a/osmocom-bb/src/host/layer23/src/common/subscriber.c
++++ b/osmocom-bb/src/host/layer23/src/common/subscriber.c
+@@ -755,7 +755,8 @@
+ {
+ 	struct gsm_subscriber *subscr = &ms->subscr;
+ 
+-	strcpy(subscr->iccid, sim_decode_bcd(data, length));
++	/* 20 digits (GSM 11.11 10.1.1), whatever the file's size */
++	strcpy(subscr->iccid, sim_decode_bcd(data, OSMO_MIN(length, 10)));
+ 	sprintf(subscr->sim_name, "sim-%s", subscr->iccid);
+ 	LOGP(DMM, LOGL_INFO, "received ICCID from SIM\n");
+ 

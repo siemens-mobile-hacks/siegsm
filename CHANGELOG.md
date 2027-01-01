@@ -247,3 +247,11 @@ First versioned API: SieGSM no longer depends on FW89 or NuttX.
 - Areas that refused packet data are tried again after 12 hours, networks after 24.
 - The SIM's list of forbidden networks is not written when it could not be read. An IMSI shorter than its
   file is accepted. The key and its number change together, after the card's answer.
+- `l1hw_cal_eelite()` and `l1hw_cal_eefull()` may return `-EAGAIN` for a block that can't be looked for now. Layer 1
+  then uses its defaults and looks again at the next radio start or search.
+- A PDP context's answer gives `siegsm_net_dns_server()` one server, the first that isn't 0.0.0.0.
+- The times of cells, searches and refused location areas don't move when the clock is set
+  (`mobile-cell-times.patch`).
+- An uplink assignment for EGPRS in answer to a packet access is no answer: the phone stays on the CCCH and the
+  access goes on (`rlcmac-egprs-assignment.patch`).
+- An ICCID file longer than ten bytes gives its first 20 digits (`mobile-iccid-length.patch`).

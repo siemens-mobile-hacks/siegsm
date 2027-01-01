@@ -2,6 +2,15 @@
 /* Use the phone's private allocator and ranking code. */
 #undef NDEBUG
 #include <assert.h>
+#include <time.h>
+
+static time_t wall = 1800000000;
+time_t wall_time(time_t *t) {
+	if (t)
+		*t = wall;
+	return wall;
+}
+#define time wall_time
 #include "gsm322.c"
 
 struct gsm322_neighbour *test_neighbour(struct gsm322_cellsel *cs, uint16_t arfcn) {
@@ -44,20 +53,35 @@ void test_reselection(struct osmocom_ms *ms, struct gsm322_neighbour *nb) {
 	s->rxlev_acc_min_db = -100;
 	s->lai.lac = 2;
 	for (unsigned i = 0; i < 3; i++) {
-		monitor_neighbour(nb, true, time(NULL));
+		monitor_neighbour(nb, true, cell_time());
 		assert(!gsm322_nb_check(ms, 0));
 		assert(nb->crh == 6 && track->wins == i + 1);
 		assert(!gsm322_nb_check(ms, 0));
 		assert(track->wins == i + 1);
 	}
-	monitor_neighbour(nb, false, time(NULL));
+	monitor_neighbour(nb, false, cell_time());
 	assert(!track->wins);
 	for (unsigned i = 0; i < 4; i++) {
-		monitor_neighbour(nb, true, time(NULL));
+		monitor_neighbour(nb, true, cell_time());
 		assert(gsm322_nb_check(ms, 0) == (i == 3));
 	}
+	/* Not at once after the last change, whatever the clock is set to. */
+	struct timespec *up = osmo_clock_override_gettimespec(CLOCK_MONOTONIC);
+	osmo_clock_override_enable(CLOCK_MONOTONIC, true);
+	for (int set = -86400; set <= 86400; set += 86400) {
+		cs->resel_when = cell_time();
+		wall += set;
+		up->tv_sec += GSM58_RESEL_THRESHOLD;
+		monitor_neighbour(nb, true, cell_time());
+		assert(!gsm322_nb_check(ms, 0));
+		up->tv_sec++;
+		monitor_neighbour(nb, true, cell_time());
+		assert(gsm322_nb_check(ms, 0));
+	}
+	osmo_clock_override_enable(CLOCK_MONOTONIC, false);
+	cs->resel_when = 0;
 	cs->c2 = nb->c2 - nb->crh;
-	monitor_neighbour(nb, true, time(NULL));
+	monitor_neighbour(nb, true, cell_time());
 	assert(!gsm322_nb_check(ms, 0) && !track->wins);
 	struct gsm322_neighbour *low = test_neighbour(cs, nb->arfcn + 1);
 	low->suitable_allowable = 1;
@@ -66,6 +90,34 @@ void test_reselection(struct osmocom_ms *ms, struct gsm322_neighbour *nb) {
 	assert(nb->suitable_allowable);
 	gsm322_nb_scan(ms);
 	assert(cs->arfcn == nb->arfcn && nb->checked_for_resel && !low->checked_for_resel);
+}
+
+/* A neighbour that was read, or not found, is due again after the same time when the clock is set
+ * meanwhile, also right after the phone's start. */
+void test_clock_set(struct osmocom_ms *ms, struct gsm322_neighbour *nb, bool read, int set) {
+	struct gsm322_cellsel *cs = &ms->cellsel;
+	struct timespec *up = osmo_clock_override_gettimespec(CLOCK_MONOTONIC);
+
+	osmo_clock_override_enable(CLOCK_MONOTONIC, true);
+	up->tv_sec = 5;
+	ms->settings.min_rxlev_dbm = -100;
+	nb->rla_c_dbm = -80;
+	cs->neighbour = nb;
+	gsm322_nb_read(cs, read);
+	assert(!cs->neighbour);
+	cs->sync_pending = 0;
+	wall += set;
+	up->tv_sec += (read ? GSM58_READ_AGAIN : GSM58_TRY_AGAIN) - 1;
+	gsm322_nb_trigger_event(cs, -1);
+	assert(!cs->neighbour);
+	up->tv_sec++;
+	gsm322_nb_trigger_event(cs, -1);
+	assert(cs->neighbour == nb);
+	osmo_clock_override_enable(CLOCK_MONOTONIC, false);
+}
+
+time_t test_cell_time(void) {
+	return cell_time();
 }
 
 void test_measure_again(struct osmocom_ms *ms) {

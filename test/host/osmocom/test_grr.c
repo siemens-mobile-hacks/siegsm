@@ -55,9 +55,10 @@ int l1ctl_tx_dm_est_req_h1(struct osmocom_ms *ms, uint8_t maio, uint8_t hsn, uin
 	return 0;
 }
 
+static bool refuse; /* an assignment RLC/MAC can't follow */
 int osmo_gprs_rlcmac_prim_lower_up(struct osmo_gprs_rlcmac_prim *prim) {
 	forwarded++;
-	return 0;
+	return refuse ? -ENOTSUP : 0;
 }
 
 static struct osmo_gprs_rlcmac_prim any;
@@ -231,8 +232,24 @@ static void request(void) {
 	assert(!osmo_fsm_inst_dispatch(ms.grr_fi, GRR_EV_CHAN_ACCESS_REQ, &lp));
 }
 
-/* TS 44.018 3.5.2.1.2: Max retrans + 1 requests, S to S + T - 1 slots apart, and T + 2S to the end. */
-static void check_requests(uint8_t retrans, uint8_t t, bool combined, unsigned s) {
+/* The last request is answered with an assignment that RLC/MAC refuses. */
+static void refused(void) {
+	struct gsm48_req_ref ref = {.t1 = requests & 31, .t2 = 4};
+	uint8_t raw[23] = {0x2d, 0x06, 0x3f, 0x10};
+	struct gsm48_imm_ass *ia = (void *)raw;
+
+	assert(!osmo_fsm_inst_dispatch(ms.grr_fi, GRR_EV_CHAN_ACCESS_CNF, &ref));
+	ref.ra = grr_ra.cr_ra;
+	ia->req_ref = ref;
+	refuse = true;
+	assert(block(GRR_EV_PCH_AGCH_BLOCK_IND, raw, sizeof(raw)) == 1);
+	refuse = false;
+	assert(ms.grr_fi->state == GRR_ST_PACKET_ACCESS);
+}
+
+/* TS 44.018 3.5.2.1.2: Max retrans + 1 requests, S to S + T - 1 slots apart, and T + 2S to the end.
+ * An answer that can't be followed changes none of it. */
+static void check_requests(uint8_t retrans, uint8_t t, bool combined, unsigned s, bool answered) {
 	const double slot = combined ? 51 * 0.12 / 26 / 27 : 0.12 / 26;
 	double last;
 
@@ -242,12 +259,16 @@ static void check_requests(uint8_t retrans, uint8_t t, bool combined, unsigned s
 	request();
 	for (unsigned i = 1; i <= retrans; i++) {
 		assert(requests == i);
+		if (answered)
+			refused();
 		last = requested;
 		while (requests == i && ms.grr_fi->state == GRR_ST_PACKET_ACCESS)
 			pass(0.001);
 		assert(requested - last > s * slot - 0.004 && requested - last < (s + t - 1) * slot + 0.004);
 	}
 	last = now;
+	if (answered)
+		refused();
 	while (ms.grr_fi->state == GRR_ST_PACKET_ACCESS)
 		pass(0.001);
 	assert(requests == retrans + 1u && ms.grr_fi->state == GRR_ST_PACKET_NOT_READY);
@@ -268,7 +289,7 @@ static void check_access(void) {
 	ms.cellsel.sel_arfcn = 30;
 	bcch();
 	bcch();
-	check_requests(4, 9, false, 76);
+	check_requests(4, 9, false, 76, false);
 
 	/* No answer: 13 s without a request, in which a page and an assignment are heard. */
 	bcch();
@@ -329,10 +350,34 @@ static void check_access(void) {
 	assert(!requests && ms.grr_fi->state == GRR_ST_PACKET_NOT_READY);
 	ms.rrlayer.state = GSM48_RR_ST_IDLE;
 	bcch();
-	check_requests(1, 50, false, 55);
+	check_requests(1, 50, false, 55, false);
 	ms.cellsel.sel_arfcn = 32;
 	bcch();
-	check_requests(7, 32, true, 115);
+	check_requests(7, 32, true, 115, false);
+	osmo_timer_del(&grr_ra.pause);
+	osmo_fsm_inst_free(ms.grr_fi);
+}
+
+/* A cell that always answers so: each access has its 13 s, and the second one leaves it. */
+static void check_refused(void) {
+	ms.grr_fi = osmo_fsm_inst_alloc(&grr_fsm_def, NULL, &ms, LOGL_DEBUG, NULL);
+	ms.cellsel.sel_arfcn = 33;
+	grr_ra.failures = left = 0;
+	bcch();
+	check_requests(4, 9, false, 76, true);
+	assert(!left);
+	bcch();
+	request(); /* RLC/MAC's at once, for the data that waits */
+	pass(12.9);
+	assert(!requests);
+	pass(0.2);
+	assert(requests == 1);
+	while (ms.grr_fi->state == GRR_ST_PACKET_ACCESS) {
+		refused();
+		for (unsigned i = requests; requests == i && ms.grr_fi->state == GRR_ST_PACKET_ACCESS;)
+			pass(0.001);
+	}
+	assert(requests == 5 && left == 1);
 	osmo_timer_del(&grr_ra.pause);
 	osmo_fsm_inst_free(ms.grr_fi);
 }
@@ -380,6 +425,7 @@ int main(void) {
 	check_allocations();
 	check_assignments();
 	check_access();
+	check_refused();
 	check_deaf_cell();
 	return 0;
 }

@@ -173,6 +173,36 @@ static void single_block(const char *mode) {
 	OSMO_ASSERT(rach_reqs == (late ? 2 : 1));
 }
 
+/* Our request answered with an uplink assignment for EGPRS, or with a fixed allocation, which the
+ * decoder refuses: not followed, and the access goes on, as without an answer. */
+static void foreign(bool ends) {
+	static const uint8_t rest[][11] = {
+	        {0x41, 0xff, 0x4a, 0xec, 0x2b, 0x2b, 0x2b, 0x2b, 0x2b, 0x2b, 0x2b}, /* LH 00: EGPRS */
+	        {0x48, 0x11, 0x22, 0x33, 0x44, 0x2b, 0x2b, 0x2b, 0x2b, 0x2b, 0x2b},
+	        {0xc8, 0x50, 0x2b, 0x2b, 0x2b, 0x2b, 0x2b, 0x2b, 0x2b, 0x2b, 0x2b}, /* HH 00 1: fixed */
+	};
+	uint8_t ia[23] = {0x2d, 0x06, 0x3f, 0x10, 0x0f, 0x02, 0x00, 0x78, 0x25, 0xa0};
+	struct osmo_gprs_rlcmac_prim *prim;
+
+	osmo_gettimeofday_override = true;
+	for (unsigned i = 0; i < 100 * ARRAY_SIZE(rest); i++) {
+		memcpy(ia + 12, rest[i % ARRAY_SIZE(rest)], 11);
+		prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_ccch_data_ind(6381, ia);
+		OSMO_ASSERT(osmo_gprs_rlcmac_prim_lower_up(prim) < 0);
+		osmo_gettimeofday_override_add(1, 0);
+		osmo_timers_update();
+		OSMO_ASSERT(!pdch_ests && !releases && rach_reqs == 1);
+	}
+	if (!ends) {
+		single_block("exact");
+		return;
+	}
+	/* After the access the data that waits asks again, once. */
+	prim = osmo_gprs_rlcmac_prim_alloc_l1ctl_ccch_ready_ind();
+	OSMO_ASSERT(osmo_gprs_rlcmac_prim_lower_up(prim) == 0);
+	OSMO_ASSERT(rach_reqs == 2 && !pdch_ests);
+}
+
 int main(int argc, char **argv) {
 	void *ctx = talloc_named_const(NULL, 1, "rlcmac_dl_ass_access");
 	struct osmo_gprs_rlcmac_prim *prim;
@@ -219,6 +249,10 @@ int main(int argc, char **argv) {
 
 	if (argc == 2 && !strcmp(argv[1], "boundary")) {
 		boundary();
+		return 0;
+	}
+	if (argc == 2 && !strncmp(argv[1], "foreign", 7)) {
+		foreign(!strcmp(argv[1], "foreign-only"));
 		return 0;
 	}
 	bool drain = argc == 2 && (!strcmp(argv[1], "poll") || !strcmp(argv[1], "watchdog"));

@@ -50,12 +50,14 @@ siegsm_l1_test(test_l1_pktpwr "${l1}/l1_pktpwr.c" "${l1}/l1_txpwr.c" ${chip_tx})
 siegsm_l1_test(test_l1_pktqual "${l1}/l1_pktqual.c")
 siegsm_l1_test(test_l1_level "${l1}/l1_level.c")
 siegsm_l1_test(test_l1_stop "${l1}/gsm_l1.c")
+siegsm_l1_test(test_l1_cal_retry)
 # The SGOLD's files have the names of the SGOLD2's.
 set(SIEGSM_TEST_CHIP "${l1}/sgold")
 siegsm_l1_test(test_l1_sgold_cal "${l1}/sgold/l1_agc_cal.c" "${l1}/sgold/l1_txpwr_cal.c" "${l1}/sgold/l1_afc_track.c"
 	"${l1}/l1_agc_bands.c" "${l1}/l1_txpwr.c")
 siegsm_l1_test(test_l1_sgold_radio "${l1}/sgold/l1_radio.c" "${l1}/sgold/l1_dsp_setup.c" "${l1}/l1_windows.c"
 	"${l1}/l1_modu_cal.c")
+siegsm_l1_test(test_l1_cal_retry_sgold)
 siegsm_l1_test(test_l1_camp_tx_sgold "${l1}/l1_camp.c" "${l1}/l1_tch.c" "${l1}/l1_txpower.c" "${l1}/l1_txpwr.c"
 	"${l1}/sgold/l1_txpwr_cal.c" "${l1}/sgold/l1_radio.c" "${l1}/l1_level.c" "${l1}/l1_pktpwr.c" "${l1}/l1_timing.c"
 	"${l1}/l1_ptcch.c")

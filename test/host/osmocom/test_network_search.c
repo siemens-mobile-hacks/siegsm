@@ -532,7 +532,7 @@ static void test_deaf_cell(void) {
 		if (other) {
 			assert(cs->sel_arfcn == FIRST + 1 && cs->last_serving_valid);
 			assert(cs->last_serving_arfcn == FIRST);
-			assert(time(NULL) - cs->resel_when < 5);
+			assert(cell_time() - cs->resel_when < 5);
 		} else {
 			assert(cs->sel_arfcn == FIRST);
 		}
@@ -648,7 +648,7 @@ static void test_deaf_packet_cell(void) {
 		assert(on(1, 1) && cs->sel_arfcn == FIRST);
 		nb = gsm322_nb_alloc(cs, FIRST + 1);
 		nb->state = GSM322_NB_SYSINFO;
-		time(&nb->when);
+		nb->when = cell_time();
 		nb->suitable_allowable = other;
 		if (limited)
 			cs->state = GSM322_C7_CAMPED_ANY_CELL;
@@ -1033,7 +1033,7 @@ static struct gsm322_neighbour *transfer(int state) {
 	cs->sel_si.cell_resel_hyst_db = 6;
 	nb = gsm322_nb_alloc(cs, FIRST + 1);
 	nb->state = GSM322_NB_SYSINFO;
-	time(&nb->when);
+	nb->when = cell_time();
 	si = cs->list[FIRST + 1].sysinfo;
 	if (!si)
 		si = cs->list[FIRST + 1].sysinfo = talloc_zero(phone, struct gsm48_sysinfo);
@@ -1067,7 +1067,7 @@ static void test_transfer(void) {
 	assert(left_channel == 1 && on(1, 1) && cs->sel_arfcn == FIRST + 1);
 	assert(cs->last_serving_valid && cs->last_serving_arfcn == FIRST);
 	/* Not back at once. */
-	assert(time(NULL) - cs->resel_when < 5);
+	assert(cell_time() - cs->resel_when < 5);
 
 	/* An access is over soon, and a neighbour never read isn't read now. */
 	transfer(GRR_ST_PACKET_ACCESS);

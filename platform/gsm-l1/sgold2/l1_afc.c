@@ -80,13 +80,15 @@ static bool sub_has_failed;
 static uint32_t sub_saves;
 static int32_t sub_save_err;
 
-static void read_full(uint32_t id, uint8_t *buf, uint32_t max, struct l1_afc_src *src) {
+static int read_full(uint32_t id, uint8_t *buf, uint32_t max, struct l1_afc_src *src) {
 	uint32_t len;
 	uint8_t version;
+	int ret = l1hw_cal_eefull(id, buf, max, &len, &version);
 
 	*src = (struct l1_afc_src){0};
-	if (l1hw_cal_eefull(id, buf, max, &len, &version) == 0)
+	if (ret == 0)
 		*src = (struct l1_afc_src){buf, len, version, true};
+	return ret;
 }
 
 static struct l1_afc_src curve;
@@ -95,8 +97,8 @@ static void load(void) {
 	struct l1_afc_src model, state;
 	struct l1hw_cal_block e;
 
-	read_full(L1_AFC_MODEL_ID, model_buf, sizeof(model_buf), &model);
-	read_full(L1_AFC_STATE_ID, state_buf, sizeof(state_buf), &state);
+	int model_ret = read_full(L1_AFC_MODEL_ID, model_buf, sizeof(model_buf), &model);
+	int state_ret = read_full(L1_AFC_STATE_ID, state_buf, sizeof(state_buf), &state);
 	int ret = l1hw_cal_eelite(L1_AFC_CURVE_ID, &e);
 
 	/* The curve is 0xDC bytes, never one the index holds inline (a copy that would go away). */
@@ -109,7 +111,7 @@ static void load(void) {
 		memcpy(lrn_saved, model_buf + L1_AFC_LEARN_AT, L1_AFC_LEARN_LEN);
 		lrn_ready = true;
 	}
-	loaded = true;
+	loaded = model_ret != -EAGAIN && state_ret != -EAGAIN && ret != -EAGAIN;
 }
 
 /* Thread: the model evaluated again, for the learning and the drift predictor's slope (the
@@ -440,13 +442,16 @@ static void sub_load(void) {
 	struct l1hw_cal_block e;
 	struct l1_afc_src step = {0}, range;
 
-	if (l1hw_cal_eelite(L1_SUBRANGE_STEP_ID, &e) == 0)
+	int step_ret = l1hw_cal_eelite(L1_SUBRANGE_STEP_ID, &e);
+	int range_ret = read_full(L1_SUBRANGE_RANGE_ID, sub_buf, sizeof(sub_buf), &range);
+
+	if (step_ret == 0)
 		step = (struct l1_afc_src){e.data, e.size, e.version, true};
-	read_full(L1_SUBRANGE_RANGE_ID, sub_buf, sizeof(sub_buf), &range);
 	sub_status = l1_subrange_parse(&step, &range, &curve, &sub_cal);
 	if (sub_status == L1_SUBRANGE_OK)
 		sub_next = sub_saved = sub_cal.start;
-	sub_loaded = true;
+	/* loaded: the curve is load()'s. */
+	sub_loaded = loaded && step_ret != -EAGAIN && range_ret != -EAGAIN;
 }
 
 void l1_subrange_start(void) {

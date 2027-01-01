@@ -354,10 +354,12 @@ struct l1hw_cal_block {
 	uint8_t version;
 	uint8_t inline_data[L1HW_CAL_INLINE_MAX];
 };
-/* 0, -ENOENT (no partition, no such block) or -EINVAL (a damaged index). Thread. */
+/* 0, -ENOENT (no partition, no such block), -EINVAL (a damaged index) or another errno; -EAGAIN when
+ * the flash was busy and the block may be there: layer 1 looks again at its next use. Thread; may
+ * wait for a write of the flash, so what writes it never waits for layer 1. */
 int l1hw_cal_eelite(uint32_t id, struct l1hw_cal_block *block);
-/* An EEFULL block copied into buf (at most max bytes): its length and version. 0, -ENOENT or
- * -EINVAL. Thread. */
+/* An EEFULL block copied into buf (at most max bytes): its length and version. The result as
+ * l1hw_cal_eelite()'s. Thread. */
 int l1hw_cal_eefull(uint32_t id, uint8_t *buf, uint32_t max, uint32_t *len, uint8_t *version);
 /*
  * Writes len bytes at offset of EEFULL block id's data (after its version byte) the stock's way: a

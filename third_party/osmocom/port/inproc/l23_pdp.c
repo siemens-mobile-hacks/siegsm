@@ -2,7 +2,7 @@
 /*
  * A PDP context's follow-ups when its TUN comes up (include/osmo_l23_pdp.h): the PCO of the
  * activate accept is read from libosmo-gprs's SM entities (upstream's modem app leaves it
- * unhandled) and the DNS servers it carries go to the firmware's resolver (siegsm/port/net.h);
+ * unhandled) and the first DNS server it carries goes to the firmware's resolver (siegsm/port/net.h);
  * and the SNDCP's segment size is capped.
  *
  * The PCO (3GPP TS 24.008 10.5.6) is a list of parameters after its first octet (the extension
@@ -10,8 +10,9 @@
  * registry: 0x8021 IPCP, 0x000D the DNS server address, as the emulator's cell sends it) and a
  * length octet. The DNS servers come as that identifier (0x000D or 0x800D), or as the IPCP
  * protocol's primary and secondary name server options (0x81, 0x83), which is what networks
- * send.
+ * send. An answer can have the same servers in both forms, and 0.0.0.0 for one that isn't there.
  */
+#include <stdbool.h>
 #include <string.h>
 
 #include <osmocom/core/linuxlist.h>
@@ -33,23 +34,27 @@ extern struct gprs_sndcp_ctx *g_sndcp_ctx __attribute__((weak));
  * segments up to the default. */
 #define SIEGSM_N201_U 240u
 
-static void add_nameserver(const uint8_t *addr) {
+/* True when addr is a server's: the answer's others are not looked at. */
+static bool nameserver(const uint8_t *addr) {
+	if (!(addr[0] | addr[1] | addr[2] | addr[3]))
+		return false;
 	int rc = siegsm_net_dns_server(addr);
 
 	LOGP(DLGLOBAL, rc == 0 ? LOGL_NOTICE : LOGL_ERROR, "DNS server %u.%u.%u.%u from the PDP context%s\n",
 	     addr[0], addr[1], addr[2], addr[3], rc == 0 ? "" : " could not be added");
+	return true;
 }
 
 /* An IPCP packet (RFC 1332, 1661): code, identifier, a two-octet length that counts these four,
  * and the options. The network's servers come in a Configure-Ack or -Nak; a Configure-Reject only
  * repeats what was asked for. */
-static void ipcp(const uint8_t *packet, uint8_t len) {
+static bool ipcp(const uint8_t *packet, uint8_t len) {
 	if (len < 4u || (packet[0] != 2u && packet[0] != 3u))
-		return;
+		return false;
 	unsigned int length = (unsigned int)packet[2] << 8 | packet[3];
 
 	if (length < 4u || length > len)
-		return;
+		return false;
 	const uint8_t *opt = packet + 4;
 
 	len = (uint8_t)(length - 4u);
@@ -58,10 +63,11 @@ static void ipcp(const uint8_t *packet, uint8_t len) {
 			break;
 		if (i + opt[i + 1u] > len)
 			break;
-		if ((opt[i] == 0x81u || opt[i] == 0x83u) && opt[i + 1u] == 6u)
-			add_nameserver(&opt[i + 2u]);
+		if ((opt[i] == 0x81u || opt[i] == 0x83u) && opt[i + 1u] == 6u && nameserver(&opt[i + 2u]))
+			return true;
 		i += opt[i + 1u];
 	}
+	return false;
 }
 
 void osmo_l23_pco_dns(const uint8_t *pco, uint8_t len) {
@@ -75,10 +81,10 @@ void osmo_l23_pco_dns(const uint8_t *pco, uint8_t len) {
 
 		if (i + 3u + l > len)
 			break;
-		if ((id == 0x000Du || id == 0x800Du) && l == 4u)
-			add_nameserver(&pco[i + 3u]);
-		else if (id == 0x8021u)
-			ipcp(&pco[i + 3u], l);
+		if ((id == 0x000Du || id == 0x800Du) && l == 4u && nameserver(&pco[i + 3u]))
+			return;
+		if (id == 0x8021u && ipcp(&pco[i + 3u], l))
+			return;
 		i += 3u + l;
 	}
 }

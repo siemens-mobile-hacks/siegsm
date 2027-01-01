@@ -117,6 +117,8 @@ libosmo-gprs, every build (src/rlcmac, src/gmm, src/llc, src/sndcp and rlcmac's 
   rlcmac-psi13.patch              Packet SI13 on PACCH, local attach failure cause (rlcmac/, gmm/)
   rlcmac-finished-downlink.patch   a downlink TBF whose last block was received is reassigned as any
                                    other (CONTROL_ACK 0)
+  rlcmac-egprs-assignment.patch    an uplink assignment for EGPRS, which isn't implemented, leaves the
+                                   access on the CCCH as no answer does (rlcmac/)
 port/rlcmac_size.c fails the build if the RLC/MAC entity or the block store grows back. The three
 alloc-fail patches are for memory running out (FW89's doc/gsm.md, "When memory runs out");
 test/host/osmocom/test_gprs_alloc_fail.c runs them without memory.
@@ -134,9 +136,10 @@ osmocom-bb src/host/layer23, every build:
   mobile-sim-pin-retry.patch       a PIN or PUK without a verdict keeps the SIM and waits for the next
                                    entry; a card that lost its PIN is asked again (common/subscriber.c)
   mobile-fplmn-read.patch          the forbidden networks are written to the card only when its file was
-                                   read (common/subscriber.c, as the next two)
+                                   read (common/subscriber.c, as the next three)
   mobile-imsi-length.patch         an IMSI shorter than its file is accepted, an empty one detaches the
                                    card
+  mobile-iccid-length.patch        20 digits of an ICCID file that is longer
   mobile-key-number.patch          the ciphering key's number changes with the key
   mobile-number-log.patch          the ICCID and the IMSI are not logged
   mobile-no-a5-2.patch             no A5/2 (3GPP TS 43.020) and no railway bands in the support
@@ -172,6 +175,8 @@ osmocom-bb src/host/layer23, every build:
                                    the serving cell
   mobile-measure-again.patch       the cells are measured again on a cell that was given up before
   mobile-lone-cell-level.patch     the serving cell's level on a cell without neighbours
+  mobile-cell-times.patch          the times of cells, searches and refused location areas don't move
+                                   with the clock
   mobile-detach-released.patch     a detach right after a connection waits for the cell
   mobile-detach-once.patch         the release after a detach is no second detach
   mobile-reselection.patch         only fresh neighbour wins count, only the monitored set ages

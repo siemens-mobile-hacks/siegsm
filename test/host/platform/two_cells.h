@@ -414,7 +414,7 @@ void l1_afc_slept(uint32_t n) { (void)n; }
 void l1_subrange_start(void) {}
 void l1_subrange_camp(bool on) { (void)on; }
 void l1_agc_load(void) {}
-void l1_find_blocks(const uint16_t *ids, unsigned int n, struct l1_agc_src *src, uint8_t (*copy)[16]) { (void)ids; (void)copy; memset(src, 0, n * sizeof(*src)); }
+bool l1_find_blocks(const uint16_t *ids, unsigned int n, struct l1_agc_src *src, uint8_t (*copy)[16]) { (void)ids; (void)copy; memset(src, 0, n * sizeof(*src)); return true; }
 int l1hw_rf_board_init(void) { return 0; }
 void l1hw_rf_board_stop(void) {}
 bool l1hw_rf_board_power(bool on) { if (!on) air.initialised = false; return true; }

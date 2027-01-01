@@ -1,0 +1,152 @@
+mobile: the cells' times don't follow the clock
+
+When a neighbour was read and when the phone last changed cells were the clock's times. Set back by an
+hour, by the user or the network, the clock kept every neighbour from being read again and every better
+cell from being taken for that hour; set forward, all were read at once. Two cells whose clocks differ
+do that at every change between them. The times now count from the start, and 0 is still never.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm322.c
+@@ -28,6 +28,7 @@
+ #include <osmocom/bb/modem/grr.h>
+ #include <osmocom/core/msgb.h>
+ #include <osmocom/core/talloc.h>
++#include <osmocom/core/timer.h>
+ #include <osmocom/core/utils.h>
+ #include <osmocom/gsm/gsm48.h>
+ #include <osmocom/core/signal.h>
+@@ -48,6 +49,16 @@
+ #include "siegsm_plmn.h"
+ #include <siegsm/l23/osmo_l23_channels.h>
+ 
++/* Seconds since the start, for the times that are compared here: the clock moves when the network or
++ * the user sets it. 0 is never; an hour is longer ago than any of the intervals. */
++static time_t cell_time(void)
++{
++	struct timespec now;
++
++	osmo_clock_gettime(CLOCK_MONOTONIC, &now);
++	return 3600 + now.tv_sec;
++}
++
+ const char *ba_version = "osmocom BA V1\n";
+ 
+ static void gsm322_cs_timeout(void *arg);
+@@ -3323,7 +3334,7 @@
+ 			struct gsm322_cellsel *sel = &ms->cellsel;
+ 			struct gsm48_rr_meas *r = &ms->rrlayer.meas;
+ 			struct gsm322_neighbour *cell;
+-			time_t now = time(NULL);
++			time_t now = cell_time();
+ 
+ 			uint8_t bsic = 0xff;
+ 
+@@ -3876,7 +3887,7 @@
+ 			LOGP(DCS, LOGL_INFO, "No answer from ARFCN %s, "
+ 				"choose another cell.\n",
+ 				gsm_print_arfcn(cs->sel_arfcn));
+-			time(&cs->resel_when);
++			cs->resel_when = cell_time();
+ 			/* The access cleared the serving cell's C2, but the
+ 			 * scan only compares the neighbours' values. */
+ 			cs->c12_valid = 1;
+@@ -3985,13 +3996,10 @@
+ /* Return to the serving cell even when a pending sync prevents a fresh request. */
+ static void cancel_pending_neighbour(struct gsm322_cellsel *cs)
+ {
+-	time_t now;
+-
+ 	if (!cs->sync_pending || !cs->neighbour)
+ 		return;
+ 	cs->neighbour->state = GSM322_NB_NO_SYNC;
+-	time(&now);
+-	cs->neighbour->when = now;
++	cs->neighbour->when = cell_time();
+ 	cs->neighbour = NULL;
+ }
+ 
+@@ -4542,11 +4550,9 @@
+ 	int class;
+ 	enum gsm_band band;
+ 	struct gsm322_neighbour *nb;
+-	time_t now;
++	const time_t now = cell_time();
+ 	char arfcn_text[10];
+ 
+-	time(&now);
+-
+ 	/* set out access class depending on the cell selection type */
+ 	if (any) {
+ 		acc_class = (subscr->acc_class | 0x0400); /* add emergency */
+@@ -5000,7 +5006,7 @@
+ {
+ 	struct msgb *nmsg;
+ 
+-	time(&cs->resel_when);
++	cs->resel_when = cell_time();
+ 	l23_neighbours_clear(&call_neighbours);
+ 
+ 	/* unset selected cell */
+@@ -5053,7 +5059,7 @@
+ 		return gsm322_nb_transfer(cs);
+ 	transfer_lost = 0;
+ 	l23_neighbours_clear(&call_neighbours);
+-	time(&now);
++	now = cell_time();
+ 
+ 	if (gsm322_leave_deaf_cell(cs)) {
+ 		struct msgb *nmsg;
+@@ -5213,7 +5219,7 @@
+ 		if (!result && ++track->misses > SYNC_RETRIES) {
+ 			track->misses = 0;
+ 			nb->state = GSM322_NB_NO_SYNC;
+-			time(&nb->when);
++			nb->when = cell_time();
+ 		}
+ 		gsm322_nb_trigger_event(cs, result > 0 ? nb->arfcn : -1);
+ 		return;
+@@ -5223,8 +5229,6 @@
+ /* we (successfully) synced to a neighbour */
+ static int gsm322_nb_synced(struct gsm322_cellsel *cs, int yes)
+ {
+-	time_t now;
+-
+ 	LOGP(DNB, LOGL_INFO, "%s to neighbour cell %d.\n",
+ 		(yes) ? "Synced" : "Failed to sync", cs->arfcn);
+ 
+@@ -5234,8 +5238,7 @@
+ 	}
+ 
+ 	cs->neighbour->state = GSM322_NB_NO_SYNC;
+-	time(&now);
+-	cs->neighbour->when = now;
++	cs->neighbour->when = cell_time();
+ 
+ 	return gsm322_nb_trigger_event(cs, -1);
+ }
+@@ -5243,15 +5246,12 @@
+ /* we (successfully) read the neighbour */
+ static int gsm322_nb_read(struct gsm322_cellsel *cs, int yes)
+ {
+-	time_t now;
+-
+ 	LOGP(DNB, LOGL_INFO, "%s from neighbour cell %d (rxlev %s).\n",
+ 		(yes) ? "Read" : "Failed to read",
+ 		cs->arfcn, gsm_print_rxlev(cs->list[cs->arfci].rxlev));
+ 
+ 	cs->neighbour->state = (yes) ? GSM322_NB_SYSINFO : GSM322_NB_NO_BCCH;
+-	time(&now);
+-	cs->neighbour->when = now;
++	cs->neighbour->when = cell_time();
+ 
+ 	return gsm322_nb_trigger_event(cs, -1);
+ }
+@@ -5319,7 +5319,7 @@
+ 			nb->state = GSM322_NB_RLA_C;
+ 	}
+ 
+-	time_t now = time(NULL);
++	time_t now = cell_time();
+ 	/* sort the 6 strongest */
+ 	INIT_LLIST_HEAD(&sorted);
+ 

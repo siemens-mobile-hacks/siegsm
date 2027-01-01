@@ -45,6 +45,8 @@ int gsm_l1_tch_rxlev(void) { return tch_rxlev; }
 
 struct gsm322_neighbour *test_neighbour(struct gsm322_cellsel *cs, uint16_t arfcn);
 void test_reselection(struct osmocom_ms *ms, struct gsm322_neighbour *nb);
+void test_clock_set(struct osmocom_ms *ms, struct gsm322_neighbour *nb, bool read, int set);
+time_t test_cell_time(void);
 void test_measure_again(struct osmocom_ms *ms);
 void test_lone_cell(struct osmocom_ms *ms);
 
@@ -385,7 +387,7 @@ int main(void) {
 	measure_neighbour();
 	assert(r->nc_rxlev_dbm[1] == -128);
 	nb->state = GSM322_NB_SYSINFO;
-	nb->when = time(NULL);
+	nb->when = test_cell_time();
 	cs->list[arfcn2index(NEIGH)].sysinfo->bsic = 23;
 	measure_neighbour();
 	assert(r->nc_rxlev_dbm[0] == -128);
@@ -485,6 +487,13 @@ int main(void) {
 	assert(llist_empty(&ms->l2_wq.msg_queue));
 	on_serving_cell();
 	talloc_free(ms);
+
+	for (unsigned i = 0; i < 6; i++) {
+		camped();
+		cs->arfcn = SERV;
+		test_clock_set(ms, nb, i & 1, ((int)(i / 2) - 1) * 86400);
+		talloc_free(ms);
+	}
 
 	camped();
 	test_measure_again(ms);

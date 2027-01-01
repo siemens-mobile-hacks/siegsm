@@ -39,10 +39,10 @@ static void load(void) {
 	uint32_t len;
 	uint8_t version;
 
-	loaded = true;
-	cal_status = l1hw_cal_eefull(L1_AFC_MODEL_ID, data, sizeof(data), &len, &version) != 0
-	                     ? L1_AFC_NO_MODEL
-	                     : l1_afc_parse(data, len, version, &cal);
+	int ret = l1hw_cal_eefull(L1_AFC_MODEL_ID, data, sizeof(data), &len, &version);
+
+	loaded = ret != -EAGAIN;
+	cal_status = ret != 0 ? L1_AFC_NO_MODEL : l1_afc_parse(data, len, version, &cal);
 }
 
 void l1_afc_update(void) {

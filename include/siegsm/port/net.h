@@ -13,8 +13,9 @@
 extern "C" {
 #endif
 
-/* A DNS server the network gave with an accepted PDP context (IPv4, network byte order). Runs on
- * the layer23 thread. 0 or a negative errno; a failure is logged and otherwise ignored. */
+/* The first DNS server the network gave with an accepted PDP context (IPv4, network byte order);
+ * 0.0.0.0 doesn't count. Runs on the layer23 thread. 0 or a negative errno; a failure is logged and
+ * otherwise ignored. */
 int siegsm_net_dns_server(const uint8_t addr[4]);
 
 #ifdef __cplusplus

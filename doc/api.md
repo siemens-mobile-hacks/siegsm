@@ -165,7 +165,8 @@ protocol in `platform/sim` drives.
 
 ### 4.6 `include/siegsm/port/net.h`
 
-- `siegsm_net_dns_server(const uint8_t addr[4])`: a DNS server from an accepted PDP context.
+- `siegsm_net_dns_server(const uint8_t addr[4])`: the first DNS server of an accepted PDP context that
+  isn't 0.0.0.0, one call for each answer.
 - The packet interface is libosmocore's `osmo_tundev` and `osmo_netdev` API
   (`<osmocom/core/tun.h>`, `<osmocom/core/netdev.h>`). On Linux libosmocore's own `tun.c` and
   `netdev.c` implement it; an embedded host implements the same functions in its port
