@@ -24,6 +24,7 @@ static atomic_bool hung; /* the DSP */
 static atomic_int radio_events;
 bool l1hw_dsp_hung(void) { return hung; }
 static atomic_int detaching, waits;
+static atomic_bool sim_suspended;
 /* The network answers the detach after this many of the layer's turns; 0: never. */
 static atomic_int answer_after;
 static atomic_bool stuck, held; /* the layer doesn't come back from a turn */
@@ -53,7 +54,7 @@ unsigned int gsm_l1_work(unsigned timeout_ms) {
 		held = true;
 		usleep(1000);
 	}
-	if (detaching) {
+	if (detaching && sim_suspended) {
 		skipped_ms += 1000;
 		if (++waits == answer_after)
 			detaching = 0;
@@ -71,7 +72,6 @@ int osmo_l1ctl_inproc_rx(const uint8_t *msg, size_t len) {
 /* The rest of the layer and the stack, not reached here. */
 void cbch_resync(void) {}
 void cbch_reset(void) {}
-static atomic_bool sim_suspended;
 void osmo_l23_sim_resume(void) { sim_suspended = false; }
 void osmo_l23_sim_pin_lost(void) {}
 bool sim_take_pin_lost(void) { return false; }
