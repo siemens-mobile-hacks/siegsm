@@ -179,6 +179,8 @@ osmocom-bb src/host/layer23, every build:
                                    with the clock
   mobile-detach-released.patch     a detach right after a connection waits for the cell
   mobile-detach-once.patch         the release after a detach is no second detach
+  mobile-service-refusal.patch     a refused call ends with a reason, not as a normal one
+                                   (mobile/gsm48_mm.c)
   mobile-reselection.patch         only fresh neighbour wins count, only the monitored set ages
   mobile-idle-probe.patch          the serving cell's RR and paging stay active while layer 1 checks
                                    a neighbour carrier

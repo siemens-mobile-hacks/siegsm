@@ -1,0 +1,38 @@
+mobile: the reason of a refused service reaches CC
+
+CM SERVICE REJECT released the waiting connection with cause 16, a normal end, so
+the user was told that the call had ended and not that the network refused it.
+
+--- a/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
++++ b/osmocom-bb/src/host/layer23/src/mobile/gsm48_mm.c
+@@ -3433,7 +3433,7 @@ static int gsm48_mm_rx_cm_service_rej(st
+ 	struct gsm48_hdr *gh = msgb_l3(msg);
+ 	unsigned int payload_len = msgb_l3len(msg) - sizeof(*gh);
+ 	uint8_t abort_any = 0;
+-	uint8_t reject_cause;
++	uint8_t reject_cause, cc_cause;
+ 
+ 	if (payload_len < 1) {
+ 		LOGP(DMM, LOGL_NOTICE, "Short read of cm service reject "
+@@ -3479,8 +3479,20 @@ static int gsm48_mm_rx_cm_service_rej(st
+ 		;
+ 	}
+ 
++	/* to CC: a refusal is no normal end of a call */
++	switch (reject_cause) {
++	case GSM48_REJECT_NETWORK_FAILURE:
++		cc_cause = GSM48_CC_CAUSE_NETWORK_OOO;
++		break;
++	case GSM48_REJECT_CONGESTION:
++		cc_cause = GSM48_CC_CAUSE_SWITCH_CONG;
++		break;
++	default:
++		cc_cause = GSM48_CC_CAUSE_SERV_OPT_UNAVAIL;
++	}
++
+ 	/* release MM connection(s) */
+-	gsm48_mm_release_mm_conn(ms, abort_any, 16, 0, 0);
++	gsm48_mm_release_mm_conn(ms, abort_any, cc_cause, 0, 0);
+ 
+ 	/* state depends on the existence of remaining MM connections */
+ 	if (llist_empty(&mm->mm_conn)) {

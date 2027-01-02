@@ -393,6 +393,31 @@ static void test_request_waits_for_channel(void) {
 	assert(services == 2 && mm->state == GSM48_MM_ST_WAIT_ADD_OUT_MM_CON);
 }
 
+/* What a refused call ends with, for the user's information. */
+static void test_refused_service(void) {
+	static const uint8_t causes[][2] = {{GSM48_REJECT_NETWORK_FAILURE, GSM48_CC_CAUSE_NETWORK_OOO},
+	        {GSM48_REJECT_CONGESTION, GSM48_CC_CAUSE_SWITCH_CONG},
+	        {GSM48_REJECT_SRV_OPT_NOT_SUPPORTED, GSM48_CC_CAUSE_SERV_OPT_UNAVAIL},
+	        {GSM48_REJECT_SRV_OPT_TMP_OUT_OF_ORDER, GSM48_CC_CAUSE_SERV_OPT_UNAVAIL}};
+
+	for (unsigned i = 0; i < ARRAY_SIZE(causes); i++) {
+		const uint8_t reject[] = {5, GSM48_MT_MM_CM_SERV_REJ, causes[i][0]};
+		struct msgb *msg = msgb_alloc(64, "reject");
+
+		start();
+		sim->ustate = GSM_SIM_U1_UPDATED;
+		mm->substate = GSM48_MM_SST_NORMAL_SERVICE;
+		ask(GSM48_MMCC_EST_REQ, 1, false);
+		phone->rrlayer.state = GSM48_RR_ST_DEDICATED;
+		new_mm_state(mm, GSM48_MM_ST_WAIT_OUT_MM_CONN, 0);
+		msg->l3h = msgb_put(msg, sizeof(reject));
+		memcpy(msg->l3h, reject, sizeof(reject));
+		assert(!gsm48_mm_rx_cm_service_rej(phone, msg));
+		msgb_free(msg);
+		assert(refusal(1) == causes[i][1] && mm->state == GSM48_MM_ST_WAIT_NETWORK_CMD);
+	}
+}
+
 /* Registered, and the periodic update fails. */
 static void test_periodic(void) {
 	start();
@@ -657,6 +682,7 @@ int main(void) {
 	test_request_after_release();
 	test_request_during_gmm();
 	test_request_waits_for_channel();
+	test_refused_service();
 	test_periodic();
 	test_refused_area();
 	test_new_t3212();
